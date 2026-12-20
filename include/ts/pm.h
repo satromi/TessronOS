@@ -11,7 +11,7 @@
  *	pm.h
  *	The machine asleep: what a driver gives so that its device stops
  *	before the machine sleeps and starts again after it wakes
- *	(docs/tessronos/03-platform.md 3.10.11). Only the x64 PC sleeps; on
+ *	(docs/design/03-platform.md 3.10.11). Only the x64 PC sleeps; on
  *	the other machines registering does nothing.
  *
  *	Suspending runs by rising order in one task, resuming by falling

@@ -203,6 +203,7 @@ SYSCALL ID tk_cre_tsk( CONST T_CTSK *pk_ctsk )
 	}
 	tcb->owner     = knl_svc_owner();
 	tcb->svcown    = 0;
+	tcb->obtake    = NULL;
 #if USE_OBJECT_NAME
 	if ( (pk_ctsk->tskatr & TA_DSNAME) != 0 ) {
 		knl_strncpy((char*)tcb->name, (char*)pk_ctsk->dsname, OBJECT_NAME_LENGTH);
@@ -236,6 +237,7 @@ SYSCALL ID tk_cre_tsk( CONST T_CTSK *pk_ctsk )
 	/* make it to DORMANT state */
 	KLK_SCHED();
 	knl_make_dormant(tcb);
+	knl_dormant_context(tcb);	/* set on a new task before it starts (knl_tsk_set_ustart and others) */
 	knl_own_note(TK_OWN_TSK, tcb->owner, 1);
 	KLK_UNSCHED();
 
@@ -420,6 +422,8 @@ SYSCALL ER tk_sta_tsk( ID tskid, INT stacd )
 		ercd = E_SYS;		/* its context could not be made as it must be */
 #endif
 	} else {
+		tcb->obtake = NULL;	/* what a run before it was stopped in was given back then */
+		knl_dormant_context(tcb);
 		knl_setup_stacd(tcb, stacd);
 		knl_make_ready(tcb);
 	}
@@ -470,9 +474,17 @@ SYSCALL void tk_ext_tsk( void )
 
 	/* Check context error */
 #if CHK_CTX2
+	/*
+	 * A handler has no task of its own to end. The specification leaves
+	 * the case to the implementation (E_CTX, which tk_ext_tsk cannot
+	 * return): it is told on the console with the processor and the
+	 * caller, and the call returns to the handler, which goes on. Stopping
+	 * here would leave the processor spinning with its interrupts as the
+	 * handler had them and whatever it held still held.
+	 */
 	if ( in_indp() ) {
-		SYSTEM_MESSAGE("tk_ext_tsk was called in the task independent\n");
-		while(1);
+		tm_printf_urgent((UB *)"tk_ext_tsk: called from a handler on PRC%d, from %lx; not ended (E_CTX)\n",
+				 (INT)knl_pcpu()->prcid, (UD)(UBINT)__builtin_return_address(0));
 		return;
 	}
 #endif
@@ -574,13 +586,6 @@ SYSCALL ER tk_ter_tsk( ID tskid )
 		ercd = ( state == TS_NONEXIST )? E_NOEXS: E_OBJ;
 	} else if ( tcb->runprc != 0 ) {
 		ercd = E_OBJ;		/* running on another processor (not supported yet) */
-	} else if ( tcb->klocked ) {
-		/* Normally, it does not become this state.
-		 * When the state is page-in wait in the virtual memory
-		 * system and when trying to terminate any task,
-		 * it becomes this state.
-		 */
-		ercd = E_OBJ;
 	} else {
 		knl_ter_tsk(tcb);
 		knl_make_dormant(tcb);

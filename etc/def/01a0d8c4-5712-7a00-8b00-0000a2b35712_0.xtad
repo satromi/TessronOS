@@ -1,0 +1,6 @@
+<tad version="1.0" encoding="UTF-8" filename="外観の設定">
+<document>
+<p>外観の設定</p>
+<p>システム環境設定の〈配色〉と〈背景〉で選んだ、その人の配色と壁紙。レコード1が設定の行。続柄tessronos.wallpaperの仮身が壁紙の実身を指す。仮身がないときは壁紙箱のTESSRON.PICを使う。</p>
+</document>
+</tad>

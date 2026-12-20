@@ -37,9 +37,11 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/time.h>
 #include <ts/snd.h>
 #include <ts/pm.h>
+#include <ts/sysnote.h>
 #include "sysdepend.h"
 #include "usbdev.h"
 #if defined(PCIE_ECAM_PA) || defined(PCIE_CFG_BOARD)
@@ -97,25 +99,59 @@ LOCAL BOOL	polled_hc = FALSE;	/* a controller without an interrupt */
 
 /* ---------------------------------------------------------------- lock */
 
+/*
+ * The lock is a mutex with priority inheritance: a holder of a low
+ * priority that a task of a higher one waits for runs at the waiter's
+ * until it lets go, so that the input's and the sound's tasks are not
+ * held up behind the programs and the tests by a task in between. Its
+ * holding is counted as one of the kernel's locks of the task
+ * (knl_klock_hold): a task of the system is not stopped from outside
+ * while it holds it.
+ */
+
 /* Who holds the lock and since when, for the reports of a machine found stopped (lockup.c) */
 EXPORT volatile ID	knl_usb_lock_tsk = 0;
 EXPORT volatile UD	knl_usb_lock_at = 0;
 IMPORT UD	knl_lockup_now( void ) __attribute__((weak));
-IMPORT void	knl_lockup_sem_held( ID semid, BOOL held ) __attribute__((weak));
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
+
+LOCAL void usb_locked( void )
+{
+	knl_usb_lock_at = ( knl_lockup_now != NULL ) ? knl_lockup_now() : 0;
+	knl_usb_lock_tsk = tk_get_tid();
+	knl_klock_hold(1);
+}
 
 EXPORT void knl_usb_lock( void )
 {
-	tk_wai_sem(usb_lock_id, 1, TMO_FEVR);
-	knl_usb_lock_at = ( knl_lockup_now != NULL ) ? knl_lockup_now() : 0;
-	knl_usb_lock_tsk = tk_get_tid();
-	if ( knl_lockup_sem_held != NULL ) knl_lockup_sem_held(usb_lock_id, TRUE);
+	(void)tk_loc_mtx(usb_lock_id, TMO_FEVR);
+	usb_locked();
+}
+
+EXPORT BOOL knl_usb_trylock( void )
+{
+	if ( tk_loc_mtx(usb_lock_id, TMO_POL) < E_OK ) {
+		return FALSE;
+	}
+	usb_locked();
+	return TRUE;
+}
+
+EXPORT BOOL knl_usb_held( void )
+{
+	return (BOOL)( usb_lock_id > 0 && knl_usb_lock_tsk == tk_get_tid() );
+}
+
+EXPORT BOOL knl_usb_is_manager( void )
+{
+	return (BOOL)( usb_tskid > 0 && tk_get_tid() == usb_tskid );
 }
 
 EXPORT void knl_usb_unlock( void )
 {
 	knl_usb_lock_tsk = 0;
-	if ( knl_lockup_sem_held != NULL ) knl_lockup_sem_held(usb_lock_id, FALSE);
-	tk_sig_sem(usb_lock_id, 1);
+	knl_klock_hold(-1);
+	(void)tk_unl_mtx(usb_lock_id);
 }
 
 EXPORT UW knl_usb_ms( void )
@@ -164,7 +200,11 @@ EXPORT void knl_usb_wait( INT ms )
 	INT	left;
 
 	if ( usb_tskid <= 0 || tk_get_tid() != usb_tskid ) {
+		BOOL	held = knl_usb_held();
+
+		if ( held ) knl_usb_unlock();
 		tk_dly_tsk(( ms > 0 ) ? ms : 1);
+		if ( held ) knl_usb_lock();
 		return;
 	}
 	for (;;) {
@@ -176,6 +216,31 @@ EXPORT void knl_usb_wait( INT ms )
 		tk_dly_tsk(( left < STREAM_TMO ) ? left : STREAM_TMO);
 		knl_usb_lock();
 		serve_controllers();
+	}
+}
+
+/*
+ * The transfers of dev waited for without the lock (dev->xfers, xhci.c)
+ * told to stop waiting and waited for, the lock let go meanwhile in
+ * steps (knl_usb_wait): the device can then be let go or reset. Called
+ * with the lock held.
+ */
+EXPORT void knl_usb_dev_quiet( USBDEV *dev )
+{
+	BOOL	was = dev->leaving;
+
+	dev->leaving = TRUE;
+	while ( dev->xfers > 0 ) {
+		knl_usb_wait(2);
+	}
+	dev->leaving = was;
+}
+
+/* The ports to be looked at again by the manager's task, a reset of a device behind it being done */
+EXPORT void knl_usb_rescan_soon( void )
+{
+	if ( usb_flg > 0 ) {
+		tk_set_flg(usb_flg, USBF_RESCAN | USBF_HUB);
 	}
 }
 
@@ -283,6 +348,8 @@ LOCAL void detach_tree( USBDEV *dev, CONST char *why )
 			detach_tree(dev_tbl[i], why);
 		}
 	}
+	dev->leaving = TRUE;		/* from here its drivers' transfers fail at once */
+	knl_usb_dev_quiet(dev);
 	if ( dev->role == USB_ROLE_HUB ) {
 		knl_hub_detach(dev);
 	}
@@ -306,7 +373,7 @@ LOCAL void detach_tree( USBDEV *dev, CONST char *why )
 	knl_cdcnet_detach(dev);
 	knl_usbven_detach(dev);
 #endif
-	USB_LOG("usb: %d-%d route %05x addr %d gone (%s)\n", dev->hc->index,
+	DLOG(USB, (UB *)"usb: %d-%d route %05x addr %d gone (%s)\n", dev->hc->index,
 		dev->root_port, dev->route, dev->addr, why);
 	i = dev_slot(dev);
 	if ( i >= 0 ) {
@@ -338,7 +405,7 @@ LOCAL void give_role( USBDEV *dev )
 	if ( cls == USB_CLASS_HUB ) {
 		er = knl_hub_attach(dev);
 		if ( er < E_OK ) {
-			USB_LOG("usb: hub not usable (%d)\n", (INT)er);
+			DLOG(USB, (UB *)"usb: hub not usable (%d)\n", (INT)er);
 		}
 	} else if ( knl_msc_match(dev) ) {
 		if ( knl_msc_attach(dev) >= E_OK ) {
@@ -354,7 +421,7 @@ LOCAL void give_role( USBDEV *dev )
 		ER	e = knl_bt_attach(dev);
 
 		if ( e < E_OK ) {
-			USB_LOG("bt: the adapter not usable (%d)\n", (INT)e);
+			DLOG(USB, (UB *)"bt: the adapter not usable (%d)\n", (INT)e);
 		}
 	}
 	/* a camera, its microphone taken below */
@@ -380,7 +447,7 @@ LOCAL void give_role( USBDEV *dev )
 
 		netven = ( e >= E_OK );
 		if ( e < E_OK ) {
-			USB_LOG("usb: lan: the maker's protocol not usable (%d)\n", (INT)e);
+			DLOG(USB, (UB *)"usb: lan: the maker's protocol not usable (%d)\n", (INT)e);
 		}
 	}
 	/* a network adapter of the communications class, in any of its configurations */
@@ -388,7 +455,7 @@ LOCAL void give_role( USBDEV *dev )
 		ER	e = knl_cdcnet_attach(dev);
 
 		if ( e < E_OK ) {
-			USB_LOG("usb: cdc: the network adapter not usable (%d)\n", (INT)e);
+			DLOG(USB, (UB *)"usb: cdc: the network adapter not usable (%d)\n", (INT)e);
 		}
 	}
 #endif
@@ -411,7 +478,7 @@ LOCAL void attach_at( USBHC *hc, USBDEV *parent, INT port )
 	er = port_debounce(hc, parent, port, &st);
 	if ( er < E_OK ) {
 		if ( er == E_TMOUT && (st & HUB_PS_CONNECTION) != 0 ) {
-			USB_LOG("usb: %d-%d %s port %d: the connection did not settle\n", hc->index,
+			DLOG(USB, (UB *)"usb: %d-%d %s port %d: the connection did not settle\n", hc->index,
 				( parent != NULL ) ? parent->root_port : port, ( parent != NULL ) ? "hub" : "root", port);
 		}
 		return;
@@ -422,7 +489,7 @@ LOCAL void attach_at( USBHC *hc, USBDEV *parent, INT port )
 	}
 	slot = dev_slot(NULL);
 	if ( slot < 0 ) {
-		USB_LOG("usb: too many devices\n");
+		DLOG(USB, (UB *)"usb: too many devices\n");
 		mark_ignored(hc, parent, port);
 		return;
 	}
@@ -432,7 +499,7 @@ LOCAL void attach_at( USBHC *hc, USBDEV *parent, INT port )
 		er = knl_usb_enumerate(hc, parent, port, speed, &dev);
 	}
 	if ( er < E_OK ) {
-		USB_LOG("usb: %d-%d %s port %d: device not brought up (%d)\n",
+		DLOG(USB, (UB *)"usb: %d-%d %s port %d: device not brought up (%d)\n",
 			hc->index, ( parent != NULL ) ? parent->root_port : port,
 			( parent != NULL ) ? "hub" : "root", port, (INT)er);
 		knl_usb_stat.enum_failed++;
@@ -595,7 +662,7 @@ LOCAL BOOL same_device( USBDEV *dev )
 	return same;
 }
 
-/* What the port said when the device on it was let go, for the console (and KERNEL.TXT) */
+/* What the port said when the device on it was let go, for the log (DLOG USB, and KERNEL.TXT) */
 LOCAL void port_say( USBHC *hc, USBDEV *hub, INT port, UW st )
 {
 	BOOL	conn = (BOOL)( (st & HUB_PS_CONNECTION) != 0 );
@@ -605,7 +672,7 @@ LOCAL void port_say( USBHC *hc, USBDEV *hub, INT port, UW st )
 		return;
 	}
 	/* the status in the low 16 bits, the changes above */
-	USB_LOG("usb: %d-%d route %05x hub port %d let go: %s; wPortStatus %04x wPortChange %04x"
+	DLOG(USB, (UB *)"usb: %d-%d route %05x hub port %d let go: %s; wPortStatus %04x wPortChange %04x"
 		" (%s hub%s%d)\n", hub->hc->index, hub->root_port, hub->route, port,
 		!conn ? "not connected" : "connected, but not enabled or another device",
 		st & 0xffff, st >> 16, ( hub->speed >= USB_SPEED_SUPER ) ? "SuperSpeed" : "USB 2",
@@ -623,7 +690,7 @@ LOCAL void connect_change( USBHC *hc, USBDEV *hub, INT port, UW st, USBDEV *dev 
 {
 	if ( dev != NULL && (st & HUB_PS_CONNECTION) != 0 && (st & HUB_PS_ENABLE) != 0
 	  && same_device(dev) ) {
-		USB_LOG("usb: %d-%d route %05x addr %d: the connection changed, the same device kept\n",
+		DLOG(USB, (UB *)"usb: %d-%d route %05x addr %d: the connection changed, the same device kept\n",
 			hc->index, dev->root_port, dev->route, dev->addr);
 		return;
 	}
@@ -697,7 +764,7 @@ EXPORT ER knl_usb_dev_suspend( USBDEV *dev, BOOL wake )
 		if ( er < E_OK ) {
 			dev->n_suspend_fail++;
 			nosusp_set(dev);
-			USB_LOG("usb: %d-%d addr %d: remote wakeup not taken (%d): not suspended from now on\n",
+			DLOG(USB, (UB *)"usb: %d-%d addr %d: remote wakeup not taken (%d): not suspended from now on\n",
 				hc->index, dev->root_port, dev->addr, (INT)er);
 			return er;
 		}
@@ -708,7 +775,7 @@ EXPORT ER knl_usb_dev_suspend( USBDEV *dev, BOOL wake )
 		if ( wake ) (void)knl_usb_control(dev, 0, USB_REQ_CLEAR_FEATURE, USB_FEAT_REMOTE_WAKEUP, 0, NULL, 0, NULL);
 		dev->n_suspend_fail++;
 		nosusp_set(dev);
-		USB_LOG("usb: %d-%d addr %d: did not suspend (%d): not suspended from now on\n",
+		DLOG(USB, (UB *)"usb: %d-%d addr %d: did not suspend (%d): not suspended from now on\n",
 			hc->index, dev->root_port, dev->addr, (INT)er);
 		return er;
 	}
@@ -729,7 +796,7 @@ EXPORT ER knl_usb_dev_resume( USBDEV *dev )
 	if ( er < E_OK ) {
 		dev->n_suspend_fail++;
 		nosusp_set(dev);
-		USB_LOG("usb: %d-%d addr %d: not back from the suspend (%d): let go, found again, not suspended from now on\n",
+		DLOG(USB, (UB *)"usb: %d-%d addr %d: not back from the suspend (%d): let go, found again, not suspended from now on\n",
 			hc->index, dev->root_port, dev->addr, (INT)er);
 		detach_tree(dev, "not back from the suspend");
 		knl_usb_kick();
@@ -776,6 +843,12 @@ LOCAL ER port_event( USBHC *hc, USBDEV *hub, INT port )
 	INT	i;
 	ER	er;
 
+	/* its driver resets the device (knl_usb_reset_device): the port is looked at once that is done */
+	if ( dev != NULL && dev->resetting > 0 ) {
+		if ( hub != NULL ) hub->hub_change |= 1UL << port;
+		return E_OK;
+	}
+
 	/* a suspended device that signalled resume: the link brought back, its driver's transfers go on */
 	if ( hub == NULL && dev != NULL && dev->suspended && hc->ops->dev_woke != NULL && hc->ops->dev_woke(hc, dev) ) {
 		dev->n_remote_wake++;
@@ -790,12 +863,12 @@ LOCAL ER port_event( USBHC *hc, USBDEV *hub, INT port )
 		      || ( dev != NULL && (st & HUB_PS_CONNECTION) == 0 )
 		      || ( dev == NULL && (st & HUB_PS_CONNECTION) != 0 && !port_ignored(hc, hub, port) ) );
 	if ( (st & HUB_PC_ENABLE) != 0 && (st & HUB_PS_ENABLE) == 0 && !change && dev != NULL ) {
-		USB_LOG("usb: %d-%d route %05x addr %d: the port was disabled with the device on it: brought up again\n",
+		DLOG(USB, (UB *)"usb: %d-%d route %05x addr %d: the port was disabled with the device on it: brought up again\n",
 			hc->index, dev->root_port, dev->route, dev->addr);
 		change = TRUE;
 	}
 	if ( (st & HUB_PC_OVERCURRENT) != 0 ) {
-		USB_LOG("usb: %d-%d %s port %d: over-current changed (%s)\n", hc->index,
+		DLOG(USB, (UB *)"usb: %d-%d %s port %d: over-current changed (%s)\n", hc->index,
 			( hub != NULL ) ? hub->root_port : port, ( hub != NULL ) ? "hub" : "root", port,
 			( (st & HUB_PS_OVERCURRENT) != 0 ) ? "over-current now" : "gone");
 		knl_usb_wait(100);			/* to cool down */
@@ -805,8 +878,11 @@ LOCAL ER port_event( USBHC *hc, USBDEV *hub, INT port )
 			hc->ops->port_power(hc, port);
 		}
 		if ( port_read(hc, hub, port, 0, &now) >= E_OK && (now & HUB_PS_OVERCURRENT) != 0 ) {
-			USB_LOG("usb: %d-%d %s port %d: over-current condition\n", hc->index,
+			DLOG(USB, (UB *)"usb: %d-%d %s port %d: over-current condition\n", hc->index,
 				( hub != NULL ) ? hub->root_port : port, ( hub != NULL ) ? "hub" : "root", port);
+			knl_sys_note(SN_ERROR, "usb.overcurrent", NULL, NULL, "ＵＳＢの機器に電流が流れすぎています",
+				     "ＵＳＢのポートに流れる電流が多すぎるため、そのポートの機器を使えません。\n"
+				     "機器を抜いてください。電源付きのハブにつなぐと使えることがあります。");
 		}
 	}
 	if ( warm_needed(ss, st) ) {
@@ -824,7 +900,7 @@ LOCAL ER port_event( USBHC *hc, USBDEV *hub, INT port )
 					change = FALSE;
 				}
 			} else {
-				USB_LOG("usb: %d-%d route %05x addr %d: link state %d: the device warm reset\n",
+				DLOG(USB, (UB *)"usb: %d-%d route %05x addr %d: link state %d: the device warm reset\n",
 					hc->index, dev->root_port, dev->route, dev->addr, (INT)HUB_PS_SS_LINK(st));
 				er = knl_usb_reset_device(dev);
 				change = (BOOL)( er < E_OK );	/* not back as it was: brought up anew */
@@ -969,8 +1045,8 @@ LOCAL CONST T_PMDEV	usb_pm = { "usb", PM_ORD_USB, usb_pm_suspend, usb_pm_resume,
 /* ---------------------------------------------------------------- task */
 
 /*
- * The interrupts each controller has raised, for the console (and so
- * KERNEL.TXT): the first, then each tenfold; a controller with an
+ * The interrupts each controller has raised, for the log (DLOG USB, and
+ * so KERNEL.TXT): the first, then each tenfold; a controller with an
  * interrupt that has raised none 10 seconds after the start is said too,
  * as its messages or its line do not arrive.
  */
@@ -994,7 +1070,7 @@ LOCAL void irq_report( void )
 		if ( hc->intno == 0 ) continue;
 		if ( hc->irq_mark == 0 ) hc->irq_mark = 1;
 		if ( hc->nirq >= hc->irq_mark ) {
-			tm_printf((UB *)"usb: controller %d: %u interrupts arrived (%s, interrupt %d, PRC %d)\n",
+			DLOG(USB, (UB *)"usb: controller %d: %u interrupts arrived (%s, interrupt %d, PRC %d)\n",
 				  hc->index, hc->nirq, irq_kind_name(hc->irqkind), hc->intno,
 				  (INT)GetIntTarget(hc->intno));
 			while ( hc->irq_mark <= hc->nirq && hc->irq_mark < 1000000000U ) hc->irq_mark *= 10;
@@ -1007,11 +1083,11 @@ LOCAL void irq_report( void )
 			}
 			hc->irq_silent_told = TRUE;
 			if ( devs == 0 ) {
-				tm_printf((UB *)"usb: controller %d: no interrupt in %d s, as none is due:"
+				DLOG(USB, (UB *)"usb: controller %d: no interrupt in %d s, as none is due:"
 					  " nothing is plugged into it (%s, interrupt %d)\n",
 					  hc->index, IRQ_SILENT_MS / 1000, irq_kind_name(hc->irqkind), hc->intno);
 			} else {
-				tm_printf((UB *)"usb: controller %d: no interrupt arrived in %d s with %d device%s on it"
+				DLOG(USB, (UB *)"usb: controller %d: no interrupt arrived in %d s with %d device%s on it"
 					  " (%s, interrupt %d)\n", hc->index, IRQ_SILENT_MS / 1000, devs,
 					  ( devs == 1 ) ? "" : "s", irq_kind_name(hc->irqkind), hc->intno);
 			}
@@ -1267,10 +1343,10 @@ LOCAL void find_rp1( void )
 		 */
 		UBINT	w = DEV_BASE(RP1_WINDOW_PA);
 
-		tm_printf((UB *)"TessronOS: rp1 chip %08x usbh0cfg %08x %08x usbh1cfg %08x %08x\n",
+		DLOG(USB, (UB *)"TessronOS: rp1 chip %08x usbh0cfg %08x %08x usbh1cfg %08x %08x\n",
 			  in_w(w + 0x000000), in_w(w + 0x160000), in_w(w + 0x160004),
 			  in_w(w + 0x164000), in_w(w + 0x164004));
-		tm_printf((UB *)"TessronOS: rp1 resets %08x %08x %08x %08x  usbh clocks %08x %08x %08x %08x\n",
+		DLOG(USB, (UB *)"TessronOS: rp1 resets %08x %08x %08x %08x  usbh clocks %08x %08x %08x %08x\n",
 			  in_w(w + 0x014000), in_w(w + 0x014004), in_w(w + 0x014008), in_w(w + 0x01400c),
 			  in_w(w + 0x0180f4), in_w(w + 0x018104), in_w(w + 0x018114), in_w(w + 0x018124));
 	}
@@ -1280,12 +1356,12 @@ LOCAL void find_rp1( void )
 
 		if ( *(volatile UW *)base == 0xffffffff ) {
 			/* the read failed: the block does not answer on the RP1's bus */
-			tm_printf((UB *)"TessronOS: rp1 usb%d does not answer\n", i);
+			DLOG(USB, (UB *)"TessronOS: rp1 usb%d does not answer\n", i);
 			continue;
 		}
 		gctl = *(volatile UW *)(base + DWC3_GCTL);
-		/* what the firmware left, for whoever reads the console when a port stays dead */
-		tm_printf((UB *)"TessronOS: rp1 usb%d id %08x gctl %08x usb2phy %08x usb3pipe %08x\n", i,
+		/* what the firmware left, for whoever reads the log (DLOG USB) when a port stays dead */
+		DLOG(USB, (UB *)"TessronOS: rp1 usb%d id %08x gctl %08x usb2phy %08x usb3pipe %08x\n", i,
 			  *(volatile UW *)(base + DWC3_GSNPSID), gctl,
 			  *(volatile UW *)(base + DWC3_GUSB2PHYCFG),
 			  *(volatile UW *)(base + DWC3_GUSB3PIPECTL));
@@ -1316,6 +1392,7 @@ LOCAL void find_rp1( void )
 
 EXPORT INT knl_usb_init( void )
 {
+	T_CMTX	cmtx;
 	T_CSEM	csem;
 	T_CFLG	cflg;
 	T_CTSK	ctsk;
@@ -1324,11 +1401,12 @@ EXPORT INT knl_usb_init( void )
 	if ( usb_tskid > 0 ) {
 		return nhc;
 	}
+	cmtx.exinf = NULL;
+	cmtx.mtxatr = TA_INHERIT;
+	usb_lock_id = tk_cre_mtx(&cmtx);
 	csem.exinf = NULL;
 	csem.sematr = TA_TFIFO;
-	csem.isemcnt = 1;
 	csem.maxsem = 1;
-	usb_lock_id = tk_cre_sem(&csem);
 	csem.isemcnt = 0;
 	first_scan_sem = tk_cre_sem(&csem);
 	cflg.exinf = NULL;
@@ -1369,11 +1447,11 @@ EXPORT INT knl_usb_init( void )
 
 		hc_tbl[i]->ops->info(hc_tbl[i], &info);
 		if ( info.ctx_size == 0 ) {
-			tm_printf((UB *)"TessronOS: usb%d USB 2.0, %d port, interrupt %d\n", i,
+			DLOG(USB, (UB *)"TessronOS: usb%d USB 2.0, %d port, interrupt %d\n", i,
 				  (INT)info.nports, (INT)info.intno);
 			continue;
 		}
-		tm_printf((UB *)"TessronOS: xhci%d %d.%d, %d ports, %d slots, ctx %d, "
+		DLOG(USB, (UB *)"TessronOS: xhci%d %d.%d, %d ports, %d slots, ctx %d, "
 			  "%d scratch, interrupt %d\n", i,
 			  (INT)(info.version >> 8), (INT)((info.version >> 4) & 0xf),
 			  (INT)info.nports, (INT)info.nslots, (INT)info.ctx_size,

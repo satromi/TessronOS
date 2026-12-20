@@ -1,0 +1,14 @@
+# A large round corner (look 9104 = 32, the most システム環境設定 offers) on
+# システム環境設定's window, whose right side has a scroll bar and whose panel
+# has buttons near the lower corners: the frame's lines bend round each corner
+# and meet the other edge's, and the buttons keep their shape (compose.c
+# cp_corner_lines, wm.c frame_lines).
+look 9100 1
+look 9104 32
+open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
+expect sysenv: ready
+wait 800
+win システム環境設定
+wait 500
+shot corner_round32
+look 9104 0

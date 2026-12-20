@@ -594,6 +594,11 @@ LOCAL void test_fault_iabt( void )
 			y = ( w.outer.top + w.work.top ) / 2;
 			if ( wm_part_at(x, y, &got, &bar) == WM_PART_PICT && got == wid ) break;
 		}
+		if ( x >= w.outer.left + 60 ) {
+			/* covered by another window: which, said, as the press then goes there */
+			tm_printf((UB *)"  the pictogram of %d not found along its band: window %d there\n",
+				  wid, wm_at(x, ( w.outer.top + w.work.top ) / 2));
+		}
 		click(x + 4, ( w.outer.top + w.work.top ) / 2);
 	}
 	KT_ASSERT(dialog_gone());

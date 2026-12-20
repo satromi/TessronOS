@@ -233,6 +233,8 @@ IMPORT BOOL  om_store_opens_with( CONST TS_UUID *id, CONST char *app );
  * read as "[tag] [tag]".
  */
 IMPORT ER    om_store_rename( CONST TS_UUID *id, CONST UB *name );
+/* the same with the system's right: the POSIX layer's name of an object, the box's right asked before */
+IMPORT ER    om_store_rename_sys( CONST TS_UUID *id, CONST UB *name );
 /* colour TAD_COL_NONE: no paper of its own any more (om_store_paper says E_NOEXS) */
 IMPORT ER    om_store_set_paper( CONST TS_UUID *id, UW colour );
 IMPORT INT   om_store_relationship( CONST TS_UUID *id, UB *buf, INT max );
@@ -242,15 +244,19 @@ IMPORT ER    om_store_set_relationship( CONST TS_UUID *id, CONST UB *tags );
  * The programs the applist names, by the names they are shown under, in
  * its order: each whole, in memory of its own, in an array of its own;
  * *p_n how many (0 and NULL when it names none, E_NOMEM and NULL when
- * the memory runs out). om_apps_free lets the array and its names go.
+ * the memory runs out). An entry written with no name (what ファイル変換
+ * writes) is there as well, its name empty, so that a place is the same
+ * one om_store_app_id gives. om_apps_free lets the array and its names go.
  */
 IMPORT UB  **om_store_apps( CONST TS_UUID *id, INT *p_n );
 IMPORT void  om_apps_free( UB **names, INT n );
 
 /*
  * The identity of the program at a place of the applist (the order of
- * om_store_apps), and of the one the object opens with. The length, or
- * -1 when there is none.
+ * om_store_apps), and of the one the object opens with. The whole
+ * length, or -1 when there is none; buf holds what fits of it, cut at a
+ * letter's end, so that a length of max or more is asked again with room
+ * enough (an identity has no limit of its length).
  */
 IMPORT INT   om_store_app_id( CONST TS_UUID *id, INT index, UB *buf, INT max );
 IMPORT INT   om_store_default_app( CONST TS_UUID *id, UB *buf, INT max );
@@ -259,9 +265,12 @@ IMPORT INT   om_store_default_app( CONST TS_UUID *id, UB *buf, INT max );
  * The applist written anew: n programs by identity and shown name, the
  * one at 'dflt' (0 up, -1 none) the one the object opens with.
  */
-#define OM_APP_ID	40		/* bytes of a program's identity */
+#define OM_APP_ID	40		/* room to ask an identity in first: a longer one is answered by its length */
 IMPORT ER    om_store_set_apps( CONST TS_UUID *id, CONST UB *CONST *ids,
 				CONST UB *CONST *names, INT n, INT dflt );
+/* The same with each entry's 固有データ (datas[i], NULL or empty none; datas NULL none) */
+IMPORT ER    om_store_set_apps_data( CONST TS_UUID *id, CONST UB *CONST *ids, CONST UB *CONST *names,
+				     CONST UB *CONST *datas, INT n, INT dflt );
 
 /*
  * The program the object opens with made one the applist already names
@@ -301,6 +310,7 @@ IMPORT void  om_store_info_free( T_OMINFOV *info );
 IMPORT UB  **om_link_apps( CONST T_VOBJ *v, INT *p_n );
 /* How many programs om_link_apps gives */
 IMPORT INT  om_link_napps( CONST T_VOBJ *v );
+/* The same for a link, the whole length answered as om_store_app_id does */
 IMPORT INT   om_link_app_id( CONST T_VOBJ *v, INT index, UB *buf, INT max );
 IMPORT INT   om_link_default_app( CONST T_VOBJ *v, UB *buf, INT max );
 
@@ -364,6 +374,7 @@ IMPORT ER    om_store_set_maker( CONST TS_UUID *id );
 #define OM_REC_MAX	64
 IMPORT UB   *om_obj_meta( CONST TS_UUID *id, SZ *p_size );
 IMPORT ER    om_obj_meta_put( CONST TS_UUID *id, CONST UB *buf, SZ size );
+IMPORT ER    om_obj_meta_put_sys( CONST TS_UUID *id, CONST UB *buf, SZ size );	/* the object's protection not asked */
 IMPORT INT   om_obj_records( CONST TS_UUID *id, T_OBREC *buf, INT max );
 /* Every record of an object, however many, in a table of its own (Kfree it): how many, or an error */
 IMPORT INT   om_obj_records_all( CONST TS_UUID *id, T_OBREC **p_rec );
@@ -390,6 +401,33 @@ IMPORT ER    om_obj_link_del( CONST TS_UUID *box, CONST TS_UUID *uuid );
 /* The links of a box made to be one to each of these, in one write */
 IMPORT ER    om_obj_links_set( CONST TS_UUID *box, CONST TS_UUID *uuids, INT n );
 
+/* A link added (add) or every link to an object taken out, by the kernel with the system's rights: 1 when written */
+IMPORT ER    om_obj_link_sys( CONST TS_UUID *box, CONST TS_UUID *uuid, BOOL add );
+
+/*
+ * The lock of an object's changes, over its UUID (om_obj.c): the
+ * kernel's own, keeping out no key of the object layer, so that two
+ * changes of one object that each read it, change it and write it back
+ * wait for each other instead of one being refused (E_BUSY, the second
+ * key that keeps writers out) or written over. The changes of a box's
+ * links (its record 0) hold its lock -- the calls above, and objfs,
+ * which also looks a name up again under it before adding it -- and so
+ * do the changes of a file of the POSIX programs: its record 0 and
+ * metadata made again (xf_refresh, xf_refile), its mode and the mark of
+ * its exec (xf_exec), its name (xf_rename, om_store_rename), and the
+ * writes to it; and a record written whole (om_obj_record_put), which
+ * the store's saving (om_store_save) takes before the store's lock. A
+ * task holding a lock may take it again. The order they are taken in:
+ * the boxes, and the object a rename names, in the order of their
+ * UUIDs; then the object changed itself; then the store's own lock
+ * (om_store). None is taken while the store's lock is held, and no
+ * other is taken while that of the object changed is held.
+ */
+IMPORT ER    om_obj_lock( CONST TS_UUID *uuid );
+IMPORT void  om_obj_unlock( CONST TS_UUID *uuid );
+#define om_box_lock	om_obj_lock
+#define om_box_unlock	om_obj_unlock
+
 /*
  * A real object copied under a new identity and given a name. 'deep'
  * copies what it links to as well; otherwise the copy's links point at
@@ -413,12 +451,23 @@ IMPORT T_TAD *om_store_restore( CONST TS_UUID *id, INT recno,
  *
  *   om_store_bump	one object's count moved (never below nought)
  *   om_store_refs	one object's count; -1 when the metadata has none
- *   om_store_links	what the links of a record's text point at
+ *   om_store_links	what the links of a record's text point at, those
+ *			the applists of its links keep in their data too
+ *			(design 11.35.3)
  *   om_store_relink	counts moved from one text of a record of 'host' to
  *			another: only those of objects on host's volume
  *			(design 8.3); a NULL host counts every one
+ *   om_store_meta_relink the same for two texts of host's metadata: the
+ *			links its applist keeps in its data (om_obj_meta_put
+ *			calls it)
  *   om_store_objects	every object in the store
- *   om_store_delete	an object thrown away for good, with its files
+ *   om_store_delete	an object nothing links to thrown away for good, with its
+ *			files: what it linked to loses those links; when it does
+ *			not go, every count is as it was (E_OBJ: something
+ *			links to it)
+ *   om_store_delete_sys the same with the system's right to delete it
+ *			(knl_ob_del_sys): the POSIX layer's, for an object it
+ *			made and took the last name of (objfs.c)
  *   om_store_recount	every count made again from the records, with
  *			'roots' -- what the system itself holds -- once each
  *   om_store_forget	what is held of an object in memory, let go
@@ -432,11 +481,21 @@ IMPORT INT   om_store_refs( CONST TS_UUID *id );
 IMPORT INT   om_store_links( CONST UB *buf, SZ len, TS_UUID *ids, INT max );
 IMPORT void  om_store_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CONST UB *now,
 			      SZ now_len );
+IMPORT void  om_store_meta_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CONST UB *now,
+				   SZ now_len );
 IMPORT INT   om_store_objects( TS_UUID *ids, INT max );
 IMPORT ER    om_store_delete( CONST TS_UUID *id );
+IMPORT ER    om_store_delete_sys( CONST TS_UUID *id );
 IMPORT ER    om_store_recount( CONST TS_UUID *roots, INT nroot,
 			       INT *p_total, INT *p_changed );
 IMPORT void  om_store_forget( CONST TS_UUID *id );
+
+/*
+ * A record of the object replaced by another than the store (a program
+ * writing it as a file): what the store read of it is read again when
+ * next asked for. Any task may call it; nothing in use is freed.
+ */
+IMPORT void  om_store_outdated( CONST TS_UUID *id, INT recno );
 
 /*
  * The ids of the links of an xmlTAD text of the object 'host' made to

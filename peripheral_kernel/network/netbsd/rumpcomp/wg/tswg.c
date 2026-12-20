@@ -10,7 +10,7 @@
 /*
  *	tswg.c
  *	WireGuard's interface wg0, set up from inside the rump kernel
- *	(docs/tessronos/09-network.md, make WG=1): made and given its private
+ *	(docs/design/09-network.md, make WG=1): made and given its private
  *	key, its one peer and its address through the driver's own requests,
  *	with the routes of what the peer may send and be sent. A route of the
  *	whole Internet goes in two halves, so that the default route stays and

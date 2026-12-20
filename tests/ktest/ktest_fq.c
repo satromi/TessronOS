@@ -25,21 +25,34 @@
  *	  Shift+Pause, and one with no window is ended by 〈強制終了〉; Esc
  *	  closes it.
  *	- stuck call: a process inside a call that waits for a lock the
- *	  test holds is "終了の途中" when Shift+Pause ends it once, and
- *	  stopped where it stands when it ends it again (knl_prc_kill); its
- *	  pages are kept.
+ *	  test holds is "終了の途中" when Shift+Pause ends it once; when it
+ *	  ends it again (knl_prc_kill) the task is not stopped inside the
+ *	  call, and the process ends as the call returns once the lock is
+ *	  given back.
+ *	- stuck hold: a process killed inside a call on a key it keeps
+ *	  leaves no handle open once the call has returned and it has ended.
  *	- serial cut: a read of the serial port that would wait for ever
  *	  comes out when its wait is cut (tk_rel_wai).
  *	- delegate: a panel the desktop shows for a process (the
  *	  administrator's password, DT_RQ_ADMIN), and a window the desktop
  *	  opens while doing what a process asked, are that process's.
  *	- sys: a process the system needs is not ended.
+ *	- restart held: with the desktop stuck holding the USB lock, the
+ *	  keys still come in, and the second Shift+Pause does not stop it
+ *	  but says it could not be started again; it goes on after.
  *	- restart: with the desktop stuck and its window in front, the
  *	  first Shift+Pause says what will be lost and the second starts the
  *	  desktop again; the processes and their windows stay, and the
  *	  desktop and 強制終了 work after it. Then again from the window's
  *	  〈デスクトップを立ち上げ直す〉 and 〈立ち上げ直す〉 of the panel
  *	  that asks.
+ *	- restart memory: started again three times more, neither the kernel
+ *	  heap's areas in use nor the object layer's handles open grow with
+ *	  the number of times.
+ *	- restart mozc: with mozc kept from answering, the desktop's loop
+ *	  waits in a request to it holding its turn; started again, the
+ *	  wait is cut and the request given up on, mozc frees it once let
+ *	  answer, mozc still converts, and the heap does not grow.
  */
 
 #include "kernel.h"
@@ -53,6 +66,7 @@
 #include <ts/uuid.h>
 #include <ts/lockup.h>
 #include <ts/fquit.h>
+#include <ts/kconv.h>
 #include "../../application/desktop/desktop.h"
 
 #define SVCPROG		"/boot/SVCPROG.ELF"
@@ -417,7 +431,7 @@ LOCAL BOOL choose( ID pid )
 	return (BOOL)( st.sel == pid );
 }
 
-/* The desktop's loop stopped (1, 2) or let go (0), and waited for to be seen so */
+/* The desktop's loop stopped (1, 2, 3) or let go (0), and waited for to be seen so */
 LOCAL BOOL stall( INT how )
 {
 	dt_test_stall = how;
@@ -603,19 +617,98 @@ LOCAL void test_stuck_call( void )
 	KT_ASSERT_ER(ts_ref_prc(p, &r), E_OK);
 	KT_ASSERT_EQ(r.state, PS_EXITING);
 
-	/* again, a while later: stopped where it stands */
+	/*
+	 * Again, a while later: a task inside a call is not stopped there.
+	 * Its waits are cut and it stays where it is until the call returns.
+	 */
 	tk_dly_tsk(1300);
 	shift_pause();
-	for ( t = 0; t < 40; t++ ) {
-		if ( tk_ref_tsk(mt, &rt) < E_OK || rt.tskstat == TTS_DMT ) break;
-		tk_dly_tsk(100);
-	}
-	KT_ASSERT(tk_ref_tsk(mt, &rt) < E_OK || rt.tskstat == TTS_DMT);
-	knl_ob_test_hold(FALSE);			/* what it had open closes now */
-	KT_ASSERT_EQ(ended(p, 10000), TS_ABORT_TERM);
-	(void)tm_sprintf((UB *)w, (CONST UB *)"(pid %d)の待ちを切り、強制的に終わらせました", p);
+	(void)tm_sprintf((UB *)w, (CONST UB *)"(pid %d)の待ちを切りました。カーネルの中で", p);
 	KT_ASSERT(fq_says(w, 30));
+	tk_dly_tsk(500);
+	KT_ASSERT(tk_ref_tsk(mt, &rt) >= E_OK && rt.tskstat != TTS_DMT);
+	KT_ASSERT_ER(ts_ref_prc(p, &r), E_OK);
+
+	/* the lock given back: the call returns and the process ends at its boundary */
+	knl_ob_test_hold(FALSE);
+	KT_ASSERT_EQ(ended(p, 10000), TS_ABORT_TERM);
 	KT_ASSERT(window_titled("ktstuck", 10) == 0);
+}
+
+/*
+ * A process killed while inside a call on a key it keeps: the task is
+ * not stopped inside the call, so the hold the call took on the object
+ * is given back by the call itself when it returns, and once the
+ * process has ended as many handles are open as before it was started.
+ * The test keeps it inside its call with a mutex it holds
+ * (knl_ob_test_take), a wait that 強制終了 does not cut.
+ */
+IMPORT INT	knl_ob_hnd_used( void );
+
+LOCAL void test_stuck_hold( void )
+{
+	T_CPRC	cprc;
+	T_CMTX	cm;
+	T_RPRC	r;
+	T_RTSK	rt;
+	UW	arg[8];
+	ID	p, mt, mtx;
+	INT	t, wid, h0, h1;
+
+	if ( !up || !have_prog ) KT_SKIP("no desktop or no program");
+	h0 = knl_ob_hnd_used();
+	cm.exinf = NULL;
+	cm.mtxatr = TA_INHERIT;
+	cm.ceilpri = 0;
+	mtx = tk_cre_mtx(&cm);
+	KT_ASSERT(mtx > 0);
+	if ( mtx <= 0 ) return;
+	(void)tk_loc_mtx(mtx, TMO_FEVR);
+
+	knl_memset(arg, 0, sizeof(arg));
+	arg[0] = SP_OBSTUCK;
+	arg[1] = 1;
+	cprc.pri    = KT_PRI_HIGH;
+	cprc.prcatr = 0;
+	cprc.stksz  = 0;
+	cprc.arg    = arg;
+	cprc.argsz  = sizeof(arg);
+	p = ts_cre_prc(SVCPROG, &cprc);
+	KT_ASSERT(p > 0 && is_ready(p));
+	if ( p > 0 ) {
+		knl_ob_test_take(p, mtx);
+		KT_ASSERT_ER(ts_ref_prc(p, &r), E_OK);
+		mt = r.maintsk;
+		wid = window_titled("ktstuck", 30);
+		KT_ASSERT(wid > 0);
+		if ( wid > 0 ) {
+			wm_raise(wid);
+			wm_focus(wid);
+		}
+		for ( t = 0; t < 50; t++ ) {
+			if ( tk_ref_tsk(mt, &rt) >= E_OK && ( rt.tskstat & TTS_WAI ) != 0 && rt.tskwait == TTW_MTX ) break;
+			tk_dly_tsk(20);
+		}
+		KT_ASSERT(( rt.tskstat & TTS_WAI ) != 0 && rt.tskwait == TTW_MTX);
+		h1 = knl_ob_hnd_used();
+
+		shift_pause();
+		KT_ASSERT(fq_says("は終了の途中です", 30));
+		tk_dly_tsk(1300);
+		shift_pause();
+		KT_ASSERT(fq_says("の待ちを切りました。カーネルの中で", 30));
+		tk_dly_tsk(500);
+		KT_ASSERT(tk_ref_tsk(mt, &rt) >= E_OK && rt.tskstat != TTS_DMT);
+		(void)tk_unl_mtx(mtx);			/* the call goes on, returns and the process ends */
+		KT_ASSERT_EQ(ended(p, 10000), TS_ABORT_TERM);
+		KT_ASSERT(window_titled("ktstuck", 10) == 0);
+		for ( t = 0; t < 30 && knl_ob_hnd_used() > h0; t++ ) tk_dly_tsk(100);
+		tm_printf((UB *)"  handles open: %d before, %d inside the call, %d after\n", h0, h1, knl_ob_hnd_used());
+		KT_ASSERT(knl_ob_hnd_used() <= h0);
+	}
+	knl_ob_test_take(0, 0);
+	if ( p <= 0 ) (void)tk_unl_mtx(mtx);
+	(void)tk_del_mtx(mtx);
 }
 
 /* A read of the second port that would wait for ever, in a task of its own */
@@ -844,6 +937,29 @@ LOCAL BOOL restarted( ID old, INT n, UD pos )
 	return FALSE;
 }
 
+/*
+ * How many windows show the object the first window shows, each said
+ * with its process: one desktop started again over processes that
+ * stayed should leave one first window, not one more each time
+ */
+LOCAL INT first_windows( void )
+{
+	DTWIN	*f = dt_first_win();
+	TS_UUID	cab, u;
+	INT	wids[64], n, i, k = 0;
+
+	if ( f == NULL ) return 0;
+	cab = f->id;
+	n = wm_list(wids, 64);
+	for ( i = 0; i < n; i++ ) {
+		if ( wm_obj_shown(wids[i], &u) && ts_uuid_cmp(&u, &cab) == 0 ) {
+			tm_printf((UB *)"  first window %d of pid %d\n", wids[i], (INT)wm_obj_maker(wids[i]));
+			k++;
+		}
+	}
+	return k;
+}
+
 LOCAL void test_restart( void )
 {
 	T_FQSTAT	st;
@@ -873,6 +989,7 @@ LOCAL void test_restart( void )
 	KT_ASSERT(restarted(old, n0, pos));
 	KT_ASSERT(fq_says("デスクトップを立ち上げ直しました", 50));
 	KT_ASSERT(!knl_wdog_stuck(NULL, NULL));
+	KT_ASSERT_EQ(first_windows(), 1);
 
 	/* the process and its window stayed */
 	KT_ASSERT(running(a));
@@ -887,6 +1004,49 @@ LOCAL void test_restart( void )
 	wm_focus(wa);
 	shift_pause();
 	KT_ASSERT_EQ(ended(a, 5000), TS_ABORT_TERM);
+}
+
+/*
+ * The desktop's loop stopped while it holds the USB lock, a lock of the
+ * kernel's layers that ending a task does not give back: the keys still
+ * come in (the input layer does not wait for the USB lock), and the
+ * second press does not stop the desktop where it stands but says why
+ * it could not be started again; the desktop that was goes on, watched
+ * as before, once its loop is let go.
+ */
+IMPORT INT	knl_klock_held( ID tid );
+
+LOCAL void test_restart_held( void )
+{
+	T_FQSTAT	st;
+	INT		n0, t;
+	ID		old;
+
+	if ( !up ) KT_SKIP("no desktop");
+	old = knl_wdog_watched();
+	knl_fq_stat(&st);
+	n0 = st.restarts;
+	KT_ASSERT(kernel_window() > 0);		/* no program in front: the presses are for the desktop */
+	KT_ASSERT(stall(3));
+	KT_ASSERT(old > 0 && knl_klock_held(old) > 0);
+
+	shift_pause();
+	KT_ASSERT(fq_says("応答していません", 30));
+	tk_dly_tsk(300);
+	shift_pause();
+	KT_ASSERT(fq_says("ロックを持ったまま戻らないため、立ち上げ直せませんでした", 100));
+	knl_fq_stat(&st);
+	KT_ASSERT_EQ(st.restarts, n0);
+	KT_ASSERT_EQ(knl_wdog_watched(), old);
+	KT_ASSERT(dt_first_win() != NULL);
+
+	KT_ASSERT(stall(0));
+	/* the USB lock given back; a lock it takes in passing as it goes on is let go soon after */
+	for ( t = 0; t < 100 && knl_klock_held(old) != 0; t++ ) tk_dly_tsk(20);
+	KT_ASSERT_EQ(knl_klock_held(old), 0);
+	KT_ASSERT(!knl_wdog_stuck(NULL, NULL));
+	knl_fq_stat(&st);
+	KT_ASSERT_EQ(st.restarts, n0);
 }
 
 LOCAL void test_restart_button( void )
@@ -920,8 +1080,140 @@ LOCAL void test_restart_button( void )
 	click(x, y);
 	KT_ASSERT(restarted(old, n0, pos));
 	KT_ASSERT(list_up(TRUE, 5));			/* the window stays up */
+	KT_ASSERT_EQ(first_windows(), 1);
 	ctrl_shift_pause();
 	KT_ASSERT(list_up(FALSE, 30));
+	KT_ASSERT_EQ(wm_self_check(), 0);
+}
+
+IMPORT SZ	knl_Iused( INT *p_areas );
+IMPORT INT	knl_ob_hnd_made( SZ *p_each );
+IMPORT INT	knl_ob_hnd_used( void );
+
+/* The desktop stuck with a window of the system's in front, and started again with Shift+Pause twice */
+LOCAL BOOL restart_once( void )
+{
+	T_FQSTAT	st;
+	ID		old = knl_wdog_watched();
+	INT		n0;
+	UD		pos;
+
+	knl_fq_stat(&st);
+	n0 = st.restarts;
+	if ( kernel_window() <= 0 || !stall(1) ) return FALSE;
+	shift_pause();
+	if ( !fq_says("応答していません", 30) ) return FALSE;
+	tk_dly_tsk(300);
+	pos = log_now();
+	shift_pause();
+	/* what the desktop's variables pointed at was let go before they were put back (dt_prog_release and the others) */
+	return restarted(old, n0, pos) && log_wait(pos, "TessronOS desktop: let go of", 10);
+}
+
+/*
+ * The kernel heap's areas in use and the object layer's open handles,
+ * once the desktop has been quiet a while
+ */
+LOCAL void heap_count( INT *p_areas, INT *p_open )
+{
+	INT	a = 0, made;
+
+	tk_dly_tsk(1500);
+	(void)knl_Iused(&a);
+	made = knl_ob_hnd_made(NULL);
+	*p_open = knl_ob_hnd_used();
+	*p_areas = a - made;
+	tm_printf((UB *)"  %d heap areas in use (%d handle slots made among them), %d handles open\n",
+		  a, made, *p_open);
+}
+
+/*
+ * What the desktop kept is let go as it is started again: neither the
+ * kernel heap's areas in use nor the object layer's open handles grow
+ * with the number of times. The first start again sets what stays (the
+ * windows' caches, the console's log); each one after it is to leave as
+ * many as before, give or take what the other tasks hold for a moment.
+ *
+ * Whether objects are left open is told by the handles open (used). The
+ * handle slots made are left out of the areas: hnd_new goes on to the
+ * next slot for each handle it opens, and makes the slot the first time
+ * it comes to it, so the slots made grow with every handle ever opened,
+ * open or not, until all OB_HND_MAX are made and then are used again. That
+ * growth is of the table, not of what is held, and is told apart by the
+ * handles open staying as they were.
+ */
+#define RESTART_ROUNDS	3
+/*
+ * What others may hold at the moment of a count: fewer than the rounds,
+ * so that one area or handle left each time is caught (a desktop task
+ * stopped inside a call on its key left the handle of that call open,
+ * with the protection copy it holds: one of each)
+ */
+#define RESTART_SLACK	2		/* areas */
+#define RESTART_HSLACK	1		/* handles open */
+
+LOCAL void test_restart_mem( void )
+{
+	INT	a[RESTART_ROUNDS + 1], h[RESTART_ROUNDS + 1], a0, h0, i;
+
+	if ( !up ) KT_SKIP("no desktop");
+	heap_count(&a0, &h0);
+	tm_printf((UB *)"  before: %d areas besides the handle slots, %d handles open\n", a0, h0);
+	KT_ASSERT(restart_once());
+	heap_count(&a[0], &h[0]);
+	for ( i = 1; i <= RESTART_ROUNDS; i++ ) {
+		KT_ASSERT(restart_once());
+		heap_count(&a[i], &h[i]);
+		tm_printf((UB *)"  started again %d more time(s): %d areas besides the handle slots (%+d), %d handles open (%+d)\n",
+			  i, a[i], a[i] - a[0], h[i], h[i] - h[0]);
+	}
+	KT_ASSERT(a[RESTART_ROUNDS] - a[0] <= RESTART_SLACK);
+	KT_ASSERT(h[RESTART_ROUNDS] - h[0] <= RESTART_HSLACK);
+	stall(0);
+	KT_ASSERT_EQ(wm_self_check(), 0);
+}
+
+/* application/kconv/kconv.c with mozc (MOZC=1): the engine holds the request it took, unanswered */
+IMPORT volatile BOOL	kc_test_hold __attribute__((weak));
+
+LOCAL void test_restart_mozc( void )
+{
+	T_FQSTAT	st;
+	INT		n0, a0, h0, a1, h1, t;
+	ID		old;
+	UD		pos;
+
+	if ( !up ) KT_SKIP("no desktop");
+	if ( &kc_test_hold == NULL || kc_engine() != KC_ENGINE_UP ) KT_SKIP("mozc is not converting (MOZC=1)");
+	heap_count(&a0, &h0);
+	old = knl_wdog_watched();
+	knl_fq_stat(&st);
+	n0 = st.restarts;
+	KT_ASSERT(kernel_window() > 0);
+	pos = log_now();
+	kc_test_hold = TRUE;
+	KT_ASSERT(stall(4));			/* in kc_config_reload, mozc's turn held */
+	shift_pause();
+	KT_ASSERT(fq_says("応答していません", 30));
+	tk_dly_tsk(300);
+	shift_pause();
+	/* the task holding the turn is not stopped: its wait is cut, it gives the request up, then it is stopped */
+	for ( t = 0; t < 1000; t++ ) {
+		knl_fq_stat(&st);
+		if ( st.restarts > n0 ) break;
+		tk_dly_tsk(10);
+	}
+	kc_test_hold = FALSE;
+	KT_ASSERT(st.restarts > n0);
+	KT_ASSERT(log_wait(pos, "kconv: the wait for mozc cut", 10));
+	KT_ASSERT(log_wait(pos, "kconv: a request given up on, freed as answered", 50));
+	KT_ASSERT(restarted(old, n0, pos));
+	KT_ASSERT_EQ(kc_engine(), KC_ENGINE_UP);
+	heap_count(&a1, &h1);
+	tm_printf((UB *)"  before: %d areas, %d handles; after: %d areas (%+d), %d handles (%+d)\n",
+		  a0, h0, a1, a1 - a0, h1, h1 - h0);
+	KT_ASSERT(a1 - a0 <= RESTART_SLACK);
+	KT_ASSERT(h1 - h0 <= RESTART_HSLACK);
 	KT_ASSERT_EQ(wm_self_check(), 0);
 }
 
@@ -933,11 +1225,15 @@ EXPORT void ktest_fq( void )
 	KT_RUN(test_stalled);
 	KT_RUN(test_list);
 	KT_RUN(test_stuck_call);
+	KT_RUN(test_stuck_hold);
 	KT_RUN(test_serial_cut);
 	KT_RUN(test_delegate);
 	KT_RUN(test_sys);
+	KT_RUN(test_restart_held);
 	KT_RUN(test_restart);
 	KT_RUN(test_restart_button);
+	KT_RUN(test_restart_mem);
+	KT_RUN(test_restart_mozc);
 	dt_test_stall = 0;
 	if ( up ) {
 		dt_quit();

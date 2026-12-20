@@ -43,8 +43,7 @@
  *	offset inside that block, or the meaning of a single bit of one.
  *	The block is not a set of standard host bridge registers. Every
  *	offset and every bit named in the next section is therefore a
- *	proposal to be read against a board before it is believed, and the
- *	checklist carries a row for each group (items 31a to 31g). Nothing
+ *	proposal to be read against a board before it is believed. Nothing
  *	in this file writes to the controller unless CNF_RPI5_PCIE_RC is
  *	turned on, exactly because of that: a board that boots today on the
  *	firmware's own configuration is not disturbed by a wrong guess, and
@@ -61,14 +60,13 @@
  *	and that hook belongs in that file rather than here. Until it has
  *	one, the short walk at the end of this file does the same job for
  *	this board - find what is there, give each window somewhere to live
- *	inside the outbound window, and let the function answer. Checklist
- *	item 31g.
+ *	inside the outbound window, and let the function answer.
  *
- *	NOT VERIFIED ON HARDWARE (docs/private/checklists/phase7.md items 31,
- *	31a to 31g).
+ *	NOT VERIFIED ON HARDWARE.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI5
 
@@ -149,8 +147,6 @@
 #define RC_BRIDGE_PREF_BASE	0x24		/* the same for prefetchable memory */
 
 #define RC_LINK_SPIN		1000		/* milliseconds waited for the link */
-#define RC_BAR_MAX		16		/* windows the walk can place */
-#define RC_DEV_MAX		8		/* functions it reports */
 #define RC_DEPTH_MAX		4		/* bridges below bridges the walk goes through */
 
 /* ---------------------------------------------------------------- link */
@@ -257,11 +253,11 @@ LOCAL void rc_find_rp1( void )
 	bus = rc_cfg_read(0, 0, 0, 0x18, 4);
 	if ( ((bus >> 8) & 0xff) == 0 ) {
 		rc_cfg_write(0, 0, 0, 0x18, (bus & 0xff000000U) | 0x00010100U, 4);
-		tm_printf((UB *)"TessronOS: pcie2 port given bus 1 below it (was %08x)\n", bus);
+		DLOG(SYS, (UB *)"TessronOS: pcie2 port given bus 1 below it (was %08x)\n", bus);
 	}
 	id = rc_cfg_read(1, 0, 0, 0x00, 4);
 	if ( id != RP1_ID ) {
-		tm_printf((UB *)"TessronOS: pcie2 no RP1 below the port (id %08x)\n", id);
+		DLOG(SYS, (UB *)"TessronOS: pcie2 no RP1 below the port (id %08x)\n", id);
 		return;
 	}
 
@@ -276,7 +272,7 @@ LOCAL void rc_find_rp1( void )
 		if ( (lo & 0x6) == 0x4 ) {
 			rc_cfg_write(1, 0, 0, 0x14 + RP1_PERI_BAR * 4, (UW)(bar >> 32), 4);
 		}
-		tm_printf((UB *)"TessronOS: pcie2 RP1 BAR1 placed at %08x%08x\n",
+		DLOG(SYS, (UB *)"TessronOS: pcie2 RP1 BAR1 placed at %08x%08x\n",
 			  (UW)(bar >> 32), (UW)bar);
 	}
 	cmd = rc_cfg_read(1, 0, 0, 0x04, 4);
@@ -286,7 +282,7 @@ LOCAL void rc_find_rp1( void )
 
 	knl_rp1_window_pa  = out_cpu + ( bar - out_pci );
 	knl_rp1_dma_offset = in_pci;
-	tm_printf((UB *)"TessronOS: rp1 BAR1 %08x%08x, peripherals at %08x%08x, memory at bus %08x%08x\n",
+	DLOG(SYS, (UB *)"TessronOS: rp1 BAR1 %08x%08x, peripherals at %08x%08x, memory at bus %08x%08x\n",
 		  (UW)(bar >> 32), (UW)bar,
 		  (UW)(knl_rp1_window_pa >> 32), (UW)knl_rp1_window_pa,
 		  (UW)(knl_rp1_dma_offset >> 32), (UW)knl_rp1_dma_offset);
@@ -304,7 +300,7 @@ LOCAL void rc_dump( void )
 	UW	id, cmd;
 	INT	i;
 
-	tm_printf((UB *)"TessronOS: pcie2 rev %08x misc %08x ubus %08x inbound %08x %08x\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie2 rev %08x misc %08x ubus %08x inbound %08x %08x\n",
 		  in_w(RC_REVISION), in_w(RC_MISC_CTRL), in_w(RC_REG(0x40a4)),
 		  in_w(RC_BAR2_CONFIG_LO), in_w(RC_BAR2_CONFIG_HI));
 	/*
@@ -314,24 +310,24 @@ LOCAL void rc_dump( void )
 	 * it for good, with nothing said (the lockup report, lockup.c,
 	 * then says it did not take the interrupt sent to it).
 	 */
-	tm_printf((UB *)"TessronOS: pcie2 ubus timeout %08x, config retry timeout %08x\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie2 ubus timeout %08x, config retry timeout %08x\n",
 		  in_w(RC_REG(0x40a8)), in_w(RC_REG(0x405c)));
-	tm_printf((UB *)"TessronOS: pcie2 outbound to %08x%08x, from %08x (hi %08x %08x)\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie2 outbound to %08x%08x, from %08x (hi %08x %08x)\n",
 		  in_w(RC_MEM_WIN0_HI), in_w(RC_MEM_WIN0_LO), in_w(RC_MEM_WIN0_BASE_LIMIT),
 		  in_w(RC_MEM_WIN0_BASE_HI), in_w(RC_MEM_WIN0_LIMIT_HI));
-	tm_printf((UB *)"TessronOS: pcie2 port id %08x cmd %08x buses %08x mem %08x\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie2 port id %08x cmd %08x buses %08x mem %08x\n",
 		  rc_cfg_read(0, 0, 0, 0x00, 4), rc_cfg_read(0, 0, 0, 0x04, 4),
 		  rc_cfg_read(0, 0, 0, 0x18, 4), rc_cfg_read(0, 0, 0, RC_BRIDGE_MEM_BASE, 4));
 	id  = rc_cfg_read(1, 0, 0, 0x00, 4);
 	cmd = rc_cfg_read(1, 0, 0, 0x04, 4);
-	tm_printf((UB *)"TessronOS: pcie2 1:0.0 id %08x cmd %08x class %08x\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie2 1:0.0 id %08x cmd %08x class %08x\n",
 		  id, cmd, rc_cfg_read(1, 0, 0, 0x08, 4));
 	for ( i = 0; i < 6; i += 2 ) {
-		tm_printf((UB *)"TessronOS: pcie2 1:0.0 bar%d %08x bar%d %08x\n",
+		DLOG(SYS, (UB *)"TessronOS: pcie2 1:0.0 bar%d %08x bar%d %08x\n",
 			  i, rc_cfg_read(1, 0, 0, 0x10 + i * 4, 4),
 			  i + 1, rc_cfg_read(1, 0, 0, 0x14 + i * 4, 4));
 	}
-	tm_printf((UB *)"TessronOS: rp1 window reads %08x at %08x%08x\n",
+	DLOG(SYS, (UB *)"TessronOS: rp1 window reads %08x at %08x%08x\n",
 		  in_w(DEV_BASE(RP1_WINDOW_PA)),
 		  (UW)((UD)RP1_WINDOW_PA >> 32), (UW)RP1_WINDOW_PA);
 }
@@ -345,8 +341,9 @@ typedef struct {
 	UD	size;
 } RC_BAR;
 
-LOCAL RC_BAR	rc_bar[RC_BAR_MAX];
+LOCAL RC_BAR	*rc_bar = NULL;		/* every window found; doubled when full */
 LOCAL INT	rc_nbar = 0;
+LOCAL INT	rc_bar_cap = 0;
 LOCAL UD	mmio_next = 0;		/* the next PCIe address to hand out */
 LOCAL UD	mmio_end = 0;
 LOCAL INT	rc_ndev = 0;
@@ -505,7 +502,20 @@ LOCAL INT rc_bar_size( UINT bus, UINT dev, UINT fn, INT i )
 		}
 	}
 
-	if ( size != 0 && rc_nbar < RC_BAR_MAX ) {
+	if ( size != 0 && rc_nbar >= rc_bar_cap ) {
+		INT	cap = ( rc_bar_cap > 0 ) ? rc_bar_cap * 2 : 16;
+		RC_BAR	*t = (RC_BAR *)Kmalloc(sizeof(RC_BAR) * (SZ)cap);
+
+		if ( t == NULL ) {
+			DLOG(SYS, (UB *)"TessronOS: pcie %d:%d.%d bar%d: no memory to keep it\n", bus, dev, fn, i);
+			return ( is64 ) ? i + 2 : i + 1;
+		}
+		if ( rc_nbar > 0 ) knl_memcpy(t, rc_bar, sizeof(RC_BAR) * (SZ)rc_nbar);
+		if ( rc_bar != NULL ) Kfree(rc_bar);
+		rc_bar = t;
+		rc_bar_cap = cap;
+	}
+	if ( size != 0 ) {
 		RC_BAR	*b = &rc_bar[rc_nbar++];
 
 		b->bus  = (UB)bus;
@@ -538,7 +548,7 @@ LOCAL void rc_bar_place( void )
 				continue;
 			}
 			if ( !mmio_take(b->size, &addr) ) {
-				tm_printf((UB *)"TessronOS: pcie %d:%d.%d bar%d does not fit\n",
+				DLOG(SYS, (UB *)"TessronOS: pcie %d:%d.%d bar%d does not fit\n",
 					  b->bus, b->dev, b->fn, b->bar);
 				continue;
 			}
@@ -548,7 +558,7 @@ LOCAL void rc_bar_place( void )
 				rc_cfg_write(b->bus, b->dev, b->fn, off + 4,
 					     (UW)(addr >> 32), 4);
 			}
-			tm_printf((UB *)"TessronOS: pcie %d:%d.%d bar%d %08x%08x+%08x\n",
+			DLOG(SYS, (UB *)"TessronOS: pcie %d:%d.%d bar%d %08x%08x+%08x\n",
 				  b->bus, b->dev, b->fn, b->bar,
 				  (UW)(addr >> 32), (UW)addr, (UW)b->size);
 		}
@@ -595,12 +605,11 @@ LOCAL void rc_bus_walk( UINT bus, INT depth )
 			hdr = (UB)rc_cfg_read(bus, dev, fn, PCI_HEADER_TYPE, 1);
 			cls = rc_cfg_read(bus, dev, fn, PCI_REVISION, 4);
 
-			if ( rc_ndev++ < RC_DEV_MAX ) {
-				tm_printf((UB *)"TessronOS: pcie %d:%d.%d %04x:%04x class %02x.%02x.%02x\n",
-					  bus, dev, fn, id & 0xffff, id >> 16,
-					  (cls >> 24) & 0xff, (cls >> 16) & 0xff,
-					  (cls >> 8) & 0xff);
-			}
+			rc_ndev++;
+			DLOG(SYS, (UB *)"TessronOS: pcie %d:%d.%d %04x:%04x class %02x.%02x.%02x\n",
+				  bus, dev, fn, id & 0xffff, id >> 16,
+				  (cls >> 24) & 0xff, (cls >> 16) & 0xff,
+				  (cls >> 8) & 0xff);
 
 			if ( (hdr & PCI_HDR_TYPE_MASK) == PCI_HDR_BRIDGE ) {
 				UD	base = PCIE2_OUTBOUND_BUS_PA;
@@ -655,13 +664,13 @@ EXPORT INT knl_pcie_rc_init( void )
 	if ( !rc_link_up() ) {
 		er = rc_link_start();
 		if ( er < E_OK ) {
-			tm_printf((UB *)"TessronOS: pcie2 link did not come up\n");
+			DLOG(SYS, (UB *)"TessronOS: pcie2 link did not come up\n");
 			return 0;
 		}
 		rc_inbound_setup();
 		rc_outbound_setup();
 	}
-	tm_printf((UB *)"TessronOS: pcie2 link up, revision %08x\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie2 link up, revision %08x\n",
 		  in_w(RC_REVISION));
 
 	mmio_next = PCIE2_OUTBOUND_BUS_PA;
@@ -695,10 +704,10 @@ EXPORT INT knl_pcie_rc_init( void )
 	 * rather than through a driver further on finding all ones.
 	 */
 	if ( !rc_link_up() ) {
-		tm_printf((UB *)"TessronOS: pcie2 link down (pciex4_reset=0 not set?)\n");
+		DLOG(SYS, (UB *)"TessronOS: pcie2 link down (pciex4_reset=0 not set?)\n");
 		return 0;
 	}
-	tm_printf((UB *)"TessronOS: pcie2 link up (from the firmware)\n");
+	DLOG(SYS, (UB *)"TessronOS: pcie2 link up (from the firmware)\n");
 	out_w(RC_UBUS_CTRL, in_w(RC_UBUS_CTRL) | UBUS_REPLY_ERR_DIS | UBUS_REPLY_DECERR_DIS);
 	out_w(RC_AXI_READ_ERROR_DATA, 0xFFFFFFFF);
 	rc_find_rp1();

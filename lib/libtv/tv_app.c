@@ -55,6 +55,9 @@
 #include <ts/kconv.h>
 #include <ts/fn.h>
 #include <ts/uiprn.h>
+#include <ts/tvwork.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define WATCH_FIRST	64		/* objects watched room is made for first; doubled when full */
 
@@ -75,6 +78,8 @@ INT		g_w, g_h;
 UI		g_ui;
 ID		g_port;
 T_TAD		*g_rec;
+T_SHCW		*g_shc;
+ER		(*ta_shc_sync)( void );
 UW		g_paper = TV_PAPER_LOOK;
 static UW	g_paper_own = TV_PAPER_LOOK;	/* the object's own, as its metadata keeps it */
 static UW	g_link_bg = TAD_COL_NONE;	/* the 表示領域背景 of the link it was opened from, as last known */
@@ -121,7 +126,7 @@ void note( CONST char *s )
 	}
 	line[n++] = '\n';
 	line[n] = 0;
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 void say( CONST char *s )
@@ -504,14 +509,33 @@ ER ta_save( void )
 	SZ	size = 0;
 	ID	k;
 	ER	er;
+	BOOL	shc_ok = FALSE;
 	char	s[48];
 
 	if ( g_rec == NULL ) return E_OK;
 	links_fix_doc();
-	(void)tad_write_mem(g_rec, NULL, 0, &size);
-	buf = malloc((size_t)size + 1);
-	if ( buf == NULL ) return E_NOMEM;
-	er = tad_write_mem(g_rec, buf, size + 1, &size);
+	/*
+	 * What the content object holds once it is the same as g_rec, the
+	 * bytes tad_write_mem would write; when it could not be made so,
+	 * g_rec itself, never the content object's older state
+	 */
+	buf = NULL;
+	er = E_NOMEM;
+	if ( g_shc != NULL ) {
+		shc_begin(g_shc);
+		shc_ok = ( ta_shc_sync != NULL && ta_shc_sync() >= E_OK );
+		if ( shc_ok ) {
+			er = shc_compose(g_shc, &buf, &size);
+			shc_ok = ( er >= E_OK );
+		}
+		if ( !shc_ok ) (void)shc_end(g_shc, 0);
+	}
+	if ( !shc_ok ) {
+		(void)tad_write_mem(g_rec, NULL, 0, &size);
+		buf = malloc((size_t)size + 1);
+		if ( buf == NULL ) return E_NOMEM;
+		er = tad_write_mem(g_rec, buf, size + 1, &size);
+	}
 	if ( er >= E_OK && !g_autoref ) {
 		nnow = targets_of(g_rec, &now);
 		if ( nnow < 0 ) er = E_NOMEM;
@@ -522,6 +546,10 @@ ER ta_save( void )
 		if ( k > 0 ) ob_cls_obj(k);
 	}
 	free(buf);
+	if ( shc_ok ) {
+		if ( er >= E_OK ) shc_saved(g_shc);
+		(void)shc_end(g_shc, 0);
+	}
 	if ( er >= E_OK && !g_autoref ) {
 		/* the counts moved against copies: the list kept is what it links to now */
 		tmp = ( nnow > 0 ) ? malloc(sizeof(TS_UUID) * (size_t)nnow) : NULL;
@@ -543,6 +571,31 @@ ER ta_save( void )
 		say("保存できませんでした");
 	}
 	return er;
+}
+
+BOOL ta_save_why( ER er, CONST char **p_l1, CONST char **p_l2 )
+{
+	switch ( er ) {
+	case E_OACV:
+	case E_RONLY:
+		/* each line within what the panel shows (PN_TELL: about 28 letters) */
+		*p_l1 = ( er == E_OACV ) ? "この実身を書き換える権限がないため、保存できません"
+					 : "書き込みが禁止されているため、保存できません";
+		*p_l2 = "もう一度閉じると、変更を捨てて閉じます";
+		return TRUE;
+	case E_LIMIT:
+		*p_l1 = "ディスクの空きが足りないため、保存できません";
+		*p_l2 = "空きを作ってから、もう一度閉じてください";
+		return FALSE;
+	case E_NOMEM:
+		*p_l1 = "メモリが足りないため、保存できません";
+		*p_l2 = "ほかのウインドウを閉じてから、閉じ直してください";
+		return FALSE;
+	default:
+		*p_l1 = "保存できなかったため、ウインドウを閉じませんでした";
+		*p_l2 = "もう一度閉じると、保存をやり直します";
+		return FALSE;
+	}
 }
 
 /*
@@ -862,7 +915,7 @@ static void link_told( CONST T_DTANS *an )
 		return;
 	}
 	/* anything else the desktop says there is the program's (the 小物箱's list changed) */
-	if ( an->how != DT_HOW_LINK_VIEW && an->how != DT_HOW_LINK_ADD ) {
+	if ( an->how != DT_HOW_LINK_VIEW && an->how != DT_HOW_LINK_ADD && an->how != DT_HOW_LINK_KEEP ) {
 		if ( ta_host != NULL && ta_host->told != NULL ) ta_host->told(an);
 		return;
 	}
@@ -905,6 +958,23 @@ static void link_told( CONST T_DTANS *an )
 		if ( changed && tad_lnk_set(g_rec, &v) >= E_OK ) remade();
 		snprintf(s, sizeof(s), "link view written back: %d,%d zoom %d%s", sx, sy, zoom, changed ? "" : " (as it was)");
 		note(s);
+	} else if ( an->how == DT_HOW_LINK_KEEP ) {
+		/* 起動固定 set in 管理情報: the applist the link is to have, whole (empty: none) */
+		SZ		al = 0;
+		CONST UB	*apl = dt_tail_get(dt_ans_tail(an, (SZ)sizeof(*an) + (SZ)an->tailsz), an->tailsz,
+					       DT_TAIL_DATA, &al);
+
+		if ( memcmp(&v.target, &an->into, sizeof(TS_UUID)) != 0 ) {
+			tad_vobj_clear(&v);
+			return;
+		}
+		if ( tad_vobj_set(&v, TAD_W_APPLIST, ( al > 0 ) ? apl : NULL, ( al > 0 ) ? al : 0) >= E_OK
+		  && tad_lnk_set(g_rec, &v) >= E_OK ) {
+			remade();
+			note(( al > 0 ) ? "link applist told: kept as said" : "link applist told: none");
+		} else {
+			note("link applist told: not written (no memory)");
+		}
 	} else if ( an->how == DT_HOW_LINK_ADD ) {
 		v.target = an->into;
 		memset(&v.vobjid, 0, sizeof(v.vobjid));
@@ -934,6 +1004,7 @@ void ta_links_told( void )
 		if ( n < (SZ)sizeof(T_DTANS) + (SZ)an->tailsz ) an->tailsz = 0;	/* not one: shorter than it says */
 		link_told(an);
 	}
+	(void)ta_prints_event(NULL);	/* 印刷's answer, whose notice a panel's wait may have taken */
 }
 
 BOOL ta_told_channel( TS_UUID *p )
@@ -990,6 +1061,9 @@ void ta_title( CONST char *title )
 BOOL ta_links_event( CONST T_OBNTM *m )
 {
 	CONST TS_UUID	devlist = OB_UUID_DEVLIST_INIT;
+
+	if ( ta_prints_event(m) ) return TRUE;		/* 印刷 answered */
+	if ( ta_shcq_event(m) ) return TRUE;		/* asked of the content: done at the end of the turn */
 
 	/* a watched object's medium went: its key let go, and the window drawn again */
 	if ( m->event == OB_E_DETACH && watch_gone(&m->uuid) ) {
@@ -1565,8 +1639,56 @@ ER ta_win_open( UW events )
 	return E_OK;
 }
 
+/* tv_shcq.c: the queue of requests made for g_shc, its UUID put in the header */
+IMPORT ER ta_shcq_make( void );
+
+/* The content object for g_obj's record, said in the window (design 10.11.3) */
+ER ta_shc_open( UINT kind )
+{
+	ER	er;
+	char	s[48];
+
+	if ( g_shc != NULL ) {
+		return E_OK;
+	}
+	er = shc_make(kind, &g_obj, g_recno, &g_shc);
+	/* the queue other processes ask on, said with the content: without one none can ask */
+	if ( er >= E_OK && ta_shcq_make() < E_OK ) note("no queue of requests");
+	if ( er >= E_OK && g_kw > 0 ) {
+		er = shc_show(g_shc, g_kw);
+	}
+	if ( er < E_OK && g_shc != NULL ) {
+		shc_drop(g_shc);
+		g_shc = NULL;
+	}
+	if ( er < E_OK ) {
+		snprintf(s, sizeof(s), "no content object (%d)", (INT)er);
+		note(s);
+	}
+	return er;
+}
+
+/* One operation: the content object made the same as what is edited */
+ER ta_shc_op( ID by )
+{
+	ER	er;
+
+	if ( g_shc == NULL || ta_shc_sync == NULL ) {
+		return E_OK;
+	}
+	shc_begin(g_shc);
+	er = ta_shc_sync();
+	(void)shc_end(g_shc, by);
+	return er;
+}
+
 void ta_end( void )
 {
+	ta_shcq_end();
+	if ( g_shc != NULL ) {
+		shc_drop(g_shc);
+		g_shc = NULL;
+	}
 	if ( g_kw > 0 ) ob_cls_obj(g_kw);
 	g_kw = 0;
 	(void)ob_del_obj(&g_win);
@@ -1575,6 +1697,7 @@ void ta_end( void )
 /* The channels let go of, when nothing more is to come at them */
 void ta_channel_close( void )
 {
+	ta_prints_drop();
 	ob_cls_obj(g_port);
 	(void)ob_del_obj(&g_ch);
 	if ( g_lport > 0 ) {
@@ -1669,40 +1792,84 @@ void ta_paper_ask( void )
 }
 
 /*
+ * 印刷 asked of the desktop and not answered yet (ts/tvwork.h, TV_PRINTS):
+ * the answer comes when 基本印刷 has printed or been put away, and the
+ * window goes on being drawn and worked meanwhile
+ */
+static TV_PRINTS	ta_prn;
+
+static void ta_printed( ER er, void *arg )
+{
+	char	s[48];
+
+	snprintf(s, sizeof(s), "print (%d)", (INT)er);
+	note(s);
+	g_dirty = TRUE;
+}
+
+BOOL ta_prints_event( CONST T_OBNTM *m )
+{
+	return tw_print_event(&ta_prn, m);
+}
+
+void ta_prints_drop( void )
+{
+	tw_print_drop(&ta_prn);
+}
+
+/*
  * 印刷: rec handed to the desktop as a page (ts/uiprn.h, DT_RQ_PRINT),
  * on the paper the window shows; flags DT_F_PR_DETAIL and
- * DT_F_PR_HIDDEN as a document is shown. The desktop's panels say how.
+ * DT_F_PR_HIDDEN as a document is shown. The desktop's panels say how;
+ * their answer comes later (ta_prints_event).
  */
 ER ta_print( CONST T_TAD *rec, UINT flags )
 {
-	T_UIPRN	up;
+	T_UIPRN	*up = tw_print_room(&ta_prn);
 	T_DTREQ	rq;
-	T_DTANS	an;
 	UB	*x;
 	SZ	size = 0;
 	ER	er;
 	char	s[48];
 
+	if ( up == NULL ) {
+		say("前の印刷が終わってから印刷してください");
+		return E_LIMIT;
+	}
 	(void)tad_write_mem(rec, NULL, 0, &size);
 	x = malloc((size_t)size + 1);
-	er = ui_prn_open(&up, &g_obj);
+	er = ui_prn_open(up, &g_obj);
 	if ( er >= E_OK ) er = ( x != NULL ) ? tad_write_mem(rec, x, size + 1, &size) : E_NOMEM;
-	if ( er >= E_OK ) er = ui_prn_page(&up, x, (INT)size);
-	if ( er >= E_OK ) er = ui_prn_ready(&up);
+	if ( er >= E_OK ) er = ui_prn_page(up, x, (INT)size);
+	if ( er >= E_OK ) er = ui_prn_ready(up);
+	free(x);
+	g_dirty = TRUE;
 	if ( er >= E_OK ) {
 		memset(&rq, 0, sizeof(rq));
 		rq.req = DT_RQ_PRINT;
-		rq.target = up.obj;
+		rq.target = up->obj;
 		rq.flags = DT_F_PR_PAPER | ( flags & ( DT_F_PR_DETAIL | DT_F_PR_HIDDEN ) );
 		rq.look.bgcol = g_paper;
 		ta_req_part(DT_TAIL_NAME, ta_name(), -1);
-		er = ask_desktop(&rq, &an, 60 * 60 * 1000);
+		if ( rq_short ) {
+			/* a request that lost a part of its tail is not sent short */
+			er = E_NOMEM;
+			ui_prn_close(up);
+		} else {
+			/* the pages' object is thrown away by tw_print_ask when it cannot be asked */
+			er = tw_print_ask(&ta_prn, up, &rq, rq_tail, rq_tailsz, &g_win, g_port, ta_printed, NULL);
+		}
+		rq_short = FALSE;
+		rq_tailsz = 0;
+	} else {
+		ui_prn_close(up);
 	}
-	free(x);
+	if ( er >= E_OK ) {
+		note("print asked");
+		return E_OK;
+	}
 	snprintf(s, sizeof(s), "print (%d)", (INT)er);
 	note(s);
-	ui_prn_close(&up);
-	g_dirty = TRUE;
 	return er;
 }
 
@@ -1906,21 +2073,48 @@ void ta_trash_open( void )
 	note(s);
 }
 
+/*
+ * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
+ * said it takes, again while a set put in meanwhile makes it more
+ */
+static T_TRSTSV *tray_stsv( void )
+{
+	T_TRSTSV	*s;
+	ER		n = tr_get_stsv(NULL, 0), got;
+
+	while ( n > 0 ) {
+		s = malloc((size_t)n);
+		if ( s == NULL ) return NULL;
+		got = tr_get_stsv(s, n);
+		if ( got >= E_OK && got <= n ) return s;
+		free(s);
+		n = got;
+	}
+	return NULL;
+}
+
 /* ---------------------------------------------------------------- the menu */
 
 void ta_tray_menu( ID mid )
 {
-	static UB	rows[TR_LEVELS][WM_LABEL_MAX];
 	TS_UUID		td;
-	T_TRSTS		*s = malloc(sizeof(T_TRSTS));
-	INT		i;
+	T_TRSTSV	*s = tray_stsv();
+	UB		*rows;
+	INT		i, at = 0, room = 0;
 
 	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK && tr_get_sts(s) >= E_OK ) {
-		for ( i = 1; i <= s->nlevel && i <= TR_LEVELS; i++ ) {
-			snprintf((char *)rows[i - 1], WM_LABEL_MAX, "%d %s", i, (char *)s->set[i].name);
+	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
+		/* the rows one after another, each with its terminator: the list whole (stride 0) */
+		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
+		rows = malloc((size_t)room + 1);
+		if ( rows != NULL ) {
+			for ( i = 1; i <= s->nlevel; i++ ) {
+				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
+					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
+			}
+			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
+			free(rows);
 		}
-		(void)mn_set_lst(mid, &td, "tray.level", (CONST UB *)rows, WM_LABEL_MAX, s->nlevel);
 		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
 		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
 	}
@@ -2125,11 +2319,25 @@ BOOL ta_ime_key( T_DDED *e, UINT code, UINT mods )
 	return busy;			/* nothing else has the keys meanwhile */
 }
 
+/*
+ * A press on the system's list (OB_WR_CAND): a name on it taken, or its
+ * bar worked (OB_CAND_PREV and above) and the page it asks for turned
+ * to with the page keys, which the converter takes as the list's
+ */
 void ta_ime_pick( T_DDED *e, INT row )
 {
-	INT	r;
+	INT	r = -1, steps;
 
-	if ( e == NULL || !ime_list || ime_kid <= 0 || row < 0 || row >= ime_ncand ) return;
+	if ( e == NULL || !ime_list || ime_kid <= 0 || row < 0 ) return;
+	if ( (UINT)row >= OB_CAND_PREV ) {
+		for ( steps = ob_cand_pages((UINT)row, ime_first, ime_total); steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
+			r = kc_hid_key(ime_kid, ( steps > 0 ) ? OB_CAND_PGDN : OB_CAND_PGUP, 0, ime_kmode, &ime_out);
+			if ( r < 0 || r == KC_NOTMINE ) break;
+		}
+		if ( r >= 0 && r != KC_NOTMINE ) ime_take(e, r);
+		return;
+	}
+	if ( row >= ime_ncand ) return;
 	r = kc_choose(ime_kid, ime_first + row, &ime_out);
 	if ( r >= 0 && r != KC_NOTMINE ) ime_take(e, r);
 }
@@ -2470,13 +2678,16 @@ BOOL ta_ask_text( CONST char *p1, CONST char *p2, CONST UB *start, UB *out, INT 
  * Labelled boxes one under another, each with the word after it saying
  * what it is counted in (TA_PN_FIELDS6 for up to six, TA_PN_FIELDS9 for
  * up to nine: the panel as tall as the desktop's for that many); what
- * each holds comes in and goes out in vals. TRUE when 設定 was pressed.
+ * each holds comes in and goes out in vals (each in memory of its own,
+ * NULL for none; on 設定 each is replaced by the box's words, whole, and
+ * the one before let go). FALSE too when the words could not be kept.
  */
 BOOL ta_fields_form( CONST char *title, INT n, CONST char *CONST *labels,
-		     CONST char *CONST *hints, UB (*vals)[DE_FIELD_MAX] )
+		     CONST char *CONST *hints, UB **vals )
 {
 	UI	q;
 	INT	how, i, rows = ( n <= 6 ) ? 6 : 9;
+	char	*got[9];
 
 	if ( n <= 0 || n > 9 || ta_dlg_open(NULL, ( rows == 6 ) ? TA_PN_FIELDS6 : TA_PN_FIELDS9, &q) < E_OK ) {
 		return FALSE;
@@ -2490,14 +2701,26 @@ BOOL ta_fields_form( CONST char *title, INT n, CONST char *CONST *labels,
 		ui_show(&q, 41 + i, on);
 		if ( !on ) continue;
 		ui_set_text(&q, 21 + i, labels[i]);
-		ui_set_text(&q, 1 + i, (CONST char *)vals[i]);
+		ui_set_text(&q, 1 + i, ( vals[i] != NULL ) ? (CONST char *)vals[i] : "");
 		ui_set_text(&q, 41 + i, ( hints != NULL && hints[i] != NULL ) ? hints[i] : "");
 	}
 	ui_focus(&q, 1);
 	note("fields panel open");
 	how = ta_dlg_run(&q, TA_P_OK);
 	if ( how == TA_P_OK ) {
-		for ( i = 0; i < n; i++ ) (void)ui_text(&q, 1 + i, (char *)vals[i], DE_FIELD_MAX);
+		/* each box's words whole; none is taken unless every one was read */
+		for ( i = 0; i < n; i++ ) got[i] = ui_text_all(&q, 1 + i);
+		for ( i = 0; i < n && got[i] != NULL; i++ ) ;
+		if ( i < n ) {
+			for ( i = 0; i < n; i++ ) free(got[i]);
+			(void)wm_msg_put("メモリが足りません");
+			how = TA_P_CANCEL;
+		} else {
+			for ( i = 0; i < n; i++ ) {
+				free(vals[i]);
+				vals[i] = (UB *)got[i];
+			}
+		}
 	}
 	ta_dlg_close(&q);
 	g_dirty = TRUE;

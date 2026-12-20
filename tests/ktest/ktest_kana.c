@@ -24,12 +24,14 @@
  *	shifted kana, a kana with a mark typed as two keys, a chord waiting
  *	for its last key, keys that are wrong, and romaji spelt in its
  *	several ways; the scores of a practice whose times are known are
- *	worked out. A window that asks for keys let go hears them, one that
- *	does not hears only the presses. The program is started on a copy
- *	of the template with one question, typed through to its result.
- *	Last the program is started with
- *	"selftest": it reads the template, types every question with each
- *	of its kana layouts and adds a keyboard to a copy, and answers 0.
+ *	worked out; 600 questions are read, and one of 70 phrases, 350 words
+ *	and 1050 letters of reading is typed through. A window that asks
+ *	for keys let go hears them, one that does not hears only the
+ *	presses. The program is started on a copy of the template with one
+ *	question, typed through to its result. Last the program is started
+ *	with "selftest": it reads the template, types every question with
+ *	each of its kana layouts, adds a keyboard to a copy, reads 105 of
+ *	each kind of layout written there, and answers 0.
  */
 
 #include "ktest.h"
@@ -76,6 +78,32 @@ LOCAL UW fnv( CONST UB *s, INT n )
 
 	for ( i = 0; i < n; i++ ) h = ( h ^ s[i] ) * 0x01000193U;
 	return h;
+}
+
+/* The engine's memory: as realloc, a size of 0 letting it go */
+LOCAL void *kt_more( void *p, SZ size )
+{
+	if ( size == 0 ) {
+		if ( p != NULL ) Kfree(p);
+		return NULL;
+	}
+	return ( p == NULL ) ? Kmalloc((size_t)size) : Krealloc(p, (size_t)size);
+}
+
+/* An engine holding nothing, and one let go with what it holds */
+LOCAL KPENG *kp_new( void )
+{
+	KPENG	*e = (KPENG *)Kmalloc(sizeof(KPENG));
+
+	if ( e != NULL ) kp_init(e, kt_more);
+	return e;
+}
+
+LOCAL void kp_del( KPENG *e )
+{
+	if ( e == NULL ) return;
+	kp_end(e);
+	Kfree(e);
 }
 
 /* Code points as UTF-8 compared with a string */
@@ -334,13 +362,13 @@ LOCAL CONST char kp_doc[] =
 
 LOCAL void test_questions( void )
 {
-	KPENG	*e = (KPENG *)Kmalloc(sizeof(KPENG));
+	KPENG	*e = kp_new();
 	UB	b[256];
 	INT	n;
 
 	KT_ASSERT(e != NULL);
 	if ( e == NULL ) return;
-	kp_init(e);
+	kp_init(e, kt_more);
 	KT_ASSERT_EQ(kp_questions(e, (CONST UB *)kp_doc, s_len(kp_doc)), 2);
 	kp_load(e, 0);
 	KT_ASSERT_EQ(e->nph, 1);
@@ -382,7 +410,7 @@ LOCAL void test_questions( void )
 			Kfree(x);
 		}
 	}
-	Kfree(e);
+	kp_del(e);
 }
 
 /* ---------------------------------------------------------------- judging */
@@ -421,7 +449,7 @@ LOCAL void one( KPENG *e, CONST char *q, INT mode, CONST KBKANAMAP *m, UD now )
 	for ( i = 0; a[i] != 0; i++ ) doc[n++] = (UB)a[i];
 	for ( i = 0; q[i] != 0 && n < 500; i++ ) doc[n++] = (UB)q[i];
 	for ( i = 0; z[i] != 0; i++ ) doc[n++] = (UB)z[i];
-	kp_init(e);
+	kp_end(e);		/* what the last practice held let go, and ready again */
 	(void)kp_questions(e, doc, n);
 	kp_set_map(e, mode, m);
 	kp_start(e, zero_rnd, now);
@@ -430,7 +458,7 @@ LOCAL void one( KPENG *e, CONST char *q, INT mode, CONST KBKANAMAP *m, UD now )
 
 LOCAL void test_judge( void )
 {
-	KPENG		*e = (KPENG *)Kmalloc(sizeof(KPENG));
+	KPENG		*e = kp_new();
 	KBKANAMAP	*m = (KBKANAMAP *)Kmalloc(sizeof(KBKANAMAP));
 	KBLAYOUT	*kb = (KBLAYOUT *)Kmalloc(sizeof(KBLAYOUT));
 	UB		*buf = (UB *)Kmalloc(OUT_MAX);
@@ -547,7 +575,7 @@ LOCAL void test_judge( void )
 	KT_ASSERT(r.correct == 1 && r.finished);
 	KT_ASSERT(e->correct == 10 && e->wrong == 1);
 out:
-	if ( e != NULL ) Kfree(e);
+	kp_del(e);
 	if ( m != NULL ) Kfree(m);
 	if ( kb != NULL ) Kfree(kb);
 	if ( buf != NULL ) Kfree(buf);
@@ -557,7 +585,7 @@ out:
 
 LOCAL void test_score( void )
 {
-	KPENG		*e = (KPENG *)Kmalloc(sizeof(KPENG));
+	KPENG		*e = kp_new();
 	KBKANAMAP	*m = (KBKANAMAP *)Kmalloc(sizeof(KBKANAMAP));
 	KBLAYOUT	*kb = (KBLAYOUT *)Kmalloc(sizeof(KBLAYOUT));
 	KPSCORE		s;
@@ -599,9 +627,109 @@ LOCAL void test_score( void )
 	kp_fixed(1000, 1, b);
 	KT_ASSERT(s_eq((UB *)b, "100.0"));
 out:
-	if ( e != NULL ) Kfree(e);
+	kp_del(e);
 	if ( m != NULL ) Kfree(m);
 	if ( kb != NULL ) Kfree(kb);
+}
+
+/* ---------------------------------------------------------------- many and long */
+
+#define MANY_ROOM	( 32 * 1024 )
+#define MANY_Q		600		/* questions: more than 512 */
+#define MANY_PH		70		/* phrases of a question: more than 64 */
+#define MANY_W		5		/* words of a phrase: 350 in all, more than 256 */
+
+/* s put at doc[*p_n], within MANY_ROOM */
+LOCAL void doc_put( UB *doc, INT *p_n, CONST char *s )
+{
+	while ( *s != 0 && *p_n < MANY_ROOM ) doc[( *p_n )++] = (UB)*s++;
+}
+
+/*
+ * More questions, phrases, words and letters than the tables of a fixed
+ * size held: 600 questions read and taken by a practice, every one; a
+ * question of 70 phrases of 5 words, 2169 letters with 1050 of reading,
+ * shown whole and typed through in romaji, じ by j and i.
+ */
+LOCAL void test_many( void )
+{
+	KPENG		*e = kp_new();
+	KBKANAMAP	*m = (KBKANAMAP *)Kmalloc(sizeof(KBKANAMAP));
+	UB		*doc = (UB *)Kmalloc(MANY_ROOM);
+	UB		b[16];
+	KPRES		r;
+	INT		n = 0, i, k, typed = 0;
+
+	KT_ASSERT(e != NULL && m != NULL && doc != NULL);
+	if ( e == NULL || m == NULL || doc == NULL ) goto out;
+
+	/* the questions */
+	doc_put(doc, &n, "<tad version=\"1.0\"><document>");
+	for ( i = 0; i < MANY_Q; i++ ) {
+		char	w[24];
+		INT	v = i, d = 0, j;
+		char	t[8];
+
+		do {
+			t[d++] = (char)( '0' + v % 10 );
+			v /= 10;
+		} while ( v > 0 );
+		w[0] = 'q';
+		for ( j = 0; j < d; j++ ) w[1 + j] = t[d - 1 - j];
+		w[1 + d] = 0;
+		doc_put(doc, &n, "<p>");
+		doc_put(doc, &n, w);
+		doc_put(doc, &n, "</p>");
+	}
+	doc_put(doc, &n, "</document></tad>");
+	KT_ASSERT(n < MANY_ROOM);
+	KT_ASSERT_EQ(kp_questions(e, doc, n), MANY_Q);
+	KT_ASSERT(!e->nomem);
+	kp_load(e, MANY_Q - 1);
+	(void)kp_utf8(e->q, e->nqcp, b, sizeof(b));
+	KT_ASSERT(s_eq(b, "q599"));
+	(void)kb_read_kana((CONST UB *)kb_jis_json, s_len(kb_jis_json), m);
+	kp_set_map(e, KP_M_ROMAJI, m);
+	e->pick_count = e->nq;
+	kp_start(e, zero_rnd, 0);
+	KT_ASSERT_EQ(e->npick, MANY_Q);
+	KT_ASSERT(e->pick[0] == 0 && e->pick[MANY_Q - 1] == MANY_Q - 1);
+
+	/* one long question */
+	n = 0;
+	doc_put(doc, &n, "<p>");
+	for ( i = 0; i < MANY_PH; i++ ) {
+		if ( i > 0 ) doc_put(doc, &n, " ");
+		for ( k = 0; k < MANY_W; k++ ) doc_put(doc, &n, "字(じじじ)");
+	}
+	doc_put(doc, &n, "</p>");
+	KT_ASSERT(n < MANY_ROOM);
+	kp_end(e);
+	KT_ASSERT_EQ(kp_questions(e, doc, n), 1);
+	kp_set_map(e, KP_M_ROMAJI, m);
+	kp_start(e, zero_rnd, 0);
+	tm_printf((UB *)"  a question of %d letters: %d phrases, %d words, %d letters to type\n", e->nqcp, e->nph, e->nseg, e->nin);
+	KT_ASSERT_EQ(e->nqcp, MANY_PH * ( MANY_W * 6 + 1 ) - 1);
+	KT_ASSERT_EQ(e->nph, MANY_PH);
+	KT_ASSERT_EQ(e->nseg, MANY_PH * MANY_W);
+	KT_ASSERT_EQ(e->nin, MANY_PH * MANY_W * 3);
+	KT_ASSERT(e->ph[MANY_PH - 1].nseg == MANY_W && e->ph[MANY_PH - 1].in0 == ( MANY_PH - 1 ) * MANY_W * 3);
+	knl_memset(&kp_held, 0, sizeof(kp_held));
+	knl_memset(&r, 0, sizeof(r));
+	for ( i = 0; i < MANY_PH * MANY_W * 3 && e->practising; i++ ) {
+		tap(e, 0x0D, FALSE, FALSE, NULL, (UD)( i * 2 + 1 ), &r);	/* j */
+		tap(e, 0x0C, FALSE, FALSE, NULL, (UD)( i * 2 + 2 ), &r);	/* i: じ */
+		if ( r.correct == 1 ) typed++;
+	}
+	tm_printf((UB *)"  typed %d letters, %d right, %d wrong\n", typed, e->correct, e->wrong);
+	KT_ASSERT_EQ(typed, MANY_PH * MANY_W * 3);
+	KT_ASSERT(r.finished && e->completed);
+	KT_ASSERT_EQ(e->correct, MANY_PH * MANY_W * 3);
+	KT_ASSERT_EQ(e->wrong, 0);
+out:
+	kp_del(e);
+	if ( m != NULL ) Kfree(m);
+	if ( doc != NULL ) Kfree(doc);
 }
 
 /* ---------------------------------------------------------------- what the object keeps */
@@ -922,6 +1050,7 @@ EXPORT void ktest_kana( void )
 	KT_RUN(test_questions);
 	KT_RUN(test_judge);
 	KT_RUN(test_score);
+	KT_RUN(test_many);
 	KT_RUN(test_record);
 	KT_RUN(test_keyup);
 	KT_RUN_SCREEN(test_window);

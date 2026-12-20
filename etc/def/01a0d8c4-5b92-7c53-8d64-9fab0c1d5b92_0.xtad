@@ -2,5 +2,6 @@
 <document>
 <p>原紙集め</p>
 <p>システムにあるすべてのアプリケーションの原紙を、原紙箱と同じ形の一覧で見せる小物。一覧から原紙箱やほかのウインドウへ運ぶと、原紙から新しい実身を作って置く。原紙箱から原紙を消しても、ここには出続ける。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="01a0d8c4-5b92-7c05-a35d-0a43813593b4" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

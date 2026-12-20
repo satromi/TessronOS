@@ -27,6 +27,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "nicring.h"
 #include "lanpci.h"
 
@@ -213,7 +214,7 @@ LOCAL void rge_patch_phy_mcu( struct rge_softc *sc, INT set )
 		}
 		DELAY(100);
 	}
-	if ( i == 1000 ) tm_printf((UB *)"net: rge: the PHY's MCU did not answer\n");
+	if ( i == 1000 ) DLOG(NET, (UB *)"net: rge: the PHY's MCU did not answer\n");
 }
 
 LOCAL void rge_phy_config_mcu( struct rge_softc *sc, UH rcodever )
@@ -386,7 +387,7 @@ LOCAL void chip_reset( struct rge_softc *sc )
 		DELAY(100);
 		if ( ( RGE_READ_1(sc, RGE_CMD) & RGE_CMD_RESET ) == 0 ) break;
 	}
-	if ( i == RGE_TIMEOUT ) tm_printf((UB *)"net: rge: the reset did not end\n");
+	if ( i == RGE_TIMEOUT ) DLOG(NET, (UB *)"net: rge: the reset did not end\n");
 }
 
 LOCAL void hw_reset( struct rge_softc *sc )
@@ -475,7 +476,7 @@ LOCAL BOOL phy_config( struct rge_softc *sc )
 		DELAY(1000);
 	}
 	if ( i == 2500 ) {
-		tm_printf((UB *)"net: rge: the PHY's reset did not end\n");
+		DLOG(NET, (UB *)"net: rge: the PHY's reset did not end\n");
 		return FALSE;
 	}
 	rge_write_phy_ocp(sc, 0xa436, 0x801e);

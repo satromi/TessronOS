@@ -210,6 +210,28 @@ knl_return_inthdr:
 	.size	knl_return_inthdr, . - knl_return_inthdr
 
 /*
+ * knl_lx_uret_chk
+ *	A task going back to user mode, outside any interrupt and with
+ *	dispatching allowed: a Linux program's task with a signal to look at
+ *	(CTXB.lx bit 2) takes it first (knl_lx_uret rewrites the frame). The
+ *	frame is 16 byte aligned here.
+ */
+	.global	knl_lx_uret_chk
+	.type	knl_lx_uret_chk, @function
+knl_lx_uret_chk:
+	testb	$3, FR_cs(%rsp)
+	jz	knl_int_restore
+	mov	%gs:PCPU_ctxtsk, %rax
+	test	%rax, %rax
+	jz	knl_int_restore
+	testq	$4, (TCB_tskctxb + CTXB_lx)(%rax)
+	jz	knl_int_restore
+	mov	%rsp, %rdi
+	call	knl_lx_uret			/* returns with interrupts disabled */
+	/* fall through */
+	.size	knl_lx_uret_chk, . - knl_lx_uret_chk
+
+/*
  * knl_int_restore
  *	Return to the context of the frame at rsp
  */
@@ -264,7 +286,7 @@ knl_nmi_common:
  * the 7th and 8th are on the user's stack, which knl_syscall_c reads.
  * The frame is the one an interrupt from user mode makes. The way back
  * is SYSRET when the frame still returns to 64 bit user code at a
- * canonical address, IRET otherwise (a frame the kernel turned
+ * canonical address with rcx and r11 as SYSRET leaves them, IRET otherwise (a frame the kernel turned
  * elsewhere, or an address SYSRET would fault on in the kernel's mode).
  */
 	.global	knl_syscall_entry
@@ -293,6 +315,11 @@ knl_syscall_entry:
 	mov	FR_rflags(%rsp), %r11
 	test	$(RFL_TF | RFL_NT), %r11
 	jnz	knl_int_restore
+	/* SYSRET makes rcx rip and r11 rflags: a frame with others in them (rt_sigreturn) goes by IRET */
+	cmp	16(%rsp), %rcx
+	jne	knl_int_restore
+	cmp	80(%rsp), %r11
+	jne	knl_int_restore
 	mov	0(%rsp), %rax
 	mov	8(%rsp), %rbx
 	/*

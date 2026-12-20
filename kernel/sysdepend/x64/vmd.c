@@ -11,7 +11,7 @@
  *	vmd.c (x64 PC)
  *	Intel Volume Management Device: the PCI function under which many
  *	notebooks of the 11th generation and later hide their NVMe disks
- *	(docs/tessronos/06-device.md 6.2.2).
+ *	(docs/design/06-device.md 6.2.2).
  *
  *	With it on in the firmware's setup, the disks are on no bus of the
  *	machine's. The function has three windows: the first is the
@@ -31,12 +31,17 @@
  *	A function that gets no entry of its own, when the table runs out,
  *	gets no interrupt: ts_pcie_irq_alloc says so and the NVMe driver polls.
  *
+ *	Each VMD found is allocated as it is taken and kept: the bus's table
+ *	holds its segment. As many are taken as the bus numbers can tell
+ *	segments apart (knl_pcie_domain_add).
+ *
  *	No machine at hand has this device: the console tells enough here, on
  *	a machine that has, to see where it stopped. With the start-up setting
  *	vmd=off it is left as the firmware left it.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -95,8 +100,6 @@ LOCAL CONST struct {
 };
 #define VMD_NIDS	(INT)( sizeof(vmd_ids) / sizeof(vmd_ids[0]) )
 
-#define VMD_MAX		4
-
 typedef struct {
 	T_PCIDOMAIN	dom;
 	T_PCIDEV	host;
@@ -108,8 +111,6 @@ typedef struct {
 	BOOL		bypass;
 } VMD;
 
-LOCAL VMD	vmd[VMD_MAX];
-LOCAL INT	vmd_n = 0;
 
 EXPORT INT knl_vmd_first_bus( UW vmcap, UW vmconfig, BOOL restricts )
 {
@@ -180,20 +181,20 @@ LOCAL ER vmd_msg( void *arg, CONST T_PCIDEV *child, UINT *p_intno, UD *p_addr, U
 		return knl_pcie_msg_direct(p_intno, p_addr, p_data);
 	}
 	if ( v->vec_next >= v->vec_n ) {
-		tm_printf((UB *)"vmd: %x:%02x.%x: all %d MSI-X entries given: no interrupt for it\n",
+		DLOG(SYS, (UB *)"vmd: %x:%02x.%x: all %d MSI-X entries given: no interrupt for it\n",
 			  child->bus, child->dev, child->fn, v->vec_n);
 		return E_LIMIT;
 	}
 	e = v->vec_next;
 	er = knl_pcie_msix_at(&v->host, e, p_intno);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"vmd: its MSI-X entry %d not set (%d)\n", e, er);
+		DLOG(SYS, (UB *)"vmd: its MSI-X entry %d not set (%d)\n", e, er);
 		return er;
 	}
 	v->vec_next = e + 1;
 	knl_vmd_child_msg(e, p_addr, p_data);
 	*p_routed = TRUE;
-	tm_printf((UB *)"vmd: %x:%02x.%x interrupts by the VMD's entry %d, interrupt %d\n",
+	DLOG(SYS, (UB *)"vmd: %x:%02x.%x interrupts by the VMD's entry %d, interrupt %d\n",
 		  child->bus, child->dev, child->fn, e, *p_intno);
 	return E_OK;
 }
@@ -233,7 +234,7 @@ LOCAL void vmd_ports( INT from, INT to )
 	for ( i = from; i < to; i++ ) {
 		if ( ts_pcie_get(i, &d) < E_OK || d.header != PCI_HDR_BRIDGE ) continue;
 		e = ts_pcie_cap_find(&d, PCI_CAP_EXPRESS);
-		tm_printf((UB *)"vmd: port %x:%02x.%x %04x:%04x, buses %x-%x, link status %04x, slot status %04x\n",
+		DLOG(SYS, (UB *)"vmd: port %x:%02x.%x %04x:%04x, buses %x-%x, link status %04x, slot status %04x\n",
 			  d.bus, d.dev, d.fn, d.vendor, d.device,
 			  ts_pcie_cfg_read(d.bus, d.dev, d.fn, PCI_SECONDARY_BUS, 1),
 			  ts_pcie_cfg_read(d.bus, d.dev, d.fn, PCI_SUBORDINATE_BUS, 1),
@@ -260,7 +261,7 @@ LOCAL void vmd_ltr( CONST T_PCIDEV *d )
 		if ( ( h & 0xffff ) == 0x18 ) {		/* latency tolerance reporting */
 			if ( ts_pcie_cfg_read(d->bus, d->dev, d->fn, off + 4, 4) == 0 ) {
 				ts_pcie_cfg_write(d->bus, d->dev, d->fn, off + 4, 0x10031003U, 4);
-				tm_printf((UB *)"vmd: %x:%02x.%x its LTR was zero: 3 ms told\n", d->bus, d->dev, d->fn);
+				DLOG(SYS, (UB *)"vmd: %x:%02x.%x its LTR was zero: 3 ms told\n", d->bus, d->dev, d->fn);
 			}
 			return;
 		}
@@ -279,18 +280,15 @@ LOCAL void vmd_take( CONST T_PCIDEV *p, UB flags )
 	UD		m2off;
 	T_PCIDEV	d;
 
-	if ( vmd_n >= VMD_MAX ) {
-		return;
-	}
 	if ( p->bar[BAR_CFG] == 0 || p->bar[BAR_MEM1] == 0 || p->bar[BAR_MEM2] == 0 || p->bar_size[BAR_CFG] < 0x100000 ) {
-		tm_printf((UB *)"vmd: %02x:%02x.%x: windows %lx+%lx %lx+%lx %lx+%lx: not usable\n", p->bus, p->dev, p->fn,
+		DLOG(SYS, (UB *)"vmd: %02x:%02x.%x: windows %lx+%lx %lx+%lx %lx+%lx: not usable\n", p->bus, p->dev, p->fn,
 			  p->bar[0], p->bar_size[0], p->bar[2], p->bar_size[2], p->bar[4], p->bar_size[4]);
 		return;
 	}
 	ts_pcie_enable(p);
 	ofs = vmd_view_offset(p, flags);
 	if ( ofs != 0 ) {
-		tm_printf((UB *)"vmd: %02x:%02x.%x: a virtual machine's view of it (%ld apart): not taken\n",
+		DLOG(SYS, (UB *)"vmd: %02x:%02x.%x: a virtual machine's view of it (%ld apart): not taken\n",
 			  p->bus, p->dev, p->fn, ofs);
 		return;
 	}
@@ -298,14 +296,17 @@ LOCAL void vmd_take( CONST T_PCIDEV *p, UB flags )
 		vmcap = ts_pcie_cfg_read(p->bus, p->dev, p->fn, VMCAP, 4);
 		vmconf = ts_pcie_cfg_read(p->bus, p->dev, p->fn, VMCONFIG, 4);
 		if ( vmconf == 0xffffffffU ) {
-			tm_printf((UB *)"vmd: %02x:%02x.%x: VMCONFIG reads all ones\n", p->bus, p->dev, p->fn);
+			DLOG(SYS, (UB *)"vmd: %02x:%02x.%x: VMCONFIG reads all ones\n", p->bus, p->dev, p->fn);
 			return;
 		}
 	}
 	first = (UINT)knl_vmd_first_bus(vmcap, vmconf, ( flags & F_RESTRICT ) != 0);
 
-	v = &vmd[vmd_n];
-	knl_memset(v, 0, sizeof(*v));
+	v = (VMD *)Kcalloc(1, sizeof(VMD));	/* kept: the bus's table holds its segment */
+	if ( v == NULL ) {
+		DLOG(SYS, (UB *)"vmd: %02x:%02x.%x: no memory: not taken\n", p->bus, p->dev, p->fn);
+		return;
+	}
 	v->host = *p;
 	v->cfg = ts_pcie_bar_base(p, BAR_CFG);
 	v->cfg_size = p->bar_size[BAR_CFG];
@@ -350,7 +351,7 @@ LOCAL void vmd_take( CONST T_PCIDEV *p, UB flags )
 	g->host_fn = p->fn;
 	g->read_before_handler = ( ( flags & F_ORDER ) != 0 );
 
-	tm_printf((UB *)"vmd: %04x:%04x at %02x:%02x.%x: config %lx+%lx, memory %lx+%lx and %lx+%lx, "
+	DLOG(SYS, (UB *)"vmd: %04x:%04x at %02x:%02x.%x: config %lx+%lx, memory %lx+%lx and %lx+%lx, "
 		  "VMCAP %08x VMCONFIG %08x VMLOCK %08x, buses %x-%x, MSI-X %d from entry %d%s\n",
 		  p->vendor, p->device, p->bus, p->dev, p->fn,
 		  p->bar[BAR_CFG], p->bar_size[BAR_CFG], p->bar[BAR_MEM1], p->bar_size[BAR_MEM1],
@@ -358,11 +359,11 @@ LOCAL void vmd_take( CONST T_PCIDEV *p, UB flags )
 		  ts_pcie_cfg_read(p->bus, p->dev, p->fn, VMLOCK, 4), g->bus_first, g->bus_last,
 		  msix, v->vec_next, v->bypass ? ", its messages not taken in" : "");
 
-	vmd_n++;
 	from = ts_pcie_count();
 	n = knl_pcie_domain_add(g);
 	if ( n < E_OK ) {
-		tm_printf((UB *)"vmd: not taken (%d)\n", n);
+		DLOG(SYS, (UB *)"vmd: not taken (%d)\n", n);
+		Kfree(v);
 		return;
 	}
 	before = from + n;
@@ -374,7 +375,7 @@ LOCAL void vmd_take( CONST T_PCIDEV *p, UB flags )
 			if ( ts_pcie_get(k, &d) >= E_OK && d.class_code == 0x01 && d.subclass == 0x08 ) vmd_ltr(&d);
 		}
 	}
-	tm_printf((UB *)"vmd: %d functions behind it\n", n);
+	DLOG(SYS, (UB *)"vmd: %d functions behind it\n", n);
 }
 
 /*
@@ -393,13 +394,13 @@ EXPORT void knl_vmd_init( BOOL off )
 		for ( k = 0; k < VMD_NIDS && vmd_ids[k].device != p.device; k++ ) ;
 		if ( k >= VMD_NIDS ) {
 			if ( p.class_code == 0x01 && p.subclass == 0x04 ) {
-				tm_printf((UB *)"vmd: 8086:%04x at %02x:%02x.%x of the RAID class is not a kind known here: "
+				DLOG(SYS, (UB *)"vmd: 8086:%04x at %02x:%02x.%x of the RAID class is not a kind known here: "
 					  "disks behind it are not seen\n", p.device, p.bus, p.dev, p.fn);
 			}
 			continue;
 		}
 		if ( off ) {
-			tm_printf((UB *)"vmd: 8086:%04x at %02x:%02x.%x left alone (vmd=off): disks behind it are not seen\n",
+			DLOG(SYS, (UB *)"vmd: 8086:%04x at %02x:%02x.%x left alone (vmd=off): disks behind it are not seen\n",
 				  p.device, p.bus, p.dev, p.fn);
 			continue;
 		}
@@ -480,7 +481,7 @@ EXPORT void knl_vmd_sim( void )
 		n++;
 	}
 	if ( n < 2 ) {
-		tm_printf((UB *)"vmdsim: wants a second NVMe controller\n");
+		DLOG(SYS, (UB *)"vmdsim: wants a second NVMe controller\n");
 		return;
 	}
 	knl_pcie_hide(sim_real.bus, sim_real.dev, sim_real.fn);
@@ -506,7 +507,7 @@ EXPORT void knl_vmd_sim( void )
 	sim_dom.host_bus = 0xffff;
 	sim_dom.read_before_handler = TRUE;
 	k = knl_pcie_domain_add(&sim_dom);
-	tm_printf((UB *)"vmdsim: %d functions behind the made-up VMD; the real one at %02x:%02x.%x\n",
+	DLOG(SYS, (UB *)"vmdsim: %d functions behind the made-up VMD; the real one at %02x:%02x.%x\n",
 		  k, sim_real.bus, sim_real.dev, sim_real.fn);
 	knl_vmd_sim_on = 1;
 }

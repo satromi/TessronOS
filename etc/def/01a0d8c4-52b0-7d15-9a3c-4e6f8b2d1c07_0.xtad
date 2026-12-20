@@ -2,5 +2,6 @@
 <document>
 <p>バックアップ</p>
 <p>実身とそれが指す実身を BTRON のバックアップ書庫に保存し、書庫から復帰する。書庫は BTRON のバックアップ小物と同じ形式で、どちらで作ったものもどちらで復帰できる。巻は媒体のファイルか実身。プロセスとして動く小物。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e16-7029-99d8-a1c23d9eeca7_0.xtad" vobjid="01a0d8c4-52b0-7bec-86a9-9250fbf0fc12" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

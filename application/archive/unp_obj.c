@@ -148,8 +148,8 @@ LOCAL ER add_rec( ID key, UINT rt, UINT sub, const void *data, UINT len )
 /* ---------------------------------------------------------------- the programs */
 
 typedef struct {
-	char	id[48];
-	TS_UUID	base;
+	char	*id;			/* whole (malloc) */
+	TS_UUID	base;			/* its first template: whose icon a link of the program's kind shows */
 	BOOL	hasbase;
 } PROG;
 
@@ -157,7 +157,7 @@ LOCAL PROG	*progs = NULL;		/* the programs of the program box, as many as there 
 LOCAL INT	nprogs = -1;
 
 typedef struct {
-	char	id[48];
+	char	*id;			/* whole (malloc); a kept icon's */
 	UB	*ico;
 	INT	len;
 } ICON;
@@ -192,9 +192,11 @@ LOCAL void progs_read( void )
 		kp = ob_opn_obj(&u, OB_OP_ATRRD);
 		if ( kp <= 0 ) continue;
 		asz = ob_atr_read(kp, 0, &meta);
-		if ( asz >= 0 && js_parse(meta, asz, &root) >= E_OK
+		/* the id whole: never longer than the metadata it is in */
+		g->id = ( asz >= 0 ) ? (char *)malloc((size_t)asz + 1) : NULL;
+		if ( g->id != NULL && js_parse(meta, asz, &root) >= E_OK
 		  && js_get(&root, "tessronos", &tf) >= E_OK && js_get(&tf, "program", &pg) >= E_OK
-		  && js_get_str(&pg, "id", (UB *)g->id, sizeof(g->id)) > 0 ) {
+		  && js_get_str(&pg, "id", (UB *)g->id, asz + 1) > 0 ) {
 			char	bs[48];
 
 			g->hasbase = FALSE;
@@ -204,6 +206,9 @@ LOCAL void progs_read( void )
 				g->hasbase = TRUE;
 			}
 			nprogs++;
+		} else {
+			free(g->id);
+			g->id = NULL;
 		}
 		free(meta);
 		ob_cls_obj(kp);
@@ -233,7 +238,7 @@ LOCAL const UB *icon_of( const char *id, INT *p_len )
 
 	*p_len = 0;
 	for ( i = 0; i < ICON_KEEP; i++ ) {
-		if ( icons[i].ico != NULL && strcmp(icons[i].id, id) == 0 ) {
+		if ( icons[i].ico != NULL && icons[i].id != NULL && strcmp(icons[i].id, id) == 0 ) {
 			*p_len = icons[i].len;
 			return icons[i].ico;
 		}
@@ -243,8 +248,8 @@ LOCAL const UB *icon_of( const char *id, INT *p_len )
 	k = ob_opn_obj(&g->base, OB_OP_ATRRD);
 	if ( k <= 0 ) return NULL;
 	buf = malloc(OB_ICO_MAX);
-	if ( buf != NULL && ob_get_ico(k, buf, OB_ICO_MAX, &asz) >= E_OK && asz > 0 ) {
-		strncpy(icons[free_at].id, id, sizeof(icons[free_at].id) - 1);
+	if ( buf != NULL && ob_get_ico(k, buf, OB_ICO_MAX, &asz) >= E_OK && asz > 0
+	  && ( icons[free_at].id = strdup(id) ) != NULL ) {
 		icons[free_at].ico = buf;
 		icons[free_at].len = (INT)asz;
 		*p_len = (INT)asz;
@@ -281,7 +286,7 @@ LOCAL const BPKREC *first_tad( const BPKFILE *f )
  * One program more for a file's applist, once and only when the system
  * has it: its place in the list, or -1
  */
-#define APPL_MAX	16
+#define APPL_MAX	BPK_APPL_MAP_N	/* every program the archive's applications stand for */
 
 LOCAL INT appl_put( const char **ids, const char **names, INT *n, const UH *appl )
 {

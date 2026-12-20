@@ -36,14 +36,21 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
-# 試験用に置く書体。再配布できるもの(Noto、SIL OFL 1.1)だけを追跡する。
-# それ以外は資産なので置いても追跡しない(設計書 17.1)
+# システムの書体。Noto(SIL OFL 1.1)と DejaVu Sans Mono の書体とライセンス文だけを追跡する。
+# それ以外の書体(出どころの分からない koganei.ttf など)は etc/font に置いても追跡しない
 etc/font/*
-!etc/font/NotoSansJP-Regular.otf
+!etc/font/Noto*.otf
+!etc/font/Noto*.ttf
 !etc/font/OFL.txt
+!etc/font/DejaVuSansMono.ttf
+!etc/font/LICENSE-DejaVu.txt
 
 # Claude Code の作業木
 .claude/
 
 # 公開しない設計書・作業のチェックリスト・開発日記
-docs/private/
+private_docs/
+
+# yomiyasu の検査の記録
+.yomiyasu/
+.yomiyasu/runs/

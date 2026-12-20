@@ -35,8 +35,12 @@
 #include <ts/tsfsobj.h>
 #include <ts/tsfsck.h>
 #include <ts/json.h>
+#include <ts/ob.h>
+#include <ts/proc.h>
 #include "tstdlib.h"
 #include "tsfsfmt.h"
+#include "objalias.h"
+#include <ts/dlog.h>
 
 #define RELINK_STEP	64		/* objects one transaction changes the counts of */
 
@@ -108,8 +112,56 @@ LOCAL SPQ	*spq_tbl[TSFSBLK_MAX_VOL];
  * holds (rc_*). Reads do not change it.
  */
 LOCAL UD	obj_gen[TSFSBLK_MAX_VOL];
+
+/*
+ * Each volume's count of objects put on the list of garbage (their
+ * reference count fell to 0), one more each time; a transaction that is
+ * taken back may have counted one that did not go on. ts_obj_junk.
+ */
+LOCAL UD	obj_junk[TSFSBLK_MAX_VOL];
 #define GEN_BUMP(vol)	__atomic_add_fetch(&obj_gen[(vol) - 1], 1, __ATOMIC_RELEASE)
 #define GEN_NOW(vol)	__atomic_load_n(&obj_gen[(vol) - 1], __ATOMIC_ACQUIRE)
+
+/*
+ * Each object's generation, for what is kept of one object (its
+ * metadata, its counts, its times: tsfs.c's inode cache): one more
+ * each time a block of the object is written or its entry in the index
+ * comes or goes, in one of IGEN_SLOTS counters chosen by the volume and
+ * the UUID (objects of one slot move each other's on: what is kept is
+ * read again, never wrongly kept). igen_epoch moves on when a
+ * transaction is taken back and when a volume is attached or let go:
+ * everything kept before is read again.
+ */
+#define IGEN_SLOTS	4096
+
+LOCAL UW	igen_tab[IGEN_SLOTS];
+LOCAL UW	igen_epoch = 0;
+
+LOCAL UD rd64x( CONST UB *p )
+{
+	UD	v = 0;
+	INT	i;
+
+	for ( i = 7; i >= 0; i-- ) v = ( v << 8 ) | p[i];
+	return v;
+}
+
+LOCAL UW igen_slot( ID vol, UD owner )
+{
+	UD	h = ( owner ^ ( owner >> 29 ) ^ ( (UD)(UW)vol * 0x9E3779B97F4A7C15ULL ) ) * 0xBF58476D1CE4E5B9ULL;
+
+	return (UW)( ( h >> 40 ) % IGEN_SLOTS );
+}
+
+#define IGEN_BUMP(vol, owner)	__atomic_add_fetch(&igen_tab[igen_slot((vol), (owner))], 1, __ATOMIC_RELEASE)
+#define IGEN_ALL()		__atomic_add_fetch(&igen_epoch, 1, __ATOMIC_RELEASE)
+
+EXPORT UD ts_obj_igen( ID vol, CONST TS_UUID *uuid )
+{
+	UW	e = __atomic_load_n(&igen_epoch, __ATOMIC_ACQUIRE);
+
+	return ( (UD)e << 32 ) | __atomic_load_n(&igen_tab[igen_slot(vol, rd64x(uuid->b + 8))], __ATOMIC_ACQUIRE);
+}
 
 /* ---------------------------------------------------------------- bytes */
 
@@ -169,18 +221,122 @@ LOCAL void field_get( CONST UB *src, INT max, UB *dst, INT dstmax )
 }
 
 /*
- * The clock counts seconds; the object block holds nanoseconds, so that
- * the field does not have to change when a finer clock arrives. Both
- * count from 1985-01-01 UTC; a clock that has not been set gives zero.
+ * The times are read from the system clock (ts_get_real), the clock the
+ * Linux layer's realtime clock reads too.
  */
-LOCAL UD now_ns( void )
-{
-	TS_TIME	now = 0;
+#define NS_PER_S	1000000000ULL
 
-	if ( dt_gettime(&now) < E_OK || now <= 0 ) {
+/*
+ * The times of the format's versions 4 and 5: unsigned nanoseconds since
+ * 1985 in the object block (OB_MADE, OB_UPDATED, OB_READ), with no time
+ * of the change of the attributes, which is the time it was updated
+ * (design 7.3). 0 is no time.
+ */
+#define NS_MAX_SEC	( (D)( 0xFFFFFFFFFFFFFFFFULL / NS_PER_S ) )
+#define NS_DAY		( 86400ULL * NS_PER_S )
+
+LOCAL void ts_of_ns( UD ns, T_TSFSTS *t )
+{
+	t->sec = (D)( ns / NS_PER_S );
+	t->nsec = (UW)( ns % NS_PER_S );
+	t->resv = 0;
+}
+
+/* A time as the field holds it: before 1985 its start, past its end its end */
+LOCAL UD ns_of_ts( CONST T_TSFSTS *t )
+{
+	if ( t->sec < 0 ) {
 		return 0;
 	}
-	return (UD)now * 1000000000ULL;
+	if ( t->sec > NS_MAX_SEC || ( t->sec == NS_MAX_SEC
+	  && (UD)t->nsec > 0xFFFFFFFFFFFFFFFFULL % NS_PER_S ) ) {
+		return 0xFFFFFFFFFFFFFFFFULL;
+	}
+	return (UD)t->sec * NS_PER_S + t->nsec;
+}
+
+/*
+ * The times of version 6 (OB_TIMES): seconds since 1985 signed and the
+ * nanoseconds, from 0001-01-01 to 9999-12-31; a time past either end is
+ * kept as that end. The clock is taken as it is, before 1985 too.
+ */
+#define TM_MADE		0
+#define TM_UPDATED	1
+#define TM_READ		2
+#define TM_CHANGED	3
+
+#define KNOWN_OBJ_INCOMPAT	0U	/* TSFSO_I_SPARSE is not read or written yet */
+#define KNOWN_OBJ_ROCOMPAT	0U
+
+LOCAL void now_ts( T_TSFSTS *t )
+{
+	D	ns = 0;
+
+	(void)ts_get_real(&ns);
+	t->sec = ns / (D)NS_PER_S;
+	ns %= (D)NS_PER_S;
+	if ( ns < 0 ) {
+		ns += (D)NS_PER_S;
+		t->sec--;
+	}
+	t->nsec = (UW)ns;
+	t->resv = 0;
+}
+
+LOCAL void tm_clamp( T_TSFSTS *t )
+{
+	if ( t->sec < OB_T_MIN_SEC ) {
+		t->sec = OB_T_MIN_SEC;
+		t->nsec = 0;
+	} else if ( t->sec > OB_T_MAX_SEC ) {
+		t->sec = OB_T_MAX_SEC;
+		t->nsec = (UW)( NS_PER_S - 1 );
+	}
+	t->resv = 0;
+}
+
+/* -1, 0 or 1 as a is before, at or after b */
+LOCAL INT tm_cmp( CONST T_TSFSTS *a, CONST T_TSFSTS *b )
+{
+	if ( a->sec != b->sec ) {
+		return ( a->sec < b->sec ) ? -1 : 1;
+	}
+	return ( a->nsec < b->nsec ) ? -1 : ( a->nsec > b->nsec ) ? 1 : 0;
+}
+
+LOCAL BOOL obj_is6( CONST UB *hdr )
+{
+	return (BOOL)( ( rd32(hdr + OB_FLAGS) & TSFSO_F_FMT6 ) != 0 );
+}
+
+/* Where a time of versions 4 and 5 is; the change of the attributes is the update */
+LOCAL INT tm_old_off( INT which )
+{
+	return ( which == TM_MADE ) ? OB_MADE : ( which == TM_READ ) ? OB_READ : OB_UPDATED;
+}
+
+/* One of the times of an object block, as either version holds it */
+LOCAL void tm_get( CONST UB *hdr, INT which, T_TSFSTS *t )
+{
+	CONST UB *p;
+
+	if ( obj_is6(hdr) ) {
+		p = hdr + OB_TIMES + which * OB_T_SIZE;
+		t->sec = (D)rd64(p + OB_T_SEC);
+		t->nsec = (UW)rd32(p + OB_T_NSEC);
+		t->resv = 0;
+	} else {
+		ts_of_ns(rd64(hdr + tm_old_off(which)), t);
+	}
+}
+
+LOCAL void tm_set6( UB *hdr, INT which, CONST T_TSFSTS *t )
+{
+	UB	*p = hdr + OB_TIMES + which * OB_T_SIZE;
+
+	wr64(p + OB_T_SEC, (UD)t->sec);
+	wr32(p + OB_T_NSEC, t->nsec);
+	wr32(p + OB_T_RESV, 0);
 }
 
 #define BLKS_FOR(len, per)	( ( (UD)(len) + (per) - 1 ) / (per) )
@@ -219,6 +375,7 @@ typedef struct {
 	UB	*hdr;			/* the object block, 4096 bytes */
 	T_TSFSLIM lim;			/* the volume's limits (ts_blk_lim) */
 	BOOL	v5;			/* the forms of version 5 may be written */
+	BOOL	v6;			/* the volume is of version 6: the block is written as one (TSFSO_F_FMT6) */
 	BOOL	direct;			/* the tree being written is reached by nothing yet */
 } OBJ;
 
@@ -240,13 +397,73 @@ LOCAL void obj_lim( OBJ *o )
 {
 	lim_of(o->vol, &o->lim);
 	o->v5 = (BOOL)( o->lim.xt_form >= F_TREEN );
+	o->v6 = (BOOL)( ts_blk_fmt(o->vol) == TSFSBLK_VERSION6 );
 	o->direct = FALSE;
+}
+
+/*
+ * An object block of version 5 made one of version 6 in memory: its
+ * three times into the table, the change of the attributes taken as the
+ * update, the fields of version 5 made 0, and TSFSO_F_FMT6. Nothing else
+ * of the block moves, so that it is written whole the next time it is
+ * written (the lazy rewrite of design 7.3).
+ */
+LOCAL void obj_to6( OBJ *o )
+{
+	T_TSFSTS	t[4];
+	INT		i;
+
+	if ( obj_is6(o->hdr) ) {
+		return;
+	}
+	for ( i = 0; i < 4; i++ ) {
+		tm_get(o->hdr, i, &t[i]);
+	}
+	knl_memset(o->hdr + OB_MADE, 0, OB_META - OB_MADE);
+	knl_memset(o->hdr + OB_V6_FROM, 0, TSFSO_HEAD_SIZE - OB_V6_FROM);
+	for ( i = 0; i < 4; i++ ) {
+		tm_set6(o->hdr, i, &t[i]);
+	}
+	wr32(o->hdr + OB_FLAGS, rd32(o->hdr + OB_FLAGS) | TSFSO_F_FMT6);
+}
+
+/* One of the times set: on version 6 in the table, else in the field of version 5 there is for it */
+LOCAL void tm_put( OBJ *o, INT which, CONST T_TSFSTS *t )
+{
+	T_TSFSTS	v = *t;
+
+	if ( o->v6 ) {
+		obj_to6(o);
+		tm_clamp(&v);
+		tm_set6(o->hdr, which, &v);
+	} else if ( which != TM_CHANGED ) {
+		wr64(o->hdr + tm_old_off(which), ns_of_ts(&v));
+	}
 }
 
 /* Whether `n` is past a limit, 0 being none */
 LOCAL BOOL over( UD max, UD n )
 {
 	return (BOOL)( max != 0 && n > max );
+}
+
+/*
+ * Whether the length of a part, as the medium gives it, may be taken:
+ * within `max` (0 for none), what a buffer of the API holds, and the
+ * volume. Memory is taken for it only then.
+ */
+LOCAL BOOL part_len_ok( OBJ *o, UD len, UD max )
+{
+	T_TSFSBLK_SB	sb;
+
+	if ( over(max, len) || len > (UD)0x7FFFFFF0 ) {
+		return FALSE;
+	}
+	if ( ts_ref_vol_blk(o->vol, &sb) >= E_OK
+	  && len > sb.total_blocks * (UD)TSFSBLK_BLOCK_SIZE ) {
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /*
@@ -317,6 +534,10 @@ LOCAL ER obj_load( ID vol, CONST TS_UUID *uuid, OBJ *o )
 		ts_blk_error(vol, blk, TSFSBLK_ERR_TREE);
 		er = E_OBJ;			/* the index points at someone else */
 	}
+	if ( er >= E_OK && o->v6 && obj_is6(o->hdr)
+	  && ( rd32(o->hdr + OB_INCOMPAT) & ~(UW)KNOWN_OBJ_INCOMPAT ) != 0 ) {
+		er = E_NOSPT;			/* a feature of its own this code cannot read */
+	}
 	if ( er < E_OK ) {
 		Kfree(o->hdr);
 		o->hdr = NULL;
@@ -324,10 +545,26 @@ LOCAL ER obj_load( ID vol, CONST TS_UUID *uuid, OBJ *o )
 	return er;
 }
 
+/*
+ * The block written back. On a volume of version 6 it is written as
+ * version 6 (obj_to6), with its generation one more; one with a
+ * read-only feature of its own this code does not know is not written.
+ */
 LOCAL ER obj_store( OBJ *o )
 {
+	ER	er;
+
+	if ( o->v6 ) {
+		obj_to6(o);
+		if ( ( rd32(o->hdr + OB_ROCOMPAT) & ~(UW)KNOWN_OBJ_ROCOMPAT ) != 0 ) {
+			return E_RONLY;
+		}
+		wr64(o->hdr + OB_GEN, rd64(o->hdr + OB_GEN) + 1);
+	}
 	ts_blk_seal(o->vol, o->hdr, TSFSBLK_MAGIC_OBJ, o->blk, o->owner);
-	return meta_write(o->vol, o->blk, o->hdr);
+	er = meta_write(o->vol, o->blk, o->hdr);
+	IGEN_BUMP(o->vol, o->owner);		/* after: a reader of the old block keeps nothing past it */
+	return er;
 }
 
 LOCAL void obj_drop( OBJ *o )
@@ -338,9 +575,25 @@ LOCAL void obj_drop( OBJ *o )
 	}
 }
 
+/* The records' contents changed: the time it was updated, and that of the change (design 7.3) */
 LOCAL void obj_touch( OBJ *o )
 {
-	wr64(o->hdr + OB_UPDATED, now_ns());
+	T_TSFSTS	now;
+
+	now_ts(&now);
+	tm_put(o, TM_UPDATED, &now);
+	tm_put(o, TM_CHANGED, &now);
+}
+
+/* Something of it other than the contents changed: the time of the change alone (version 6) */
+LOCAL void obj_chg( OBJ *o )
+{
+	T_TSFSTS	now;
+
+	if ( o->v6 ) {
+		now_ts(&now);
+		tm_put(o, TM_CHANGED, &now);
+	}
 }
 
 /* ---------------------------------------------------------------- the inline area */
@@ -371,11 +624,34 @@ LOCAL INT inl_take( UB *hdr, SZ bytes )
 	return -1;
 }
 
+/*
+ * Whether an inline place lies whole in the inline area: it starts on a
+ * unit, its units end inside the block, and its bytes fit its units. The
+ * place comes from the medium, so it is looked at before the object
+ * block is read or written through it.
+ */
+LOCAL BOOL inl_ok( CONST UB *pl, UD max )
+{
+	UD	bytes = rd64(pl + PL_BYTES);
+	UW	off = rd16(pl + PL_A), units = rd16(pl + PL_A + 2);
+
+	if ( pl[PL_FORM] != F_INLINE ) {
+		return TRUE;
+	}
+	return (BOOL)( off >= OB_INLINE && ( off - OB_INLINE ) % TSFSO_INLINE_UNIT == 0
+		       && units <= INL_UNITS
+		       && (UD)off + (UD)units * TSFSO_INLINE_UNIT <= OB_INLINE + TSFSO_INLINE_BYTES
+		       && bytes <= (UD)units * TSFSO_INLINE_UNIT && bytes <= max );
+}
+
 LOCAL void inl_give( UB *hdr, INT off, INT units )
 {
 	UD	map = inl_map(hdr);
 	INT	u = ( off - OB_INLINE ) / TSFSO_INLINE_UNIT, k;
 
+	if ( off < OB_INLINE || units < 0 || u + units > INL_UNITS ) {
+		return;				/* not a place of the inline area */
+	}
 	for ( k = 0; k < units; k++ ) {
 		map &= ~( 1ULL << ( u + k ) );
 	}
@@ -635,11 +911,12 @@ LOCAL ER node_read( OBJ *o, UD blk, UB *buf )
  */
 LOCAL ER node_write( OBJ *o, UD blk, UB *buf, BOOL fresh )
 {
+	ER	er;
+
 	ts_blk_seal(o->vol, buf, TSFSBLK_MAGIC_TBL, blk, o->owner);
-	if ( fresh || o->direct ) {
-		return ts_write_blk(o->vol, blk, buf);
-	}
-	return meta_write(o->vol, blk, buf);
+	er = ( fresh || o->direct ) ? ts_write_blk(o->vol, blk, buf) : meta_write(o->vol, blk, buf);
+	IGEN_BUMP(o->vol, o->owner);
+	return er;
 }
 
 /* The runs of one leaf block appended to the table */
@@ -1751,6 +2028,9 @@ LOCAL ER dseg_read( OBJ *o, CONST UB *pl, UD off, UB *dst, SZ len, SZ *p_asize )
 	ER	er;
 
 	*p_asize = 0;
+	if ( !inl_ok(pl, TSFSO_INLINE_BYTES) ) {
+		return E_OBJ;
+	}
 	if ( off >= size || len <= 0 ) {
 		return E_OK;
 	}
@@ -1780,6 +2060,9 @@ LOCAL ER dseg_unline( OBJ *o, UB *pl )
 
 	if ( pl[PL_FORM] != F_INLINE ) {
 		return E_OK;
+	}
+	if ( !inl_ok(pl, TSFSO_INLINE_BYTES) ) {
+		return E_OBJ;
 	}
 	tmp = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
 	if ( tmp == NULL ) {
@@ -1849,13 +2132,20 @@ LOCAL ER dseg_write( OBJ *o, UB *pl, UD off, CONST UB *src, SZ len )
 	if ( len <= 0 ) {
 		return E_OK;
 	}
+	if ( !inl_ok(pl, TSFSO_INLINE_BYTES) || end < off ) {
+		return E_OBJ;
+	}
 
 	/* small: inline, moved to a place big enough for the new size */
 	if ( ( pl[PL_FORM] == F_NONE || pl[PL_FORM] == F_INLINE ) && end <= DATA_INLINE_MAX ) {
-		UB	tmp[DATA_INLINE_MAX];
+		UB	*tmp;
 		UD	nsize = ( end > size ) ? end : size;
 
-		knl_memset(tmp, 0, sizeof(tmp));
+		tmp = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+		if ( tmp == NULL ) {
+			return E_NOMEM;
+		}
+		knl_memset(tmp, 0, TSFSBLK_BLOCK_SIZE);
 		if ( pl[PL_FORM] == F_INLINE ) {
 			knl_memcpy(tmp, o->hdr + rd16(pl + PL_A), (INT)size);
 			inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
@@ -1868,17 +2158,20 @@ LOCAL ER dseg_write( OBJ *o, UB *pl, UD off, CONST UB *src, SZ len )
 			wr64(pl + PL_BYTES, nsize);
 			wr16(pl + PL_A, (UH)noff);
 			wr16(pl + PL_A + 2, (UH)BLKS_FOR(nsize, TSFSO_INLINE_UNIT));
+			Kfree(tmp);
 			return E_OK;
 		}
 		/* no room inline: the old bytes are put back and it becomes blocks */
 		if ( pl[PL_FORM] == F_INLINE ) {
 			noff = inl_take(o->hdr, (SZ)size);	/* the place it just gave up */
 			if ( noff < 0 ) {
+				Kfree(tmp);
 				return E_NOMEM;
 			}
 			knl_memcpy(o->hdr + noff, tmp, (INT)size);
 			wr16(pl + PL_A, (UH)noff);
 		}
+		Kfree(tmp);
 	}
 	er = dseg_unline(o, pl);
 	if ( er < E_OK ) {
@@ -1973,6 +2266,9 @@ LOCAL ER dseg_trunc( OBJ *o, UB *pl, UD nsize )
 	TEDIT	t;
 	ER	er = E_OK;
 
+	if ( !inl_ok(pl, TSFSO_INLINE_BYTES) ) {
+		return E_OBJ;
+	}
 	if ( nsize > size ) {
 		/* lengthened: small, it stays inline, written with zeros */
 		if ( ( pl[PL_FORM] == F_NONE || pl[PL_FORM] == F_INLINE ) && nsize <= DATA_INLINE_MAX ) {
@@ -2049,7 +2345,7 @@ LOCAL ER run_take( ID vol, UD want, UD *p_start )
 		}
 		if ( nh == RUN_TRIES ) {
 			ts_free_ext(vol, start, got);
-			er = E_NOMEM;		/* no run long enough */
+			er = E_LIMIT;		/* no run long enough */
 			break;
 		}
 		hs[nh] = start;
@@ -2081,6 +2377,10 @@ LOCAL ER mseg_read( OBJ *o, CONST UB *pl, UB *out, SZ max, SZ *p_len )
 	INT	k;
 	ER	er = E_OK;
 
+	if ( !inl_ok(pl, TSFSO_INLINE_BYTES) || len > (UD)0x7FFFFFF0 ) {
+		*p_len = 0;
+		return E_OBJ;
+	}
 	*p_len = (SZ)len;
 	switch ( pl[PL_FORM] ) {
 	case F_NONE:
@@ -2544,9 +2844,14 @@ LOCAL ER res_store( OBJ *o, RTAB *r )
 LOCAL UB *meta_all( OBJ *o, SZ extra, SZ *p_len )
 {
 	UD	len = rd64(o->hdr + OB_META + PL_BYTES);
-	UB	*j = (UB *)Kmalloc((SZ)len + extra + 1);
+	UB	*j;
 	SZ	got = 0;
 
+	/* the length is the medium's: bounded before memory is taken for it */
+	if ( !part_len_ok(o, len, o->lim.meta_max) || extra < 0 || (UD)extra > (UD)0x7FFFFFF0 - len ) {
+		return NULL;
+	}
+	j = (UB *)Kmalloc((SZ)len + extra + 1);
 	if ( j == NULL ) {
 		return NULL;
 	}
@@ -2557,6 +2862,35 @@ LOCAL UB *meta_all( OBJ *o, SZ extra, SZ *p_len )
 	j[got] = 0;
 	*p_len = got;
 	return j;
+}
+
+LOCAL ER mark_relink( OBJ *o );
+
+/*
+ * Whether the metadata written as `now` (n bytes), or the one it takes
+ * the place of, has links in the data of its applist: then the link
+ * table is made again, as after a change to an xmlTAD record. One whose
+ * metadata cannot be read is taken to have them.
+ */
+LOCAL BOOL meta_links( OBJ *o, CONST UB *now, INT n )
+{
+	UB	*was;
+	SZ	len = 0;
+	BOOL	has;
+
+	if ( now != NULL && js_apl_links(now, n, JS_APL_META, NULL, NULL) != 0 ) {
+		return TRUE;
+	}
+	if ( o->hdr == NULL || rd64(o->hdr + OB_META + PL_BYTES) == 0 ) {
+		return FALSE;
+	}
+	was = meta_all(o, 0, &len);
+	if ( was == NULL ) {
+		return TRUE;
+	}
+	has = (BOOL)( len <= 0x7FFFFFF0 && js_apl_links(was, (INT)len, JS_APL_META, NULL, NULL) != 0 );
+	Kfree(was);
+	return has;
 }
 
 /*
@@ -2685,14 +3019,14 @@ LOCAL INT str_text( UB *out, INT max, CONST UB *str )
 }
 
 /* A time of the object block as ISO 8601 in UTC, quoted; 0 for none */
-LOCAL INT date_text( UB *out, UD ns )
+LOCAL INT date_text( UB *out, CONST T_TSFSTS *ts )
 {
-	TS_TIME	t = (TS_TIME)( ns / 1000000000ULL );
+	TS_TIME	t = (TS_TIME)ts->sec;
 	TS_TM	tm;
 	INT	n;
 
-	if ( ns == 0 || dt_gmtime(&t, &tm) < E_OK ) {
-		return 0;
+	if ( ( ts->sec == 0 && ts->nsec == 0 ) || dt_gmtime(&t, &tm) < E_OK ) {
+		return 0;			/* no time */
 	}
 	out[0] = '"';
 	n = dt_strftime((char *)out + 1, 32, "%Y-%m-%dT%H:%M:%SZ", &tm);
@@ -2723,16 +3057,20 @@ LOCAL INT meta_strip( UB *j, INT len )
 LOCAL INT meta_synth( OBJ *o, UB *j, INT len, INT max )
 {
 	UB	t[40];
+	T_TSFSTS ts;
 	INT	n, k;
 
 	if ( !is_object(j, len) ) {
 		return len;			/* not an object: given back as it was */
 	}
-	n = date_text(t, rd64(o->hdr + OB_READ));
+	tm_get(o->hdr, TM_READ, &ts);
+	n = date_text(t, &ts);
 	if ( n > 0 && ( k = jx_set(j, len, max, "accessDate", t, n) ) > 0 ) len = k;
-	n = date_text(t, rd64(o->hdr + OB_UPDATED));
+	tm_get(o->hdr, TM_UPDATED, &ts);
+	n = date_text(t, &ts);
 	if ( n > 0 && ( k = jx_set(j, len, max, "updateDate", t, n) ) > 0 ) len = k;
-	n = date_text(t, rd64(o->hdr + OB_MADE));
+	tm_get(o->hdr, TM_MADE, &ts);
+	n = date_text(t, &ts);
 	if ( n > 0 && ( k = jx_set(j, len, max, "makeDate", t, n) ) > 0 ) len = k;
 	n = num_text(t, (D)rd32(o->hdr + OB_NPLACE));
 	if ( ( k = jx_set(j, len, max, "recordCount", t, n) ) > 0 ) len = k;
@@ -2913,6 +3251,7 @@ LOCAL ER txn_end( ID vol, ER er )
 	ts_btree_jrnl(vol, FALSE);
 	if ( er < E_OK ) {
 		ts_jrnl_abort(vol);
+		IGEN_ALL();			/* what was written in it is not there */
 		pend_clear(vol);		/* the old places are still in use */
 		spq_clear(vol);			/* and no spare place was filled */
 		return er;
@@ -2937,6 +3276,7 @@ EXPORT ER ts_obj_begin( ID vol )
 		return E_ID;
 	}
 	if ( obj_trx[vol - 1] > 0 ) {
+		DLOG(FS, (UB *)"tsfs: transaction of volume %d busy (task %d)\n", (INT)vol, (INT)tk_get_tid());
 		return E_BUSY;			/* one at a time */
 	}
 	GEN_BUMP(vol);
@@ -2956,7 +3296,19 @@ EXPORT BOOL ts_obj_trx_open( ID vol )
 	return (BOOL)( vol_ok(vol) && obj_trx[vol - 1] > 0 );
 }
 
-EXPORT ER ts_obj_end( ID vol, BOOL commit )
+/* How many times an object of the volume was put on the list of garbage */
+EXPORT UD ts_obj_junk( ID vol )
+{
+	return ( vol >= 1 && vol <= TSFSBLK_MAX_VOL )
+	       ? __atomic_load_n(&obj_junk[vol - 1], __ATOMIC_RELAXED) : 0;
+}
+
+/*
+ * The caller's transaction ended: thrown away, or closed into the log's
+ * queue -- with `wait` made real before the return, otherwise by whoever
+ * lets the volume's lock go (tsfs.c), as an operation's own is.
+ */
+LOCAL ER trx_end( ID vol, BOOL commit, BOOL wait )
 {
 	ER	er;
 
@@ -2972,19 +3324,31 @@ EXPORT ER ts_obj_end( ID vol, BOOL commit )
 	if ( !commit ) {
 		pend_clear(vol);
 		spq_clear(vol);
-		return ts_jrnl_abort(vol);
+		er = ts_jrnl_abort(vol);
+		IGEN_ALL();
+		return er;
 	}
 	/* closed, the freeing behind it closed too, and both made real together */
 	er = ts_jrnl_close(vol, NULL);
 	if ( er >= E_OK ) {
 		pend_apply(vol);
 		spq_run(vol);
-		er = ts_jrnl_durable(vol, ts_jrnl_next(vol));
+		if ( wait ) er = ts_jrnl_durable(vol, ts_jrnl_next(vol));
 	} else {
 		pend_clear(vol);
 		spq_clear(vol);
 	}
 	return er;
+}
+
+EXPORT ER ts_obj_end( ID vol, BOOL commit )
+{
+	return trx_end(vol, commit, TRUE);
+}
+
+EXPORT ER ts_obj_end_queued( ID vol, BOOL commit )
+{
+	return trx_end(vol, commit, FALSE);
 }
 
 /* ---------------------------------------------------------------- volume */
@@ -2995,6 +3359,7 @@ EXPORT ID ts_obj_mount( CONST char *devnm )
 
 	if ( vol > 0 && vol_ok(vol) ) {
 		GEN_BUMP(vol);			/* nothing kept of a volume before under this number */
+		IGEN_ALL();
 		obj_trx[vol - 1] = 0;
 		obj_fan[vol - 1] = 0;
 		obj_cut[vol - 1] = 0;
@@ -3017,6 +3382,7 @@ EXPORT ER ts_obj_unmount( ID vol )
 		GEN_BUMP(vol);
 		obj_fan[vol - 1] = 0;
 	}
+	IGEN_ALL();
 
 	return ts_cls_vol_blk(vol);
 }
@@ -3049,11 +3415,13 @@ EXPORT ER ts_obj_cut( ID vol, INT k )
 	return E_OK;
 }
 
+LOCAL BOOL resv_may( void );
+
 EXPORT ER ts_obj_ref_vol( ID vol, T_RVOL *pk_rvol )
 {
 	T_TSFSBLK_SB	sb;
 	SYSTIM		tim;
-	UD		count = 0;
+	UD		count = 0, free = 0, resv = 0;
 	ER		er;
 
 	if ( pk_rvol == NULL ) {
@@ -3069,6 +3437,10 @@ EXPORT ER ts_obj_ref_vol( ID vol, T_RVOL *pk_rvol )
 	pk_rvol->nobj   = (INT)count;
 	pk_rvol->blocks = sb.total_blocks;
 	pk_rvol->bfree  = sb.free_blocks;
+	if ( !resv_may() && ts_resv_blk(vol, &free, &resv) >= E_OK ) {
+		/* what the caller can fill: the blocks kept back are not its (room_for) */
+		pk_rvol->bfree = ( free > resv ) ? free - resv : 0;
+	}
 	pk_rvol->bsize  = sb.block_size;
 	pk_rvol->time_valid = ( tk_get_tim(&tim) >= E_OK
 			     && ((((UD)(UW)tim.hi << 32) | tim.lo) > 1000000000000ULL) );
@@ -3086,7 +3458,9 @@ LOCAL ER obj_make( ID vol, CONST TS_UUID *id, CONST UB *json, INT jsonlen,
 		   CONST UB *icon, SZ iconlen )
 {
 	OBJ	o;
-	UD	blk = 0, now;
+	UD	blk = 0;
+	T_TSFSTS now;
+	BOOL	links = FALSE;
 	ER	er;
 
 	if ( json == NULL || jsonlen <= 0 ) {
@@ -3115,14 +3489,16 @@ LOCAL ER obj_make( ID vol, CONST TS_UUID *id, CONST UB *json, INT jsonlen,
 	o.blk = blk;
 	o.owner = owner_of(id);
 	obj_lim(&o);
-	now = now_ns();
+	now_ts(&now);
 	knl_memset(o.hdr, 0, TSFSBLK_BLOCK_SIZE);
 	knl_memcpy(o.hdr + OB_UUID, id->b, 16);
-	wr32(o.hdr + OB_FLAGS, TSFSO_F_EDITABLE | TSFSO_F_DELETABLE | TSFSO_F_READABLE);
+	wr32(o.hdr + OB_FLAGS, TSFSO_F_EDITABLE | TSFSO_F_DELETABLE | TSFSO_F_READABLE
+			     | ( o.v6 ? TSFSO_F_FMT6 : 0 ));
 	wr32(o.hdr + OB_NEXTRID, 1);
-	wr64(o.hdr + OB_MADE, now);
-	wr64(o.hdr + OB_UPDATED, now);
-	wr64(o.hdr + OB_READ, now);
+	tm_put(&o, TM_MADE, &now);
+	tm_put(&o, TM_UPDATED, &now);
+	tm_put(&o, TM_READ, &now);
+	tm_put(&o, TM_CHANGED, &now);
 
 	{
 		UB	*j = (UB *)Kmalloc((SZ)jsonlen + 1);
@@ -3138,11 +3514,15 @@ LOCAL ER obj_make( ID vol, CONST TS_UUID *id, CONST UB *json, INT jsonlen,
 			n = jx_del(j, n, "records");	/* the order follows the records made */
 		}
 		er = mseg_write(&o, o.hdr + OB_META, j, (SZ)n);
+		/* links in the data of its applist: counted once it is made (design 11.35.3) */
+		links = (BOOL)( js_apl_links(j, n, JS_APL_META, NULL, NULL) != 0 );
+		if ( er >= E_OK && links ) er = mark_relink(&o);
 		Kfree(j);
 	}
 	if ( er >= E_OK && iconlen > 0 ) er = mseg_write(&o, o.hdr + OB_ICON, icon, iconlen);
 	if ( er >= E_OK ) er = obj_store(&o);
 	if ( er >= E_OK ) er = ts_btree_insert(vol, id, blk);
+	IGEN_BUMP(vol, owner_of(id));
 
     exit:
 	if ( er < E_OK && blk != 0 ) {
@@ -3150,6 +3530,9 @@ LOCAL ER obj_make( ID vol, CONST TS_UUID *id, CONST UB *json, INT jsonlen,
 	}
 	er = txn_end(vol, er);
 	Kfree(o.hdr);
+	if ( er >= E_OK && links ) {
+		(void)ts_obj_relink(vol, id);
+	}
 
 	return er;
 }
@@ -3256,6 +3639,7 @@ LOCAL ER obj_free( OBJ *o, CONST TS_UUID *uuid )
 	}
 	if ( ( flags & TSFSO_F_ORPHAN ) == 0 ) {
 		er = ts_btree_delete(o->vol, uuid);
+		IGEN_BUMP(o->vol, owner_of(uuid));
 		if ( er < E_OK ) {
 			return er;
 		}
@@ -3520,11 +3904,13 @@ EXPORT ER ts_obj_gc_list( ID vol, CONST TS_UUID *from, TS_UUID *buf, INT n,
  * that is referred to again comes off it. Nothing is freed here: that is
  * what collecting is for (design 11.7).
  */
+LOCAL void count_told( ID vol, CONST TS_UUID *uuid );
+
 LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 {
 	OBJ	o;
 	UINT	flags;
-	INT	cur, pins;
+	INT	cur, pins, was;
 	ER	er;
 
 	er = obj_load(vol, uuid, &o);
@@ -3532,7 +3918,8 @@ LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 		return er;
 	}
 	pins = (INT)rd32(o.hdr + OB_PINS) + dpins;
-	cur = (INT)rd32(o.hdr + OB_REFCNT) + dlinks + dpins;
+	was = (INT)rd32(o.hdr + OB_REFCNT);
+	cur = was + dlinks + dpins;
 	if ( pins < 0 ) {
 		er = E_OBJ;			/* nothing held it */
 		goto exit;
@@ -3545,6 +3932,7 @@ LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 		er = ts_btree_insert_t(vol, TSFSBT_GC, uuid, o.blk);
 		if ( er < E_OK ) goto exit;
 		flags |= TSFSO_F_GARBAGE;
+		__atomic_add_fetch(&obj_junk[vol - 1], 1, __ATOMIC_RELAXED);
 	} else if ( cur > 0 && ( flags & TSFSO_F_GARBAGE ) != 0 ) {
 		er = ts_btree_delete_t(vol, TSFSBT_GC, uuid);
 		if ( er < E_OK && er != E_NOEXS ) goto exit;
@@ -3554,7 +3942,13 @@ LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 	wr32(o.hdr + OB_REFCNT, (UW)cur);
 	wr32(o.hdr + OB_PINS, (UW)pins);
 	wr32(o.hdr + OB_FLAGS, (UW)flags);
+	if ( dlinks != 0 && cur != was ) {
+		obj_chg(&o);			/* the count of its links (Linux's nlink) */
+	}
 	er = obj_store(&o);
+	if ( er >= E_OK && dlinks != 0 && cur != was ) {
+		count_told(vol, uuid);		/* moved by the links of another object */
+	}
 
     exit:
 	obj_drop(&o);
@@ -3616,6 +4010,9 @@ EXPORT ER ts_obj_set_ref( ID vol, CONST TS_UUID *uuid, INT cnt )
 			er = ts_btree_insert_t(vol, TSFSBT_GC, uuid, o.blk);
 		} else if ( er >= E_OK && blk != o.blk ) {
 			er = ts_btree_update_t(vol, TSFSBT_GC, uuid, o.blk);
+		}
+		if ( ( flags & TSFSO_F_GARBAGE ) == 0 ) {
+			__atomic_add_fetch(&obj_junk[vol - 1], 1, __ATOMIC_RELAXED);
 		}
 		flags |= TSFSO_F_GARBAGE;
 	} else {
@@ -3939,7 +4336,47 @@ LOCAL ER lk_sort( UB *t, INT n )
 	return E_OK;
 }
 
-/* The link table the object's xmlTAD records call for now, in order */
+/*
+ * The links an applist keeps in the data of its entries (design
+ * 11.35.3), as links of the record they are found in: the metadata is
+ * record 0, which no record's rid is (rids start at 1).
+ */
+#define LK_RID_META	0
+
+typedef struct {
+	UW	rid;
+	LKB	*out;
+	UINT	max;
+} LKAPL;
+
+LOCAL INT lk_apl_one( CONST T_JSAPL *l, void *arg )
+{
+	LKAPL	*a = (LKAPL *)arg;
+
+	return lk_scan(l->elem, l->elen, a->rid, a->out, a->max);
+}
+
+LOCAL ER lk_apl_scan( CONST UB *t, SZ len, INT form, UW rid, LKB *out, UINT max )
+{
+	LKAPL	a;
+	INT	n;
+
+	if ( len <= 0 || len > 0x7FFFFFF0 ) {
+		return E_OK;
+	}
+	a.rid = rid;
+	a.out = out;
+	a.max = max;
+	n = js_apl_links(t, (INT)len, form, lk_apl_one, &a);
+	return ( n < 0 ) ? (ER)n : E_OK;
+}
+
+/*
+ * The link table the object's xmlTAD records call for now, in order:
+ * the <link> elements of the records and the links the applists keep in
+ * their data, the object's own (its metadata) and each link's (its
+ * applist attribute)
+ */
 LOCAL ER lk_build( OBJ *o, LKB *out )
 {
 	RECE	*ord = NULL;
@@ -3977,7 +4414,19 @@ LOCAL ER lk_build( OBJ *o, LKB *out )
 		got = 0;
 		er = dseg_read(o, e + PE_PLACE, 0, data, (SZ)rd64(e + PE_BYTES), &got);
 		if ( er >= E_OK ) er = lk_scan(data, got, ord[i].rid, out, o->lim.max_link);
+		if ( er >= E_OK ) er = lk_apl_scan(data, got, JS_APL_XTAD, ord[i].rid, out, o->lim.max_link);
 		Kfree(data);
+	}
+	if ( er >= E_OK ) {
+		SZ	mlen = 0;
+
+		data = meta_all(o, 0, &mlen);
+		if ( data == NULL ) {
+			er = E_NOMEM;
+		} else {
+			er = lk_apl_scan(data, mlen, JS_APL_META, LK_RID_META, out, o->lim.max_link);
+			Kfree(data);
+		}
 	}
 	/* what is not an object of this volume is not counted here */
 	for ( i = 0; i < out->n && er >= E_OK; i++ ) {
@@ -4217,6 +4666,16 @@ LOCAL void delta_apply( ID vol, DELTAS *dl )
 	}
 }
 
+/* The links of this volume that went told to the second names of what they pointed at (objalias.c) */
+LOCAL void delta_note( CONST TS_UUID *host, CONST DELTAS *dl )
+{
+	INT	i;
+
+	for ( i = 0; i < dl->n; i++ ) {
+		if ( dl->d[i] < 0 ) knl_objal_note(host, &dl->t[i]);
+	}
+}
+
 /* The entry of the orphan tree goes when nothing it stands for is left */
 LOCAL ER orphan_off( OBJ *o, UINT flags, CONST TS_UUID *uuid )
 {
@@ -4315,6 +4774,7 @@ LOCAL ER relink_step( ID vol, CONST TS_UUID *uuid, CONST LKB *now, BOOL *p_done 
 	er = txn_end(vol, er);
 	if ( er >= E_OK ) {
 		xq_push(vol, uuid, dl);
+		delta_note(uuid, dl);
 	}
 	delta_free(dl);
 	return er;
@@ -4398,6 +4858,7 @@ LOCAL ER links_release( ID vol, CONST TS_UUID *uuid )
 		er = txn_end(vol, er);
 		if ( er >= E_OK ) {
 			xq_push(vol, uuid, dl);
+			delta_note(uuid, dl);
 		}
 		delta_free(dl);
 	}
@@ -4891,6 +5352,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 				er = ts_btree_insert_t(vol, TSFSBT_ORPHAN, uuid, o.blk);
 			}
 			if ( er >= E_OK ) er = ts_btree_delete(vol, uuid);
+			IGEN_BUMP(vol, owner_of(uuid));
 			flags &= ~(UINT)( TSFSO_F_GARBAGE | TSFSO_F_RELINK );
 			wr32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
 			found = TRUE;
@@ -5019,7 +5481,7 @@ LOCAL ER trash_reach( ID vol, CONST TS_UUID *uuid, TS_UUID **p_to, INT *p_n )
  * When it is a TRASH, what only it reached goes after it, groups of
  * objects linking only to one another included (ts_obj_drop_cycles).
  */
-LOCAL ER obj_go( ID vol, CONST TS_UUID *uuid, INT how )
+LOCAL ER obj_go_in( ID vol, CONST TS_UUID *uuid, INT how )
 {
 	OBJ	o;
 	TS_UUID	*gone = NULL;
@@ -5059,6 +5521,100 @@ LOCAL ER obj_go( ID vol, CONST TS_UUID *uuid, INT how )
 	}
 	if ( gone != NULL ) Kfree(gone);
 	return er;
+}
+
+/*
+ * What is to be told once the volume's lock is let go (the object layer
+ * cannot be called under it): the objects collected (TS_TOLD_GONE,
+ * OB_E_DELETE), and those whose count of links the links of another
+ * object moved (TS_TOLD_COUNT, a change of the attributes). Each object
+ * collected has its entry made before it is collected, so that one is
+ * never collected untold: when there is no memory for the entry, the
+ * object stays on the garbage list for a later collection. The list is
+ * pushed onto from any volume's holder and taken whole, without a lock.
+ * An object deleted (GO_DELETE) is told by the object layer that asked
+ * (ob_del_obj), and an orphan reaped was told when it was deleted; a
+ * count moved by a hold (ts_obj_link) is told by the object layer that
+ * asked (ob_lnk_obj).
+ */
+typedef struct gone_ent {
+	struct gone_ent	*next;
+	ID		vol;
+	TS_UUID		u;
+	INT		what;		/* TS_TOLD_GONE, TS_TOLD_COUNT */
+} GONE;
+
+LOCAL GONE	*obj_gone = NULL;
+
+LOCAL void gone_push( GONE *g )
+{
+	GONE	*h = __atomic_load_n(&obj_gone, __ATOMIC_RELAXED);
+
+	do {
+		g->next = h;
+	} while ( !__atomic_compare_exchange_n(&obj_gone, &h, g, TRUE,
+					      __ATOMIC_RELEASE, __ATOMIC_RELAXED) );
+}
+
+/*
+ * A count of links moved, to be told. A transaction taken back after it
+ * may have told one that did not move; with no memory for the entry it
+ * is not told, the count being moved all the same.
+ */
+LOCAL void count_told( ID vol, CONST TS_UUID *uuid )
+{
+	GONE	*g = (GONE *)Kmalloc(sizeof(GONE));
+
+	if ( g != NULL ) {
+		g->vol = vol;
+		g->u = *uuid;
+		g->what = TS_TOLD_COUNT;
+		gone_push(g);
+	}
+}
+
+LOCAL ER obj_go( ID vol, CONST TS_UUID *uuid, INT how )
+{
+	GONE	*g = NULL;
+	TS_UUID	u = *uuid;
+	ER	er;
+
+	if ( how == GO_COLLECT ) {
+		g = (GONE *)Kmalloc(sizeof(GONE));
+		if ( g == NULL ) {
+			return E_NOMEM;
+		}
+	}
+	er = obj_go_in(vol, &u, how);
+	if ( g != NULL && er >= E_OK ) {
+		g->vol = vol;
+		g->u = u;
+		g->what = TS_TOLD_GONE;
+		gone_push(g);
+	} else if ( g != NULL ) {
+		Kfree(g);
+	}
+	return er;
+}
+
+EXPORT void ts_obj_gone_flush( void (*fn)( ID vol, CONST TS_UUID *uuid, INT what ) )
+{
+	GONE	*g = __atomic_exchange_n(&obj_gone, NULL, __ATOMIC_ACQUIRE);
+	GONE	*r = NULL, *n;
+
+	/* the list is newest first: told in the order they were collected */
+	for ( ; g != NULL; g = n ) {
+		n = g->next;
+		g->next = r;
+		r = g;
+	}
+	for ( ; r != NULL; r = n ) {
+		n = r->next;
+		if ( fn != NULL ) {
+			fn(r->vol, &r->u, r->what);
+		}
+		Kfree(r);
+	}
 }
 
 EXPORT ER ts_obj_delete( ID vol, CONST TS_UUID *uuid )
@@ -5133,6 +5689,7 @@ EXPORT ER ts_obj_orphan( ID vol, CONST TS_UUID *uuid )
 			er = ts_btree_insert_t(vol, TSFSBT_ORPHAN, uuid, o.blk);
 		}
 		if ( er >= E_OK ) er = ts_btree_delete(vol, uuid);
+		IGEN_BUMP(vol, owner_of(uuid));
 		flags &= ~(UINT)( TSFSO_F_GARBAGE | TSFSO_F_RELINK );
 		wr32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
 		if ( er >= E_OK ) er = obj_store(&o);
@@ -5431,13 +5988,15 @@ EXPORT ER ts_obj_set_meta( ID vol, CONST TS_UUID *uuid, CONST UB *json,
 					if ( n < 0 ) er = E_LIMIT;
 				}
 			}
+			/* links in the data of its applist, before or after: its table is made again (design 11.35.3) */
+			if ( er >= E_OK && meta_links(&o, j, n) ) er = mark_relink(&o);
 			if ( er >= E_OK ) er = mseg_write(&o, o.hdr + OB_META, j, (SZ)n);
 		}
 		if ( j != NULL ) Kfree(j);
 		if ( txt != NULL ) Kfree(txt);
 		if ( ord != NULL ) Kfree(ord);
 		if ( tab != NULL ) Kfree(tab);
-		obj_touch(&o);
+		obj_chg(&o);
 		if ( er >= E_OK ) er = obj_store(&o);
 	}
 	obj_drop(&o);
@@ -5475,6 +6034,9 @@ LOCAL ER icon_load( OBJ *o, UB **p_buf, SZ *p_len )
 	*p_buf = NULL;
 	*p_len = 0;
 	if ( pl[PL_FORM] != F_NONE ) {
+		if ( !part_len_ok(o, rd64(pl + PL_BYTES), 0) ) {
+			return E_OBJ;
+		}
 		len = (SZ)rd64(pl + PL_BYTES);
 		buf = (UB *)Kmalloc(( len > 0 ) ? len : 1);
 		if ( buf == NULL ) {
@@ -5490,6 +6052,10 @@ LOCAL ER icon_load( OBJ *o, UB **p_buf, SZ *p_len )
 		if ( er < E_OK ) {
 			res_free(&rt);
 			return er;
+		}
+		if ( !part_len_ok(o, rd64(rt.tab + at * RS_SIZE + RS_BYTES), 0) ) {
+			res_free(&rt);
+			return E_OBJ;
 		}
 		len = (SZ)rd64(rt.tab + at * RS_SIZE + RS_BYTES);
 		buf = (UB *)Kmalloc(( len > 0 ) ? len : 1);
@@ -5573,7 +6139,7 @@ EXPORT ER ts_obj_set_icon( ID vol, CONST TS_UUID *uuid, CONST UB *icon, SZ size 
 	}
 	if ( er >= E_OK && moved ) er = res_store(&o, &rt);
 	if ( er >= E_OK ) {
-		obj_touch(&o);
+		obj_chg(&o);
 		er = obj_store(&o);
 	}
 	res_free(&rt);
@@ -5633,7 +6199,7 @@ EXPORT ER ts_obj_set_name( ID vol, CONST TS_UUID *uuid, CONST UB *name )
 		}
 		if ( j != NULL ) Kfree(j);
 		if ( t != NULL ) Kfree(t);
-		obj_touch(&o);
+		obj_chg(&o);
 		if ( er >= E_OK ) er = obj_store(&o);
 	}
 	obj_drop(&o);
@@ -5660,7 +6226,173 @@ EXPORT ER ts_obj_set_flags( ID vol, CONST TS_UUID *uuid, UINT flags,
 		cur = (UINT)rd32(o.hdr + OB_FLAGS);
 		cur = ( cur & ~mask ) | ( flags & mask );
 		wr32(o.hdr + OB_FLAGS, (UW)cur);
-		obj_touch(&o);
+		obj_chg(&o);
+		er = obj_store(&o);
+	}
+	obj_drop(&o);
+	return txn_end(vol, er);
+}
+
+/* ---------------------------------------------------------------- times */
+
+EXPORT ER ts_obj_get_tim( ID vol, CONST TS_UUID *uuid, T_TSFSTIM *pk )
+{
+	OBJ	o;
+	ER	er;
+
+	if ( pk == NULL ) {
+		return E_PAR;
+	}
+	er = obj_load(vol, uuid, &o);
+	if ( er >= E_OK ) {
+		tm_get(o.hdr, TM_MADE, &pk->made);
+		tm_get(o.hdr, TM_UPDATED, &pk->updated);
+		tm_get(o.hdr, TM_READ, &pk->read);
+		tm_get(o.hdr, TM_CHANGED, &pk->changed);
+	}
+	obj_drop(&o);
+	return er;
+}
+
+EXPORT ER ts_obj_set_tim( ID vol, CONST TS_UUID *uuid, UINT mask, CONST T_TSFSTIM *pk )
+{
+	OBJ	o;
+	ER	er;
+
+	if ( pk == NULL || ( mask & ~(UINT)( TSFS_TIM_MADE | TSFS_TIM_UPDATED | TSFS_TIM_READ ) ) != 0 ) {
+		return E_PAR;
+	}
+	if ( ( ( mask & TSFS_TIM_MADE ) != 0 && pk->made.nsec >= NS_PER_S )
+	  || ( ( mask & TSFS_TIM_UPDATED ) != 0 && pk->updated.nsec >= NS_PER_S )
+	  || ( ( mask & TSFS_TIM_READ ) != 0 && pk->read.nsec >= NS_PER_S ) ) {
+		return E_PAR;
+	}
+	er = txn_begin(vol);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = obj_load(vol, uuid, &o);
+	if ( er >= E_OK ) {
+		if ( ( mask & TSFS_TIM_MADE ) != 0 ) tm_put(&o, TM_MADE, &pk->made);
+		if ( ( mask & TSFS_TIM_UPDATED ) != 0 ) tm_put(&o, TM_UPDATED, &pk->updated);
+		if ( ( mask & TSFS_TIM_READ ) != 0 ) tm_put(&o, TM_READ, &pk->read);
+		if ( mask != 0 ) obj_chg(&o);	/* setting a time is a change of the attributes */
+		er = obj_store(&o);
+	}
+	obj_drop(&o);
+	return txn_end(vol, er);
+}
+
+EXPORT ER ts_obj_fix_head( ID vol, CONST TS_UUID *uuid )
+{
+	OBJ	o;
+	T_TSFSTS t;
+	INT	i;
+	ER	er;
+
+	er = txn_begin(vol);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = obj_load(vol, uuid, &o);
+	if ( er >= E_OK && !o.v6 ) {
+		er = E_OBJ;			/* only a volume of version 6 has the fields */
+	}
+	if ( er >= E_OK && obj_is6(o.hdr) ) {
+		knl_memset(o.hdr + OB_MADE, 0, OB_META - OB_MADE);
+		for ( i = 0; i < 4; i++ ) {
+			tm_get(o.hdr, i, &t);
+			if ( t.nsec >= NS_PER_S ) t.nsec = (UW)( NS_PER_S - 1 );
+			tm_clamp(&t);
+			tm_set6(o.hdr, i, &t);
+		}
+		/* no bit of OB_VALID is known: owner, group, mode and it are 0 */
+		knl_memset(o.hdr + OB_OWNER, 0, OB_INCOMPAT - OB_OWNER);
+		knl_memset(o.hdr + OB_CSUM, 0, TSFSO_HEAD_SIZE - OB_CSUM);
+	}
+	if ( er >= E_OK ) {
+		er = obj_store(&o);		/* one without TSFSO_F_FMT6 is made one (obj_to6) */
+	}
+	obj_drop(&o);
+	return txn_end(vol, er);
+}
+
+/*
+ * The time it was read moved to now as Linux's relatime moves it: when
+ * it is not after the time it was updated or that of the change, or is
+ * a day old. Most calls find nothing to do, and look without a
+ * transaction. It does not move the time of the change.
+ */
+LOCAL BOOL atime_due( CONST UB *hdr, CONST T_TSFSTS *now )
+{
+	T_TSFSTS	rd, up, ch;
+
+	tm_get(hdr, TM_READ, &rd);
+	tm_get(hdr, TM_UPDATED, &up);
+	tm_get(hdr, TM_CHANGED, &ch);
+	if ( tm_cmp(now, &rd) <= 0 ) {
+		return FALSE;
+	}
+	return (BOOL)( tm_cmp(&rd, &up) <= 0 || tm_cmp(&rd, &ch) <= 0
+		     || now->sec - rd.sec > 86400 || ( now->sec - rd.sec == 86400 && now->nsec >= rd.nsec ) );
+}
+
+/*
+ * Whether closing a key leaves the object as it is: not an orphan the
+ * last closer takes away, no link table to be made again, and with `rd`
+ * no time of reading due (atime_due). Asked with the volume's lock taken shared;
+ * a close it answers TRUE for needs the lock no further (tsfs.c).
+ */
+EXPORT BOOL ts_obj_close_still( ID vol, CONST TS_UUID *uuid, BOOL rd )
+{
+	OBJ	o;
+	T_TSFSTS now;
+	BOOL	still;
+
+	if ( obj_load(vol, uuid, &o) < E_OK ) {
+		obj_drop(&o);
+		return FALSE;
+	}
+	still = (BOOL)( ( rd32(o.hdr + OB_FLAGS) & ( TSFSO_F_ORPHAN | TSFSO_F_RELINK ) ) == 0 );
+	if ( still && rd ) {
+		now_ts(&now);
+		still = (BOOL)!atime_due(o.hdr, &now);
+	}
+	obj_drop(&o);
+	return still;
+}
+
+EXPORT ER ts_obj_atime( ID vol, CONST TS_UUID *uuid )
+{
+	T_TSFSJRNL	j;
+	OBJ	o;
+	T_TSFSTS now;
+	BOOL	due;
+	ER	er;
+
+	now_ts(&now);
+
+	er = obj_load(vol, uuid, &o);
+	due = (BOOL)( er >= E_OK && atime_due(o.hdr, &now) );
+	obj_drop(&o);
+	if ( !due ) {
+		return ( er < E_OK ) ? er : E_OK;
+	}
+	/*
+	 * A reader's close never waits for the log: while a transaction
+	 * closed before is still on its way into the ring, a new one would
+	 * wait for it, and the time is left for a later close to move
+	 */
+	if ( ts_jrnl_ref(vol, &j) >= E_OK && j.durable < j.seq ) {
+		return E_OK;
+	}
+	er = txn_begin(vol);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = obj_load(vol, uuid, &o);
+	if ( er >= E_OK && atime_due(o.hdr, &now) ) {
+		tm_put(&o, TM_READ, &now);
 		er = obj_store(&o);
 	}
 	obj_drop(&o);
@@ -6158,6 +6890,38 @@ EXPORT ER ts_obj_rea_rec( ID vol, CONST TS_UUID *uuid, INT recno, D off,
 	return er;
 }
 
+/*
+ * Whether the caller may use the blocks kept back (ts_resv_blk): the
+ * system's tasks, the system's processes and an administrator's
+ */
+LOCAL BOOL resv_may( void )
+{
+	return knl_ob_pid_admin(ts_get_pid());
+}
+
+/*
+ * Whether a record (or a resource) of was bytes may become will bytes
+ * long: E_LIMIT when the blocks it grows by are not free beside those
+ * kept back and the caller may not use them (design 7.3). One that
+ * does not grow may always be written -- a replacement no longer than
+ * the old, which takes blocks for a while and gives the old ones back,
+ * is how a box loses a link, and a person can take things out of a
+ * full volume.
+ */
+LOCAL ER room_for( ID vol, UD was, UD will )
+{
+	UD	grow, free = 0, resv = 0;
+
+	if ( will <= was ) {
+		return E_OK;
+	}
+	grow = BLKS_FOR(will, TSFSBLK_BLOCK_SIZE) - BLKS_FOR(was, TSFSBLK_BLOCK_SIZE);
+	if ( grow == 0 || resv_may() || ts_resv_blk(vol, &free, &resv) < E_OK ) {
+		return E_OK;
+	}
+	return ( free >= resv && free - resv >= grow ) ? E_OK : E_LIMIT;
+}
+
 /* The kinds of change to one record's bytes */
 #define RC_WRITE	0
 #define RC_REPLACE	1
@@ -6192,6 +6956,13 @@ LOCAL ER rec_change( ID vol, CONST TS_UUID *uuid, INT recno, INT how, D off,
 	e = ( er >= E_OK ) ? recs_entry(r, recno) : NULL;
 	if ( er >= E_OK && e == NULL ) {
 		er = E_NOEXS;
+	}
+	if ( er >= E_OK ) {
+		UD	was = rd64(e + PE_PLACE + PL_BYTES);
+
+		er = room_for(vol, was, ( how == RC_REPLACE ) ? (UD)size
+				      : ( how == RC_TRUNC ) ? (UD)off
+				      : ( (UD)off + (UD)size > was ) ? (UD)off + (UD)size : was);
 	}
 	if ( er >= E_OK ) {
 		switch ( how ) {
@@ -6309,11 +7080,16 @@ LOCAL ER rpl_split( ID vol, CONST TS_UUID *uuid, INT recno, CONST UB *buf, SZ si
 	e = ( er >= E_OK ) ? recs_entry(r, recno) : NULL;
 	if ( e != NULL && r->o.v5 && need > big_blocks(vol) ) {
 		go = TRUE;
+		er = room_for(vol, rd64(e + PE_PLACE + PL_BYTES), (UD)size);
 	}
 	recs_close(r);
 	if ( !go ) {
 		Kfree(r);
 		return E_NOSPT;
+	}
+	if ( er < E_OK ) {
+		Kfree(r);
+		return er;
 	}
 	er = spare_settle(vol, uuid);
 
@@ -6497,6 +7273,110 @@ EXPORT ER ts_obj_wri_rec( ID vol, CONST TS_UUID *uuid, INT recno, D off,
 	return er;
 }
 
+/*
+ * A write that changes nothing of how a record lies: bytes within what
+ * the record holds already, in blocks it has (design 7.3). The runs over
+ * the stretch are taken, and the record's time set, in one transaction
+ * under the volume's lock; the bytes go to the blocks after the lock is
+ * let go (ts_obj_wri_runs), the caller keeping the stretch from other
+ * writers, from readers of it and from anything that changes how the
+ * object lies until then. Nothing of the log need come before or after
+ * them: the blocks are the record's before and after the change, as
+ * with a write in place under the lock. E_NOSPT when it cannot be done
+ * this way -- in a transaction of the caller's own, an xmlTAD record,
+ * bytes kept inline, past the end, a change waiting in the spare place
+ * -- and the caller writes under the lock instead.
+ */
+typedef struct {
+	INT	n;
+	XT	x[1];
+} WRUNS;
+
+EXPORT ER ts_obj_wri_map( ID vol, CONST TS_UUID *uuid, INT recno, UD off, SZ size, void **p_runs )
+{
+	RECS	*r;
+	UB	*e, *pl = NULL;
+	XTS	xs;
+	WRUNS	*w = NULL;
+	UD	lo, hi, have = 0;
+	INT	i;
+	ER	er;
+
+	if ( p_runs == NULL ) {
+		return E_PAR;
+	}
+	*p_runs = NULL;
+	if ( size <= 0 || off + (UD)size < off || !vol_ok(vol) || obj_trx[vol - 1] != 0 ) {
+		return E_NOSPT;
+	}
+	lo = off / TSFSBLK_BLOCK_SIZE;
+	hi = BLKS_FOR(off + (UD)size, TSFSBLK_BLOCK_SIZE);
+	r = (RECS *)Kmalloc(sizeof(RECS));
+	if ( r == NULL ) return E_NOMEM;
+	er = txn_begin(vol);
+	if ( er < E_OK ) {
+		Kfree(r);
+		return er;
+	}
+	er = recs_open(vol, uuid, r);
+	e = ( er >= E_OK ) ? recs_entry(r, recno) : NULL;
+	if ( er >= E_OK && e == NULL ) {
+		er = E_NOEXS;
+	}
+	if ( er >= E_OK ) {
+		pl = e + PE_PLACE;
+		if ( ( rd32(r->o.hdr + OB_FLAGS) & TSFSO_F_SPARE ) != 0 || r->ord[recno].rt == 1
+		  || pl[PL_FORM] == F_NONE || pl[PL_FORM] == F_INLINE
+		  || off + (UD)size > rd64(pl + PL_BYTES) ) {
+			er = E_NOSPT;
+		}
+	}
+	if ( er >= E_OK ) er = place_have(&r->o, pl, &have);
+	if ( er >= E_OK && hi > have ) er = E_NOSPT;
+	if ( er >= E_OK ) er = xts_new(&xs);
+	if ( er >= E_OK ) {
+		er = xt_load_range(&r->o, pl, &xs, lo, hi);
+		if ( er >= E_OK ) {
+			w = (WRUNS *)Kmalloc(sizeof(WRUNS) + sizeof(XT) * (SZ)xs.n);
+			if ( w == NULL ) er = E_NOMEM;
+		}
+		if ( er >= E_OK ) {
+			w->n = 0;
+			for ( i = 0; i < xs.n; i++ ) {
+				if ( xs.x[i].l + xs.x[i].n > lo && xs.x[i].l < hi ) w->x[w->n++] = xs.x[i];
+			}
+		}
+		xts_free(&xs);
+	}
+	if ( er >= E_OK ) er = recs_store(r, FALSE);	/* the time of the change */
+	recs_close(r);
+	Kfree(r);
+	er = txn_end(vol, er);
+	if ( er < E_OK ) {
+		if ( w != NULL ) Kfree(w);
+		return er;
+	}
+	*p_runs = w;
+	return E_OK;
+}
+
+/* The bytes of a write ts_obj_wri_map took the runs for, into their blocks; the runs given back */
+EXPORT ER ts_obj_wri_runs( ID vol, void *runs, UD off, CONST void *buf, SZ size )
+{
+	WRUNS	*w = (WRUNS *)runs;
+	OBJ	o;
+	ER	er;
+
+	if ( w == NULL ) {
+		return E_PAR;
+	}
+	knl_memset(&o, 0, sizeof(o));
+	o.vol = vol;
+	er = runs_write(&o, w->x, w->n, off, (CONST UB *)buf, size, FALSE);
+	Kfree(w);
+	return er;
+}
+
 EXPORT ER ts_obj_rpl_rec( ID vol, CONST TS_UUID *uuid, INT recno, CONST void *buf,
 			  SZ size )
 {
@@ -6510,6 +7390,302 @@ EXPORT ER ts_obj_rpl_rec( ID vol, CONST TS_UUID *uuid, INT recno, CONST void *bu
 		return er;
 	}
 	return rec_change(vol, uuid, recno, RC_REPLACE, 0, (CONST UB *)buf, size);
+}
+
+/*
+ * A part of an xmlTAD record changed in place (design 7.3), the way a
+ * box takes a link and gives one up without being written whole: the
+ * bytes at `off` replaced by buf[0..size) -- with `end` the record ends
+ * after them, otherwise it keeps its length -- and the link table moved
+ * by what the bytes taken out and the bytes put in hold, all in one
+ * transaction. The blocks the change touches go through the log, so
+ * that a cut in the power leaves the old bytes or the new and never a
+ * block written in part; the blocks the record grows by are new and are
+ * written straight. The caller has the record so that no other writer
+ * comes between (a key keeping writers out), and promises that the bytes
+ * taken out and put in hold whole elements, each link the only one of
+ * its identity in the record. E_NOSPT when it cannot be done this way --
+ * the record is not `expect` bytes long, the link table waits to be made
+ * again, the change touches more than PAT_BLOCKS blocks or would make the
+ * record shorter, a link keeps an applist -- and the caller writes the
+ * record whole instead.
+ */
+#define PAT_BLOCKS	8
+
+/* The blocks [off, off + len) of a part of blocks lie in, each read, changed and put in the log */
+LOCAL ER runs_patch( OBJ *o, CONST XT *x, INT n, UD off, CONST UB *src, SZ len )
+{
+	UB	*buf;
+	UD	p, at;
+	SZ	done = 0, k;
+	ER	er = E_OK;
+
+	buf = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	if ( buf == NULL ) {
+		return E_NOMEM;
+	}
+	while ( er >= E_OK && done < len ) {
+		at = off + (UD)done;
+		p = xt_map(x, n, at / TSFSBLK_BLOCK_SIZE, NULL);
+		if ( p == 0 ) {
+			er = E_OBJ;
+			break;
+		}
+		k = TSFSBLK_BLOCK_SIZE - (SZ)( at % TSFSBLK_BLOCK_SIZE );
+		if ( k > len - done ) k = len - done;
+		er = ts_read_blk(o->vol, p, buf);
+		if ( er < E_OK ) break;
+		knl_memcpy(buf + at % TSFSBLK_BLOCK_SIZE, src + done, (INT)k);
+		er = meta_write(o->vol, p, buf);
+		IGEN_BUMP(o->vol, o->owner);
+		done += k;
+	}
+	Kfree(buf);
+	return er;
+}
+
+/* n bytes from src to dst, the two overlapping */
+LOCAL void pat_move( UB *dst, CONST UB *src, SZ n )
+{
+	SZ	i;
+
+	if ( dst < src ) {
+		for ( i = 0; i < n; i++ ) dst[i] = src[i];
+	} else {
+		for ( i = n; i > 0; i-- ) dst[i - 1] = src[i - 1];
+	}
+}
+
+/* Whether the text holds an attribute applist (a link keeping links of its own) */
+LOCAL BOOL pat_has_apl( CONST UB *t, SZ len )
+{
+	SZ	i;
+
+	for ( i = 0; i + 8 <= len; i++ ) {
+		if ( t[i] == 'a' && t[i + 1] == 'p' && t[i + 2] == 'p' && t[i + 3] == 'l' && t[i + 4] == 'i'
+		  && t[i + 5] == 's' && t[i + 6] == 't' && t[i + 7] == '=' ) {
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* The entries of the links in t, marked as lk_build marks those of other volumes */
+LOCAL ER pat_links( OBJ *o, CONST UB *t, SZ len, UW rid, LKB *out )
+{
+	TS_UUID	u;
+	UD	blk;
+	INT	i;
+	ER	er;
+
+	knl_memset(out, 0, sizeof(*out));
+	er = lk_scan(t, len, rid, out, 0);
+	for ( i = 0; i < out->n && er >= E_OK; i++ ) {
+		knl_memcpy(u.b, out->b + i * LK_SIZE + LK_TARGET, 16);
+		if ( ts_btree_lookup(o->vol, &u, &blk) < E_OK ) {
+			wr32(out->b + i * LK_SIZE + LK_FLAGS, LK_F_EXTERNAL);
+		}
+	}
+	return er;
+}
+
+/*
+ * The link table moved by the links that went (gone) and came (came),
+ * kept in order, and the counts of what they point at with it (dl): FALSE
+ * when the table is not what the record held before -- a link that went
+ * is not in it, one that came is there already -- or the step has no
+ * room, and the table is to be made again from the record whole
+ */
+LOCAL BOOL pat_table( OBJ *o, CONST LKB *gone, CONST LKB *came, DELTAS *dl, ER *p_er )
+{
+	UB	*tab = NULL;
+	INT	n = 0, i, k, lo, hi;
+	ER	er;
+
+	*p_er = E_OK;
+	er = LINK_LOAD(o, &tab, &n);
+	if ( er >= E_OK && came->n > 0 ) {
+		UB	*nt = (UB *)Kmalloc((SZ)( n + came->n + 1 ) * LK_SIZE);
+
+		if ( nt == NULL ) {
+			er = E_NOMEM;
+		} else {
+			if ( n > 0 ) knl_memcpy(nt, tab, (SZ)n * LK_SIZE);
+			if ( tab != NULL ) Kfree(tab);
+			tab = nt;
+		}
+	}
+	if ( er < E_OK ) {
+		if ( tab != NULL ) Kfree(tab);
+		*p_er = er;
+		return FALSE;
+	}
+	for ( i = 0; i < gone->n; i++ ) {
+		CONST UB *e = gone->b + i * LK_SIZE;
+
+		for ( k = 0; k < n && lk_cmp(tab + k * LK_SIZE, e) != 0; k++ ) ;
+		if ( k == n || !delta_add(dl, e, -1) ) {
+			Kfree(tab);
+			return FALSE;
+		}
+		pat_move(tab + k * LK_SIZE, tab + ( k + 1 ) * LK_SIZE, (SZ)( n - k - 1 ) * LK_SIZE);
+		n--;
+	}
+	for ( i = 0; i < came->n; i++ ) {
+		CONST UB *e = came->b + i * LK_SIZE;
+
+		for ( k = 0; k < n && !same16(tab + k * LK_SIZE + LK_VOBJ, e + LK_VOBJ); k++ ) ;
+		if ( ( k < n && !lk_noid(e) ) || over(o->lim.max_link, (UD)n + 1) || !delta_add(dl, e, 1) ) {
+			Kfree(tab);
+			return FALSE;
+		}
+		/* its place in the order */
+		lo = 0;
+		hi = n;
+		while ( lo < hi ) {
+			k = ( lo + hi ) / 2;
+			if ( lk_cmp(tab + k * LK_SIZE, e) <= 0 ) lo = k + 1; else hi = k;
+		}
+		pat_move(tab + ( lo + 1 ) * LK_SIZE, tab + lo * LK_SIZE, (SZ)( n - lo ) * LK_SIZE);
+		knl_memcpy(tab + lo * LK_SIZE, e, LK_SIZE);
+		n++;
+	}
+	*p_er = LINK_STORE(o, tab, n);
+	Kfree(tab);
+	return TRUE;
+}
+
+EXPORT ER ts_obj_pat_rec( ID vol, CONST TS_UUID *uuid, INT recno, UD expect, UD off,
+			  CONST void *buf, SZ size, BOOL end )
+{
+	RECS	*r;
+	UB	*e, *pl, *old = NULL;
+	LKB	gone, came;
+	DELTAS	*dl = NULL;
+	XTS	xs;
+	UD	was, nsize, need, have = 0, kf, kt;
+	SZ	olen, got = 0;
+	UINT	flags;
+	BOOL	moved = FALSE;
+	ER	er;
+
+	if ( !vol_ok(vol) ) {
+		return E_ID;
+	}
+	if ( buf == NULL || size <= 0 ) {
+		return E_PAR;
+	}
+	/*
+	 * Not within a transaction of a caller's own: the blocks it puts in
+	 * the log are seen by reads only once the transaction is closed, and
+	 * a read of the record before then would find the old bytes.
+	 */
+	if ( obj_trx[vol - 1] != 0
+	  || ( off % TSFSBLK_BLOCK_SIZE + (UD)size + TSFSBLK_BLOCK_SIZE - 1 ) / TSFSBLK_BLOCK_SIZE > PAT_BLOCKS ) {
+		return E_NOSPT;
+	}
+	knl_memset(&gone, 0, sizeof(gone));
+	knl_memset(&came, 0, sizeof(came));
+	r = (RECS *)Kmalloc(sizeof(RECS));
+	if ( r == NULL ) return E_NOMEM;
+	er = txn_begin(vol);
+	if ( er < E_OK ) {
+		Kfree(r);
+		return er;
+	}
+	er = recs_open(vol, uuid, r);
+	e = ( er >= E_OK ) ? recs_entry(r, recno) : NULL;
+	if ( er >= E_OK && e == NULL ) er = E_NOEXS;
+	if ( er < E_OK ) goto exit;
+
+	flags = (UINT)rd32(r->o.hdr + OB_FLAGS);
+	pl = e + PE_PLACE;
+	was = rd64(pl + PL_BYTES);
+	olen = end ? (SZ)( was - off ) : size;
+	nsize = end ? off + (UD)size : was;
+	if ( ( flags & ( TSFSO_F_RELINK | TSFSO_F_SPARE | TSFSO_F_ORPHAN ) ) != 0
+	  || r->ord[recno].rt != 1 || was != expect || off > was || nsize < was
+	  || ( !end && off + (UD)size > was ) || olen > (SZ)( PAT_BLOCKS * TSFSBLK_BLOCK_SIZE ) ) {
+		er = E_NOSPT;
+		goto exit;
+	}
+	er = room_for(vol, was, nsize);
+	if ( er < E_OK ) goto exit;
+
+	/* what the bytes that go and the bytes that come link to */
+	if ( olen > 0 ) {
+		old = (UB *)Kmalloc(olen);
+		if ( old == NULL ) {
+			er = E_NOMEM;
+			goto exit;
+		}
+		er = dseg_read(&r->o, pl, off, old, olen, &got);
+		if ( er >= E_OK && got != olen ) er = E_OBJ;
+		if ( er < E_OK ) goto exit;
+	}
+	if ( pat_has_apl(buf, size) || ( old != NULL && pat_has_apl(old, olen) ) ) {
+		er = E_NOSPT;
+		goto exit;
+	}
+	er = pat_links(&r->o, ( old != NULL ) ? old : (CONST UB *)"", olen, r->ord[recno].rid, &gone);
+	if ( er >= E_OK ) er = pat_links(&r->o, buf, size, r->ord[recno].rid, &came);
+	if ( er < E_OK ) goto exit;
+
+	/* the bytes: inline in the object block, which the log carries, or in blocks */
+	if ( pl[PL_FORM] == F_NONE || pl[PL_FORM] == F_INLINE ) {
+		er = dseg_write(&r->o, pl, off, buf, size);
+	} else {
+		need = BLKS_FOR(off + (UD)size, TSFSBLK_BLOCK_SIZE);
+		er = place_have(&r->o, pl, &have);
+		if ( er >= E_OK && need > have ) {
+			/* the blocks grown by: new, written straight, those the bytes cover whole not cleared first */
+			kf = BLKS_FOR(off, TSFSBLK_BLOCK_SIZE);
+			kt = ( off + (UD)size ) / TSFSBLK_BLOCK_SIZE;
+			if ( kf < have ) kf = have;
+			er = dseg_grow(&r->o, pl, need, kf, ( kt > kf ) ? kt : kf);
+		}
+		if ( er >= E_OK ) er = xts_new(&xs);
+		if ( er >= E_OK ) {
+			er = xt_load_range(&r->o, pl, &xs, off / TSFSBLK_BLOCK_SIZE, need);
+			if ( er >= E_OK ) er = runs_patch(&r->o, xs.x, xs.n, off, buf, size);
+			xts_free(&xs);
+		}
+		if ( er >= E_OK && nsize > was ) wr64(pl + PL_BYTES, nsize);
+	}
+	if ( er < E_OK ) goto exit;
+
+	/* the link table, by what went and came, or made again from the whole record later */
+	if ( gone.n > 0 || came.n > 0 ) {
+		dl = delta_new(vol);
+		if ( dl == NULL ) {
+			er = E_NOMEM;
+			goto exit;
+		}
+		moved = pat_table(&r->o, &gone, &came, dl, &er);
+		if ( er >= E_OK && !moved ) {
+			delta_free(dl);
+			dl = NULL;
+			er = mark_relink(&r->o);
+		}
+	}
+	er = recs_done(r, e, er);
+	if ( er >= E_OK && moved ) delta_apply(vol, dl);
+
+    exit:
+	recs_close(r);
+	Kfree(r);
+	if ( old != NULL ) Kfree(old);
+	lkb_free(&gone);
+	lkb_free(&came);
+	er = txn_end(vol, er);
+	if ( dl != NULL ) {
+		if ( er >= E_OK && moved ) {
+			xq_push(vol, uuid, dl);
+			delta_note(uuid, dl);
+		}
+		delta_free(dl);
+	}
+	return er;
 }
 
 EXPORT ER ts_obj_trn_rec( ID vol, CONST TS_UUID *uuid, INT recno, UD newsize )
@@ -6893,8 +8069,9 @@ EXPORT ER ts_obj_wri_res( ID vol, CONST TS_UUID *uuid, INT recno, INT resno,
 			   the old one given up once the change is real */
 			e = rt.tab + at * RS_SIZE;
 			knl_memset(fresh, 0, PL_SIZE);
+			er = room_for(vol, rd64(e + RS_BYTES), (UD)size);
 			o.direct = o.v5;
-			er = ( size > 0 ) ? dseg_write(&o, fresh, 0, (CONST UB *)buf, size) : E_OK;
+			if ( er >= E_OK && size > 0 ) er = dseg_write(&o, fresh, 0, (CONST UB *)buf, size);
 			o.direct = FALSE;
 			if ( er >= E_OK ) er = part_give(&o, e + RS_PLACE, TRUE);
 			if ( er >= E_OK ) {
@@ -6904,7 +8081,7 @@ EXPORT ER ts_obj_wri_res( ID vol, CONST TS_UUID *uuid, INT recno, INT resno,
 			}
 			if ( er >= E_OK ) er = res_store(&o, &rt);
 		}
-		obj_touch(&o);
+		if ( recno != TSFSO_ICON_REC ) obj_touch(&o); else obj_chg(&o);	/* the icon is no content */
 		if ( er >= E_OK ) er = obj_store(&o);
 	}
 	res_free(&rt);
@@ -7015,7 +8192,7 @@ EXPORT ER ts_obj_del_res( ID vol, CONST TS_UUID *uuid, INT recno, INT resno )
 			res_remove(&rt, at);
 			er = res_store(&o, &rt);
 		}
-		obj_touch(&o);
+		if ( recno != TSFSO_ICON_REC ) obj_touch(&o); else obj_chg(&o);	/* the icon is no content */
 		if ( er >= E_OK ) er = obj_store(&o);
 	}
 	res_free(&rt);

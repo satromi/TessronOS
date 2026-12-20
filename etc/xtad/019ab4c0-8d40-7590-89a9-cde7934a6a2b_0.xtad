@@ -6,20 +6,67 @@
 <font size="28"><font color="#51aefb"><bold>□屑実身操作</bold></font></font>
 </p>
 <p>
-<font size="14">屑実身操作は、どの仮身からも参照されなくなってしまった実身（屑実身と呼ぶ）を探して復活させることができる機能です。</font>
+<font size="18">□屑実身とは</font>
 </p>
 <p>
-<font size="18">□使い方</font>
+実身は、どれかの仮身から指されている間は残ります。最後の仮身を削除すると、実身はどの仮身からも指されない「屑実身」になります。屑実身はすぐには消えず、ディスクに残っています。屑実身操作は、屑実身を一覧にして、取り出したり、完全に削除したりするシステムの道具です(<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019ab4c0-8d40-73d0-a33e-ae003dd72a51" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="97" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>)。
 </p>
 <p>
-1.右クリックメニューで「小物」、「屑実身操作」を選択する。
+アプリケーションをシステム環境設定で削除したときも、プログラムの実身や原紙は屑実身として残ります。
 </p>
 <p>
-<font size="14">2.ウインドウが開くので、表示された屑実身を仮身一覧等のウインドウにドラッグすると実身を復活させることができる。</font>
+<font size="18">□屑実身を見る</font>
 </p>
 <p>
-<br/>
-
+どのウインドウのメニューにもある〈屑実身操作〉を選ぶと、屑実身操作のウインドウが開き、屑実身の仮身が並びます。一覧に出るのは、読むことのできる屑実身です。システムが使う実身は出ません。
+</p>
+<p>
+・〈表示〉の〈再表示〉で、一覧を作り直します。<br/>
+・〈表示〉の〈全画面表示〉(Ctrl+L)で、ウインドウを画面いっぱいに広げます。<br/>
+・仮身をダブルクリックすると、その実身を開いて中身を確かめられます。
+</p>
+<p>
+屑実身操作のウインドウは1つだけ開きます。開いているときにもう一度〈屑実身操作〉を選ぶと、そのウインドウが前に出て、一覧が作り直されます。
+</p>
+<p>
+<font size="18">□屑実身を戻す</font>
+</p>
+<p>
+屑実身を戻すには、仮身をほかのウインドウに置きます。
+</p>
+<p>
+・屑実身操作のウインドウから、仮身一覧や文章、図形のウインドウへ仮身を運んで離します。そこに仮身が置かれ、屑実身操作の一覧の仮身はそのまま残ります。<br/>
+・または、仮身を選んで〈編集〉の〈トレーへ複写〉(Ctrl+C)を選び、戻したいウインドウでトレーから複写します。屑実身操作のウインドウでは、〈トレーへ移動〉(Ctrl+X)もトレーへの複写として働きます。
+</p>
+<p>
+置いた先のウインドウを保存すると、実身は仮身から指されるので、屑実身でなくなります。〈再表示〉を選ぶと、一覧からも消えます。
+</p>
+<p>
+プログラムの実身を戻したときは、それだけではプログラム箱に戻りません。その仮身を<link id="019ab372-4302-7ae6-b537-1f100ceb335b_0.xtad" vobjid="019ab4c0-8d40-7119-b477-e2f95f4d3d45" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>の〈バージョン〉の一覧にドロップすると、プログラム箱に登録し直され、原紙なども屑実身でなくなります。
+</p>
+<p>
+<font size="18">□屑実身を消す</font>
+</p>
+<p>
+1. 消したい仮身を選びます。いくつも選べます。<br/>
+2. 〈編集〉の〈削除〉(Delete)を選びます。<br/>
+3. 「実身「名前」を完全に削除しますか？」(いくつも選んだときは「n件の実身を完全に削除しますか？」)、「この操作は取り消せません。」と尋ねられるので、〈はい〉を押します。
+</p>
+<p>
+完全に削除した実身は、元に戻せません。その実身を開いているウインドウは閉じられます。削除した実身が仮身で指していた実身は、それで指す仮身がなくなれば、新しく屑実身になります。削除する権利がない実身では、管理者のパスワードを尋ねられることがあります。
+</p>
+<p>
+<font size="18">□参照の数え直し</font>
+</p>
+<p>
+実身がいくつの仮身から指されているかの数が、何かの理由で実際と合わなくなることがあります。メニューの〈再探索〉を選び、確認のパネルで〈数え直す〉を押すと、システムが数え直して直します。終わると「n件の実身のうち、m件の参照数を修正しました。」か「n件の実身の参照数はすべて正しい値でした。」と知らされます。
+</p>
+<p>
+<font size="18">□注意</font>
+</p>
+<p>
+・屑実身操作は、削除したものを取り出すための道具なので、それ自身はシステム環境設定から削除できません。<br/>
+・どこからもたどれなくなった実身がディスクの検査で見つかったときは、小物「ディスク修復」がそれを集めます。困ったときは<link id="01a23f1c-9e16-7029-99d8-a1c23d9eeca7_0.xtad" vobjid="019ab4c0-8d40-76e8-87b0-54da3f61a244" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>も見てください。
 </p>
 </document>
 </tad>

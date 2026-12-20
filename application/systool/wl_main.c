@@ -20,8 +20,9 @@
  *	desktop sees every window; it says when the windows on the screen or
  *	their order change, and the list is made again. Opening a link of the
  *	list brings the window that shows its object to the front, as
- *	opening an object already open does. The window has no menu, as it
- *	had none in the desktop. What it does is said on the console for the
+ *	opening an object already open does. Its menu is the window's
+ *	default one (SYSDEF_MENU_PLAIN): 閉じる and the tail every window's
+ *	menu ends with. What it does is said on the console for the
  *	tests ("winlist: ...").
  */
 
@@ -161,7 +162,7 @@ static BOOL wl_command( CONST char *code, CONST T_VOBJ *v )
 
 static CONST T_FGBOX	wl_box = {
 	.name = "ウインドウ一覧", .start = wl_start, .begin = wl_begin, .load = wl_load, .listen = wl_listen,
-	.shown = wl_shown, .command = wl_command, .open = wl_open, .menu_def = "",
+	.shown = wl_shown, .command = wl_command, .open = wl_open, .menu_def = SYSDEF_MENU_PLAIN,
 };
 
 CONST T_FGBOX	*fg_box = &wl_box;

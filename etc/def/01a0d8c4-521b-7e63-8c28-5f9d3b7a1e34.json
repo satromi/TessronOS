@@ -19,9 +19,10 @@
       "id": "microscript",
       "kind": "app",
       "name": "マイクロスクリプト",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": false,
       "builtin": false,
+      "peek": true,
       "base": [
         "a22ca516-a22c-7fdb-81fd-04cda3e1c8af"
       ]

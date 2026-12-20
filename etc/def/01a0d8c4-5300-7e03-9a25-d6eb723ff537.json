@@ -39,6 +39,15 @@
       ],
       "acl": [],
       "records": []
+    },
+    "font": {
+      "faces": [
+        {
+          "index": 0,
+          "name": "Noto Sans JP",
+          "base": "Noto Color Emoji"
+        }
+      ]
     }
   }
 }

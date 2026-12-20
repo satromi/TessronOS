@@ -44,6 +44,14 @@
  *
  *	Bytes go in and out through buffers of the kernel's, with knl_ua_get
  *	and knl_ua_put (PAN).
+ *
+ *	As many devices as the processes open: each entry is made once and
+ *	kept for the next (its place does not move: the streams and the
+ *	waiters hold it), in a table that doubles when it is full, the one
+ *	before left in place, so that open_of reads it without a lock. An
+ *	entry has a place for each endpoint a device can have besides the
+ *	control endpoint, 15 IN and 15 OUT (USB_EPS), found by the
+ *	endpoint's address, so a stream always has its place.
  */
 
 #include <sys/machine.h>
@@ -53,16 +61,21 @@
 #include <ts/svc.h>
 #include <ts/proc.h>
 #include <ts/usb.h>
+#include <ts/ob.h>
+#include "obj/obj.h"
 #include "usbdev.h"
 
-#define US_OPEN_MAX	8		/* devices open by processes in all */
-#define US_IN_MAX	8		/* IN endpoints with a stream, a device */
+#define USB_EPS		30		/* endpoints besides the control endpoint: 1 to 15, IN and OUT */
 #define US_RING		( 64 * 1024 )	/* bytes kept for an IN endpoint */
 #define US_XFER_MAX	( 64 * 1024 )	/* the longest transfer */
 #define US_TMO_MAX	10000		/* ms a request holds the manager at most */
 #define US_IFS		32		/* interfaces whose setting is kept */
 
+struct usopen;
+
 typedef struct {
+	struct usopen *o;		/* the device's entry, for the manager's calls */
+	INT	k;			/* the endpoint's place in it, its bit of the flag */
 	UB	addr;			/* 0: none */
 	USBEP	ep;
 	USBPIPE	*pipe;
@@ -73,16 +86,18 @@ typedef struct {
 	BOOL	out;			/* an isochronous OUT endpoint's packets to send */
 } USIN;
 
-typedef struct {
+typedef struct usopen {
 	ID	pid;			/* 0: a free entry */
 	INT	handle;			/* the device's number in the tree */
 	USBDEV	*dev;			/* NULL once it is gone */
 	ID	flg;			/* bit n: endpoint n's ring took a piece; bit 31: gone */
 	UB	alt[US_IFS];		/* the alternate setting picked for each interface */
-	USIN	in[US_IN_MAX];
+	USIN	in[USB_EPS];
 } USOPEN;
 
-LOCAL USOPEN	us_open[US_OPEN_MAX];
+LOCAL USOPEN	**volatile us_tab = NULL;	/* by the number given, less one */
+LOCAL volatile INT us_n = 0;
+LOCAL INT	us_cap = 0;
 LOCAL ID	us_mtx;			/* opening and closing, one at a time */
 
 #define FLG_GONE	0x80000000U
@@ -96,31 +111,69 @@ LOCAL BOOL user_ok( CONST void *p, SZ len, BOOL write )
 LOCAL USOPEN *open_of( INT h )
 {
 	ID	pid = ts_get_pid();
+	INT	n = us_n;
+	USOPEN	**t = us_tab;
 
-	if ( h <= 0 || h > US_OPEN_MAX || pid <= 0 || us_open[h - 1].pid != pid ) {
+	if ( h <= 0 || h > n || t == NULL || pid <= 0 || t[h - 1]->pid != pid ) {
 		return NULL;
 	}
-	return &us_open[h - 1];
+	return t[h - 1];
+}
+
+/* An endpoint's place in an entry, by its address (1 to 15, IN with 0x80) */
+Inline INT ep_slot( UB addr )
+{
+	return (INT)( addr & 0x0f ) - 1 + ( ( addr & 0x80 ) ? 15 : 0 );
+}
+
+/* An entry not in use, one more made when every one is: NULL without memory. Under us_mtx. */
+LOCAL USOPEN *free_entry( INT *p_h )
+{
+	USOPEN	**t = us_tab, *o;
+	INT	i, k, cap = us_cap;
+
+	for ( i = 0; i < us_n; i++ ) {
+		if ( us_tab[i]->pid == 0 ) {
+			*p_h = i + 1;
+			return us_tab[i];
+		}
+	}
+	if ( us_n >= us_cap ) {
+		cap = ( us_cap > 0 ) ? us_cap * 2 : 8;
+		t = (USOPEN **)Kcalloc((SZ)cap, sizeof(USOPEN *));
+		if ( t == NULL ) return NULL;
+		for ( i = 0; i < us_n; i++ ) t[i] = us_tab[i];
+	}
+	o = (USOPEN *)Kcalloc(1, sizeof(USOPEN));
+	if ( o == NULL ) {
+		if ( t != us_tab ) Kfree(t);
+		return NULL;
+	}
+	for ( k = 0; k < USB_EPS; k++ ) {
+		o->in[k].o = o;
+		o->in[k].k = k;
+	}
+	t[us_n] = o;
+	__sync_synchronize();		/* the entry and the table before the count that shows them */
+	us_tab = t;
+	us_cap = cap;
+	us_n++;
+	*p_h = us_n;
+	return o;
 }
 
 /* ---------------------------------------------------------------- the streams IN */
 
 /*
- * The streams are told apart by a context of their own: the device's
- * entry and the endpoint's place in it.
+ * A stream's context is its endpoint's place, which knows the device's
+ * entry and its own number in it.
  */
-typedef struct {
-	USOPEN	*o;
-	INT	k;
-} USCTX;
-
-LOCAL USCTX	us_ctx[US_OPEN_MAX][US_IN_MAX];
 
 /* One finished transfer of an IN endpoint, with the manager's lock held: kept as a piece */
 LOCAL void in_piece( void *ctx, DMABUF *b, INT off, INT len, INT err )
 {
-	USCTX	*c = (USCTX *)ctx;
-	USIN	*e = &c->o->in[c->k];
+	USIN	*e = (USIN *)ctx;
+	USOPEN	*o = e->o;
 	INT	need, i;
 	UB	hdr[2];
 
@@ -129,7 +182,7 @@ LOCAL void in_piece( void *ctx, DMABUF *b, INT off, INT len, INT err )
 	}
 	if ( err != 0 ) {
 		e->failed = TRUE;
-		if ( c->o->flg > 0 ) tk_set_flg(c->o->flg, 1U << c->k);
+		if ( o->flg > 0 ) tk_set_flg(o->flg, 1U << e->k);
 		return;
 	}
 	if ( len < 0 ) {
@@ -163,7 +216,7 @@ LOCAL void in_piece( void *ctx, DMABUF *b, INT off, INT len, INT err )
 	}
 	e->used += need;
 	e->pieces++;
-	if ( c->o->flg > 0 ) tk_set_flg(c->o->flg, 1U << c->k);
+	if ( o->flg > 0 ) tk_set_flg(o->flg, 1U << e->k);
 }
 
 /* The packet an isochronous OUT stream sends next, with the manager's lock held: none, 0 */
@@ -171,8 +224,7 @@ LOCAL INT take_piece( USIN *e, UB *k, INT len );
 
 LOCAL INT out_fill( void *ctx, UB *dst, INT max )
 {
-	USCTX	*c = (USCTX *)ctx;
-	USIN	*e = &c->o->in[c->k];
+	USIN	*e = (USIN *)ctx;
 	INT	n;
 
 	if ( e->ring == NULL ) {
@@ -182,7 +234,7 @@ LOCAL INT out_fill( void *ctx, UB *dst, INT max )
 	if ( n < 0 ) {
 		return 0;
 	}
-	if ( c->o->flg > 0 ) tk_set_flg(c->o->flg, 1U << c->k);	/* room in the ring */
+	if ( e->o->flg > 0 ) tk_set_flg(e->o->flg, 1U << e->k);	/* room in the ring */
 	return n;
 }
 
@@ -191,7 +243,7 @@ LOCAL void close_streams( USOPEN *o )
 {
 	INT	i;
 
-	for ( i = 0; i < US_IN_MAX; i++ ) {
+	for ( i = 0; i < USB_EPS; i++ ) {
 		USIN	*e = &o->in[i];
 
 		if ( e->pipe != NULL && o->dev != NULL ) {
@@ -254,13 +306,35 @@ LOCAL INT svc_us_lst_dev( T_USBDEV *list, INT max )
 	return n;
 }
 
-/* us_get_dsc: a descriptor of any device, read over its control endpoint */
+/*
+ * Whether the caller may work device dev raw for ops: as its device
+ * object lets it (knl_ob_permit_on; a device on the bus is the person's
+ * it was given to, obdev.c seat_raw), and from the active session alone
+ * (knl_ses_at_front) -- a session behind sends nothing to the devices of
+ * the person at the machine
+ */
+LOCAL ER us_may( INT dev, UINT ops )
+{
+	TS_UUID	u;
+	ID	pid = ts_get_pid();
+
+	if ( pid <= 0 ) return E_OK;
+	if ( knl_obusb_uuid(dev, &u) < E_OK ) return E_NOEXS;
+	if ( ( knl_ob_permit_on(&u, knl_ob_crd_of(pid)) & ops ) != ops || !knl_ses_at_front(pid) ) {
+		return E_OACV;
+	}
+	return E_OK;
+}
+
+/* us_get_dsc: a descriptor of a device, read over its control endpoint */
 LOCAL INT svc_us_get_dsc( INT dev, UINT type, UINT index, void *buf, INT len )
 {
 	UB	*k;
 	INT	n;
+	ER	er;
 
 	if ( len <= 0 || len > 4096 ) return E_PAR;
+	if ( ( er = us_may(dev, OB_OP_READ) ) < E_OK ) return er;
 	if ( !user_ok(buf, len, TRUE) ) return E_MACV;
 	k = (UB *)Kmalloc((SZ)len);
 	if ( k == NULL ) return E_NOMEM;
@@ -275,11 +349,14 @@ LOCAL INT svc_us_opn_dev( INT dev )
 {
 	T_CFLG	cf;
 	USBDEV	*d;
+	USOPEN	*o;
 	ID	pid = ts_get_pid(), flg;
-	INT	i, h = 0;
+	INT	k, h = 0;
 	ER	er = E_OK;
 
 	if ( pid <= 0 ) return E_CTX;
+	er = us_may(dev, OB_OP_WRITE);
+	if ( er < E_OK ) return er;
 	knl_memset(&cf, 0, sizeof(cf));
 	cf.flgatr = TA_TFIFO | TA_WMUL;
 	flg = tk_cre_flg(&cf);
@@ -291,28 +368,23 @@ LOCAL INT svc_us_opn_dev( INT dev )
 		er = E_NOEXS;
 	} else if ( d->role != USB_ROLE_NONE || d->user != NULL ) {
 		er = E_BUSY;				/* a class driver's, or another process's */
+	} else if ( ( o = free_entry(&h) ) == NULL ) {
+		er = E_NOMEM;
 	} else {
-		for ( i = 0; i < US_OPEN_MAX && h == 0; i++ ) {
-			if ( us_open[i].pid == 0 ) {
-				USOPEN	*o = &us_open[i];
-				INT	k;
+		for ( k = 0; k < USB_EPS; k++ ) {
+			UB	*ring = o->in[k].ring;
 
-				for ( k = 0; k < US_IN_MAX; k++ ) {
-					UB	*ring = o->in[k].ring;
-
-					knl_memset(&o->in[k], 0, sizeof(o->in[k]));
-					o->in[k].ring = ring;
-				}
-				knl_memset(o->alt, 0, sizeof(o->alt));
-				o->pid = pid;
-				o->handle = dev;
-				o->dev = d;
-				o->flg = flg;
-				d->user = o;
-				h = i + 1;
-			}
+			knl_memset(&o->in[k], 0, sizeof(o->in[k]));
+			o->in[k].o = o;
+			o->in[k].k = k;
+			o->in[k].ring = ring;
 		}
-		if ( h == 0 ) er = E_LIMIT;
+		knl_memset(o->alt, 0, sizeof(o->alt));
+		o->pid = pid;
+		o->handle = dev;
+		o->dev = d;
+		o->flg = flg;
+		d->user = o;
 	}
 	knl_usb_unlock();
 	tk_unl_mtx(us_mtx);
@@ -444,8 +516,8 @@ LOCAL INT take_piece( USIN *e, UB *k, INT len )
 LOCAL INT xfer_in( USOPEN *o, UB addr, UB *k, INT len, TMO tmo )
 {
 	USBEP	ep;
-	USIN	*e = NULL;
-	INT	i, slot = -1, got = -1;
+	USIN	*e = &o->in[ep_slot(addr)];
+	INT	got = -1;
 	UINT	ptn;
 	ER	er = E_OK;
 
@@ -454,17 +526,10 @@ LOCAL INT xfer_in( USOPEN *o, UB addr, UB *k, INT len, TMO tmo )
 		knl_usb_unlock();
 		return E_NOEXS;
 	}
-	for ( i = 0; i < US_IN_MAX; i++ ) {
-		if ( o->in[i].addr == addr && o->in[i].pipe != NULL ) e = &o->in[i];
-		if ( o->in[i].pipe == NULL && slot < 0 ) slot = i;
-	}
-	if ( e == NULL ) {
-		if ( slot < 0 ) {
-			er = E_LIMIT;
-		} else if ( !find_ep(o, addr, &ep) ) {
+	if ( e->pipe == NULL ) {
+		if ( !find_ep(o, addr, &ep) ) {
 			er = E_NOEXS;
 		} else {
-			e = &o->in[slot];
 			if ( e->ring == NULL ) e->ring = (UB *)Kmalloc(US_RING);
 			if ( e->ring == NULL ) {
 				er = E_NOMEM;
@@ -479,10 +544,7 @@ LOCAL INT xfer_in( USOPEN *o, UB addr, UB *k, INT len, TMO tmo )
 				e->ep = ep;
 				e->head = e->tail = e->used = e->pieces = 0;
 				e->failed = FALSE;
-				us_ctx[o - us_open][slot].o = o;
-				us_ctx[o - us_open][slot].k = slot;
-				er = o->dev->hc->ops->stream_open(o->dev->hc, o->dev, &e->ep, x, in_piece,
-								  &us_ctx[o - us_open][slot], &e->pipe);
+				er = o->dev->hc->ops->stream_open(o->dev->hc, o->dev, &e->ep, x, in_piece, e, &e->pipe);
 				if ( er < E_OK ) {
 					e->pipe = NULL;
 					e->addr = 0;
@@ -493,7 +555,7 @@ LOCAL INT xfer_in( USOPEN *o, UB addr, UB *k, INT len, TMO tmo )
 		}
 	}
 	if ( er >= E_OK ) {
-		(void)tk_clr_flg(o->flg, ~( 1U << ( e - o->in ) ));
+		(void)tk_clr_flg(o->flg, ~( 1U << e->k ));
 		got = take_piece(e, k, len);
 	}
 	knl_usb_unlock();
@@ -502,7 +564,7 @@ LOCAL INT xfer_in( USOPEN *o, UB addr, UB *k, INT len, TMO tmo )
 
 	/* nothing yet: wait for a piece, outside the lock */
 	for ( ;; ) {
-		er = tk_wai_flg(o->flg, ( 1U << ( e - o->in ) ) | FLG_GONE, TWF_ORW | TWF_BITCLR, &ptn, tmo);
+		er = tk_wai_flg(o->flg, ( 1U << e->k ) | FLG_GONE, TWF_ORW | TWF_BITCLR, &ptn, tmo);
 		if ( er < E_OK ) return er;
 		knl_usb_lock();
 		if ( o->dev == NULL ) {
@@ -523,41 +585,28 @@ LOCAL INT xfer_in( USOPEN *o, UB addr, UB *k, INT len, TMO tmo )
 /* A transfer OUT on an isochronous endpoint: one packet put in its stream's ring, waiting up to tmo for room */
 LOCAL INT xfer_iso_out( USOPEN *o, CONST USBEP *ep, UB *k, INT len, TMO tmo )
 {
-	USIN	*e = NULL;
-	INT	i, slot = -1;
+	USIN	*e = &o->in[ep_slot(ep->addr)];
 	UINT	ptn;
 	ER	er = E_OK;
 
 	knl_usb_lock();
-	for ( i = 0; i < US_IN_MAX; i++ ) {
-		if ( o->in[i].addr == ep->addr && o->in[i].pipe != NULL ) e = &o->in[i];
-		if ( o->in[i].pipe == NULL && slot < 0 ) slot = i;
-	}
 	if ( len > ep->esit ) {
 		er = E_PAR;				/* more than a service carries */
-	} else if ( e == NULL ) {
-		if ( slot < 0 ) {
-			er = E_LIMIT;
+	} else if ( e->pipe == NULL ) {
+		if ( e->ring == NULL ) e->ring = (UB *)Kmalloc(US_RING);
+		if ( e->ring == NULL ) {
+			er = E_NOMEM;
 		} else {
-			e = &o->in[slot];
-			if ( e->ring == NULL ) e->ring = (UB *)Kmalloc(US_RING);
-			if ( e->ring == NULL ) {
-				er = E_NOMEM;
-			} else {
-				e->addr = ep->addr;
-				e->ep = *ep;
-				e->head = e->tail = e->used = e->pieces = 0;
-				e->failed = FALSE;
-				e->out = TRUE;
-				us_ctx[o - us_open][slot].o = o;
-				us_ctx[o - us_open][slot].k = slot;
-				er = o->dev->hc->ops->stream_open_out(o->dev->hc, o->dev, &e->ep, out_fill,
-								      &us_ctx[o - us_open][slot], &e->pipe);
-				if ( er < E_OK ) {
-					e->pipe = NULL;
-					e->addr = 0;
-					e->out = FALSE;
-				}
+			e->addr = ep->addr;
+			e->ep = *ep;
+			e->head = e->tail = e->used = e->pieces = 0;
+			e->failed = FALSE;
+			e->out = TRUE;
+			er = o->dev->hc->ops->stream_open_out(o->dev->hc, o->dev, &e->ep, out_fill, e, &e->pipe);
+			if ( er < E_OK ) {
+				e->pipe = NULL;
+				e->addr = 0;
+				e->out = FALSE;
 			}
 		}
 	}
@@ -588,9 +637,9 @@ LOCAL INT xfer_iso_out( USOPEN *o, CONST USBEP *ep, UB *k, INT len, TMO tmo )
 			knl_usb_kick();
 			return len;
 		}
-		(void)tk_clr_flg(o->flg, ~( 1U << ( e - o->in ) ));
+		(void)tk_clr_flg(o->flg, ~( 1U << e->k ));
 		knl_usb_unlock();
-		er = tk_wai_flg(o->flg, ( 1U << ( e - o->in ) ) | FLG_GONE, TWF_ORW | TWF_BITCLR, &ptn, tmo);
+		er = tk_wai_flg(o->flg, ( 1U << e->k ) | FLG_GONE, TWF_ORW | TWF_BITCLR, &ptn, tmo);
 		knl_usb_lock();
 		if ( er >= E_OK && o->dev == NULL ) er = E_NOEXS;
 		if ( er >= E_OK && e->pipe == NULL ) er = E_OBJ;	/* the stream was closed meanwhile */
@@ -608,7 +657,7 @@ LOCAL INT svc_us_xfer( INT h, UINT ep, void *data, INT len, TMO tmo )
 	ER	er;
 
 	if ( o == NULL ) return E_ID;
-	if ( len < 0 || len > US_XFER_MAX || tmo < TMO_FEVR || ( ep & 0x0f ) == 0 ) return E_PAR;
+	if ( len < 0 || len > US_XFER_MAX || tmo < TMO_FEVR || ( ep & 0x0f ) == 0 || ( ep & ~0x8fU ) != 0 ) return E_PAR;
 	if ( len > 0 && !user_ok(data, len, in) ) return E_MACV;
 	k = (UB *)Kmalloc(len > 0 ? (SZ)len : 1);
 	if ( k == NULL ) return E_NOMEM;
@@ -701,11 +750,12 @@ EXPORT void knl_uusb_detach( USBDEV *dev )
 /* A program's stream is open: the manager serves the controllers often */
 EXPORT BOOL knl_uusb_active( void )
 {
-	INT	i, k;
+	INT	i, k, n = us_n;
+	USOPEN	**t = us_tab;
 
-	for ( i = 0; i < US_OPEN_MAX; i++ ) {
-		for ( k = 0; k < US_IN_MAX && us_open[i].pid != 0; k++ ) {
-			if ( us_open[i].in[k].pipe != NULL ) return TRUE;
+	for ( i = 0; t != NULL && i < n; i++ ) {
+		for ( k = 0; k < USB_EPS && t[i]->pid != 0; k++ ) {
+			if ( t[i]->in[k].pipe != NULL ) return TRUE;
 		}
 	}
 	return FALSE;
@@ -714,12 +764,13 @@ EXPORT BOOL knl_uusb_active( void )
 /* The devices a process opened, closed as it ends (proc.c) */
 EXPORT void knl_us_prc_end( ID pid )
 {
-	INT	i;
+	INT	i, n = us_n;
+	USOPEN	**t = us_tab;
 
 	if ( pid <= 0 ) return;
-	for ( i = 0; i < US_OPEN_MAX; i++ ) {
-		if ( us_open[i].pid == pid ) {
-			close_entry(&us_open[i]);
+	for ( i = 0; t != NULL && i < n; i++ ) {
+		if ( t[i]->pid == pid ) {
+			close_entry(t[i]);
 		}
 	}
 }

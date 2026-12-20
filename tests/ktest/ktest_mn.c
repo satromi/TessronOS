@@ -202,8 +202,8 @@ LOCAL void test_menu( void )
 	knl_memcpy(names[0], "一", 4);
 	knl_memcpy(names[1], "二", 4);
 	KT_ASSERT_ER(mn_set_lst(mid, &acc, "acc.item", (CONST UB *)names, WM_LABEL_MAX, 2), E_OK);
-	KT_ASSERT_ER(mn_set_lst(mid, &acc, "acc.item", (CONST UB *)names, WM_LABEL_MAX, 2),
-		     E_NOEXS);			/* filled once */
+	/* filled again: the items of before go and the list is filled anew */
+	KT_ASSERT_ER(mn_set_lst(mid, &acc, "acc.item", (CONST UB *)names, WM_LABEL_MAX, 2), E_OK);
 	KT_ASSERT_EQ(mn_get_atr(mid, &acc, "acc.item"), 0);
 	KT_ASSERT_ER(mn_del_men(mid), E_OK);
 	KT_ASSERT_ER(mn_del_men(mid), E_ID);
@@ -291,6 +291,11 @@ LOCAL void test_many_apps( void )
 		KT_ASSERT_ER(mn_chg_idx(mid, &ed, "exec.app", i, 0), E_OK);
 	}
 	KT_ASSERT_ER(mn_chg_idx(mid, &ed, "exec.app", KT_MANY_APPS, 0), E_NOEXS);
+	/* the one a double click opens it with, underlined: the state is kept as set */
+	KT_ASSERT_ER(mn_chg_idx(mid, &ed, "exec.app", 0, MN_NOW), E_OK);
+	KT_ASSERT_EQ(mn_get_atr(mid, &ed, "exec.app"), MN_NOW);
+	KT_ASSERT_ER(mn_chg_idx(mid, &ed, "exec.app", 0, MN_NOW | MN_GREY), E_OK);
+	KT_ASSERT_EQ(mn_get_atr(mid, &ed, "exec.app"), MN_NOW | MN_GREY);
 	KT_ASSERT_ER(mn_del_men(mid), E_OK);
 
 	/* fixed: the entry it opens with; the list is still the object's twelve */
@@ -342,6 +347,73 @@ LOCAL void test_many_apps( void )
 	test_many_apps_end(&u, v, a);
 }
 
+/*
+ * A source file taken in: its applist names 基本文章編集 with no "name"
+ * of its own, as ファイル変換 writes it, and a program the system does
+ * not have. 実行's list is 基本文章編集, shown by the program's own name
+ * and the one a double click opens it with, then コード編集 for the kind
+ * c; the program not there is not in it.
+ */
+LOCAL void test_file_apps( void )
+{
+	static CONST char	js[] = "{\"name\":\"main\",\"applist\":{\"basic-text-editor\":{\"defaultOpen\":true},"
+		"\"kt-no-such-program\":{}},\"tessronos\":{\"file\":{\"name\":\"main.c\",\"mediatype\":\"text/x-c\","
+		"\"size\":0,\"source\":\"posix\"}}}";
+	T_VOBJ		*v = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
+	DTAPP		*a = (DTAPP *)Kmalloc(sizeof(DTAPP) * 64);
+	CONST DTPROG	*te, *ce;
+	T_OBCRE		c;
+	TS_UUID		u;
+	UB		**names;
+	INT		n, nn, dflt = -1;
+
+	KT_ASSERT(v != NULL && a != NULL);
+	if ( v == NULL || a == NULL ) {
+		if ( v != NULL ) Kfree(v);
+		if ( a != NULL ) Kfree(a);
+		return;
+	}
+	(void)dt_prog_start();
+	te = dt_prog_find((CONST UB *)"basic-text-editor");
+	ce = dt_prog_find((CONST UB *)"tessronos-codeedit");
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)js;
+	c.jsonsz = (INT)sizeof(js) - 1;
+	KT_ASSERT_ER(ob_cre_obj(&c, &u), E_OK);
+	tad_vobj_init(v);
+	v->target = u;
+
+	/* every entry counted, as the places of om_store_app_id are */
+	KT_ASSERT_EQ(om_link_napps(v), 2);
+	names = om_store_apps(&u, &nn);
+	KT_ASSERT(names != NULL && nn == 2 && names[0][0] == 0 && names[1][0] == 0);
+	om_apps_free(names, nn);
+
+	if ( te == NULL || ce == NULL ) {
+		(void)ob_del_obj(&u);
+		tad_vobj_clear(v);
+		Kfree(v);
+		Kfree(a);
+		KT_SKIP("no 基本文章編集 or コード編集 in the program box");
+	}
+	n = dt_app_list(v, a, 64, &dflt);
+	KT_ASSERT_EQ(n, 2);
+	if ( n == 2 ) {
+		KT_ASSERT(same(a[0].id, "basic-text-editor"));
+		KT_ASSERT(same(a[0].name, (CONST char *)te->name));
+		KT_ASSERT(a[0].listed);
+		KT_ASSERT(same(a[1].id, "tessronos-codeedit"));
+		KT_ASSERT(!a[1].listed);
+	}
+	KT_ASSERT_EQ(dflt, 0);
+	dt_app_free(a, n);
+	(void)ob_del_obj(&u);
+	tad_vobj_clear(v);
+	Kfree(v);
+}
+
 /* The system's items set for a virtual object, and what is not theirs */
 LOCAL void test_vmn( void )
 {
@@ -382,14 +454,16 @@ LOCAL void test_vmn( void )
 	KT_ASSERT_EQ(mn_get_atr(mid, &vd, "vobj.open"), 0);
 	KT_ASSERT_EQ(mn_get_atr(mid, &vd, "vobj.close"), MN_GREY);
 	KT_ASSERT_EQ(mn_get_atr(mid, &vd, "vobj.reconnect"), MN_HIDE);
-	KT_ASSERT_EQ(mn_get_atr(mid, &rd, "real.lock"), MN_GREY);
-	KT_ASSERT_EQ(mn_get_atr(mid, &rd, "real.unlock"), MN_HIDE);
+	/* 起動固定 is set in 管理情報 alone: 実身操作 has no item of it */
+	KT_ASSERT_EQ(mn_get_atr(mid, &rd, "real.lock"), E_NOEXS);
+	KT_ASSERT_EQ(mn_get_atr(mid, &rd, "real.unlock"), E_NOEXS);
 	(void)mn_del_men(mid);
 
 	/*
 	 * Whether what a link opens with can be fixed, as a program's menu
-	 * asks it (DT_RQ_LINK_STATE): not for one whose applist names no
-	 * program, for one that opens with a program
+	 * asks it (DT_RQ_LINK_STATE): one whose applist names no program
+	 * can be fixed to the program of its kind a double click opens it
+	 * with, when there is one; one that opens with a program can be
 	 */
 	{
 		T_DTREQ	rq;
@@ -400,7 +474,7 @@ LOCAL void test_vmn( void )
 		rq.req = DT_RQ_LINK_STATE;
 		rq.target = cab;
 		KT_ASSERT_ER(dt_link_state_req(&rq, &an), E_OK);
-		KT_ASSERT_EQ(an.flags & DT_F_LOCKABLE, 0);
+		KT_ASSERT_EQ(an.flags & DT_F_LOCKABLE, ( dt_kind_prog(v) != NULL ) ? DT_F_LOCKABLE : 0);
 		rq.target = def_of(SYSDEF_PROG_BOX);
 		knl_memset(&an, 0, sizeof(an));
 		KT_ASSERT_ER(dt_link_state_req(&rq, &an), E_OK);
@@ -655,8 +729,10 @@ LOCAL void test_session( void )
 /*
  * The candidates of a conversion, listed by the system for a plain
  * window (OB_WR_CAND): a window of its own under the composition's box,
- * a press on its second name told to the window as a press on
- * OB_WR_CAND with code 1, and taken away again with n 0.
+ * with the standard frame and a bar down its right side, a press on its
+ * second name told to the window as a press on OB_WR_CAND with code 1,
+ * a press on the bar's track below the knob as OB_CAND_NEXT, and taken
+ * away again with n 0. What the bar's codes ask, in pages.
  */
 LOCAL void test_cand( void )
 {
@@ -696,13 +772,27 @@ LOCAL void test_cand( void )
 	KT_ASSERT(ob_ntf_evt(kw, OB_REC_ANY, &req, port) > 0);
 	KT_ASSERT_ER(ob_rea_rec(kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz), E_OK);
 
-	/* listed under the box from (20, 30) to (20, 50) of the work area */
-	KT_ASSERT_ER(ob_cand_put(kw, 20, 30, 50, names, 3, 0, 0, 12), E_OK);
+	KT_ASSERT_EQ(ob_cand_pages(OB_CAND_NEXT, 1, 12), 1);
+	KT_ASSERT_EQ(ob_cand_pages(OB_CAND_PREV, 10, 12), -1);
+	KT_ASSERT_EQ(ob_cand_pages(OB_CAND_TO | 10, 1, 30), 1);
+	KT_ASSERT_EQ(ob_cand_pages(OB_CAND_TO | 30, 1, 30), 3);
+	KT_ASSERT_EQ(ob_cand_pages(OB_CAND_TO | 5, 19, 30), -2);
+	KT_ASSERT_EQ(ob_cand_pages(OB_CAND_TO | 3, 1, 30), 0);
+	KT_ASSERT_EQ(ob_cand_pages(1, 1, 30), 0);
+
+	/* listed under the box from (20, 30) to (20, 50) of the work area: the first 3 of 12 */
+	KT_ASSERT_ER(ob_cand_put(kw, 20, 30, 50, names, 3, 0, 1, 12), E_OK);
 	pop = wm_at(wp.wleft + 24, wp.wtop + 56);
 	KT_ASSERT(pop > 0 && wm_ref(pop, &pw) >= E_OK && ( pw.attr & WM_ATTR_POPUP ) != 0);
 	if ( pop > 0 ) {
+		T_WMBAR	b;
+
 		KT_ASSERT_EQ(pw.outer.left, wp.wleft + 20);
 		KT_ASSERT_EQ(pw.outer.top, wp.wtop + 52);
+		KT_ASSERT(( pw.attr & ( WM_ATTR_FRAME | WM_ATTR_RBAR | WM_ATTR_TITLE ) ) == ( WM_ATTR_FRAME | WM_ATTR_RBAR ));
+		KT_ASSERT(pw.work.left > pw.outer.left && pw.work.right + 12 <= pw.outer.right);
+		KT_ASSERT_ER(wm_bar(pop, WM_BAR_R, &b), E_OK);
+		KT_ASSERT(b.lo == 1 && b.hi == 13 && b.clo == 1 && b.chi == 4);
 	}
 
 	/* the second name pressed: told to the window */
@@ -712,7 +802,7 @@ LOCAL void test_cand( void )
 	ev.code = 0;
 	ev.wid = pop;
 	ev.x = 8;
-	ev.y = 2 + 22 + 5;				/* a row is the letters' 16 and 6 */
+	ev.y = 1 + 22 + 5;				/* a row is the letters' 16 and 6, from 1 down */
 	knl_wmobj_event(&ev);
 	ev.type = HID_EV_BTN_UP;
 	knl_wmobj_event(&ev);
@@ -720,6 +810,36 @@ LOCAL void test_cand( void )
 	KT_ASSERT_EQ(m.event, OB_E_PRESS);
 	KT_ASSERT_EQ(m.recno, OB_WR_CAND);
 	KT_ASSERT_EQ(m.code, 1);
+
+	/* the bar's track below the knob: the page after */
+	while ( ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, TMO_POL) >= E_OK ) ;
+	ev.type = HID_EV_BTN_DOWN;
+	ev.x = ( pw.work.right - pw.work.left ) + 5;
+	ev.y = ( pw.work.bottom - pw.work.top ) - 2;
+	knl_wmobj_event(&ev);
+	ev.type = HID_EV_BTN_UP;
+	knl_wmobj_event(&ev);
+	KT_ASSERT_ER(ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, 1000), E_OK);
+	KT_ASSERT_EQ(m.recno, OB_WR_CAND);
+	KT_ASSERT_EQ(m.code, OB_CAND_NEXT);
+
+	/* the page mark down at the foot's left: the page after; the one up on the first page nothing */
+	while ( ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, TMO_POL) >= E_OK ) ;
+	ev.type = HID_EV_BTN_DOWN;
+	ev.x = 4 + 16 + 8;
+	ev.y = ( pw.work.bottom - pw.work.top ) - 8;
+	knl_wmobj_event(&ev);
+	ev.type = HID_EV_BTN_UP;
+	knl_wmobj_event(&ev);
+	KT_ASSERT_ER(ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, 1000), E_OK);
+	KT_ASSERT_EQ(m.recno, OB_WR_CAND);
+	KT_ASSERT_EQ(m.code, OB_CAND_NEXT);
+	ev.type = HID_EV_BTN_DOWN;
+	ev.x = 4 + 8;
+	knl_wmobj_event(&ev);
+	ev.type = HID_EV_BTN_UP;
+	knl_wmobj_event(&ev);
+	KT_ASSERT(ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, 300) < E_OK);
 
 	/* taken away */
 	KT_ASSERT_ER(ob_cand_put(kw, 0, 0, 0, NULL, 0, -1, 0, 0), E_OK);
@@ -743,6 +863,7 @@ EXPORT void ktest_mn( void )
 	KT_RUN(test_menu);
 	KT_RUN(test_empty_list);
 	KT_RUN(test_many_apps);
+	KT_RUN(test_file_apps);
 	KT_RUN(test_vmn);
 	KT_RUN(test_choose);
 	KT_RUN(test_session);

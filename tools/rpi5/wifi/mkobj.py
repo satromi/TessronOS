@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Wi-Fi's objects of the Raspberry Pi 5's system volume (docs/tessronos/09-network.md 9.6.8).
+"""The Wi-Fi's objects of the Raspberry Pi 5's system volume (docs/design/09-network.md 9.6.8).
 
   mkobj.py --fw DIR --box SYSBOX_XTAD --out DIR
 

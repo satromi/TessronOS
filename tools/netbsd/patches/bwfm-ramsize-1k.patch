@@ -8,7 +8,7 @@ which goes at the end of the RAM, somewhere other than where the firmware
 looks for it. The size found is said on the console.
 
 Applied by tools/netbsd/build.sh to a copy of the file
-(docs/tessronos/09-network.md 9.6); NetBSD's tree is not changed.
+(docs/design/09-network.md 9.6); NetBSD's tree is not changed.
 
 --- a/sys/dev/ic/bwfm.c
 +++ b/sys/dev/ic/bwfm.c

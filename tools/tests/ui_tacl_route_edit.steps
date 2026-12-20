@@ -1,0 +1,35 @@
+# お回しの手順の編集(design 11.35.4), for tools/ui_run.py (make DESKTOP=1 UITEST=1 CMD_TACL=1):
+# a route made from the template お回し and opened, 〈手順を編集...〉 of its window puts up the panel
+# 手順の編集 with the people of the system in its popup (DT_RQ_USERS, at least the one logged in),
+# and 〈選んだ手順の後に足す〉 with 承認 and the first person chosen (as the panel comes) adds a
+# person step to the route, written in its log. The route window's work area holds panel 1 of
+# お回しのデータボックス at its top left: 〈手順を編集...〉 at 448,316-624,342. The panel 手順の編集
+# is panel 3, a dialog panel (no title bar to find it by) put over the route window at 340,150 of the
+# screen: 〈選んだ手順の後に足す〉 at 16,462-206,488 of it, 〈閉じる〉 at 484,462-584,488.
+expectin 120 tacl route: manager up
+click 990 48
+wait 300
+logmark
+linkdrag 原紙箱 お回し 250 100
+wait 1000
+key 28
+expectsince desktop: お回し made from the template お回し
+logmark
+dclick 250 100
+expectsincein 300 tacl route: window
+waitwin お回し 60
+logmark
+clickin 536 329 0 お回し
+expectsincein 30 tacl route: edit open
+absent edit open 0 users
+wait 500
+shot tacl_route_edit_open
+logmark
+click 451 625
+expectsincein 30 tacl route: edit 手順1を足しました
+wait 500
+shot tacl_route_edit_added
+logmark
+click 874 625
+expectsincein 30 tacl route: edit closed
+absent !OACV!

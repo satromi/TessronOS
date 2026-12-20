@@ -11,7 +11,7 @@
  *	pcie_rc.c (rpi4)
  *	The BCM2711 PCI Express root complex: the one lane to the VL805 xHCI
  *	on the Raspberry Pi 4 and the Raspberry Pi 400, or to whatever card
- *	is in the Compute Module 4 carrier's slot (docs/tessronos/03-platform.md
+ *	is in the Compute Module 4 carrier's slot (docs/design/03-platform.md
  *	3.6, design 10.7).
  *
  *	The firmware leaves the controller in reset, so it is brought up here
@@ -57,10 +57,11 @@
  *	used.
  *
  *	NOT VERIFIED ON HARDWARE: QEMU's raspi4b has no PCIe. What to check
- *	on a board is listed in docs/tessronos/03-platform.md 3.6.4.
+ *	on a board is listed in docs/design/03-platform.md 3.6.4.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI4
 
@@ -244,10 +245,10 @@ LOCAL void rc_outbound( UD cpu, UD bus, UD size )
 LOCAL void rc_say( CONST char *step, BOOL out_of_reset )
 {
 	if ( out_of_reset ) {
-		tm_printf((UB *)"TessronOS: pcie %s: reset %08x status %08x debug %08x\n", step,
+		DLOG(SYS, (UB *)"TessronOS: pcie %s: reset %08x status %08x debug %08x\n", step,
 			  in_w(RC_SW_INIT_1), in_w(RC_STATUS), in_w(RC_HARD_DEBUG));
 	} else {
-		tm_printf((UB *)"TessronOS: pcie %s: reset %08x\n", step, in_w(RC_SW_INIT_1));
+		DLOG(SYS, (UB *)"TessronOS: pcie %s: reset %08x\n", step, in_w(RC_SW_INIT_1));
 	}
 }
 
@@ -284,7 +285,7 @@ LOCAL ER rc_start( UD out_cpu, UD out_bus, UD out_size, UD in_bus, UD in_size )
 
 	/* only now does the root port answer: is it there, and is it a root complex */
 	id = in_w(RC_CFG);
-	tm_printf((UB *)"TessronOS: pcie root port id %08x, revision %08x\n", id, in_w(RC_REVISION));
+	DLOG(SYS, (UB *)"TessronOS: pcie root port id %08x, revision %08x\n", id, in_w(RC_REVISION));
 	if ( id == 0 || id == 0xFFFFFFFFU ) {
 		return E_NOEXS;
 	}
@@ -314,7 +315,7 @@ LOCAL ER rc_start( UD out_cpu, UD out_bus, UD out_size, UD in_bus, UD in_size )
 	rc_outbound(out_cpu, out_bus, out_size);
 	out_w(RC_PRIV1_ID_VAL3, ( in_w(RC_PRIV1_ID_VAL3) & ~CLASS_MASK ) | CLASS_PCI_BRIDGE);
 	out_w(RC_VENDOR_REG1, in_w(RC_VENDOR_REG1) & ~VENDOR_REG1_ENDIAN_MASK);
-	tm_printf((UB *)"TessronOS: pcie windows set: misc %08x inbound %08x\n",
+	DLOG(SYS, (UB *)"TessronOS: pcie windows set: misc %08x inbound %08x\n",
 		  in_w(RC_MISC_CTRL), in_w(RC_BAR2_CONFIG_LO));
 
 	/* the far end let go, and the link waited for */
@@ -363,13 +364,13 @@ LOCAL void vl805_load( CONST T_PCIDEV *d )
 	/* a VL805 that runs a program says its version in configuration space */
 	ver = knl_pcie_cfg_in(d->bus, d->dev, d->fn, VL805_VERSION, 4);
 	if ( ver != 0 && ver != 0xFFFFFFFFU ) {
-		tm_printf((UB *)"TessronOS: pcie VL805 at %d:%d.%d runs its program (version %08x)\n",
+		DLOG(SYS, (UB *)"TessronOS: pcie VL805 at %d:%d.%d runs its program (version %08x)\n",
 			  d->bus, d->dev, d->fn, ver);
 		return;
 	}
 	er = knl_fw_value(TAG_NOTIFY_XHCI_RESET, addr, &ans);
 	tk_dly_tsk(10);
-	tm_printf((UB *)"TessronOS: pcie VL805 at %d:%d.%d, firmware asked to load its program (%d), "
+	DLOG(SYS, (UB *)"TessronOS: pcie VL805 at %d:%d.%d, firmware asked to load its program (%d), "
 		  "version now %08x\n", d->bus, d->dev, d->fn, (INT)er,
 		  knl_pcie_cfg_in(d->bus, d->dev, d->fn, VL805_VERSION, 4));
 }
@@ -386,7 +387,7 @@ EXPORT INT knl_pcie_rc_init( void )
 	ER	er;
 
 	if ( !knl_dtb_okay(PCIE_DT_PATH) ) {
-		tm_printf((UB *)"TessronOS: pcie not in the device tree, or disabled there; no USB behind it\n");
+		DLOG(SYS, (UB *)"TessronOS: pcie not in the device tree, or disabled there; no USB behind it\n");
 		return 0;
 	}
 
@@ -405,19 +406,19 @@ EXPORT INT knl_pcie_rc_init( void )
 	/* the root port is not read here: until rc_start lets the bridge go it does not answer */
 	er = rc_start(out_cpu, out_bus, out_size, in_bus - in_cpu, in_size);
 	if ( er == E_NOEXS ) {
-		tm_printf((UB *)"TessronOS: pcie no root complex at %08x; no USB behind it\n",
+		DLOG(SYS, (UB *)"TessronOS: pcie no root complex at %08x; no USB behind it\n",
 			  (UW)PCIE_PA);
 		return 0;
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"TessronOS: pcie link did not come up (%d, status %08x); "
+		DLOG(SYS, (UB *)"TessronOS: pcie link did not come up (%d, status %08x); "
 			  "no USB behind it\n", (INT)er, in_w(RC_STATUS));
 		return 0;
 	}
 	rc_up = TRUE;
 	knl_pcie_cpu_offset = out_cpu - out_bus;
 	knl_pcie_dma_offset = in_bus - in_cpu;
-	tm_printf((UB *)"TessronOS: pcie link up, revision %08x; cards at %x%08x for PCIe %08x, "
+	DLOG(SYS, (UB *)"TessronOS: pcie link up, revision %08x; cards at %x%08x for PCIe %08x, "
 		  "memory at PCIe %08x\n", in_w(RC_REVISION), (UW)( out_cpu >> 32 ), (UW)out_cpu,
 		  (UW)out_bus, (UW)knl_pcie_dma_offset);
 
@@ -427,7 +428,7 @@ EXPORT INT knl_pcie_rc_init( void )
 		T_PCIDEV	d;
 
 		for ( i = 0; ts_pcie_get(i, &d) >= E_OK; i++ ) {
-			tm_printf((UB *)"TessronOS: pcie found %d:%d.%d %04x:%04x class %02x%02x%02x "
+			DLOG(SYS, (UB *)"TessronOS: pcie found %d:%d.%d %04x:%04x class %02x%02x%02x "
 				  "window %08x\n", d.bus, d.dev, d.fn, d.vendor, d.device,
 				  d.class_code, d.subclass, d.prog_if, (UW)d.bar[0]);
 		}

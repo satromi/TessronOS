@@ -60,18 +60,18 @@ EXPORT ER knl_memorypool_initialize( void )
  */
 LOCAL void knl_appendFreeAreaBound( MPLCB *mplcb, QUEUE *aq )
 {
-	IMACB	*imacb = (IMACB*)&(mplcb->mplsz);
+	IMACB	*imacb = &mplcb->imacb;
 	QUEUE	*fq, *top, *end;
 	W	size;
 
-	if ( aq == &(mplcb->areaque) ) {
+	if ( aq == &(mplcb->imacb.areaque) ) {
 		top = (QUEUE*)mplcb->mempool;
 	} else {
 		top = aq + 1;
 	}
 
 	if ( aq->next == &(mplcb->areaque_end) ) {
-		end = (QUEUE*)((VB*)mplcb->mempool + mplcb->mplsz);
+		end = (QUEUE*)((VB*)mplcb->mempool + mplcb->imacb.memsz);
 	} else {
 		end = aq->next;
 	}
@@ -112,7 +112,7 @@ LOCAL void knl_appendFreeAreaBound( MPLCB *mplcb, QUEUE *aq )
 LOCAL void *knl_get_blk( MPLCB *mplcb, W blksz )
 {
 	QUEUE	*q, *aq, *aq2;
-	IMACB*	imacb = (IMACB*)&(mplcb->mplsz);
+	IMACB*	imacb = &mplcb->imacb;
 
 	/* Search FreeQue */
 	q = knl_searchFreeArea(imacb, blksz);
@@ -122,7 +122,7 @@ LOCAL void *knl_get_blk( MPLCB *mplcb, W blksz )
 
 	/* remove free area from FreeQue */
 	knl_removeFreeQue(q);
-	aq = ((void *)q == mplcb->mempool) ? &(mplcb->areaque) :  q - 1;
+	aq = ((void *)q == mplcb->mempool) ? &(mplcb->imacb.areaque) :  q - 1;
 
 	/* If there is a fragment smaller than the minimum fragment size,
 	   allocate them together */
@@ -147,12 +147,54 @@ LOCAL void *knl_get_blk( MPLCB *mplcb, W blksz )
 /*
  * Free memory block 
  */
+#if CHK_PAR
+/*
+ * Whether blk is where an area of the pool begins. Any other address in
+ * the pool would have the words before it taken for the header of an
+ * area, and the queues of the pool be rewritten from them. The header
+ * before a block is a member of the queue of areas only if both of its
+ * neighbours, in the pool or at the ends of the queue, point back to it.
+ * The check costs the same whatever the number of areas: a release that
+ * walked the queue would make a pool of many blocks slow in proportion.
+ * The pool is the kernel's, so what is checked is a mistaken address,
+ * not one forged inside a block.
+ */
+Inline BOOL knl_mpl_in_pool( MPLCB *mplcb, QUEUE *q )
+{
+	return ( ((UBINT)q & (sizeof(void*) - 1)) == 0
+	      && (B*)q >= (B*)mplcb->mempool
+	      && (B*)(q + 1) <= (B*)mplcb->mempool + mplcb->imacb.memsz );
+}
+
+LOCAL BOOL knl_mpl_area_top( MPLCB *mplcb, void *blk )
+{
+	QUEUE	*aq, *n, *p;
+
+	if ( blk == mplcb->mempool ) {
+		return TRUE;			/* the first area: its header is imacb.areaque */
+	}
+	aq = (QUEUE*)blk - 1;
+	if ( !knl_mpl_in_pool(mplcb, aq) ) {
+		return FALSE;
+	}
+	n = aq->next;
+	p = Mask(aq->prev);
+	if ( n != &mplcb->areaque_end && !knl_mpl_in_pool(mplcb, n) ) {
+		return FALSE;
+	}
+	if ( p != &mplcb->imacb.areaque && !knl_mpl_in_pool(mplcb, p) ) {
+		return FALSE;
+	}
+	return ( Mask(n->prev) == aq && p->next == aq );
+}
+#endif
+
 LOCAL ER knl_rel_blk( MPLCB *mplcb, void *blk )
 {
 	QUEUE	*aq;
-	IMACB*	imacb = (IMACB*)&(mplcb->mplsz);
+	IMACB*	imacb = &mplcb->imacb;
 
-	aq = (blk == mplcb->mempool) ? &(mplcb->areaque) : (QUEUE*)blk - 1;
+	aq = (blk == mplcb->mempool) ? &(mplcb->imacb.areaque) : (QUEUE*)blk - 1;
 
 #if CHK_PAR
 	if ( !chkAreaFlag(aq, AREA_USE) ) {
@@ -170,14 +212,14 @@ LOCAL ER knl_rel_blk( MPLCB *mplcb, void *blk )
 		/* Merge to the previous area */
 		QUEUE *fq;
 		aq = aq->prev;
-		fq = (aq == &(mplcb->areaque)) ? (QUEUE*)(mplcb->mempool) : aq + 1;
+		fq = (aq == &(mplcb->imacb.areaque)) ? (QUEUE*)(mplcb->mempool) : aq + 1;
 
 		knl_removeFreeQue(fq);
 		knl_removeAreaQue(aq->next);
 	}
 
 	/* Register free area onto FreeQue */
-	if ( aq == &(mplcb->areaque) || aq->next == &(mplcb->areaque_end) ) {
+	if ( aq == &(mplcb->imacb.areaque) || aq->next == &(mplcb->areaque_end) ) {
 		knl_appendFreeAreaBound(mplcb, aq);
 	} else {
 		knl_appendFreeArea(imacb, aq);
@@ -222,17 +264,17 @@ EXPORT void knl_mpl_wakeup( MPLCB *mplcb )
  */
 LOCAL void init_mempool( MPLCB *mplcb )
 {
-	QueInit(&mplcb->areaque);
-	QueInit(&mplcb->freeque);
+	QueInit(&mplcb->imacb.areaque);
+	QueInit(&mplcb->imacb.freeque);
 
 	/* Register onto AreaQue */
-	knl_insertAreaQue(&mplcb->areaque, &mplcb->areaque_end);
+	knl_insertAreaQue(&mplcb->imacb.areaque, &mplcb->areaque_end);
 
 	/* Set AREA_USE for locations that must not be free area */
 	setAreaFlag(&mplcb->areaque_end, AREA_USE);
 
 	/* Register onto FreeQue */
-	knl_appendFreeAreaBound(mplcb, &mplcb->areaque);
+	knl_appendFreeAreaBound(mplcb, &mplcb->imacb.areaque);
 }
 
 /*
@@ -310,7 +352,7 @@ SYSCALL ID tk_cre_mpl( CONST T_CMPL *pk_cmpl )
 		mplcb->mplid  = mplid;
 		mplcb->exinf  = pk_cmpl->exinf;
 		mplcb->mplatr = pk_cmpl->mplatr;
-		mplcb->mplsz  = mplsz;
+		mplcb->imacb.memsz  = mplsz;
 #if USE_OBJECT_NAME
 		if ( (pk_cmpl->mplatr & TA_DSNAME) != 0 ) {
 			knl_strncpy((char*)mplcb->name, (char*)pk_cmpl->dsname, OBJECT_NAME_LENGTH);
@@ -450,7 +492,7 @@ SYSCALL_U ER tk_get_mpl_u( ID mplid, SZ blksz, void **p_blk, TMO_U tmout )
 	}
 
 #if CHK_PAR
-	if ( blksz > mplcb->mplsz ) {
+	if ( blksz > mplcb->imacb.memsz ) {
 		ercd = E_PAR;
 		goto error_exit;
 	}
@@ -506,7 +548,8 @@ SYSCALL ER tk_rel_mpl( ID mplid, void *blk )
 		goto error_exit;
 	}
 #if CHK_PAR
-	if ( (B*)blk < (B*)mplcb->mempool || (B*)blk > (B*)mplcb->mempool + mplcb->mplsz ) {
+	if ( (B*)blk < (B*)mplcb->mempool || (B*)blk >= (B*)mplcb->mempool + mplcb->imacb.memsz
+	  || !knl_mpl_area_top(mplcb, blk) ) {
 		ercd = E_PAR;
 		goto error_exit;
 	}
@@ -552,7 +595,7 @@ SYSCALL ER tk_ref_mpl( ID mplid, T_RMPL *pk_rmpl )
 		pk_rmpl->exinf = mplcb->exinf;
 		pk_rmpl->wtsk  = knl_wait_tskid(&mplcb->wait_queue);
 		frsz = 0;
-		for ( fq = mplcb->freeque.next; fq != &mplcb->freeque; fq = fq->next ) {
+		for ( fq = mplcb->imacb.freeque.next; fq != &mplcb->imacb.freeque; fq = fq->next ) {
 			blksz = FreeSize(fq);
 			frsz += blksz;
 			for ( q = (fq+1)->next; q != NULL; q = q->next ) {
@@ -653,7 +696,7 @@ SYSCALL ER td_ref_mpl( ID mplid, TD_RMPL *pk_rmpl )
 		pk_rmpl->exinf = mplcb->exinf;
 		pk_rmpl->wtsk  = knl_wait_tskid(&mplcb->wait_queue);
 		frsz = 0;
-		for ( fq = mplcb->freeque.next; fq != &mplcb->freeque; fq = fq->next ) {
+		for ( fq = mplcb->imacb.freeque.next; fq != &mplcb->imacb.freeque; fq = fq->next ) {
 			blksz = FreeSize(fq);
 			frsz += blksz;
 			for ( q = (fq+1)->next; q != NULL; q = q->next ) {
@@ -683,7 +726,8 @@ SYSCALL INT td_mpl_que( ID mplid, ID list[], INT nent )
 
 	mplcb = get_mplcb(mplid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&mplcb->klk);
 	if ( mplcb->mplid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -695,7 +739,8 @@ SYSCALL INT td_mpl_que( ID mplid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&mplcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

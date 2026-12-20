@@ -28,6 +28,8 @@
 #include <ts/om.h>
 #include <ts/sysdef.h>
 #include "obj.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
 #define OBF_VOL_MAX	CNF_MAX_VOL	/* volumes at once: the disks times their partitions */
 #define OBF_HND_MAX	4096
@@ -55,6 +57,7 @@ typedef struct {
 	BOOL	again;			/* attached before since the start: its disk taken out and put back */
 	BOOL	finished;		/* the machine going off: left clean (knl_obfile_finish) */
 	BOOL	foreign;		/* another machine's system volume: looked for after the others */
+	BOOL	sys;			/* this machine's system volume, the first attached */
 	TS_UUID	*al;			/* its aliases (al_build), al_n of each of the four tables */
 	INT	al_n;
 } OBFVOL;
@@ -81,10 +84,15 @@ LOCAL ID	obf_mtx = 0;
  * This machine's system volume: the first attached since the start. Its
  * UUID (zero for the FAT store) tells it from another machine's system
  * volume, which holds objects of the same UUIDs (the system's, made of
- * etc/def) and is attached from a disk the person put in.
+ * etc/def) and is attached from a disk the person put in. Detached and
+ * attached again on the same device (a check or a repair of it, a
+ * setting that takes it down), it is this machine's again: the same
+ * UUID at the same path. A volume of the same UUID on another device (a
+ * copy of the system disk put in) is not.
  */
 LOCAL BOOL	obf_sys_known = FALSE;
 LOCAL TS_UUID	obf_sysvu;
+LOCAL UB	obf_syspath[FS_PATH_MAX];
 
 #define LOCK()		tk_loc_mtx(obf_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(obf_mtx)
@@ -155,6 +163,36 @@ EXPORT ID knl_obfile_vol_of( CONST TS_UUID *uuid )
 		}
 	}
 	return E_NOEXS;
+}
+
+/* Whether vol is this machine's system volume, still there */
+LOCAL BOOL vol_is_sys( ID vol )
+{
+	INT	i, n = __atomic_load_n(&obf_nvol, __ATOMIC_ACQUIRE);
+	BOOL	yes = FALSE;
+
+	if ( vol <= 0 ) {
+		return FALSE;
+	}
+	LOCK();
+	for ( i = 0; i < n && !yes; i++ ) {
+		OBFVOL	*v = vent_at(i);
+
+		yes = (BOOL)( v != NULL && v->used && !v->gone && v->sys && v->vol == vol );
+	}
+	UNLOCK();
+	return yes;
+}
+
+/*
+ * Whether an object is on this machine's system volume: not on a medium
+ * put in, nor on another machine's system volume reached by an alias
+ */
+EXPORT BOOL knl_obfile_on_sys( CONST TS_UUID *uuid )
+{
+	TS_UUID	r;
+
+	return (BOOL)( uuid != NULL && vol_is_sys(obf_real(uuid, &r)) );
 }
 
 EXPORT INT knl_obfile_natives( ID *ids, TS_UUID *vu, INT max )
@@ -664,7 +702,7 @@ LOCAL UB *label_dup( ID vol )
 	for ( ;; ) {
 		er = knl_tsfs_vol_label(vol, b, size, &asz);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"ob: the label of volume %d not read (%d)\n", (INT)vol, (INT)er);
+			DLOG(OB, (UB *)"ob: the label of volume %d not read (%d)\n", (INT)vol, (INT)er);
 			break;
 		}
 		if ( b != NULL && asz <= size ) {
@@ -674,7 +712,7 @@ LOCAL UB *label_dup( ID vol )
 		size = asz;
 		b = (UB *)Kmalloc(size);
 		if ( b == NULL ) {
-			tm_printf((UB *)"ob: the label of volume %d not read: no memory\n", (INT)vol);
+			DLOG(OB, (UB *)"ob: the label of volume %d not read: no memory\n", (INT)vol);
 			return NULL;
 		}
 	}
@@ -694,7 +732,7 @@ LOCAL void label_copy_again( ID vol, CONST char *path, CONST UB *label )
 	ER	er = knl_tsfs_label_copy(vol, label);
 
 	if ( er < E_OK && er != E_RONLY && er != E_NOSPT ) {
-		tm_printf((UB *)"ob: %s: the label's copy in the superblock not written (%d)\n", path, (INT)er);
+		DLOG(OB, (UB *)"ob: %s: the label's copy in the superblock not written (%d)\n", path, (INT)er);
 	}
 }
 
@@ -797,9 +835,13 @@ LOCAL ER attach_vol( CONST char *path, UINT flags )
 		if ( !obf_sys_known ) {
 			obf_sys_known = TRUE;	/* the first, this machine's */
 			obf_sysvu = inf->vuuid;
+			knl_memcpy(obf_syspath, v->path, sizeof(obf_syspath));
 			v->foreign = FALSE;
+			v->sys = TRUE;
 		} else {
 			v->foreign = foreign;
+			/* this machine's own attached again where it was */
+			v->sys = (BOOL)( sysbox && !foreign && same_path(obf_syspath, path) );
 		}
 		v->al = v->foreign ? alt.al : NULL;
 		v->al_n = v->foreign ? alt.al_n : 0;
@@ -821,7 +863,7 @@ LOCAL ER attach_vol( CONST char *path, UINT flags )
 		Kfree(lab);
 	}
 	if ( v->foreign ) {
-		tm_printf((UB *)"ob: %s is another machine's system volume, %d aliases\n", path, v->al_n);
+		DLOG(OB, (UB *)"ob: %s is another machine's system volume, %d aliases\n", path, v->al_n);
 	}
 
 	dom_load(v);
@@ -1008,6 +1050,17 @@ EXPORT ER knl_obfile_trx( CONST TS_UUID *on, BOOL begin, BOOL commit )
 	return begin ? ts_beg_trx(vol) : ts_end_trx(vol, commit);
 }
 
+/* A transaction of the calling task's own on the volume an object is on (ts_own_trx) */
+EXPORT ER knl_obfile_trx_own( CONST TS_UUID *on, BOOL begin, BOOL commit )
+{
+	ID	vol = knl_obfile_vol_of(on);
+
+	if ( vol <= 0 ) {
+		return E_NOEXS;
+	}
+	return ts_own_trx(vol, begin, commit);
+}
+
 /* An entry let go of: its volume is closed already (under the lock) */
 LOCAL void vent_free( OBFVOL *v )
 {
@@ -1052,6 +1105,19 @@ EXPORT ER knl_obfile_detach( CONST char *path )
 }
 
 /*
+ * The person told of a volume of objects that went wrong as the machine
+ * went off. Called with no lock held: a volume on a device of its own has
+ * the device's object looked up, for the notice to open.
+ */
+LOCAL void shut_note( CONST UB *path, INT level, CONST char *key, CONST char *title, CONST char *text )
+{
+	TS_UUID	u;
+	BOOL	dev = ( path[0] != 0 && path[0] != '/' && knl_obdev_uuid(path, &u) >= E_OK );
+
+	knl_sys_note(level, key, NULL, dev ? &u : NULL, title, text);
+}
+
+/*
  * The machine going off: each volume of objects, one by one, told on the
  * console. The volume's lock is not held over the writing, which takes
  * time and the device. 'finish' FALSE: what is committed made sure to be
@@ -1085,17 +1151,23 @@ EXPORT INT knl_obfile_shut( BOOL finish )
 			continue;
 		}
 		if ( gone ) {
-			tm_printf((UB *)"shutdown: volume %s: its disk has gone, nothing written\n", path);
+			DLOG(OB, (UB *)"shutdown: volume %s: its disk has gone, nothing written\n", path);
 			continue;
 		}
 		if ( !finish ) {
 			er = ts_syn_vol(vol);
 			if ( er < E_OK ) {
-				tm_printf((UB *)"shutdown: volume %s: not written (%d), once more\n", path, (INT)er);
+				DLOG(OB, (UB *)"shutdown: volume %s: not written (%d), once more\n", path, (INT)er);
 				er = ts_syn_vol(vol);
 			}
-			tm_printf((UB *)"shutdown: volume %s: %s (%d)\n", path, ( er >= E_OK ) ? "written" : "COULD NOT BE WRITTEN", (INT)er);
-			if ( er < E_OK ) bad++;
+			DLOG(OB, (UB *)"shutdown: volume %s: %s (%d)\n", path, ( er >= E_OK ) ? "written" : "COULD NOT BE WRITTEN", (INT)er);
+			if ( er < E_OK ) {
+				bad++;
+				shut_note(path, SN_ERROR, "fs.unsaved", "終了時にボリュームへ書き込めませんでした",
+					  "OSの終了時に、ボリュームへの書き込みに失敗しました。\n"
+					  "最後に変更した内容が失われている恐れがあります。\n"
+					  "ディスク修復でボリュームを検査してください。");
+			}
 			continue;
 		}
 		if ( !native ) {
@@ -1103,10 +1175,15 @@ EXPORT INT knl_obfile_shut( BOOL finish )
 		}
 		er = ts_finish_vol(vol);
 		if ( er == E_RONLY ) {
-			tm_printf((UB *)"shutdown: volume %s: read only, left as it was\n", path);
+			DLOG(OB, (UB *)"shutdown: volume %s: read only, left as it was\n", path);
 		} else {
-			tm_printf((UB *)"shutdown: volume %s: %s (%d)\n", path, ( er >= E_OK ) ? "marked clean" : "NOT MARKED CLEAN", (INT)er);
-			if ( er < E_OK ) bad++;
+			DLOG(OB, (UB *)"shutdown: volume %s: %s (%d)\n", path, ( er >= E_OK ) ? "marked clean" : "NOT MARKED CLEAN", (INT)er);
+			if ( er < E_OK ) {
+				bad++;
+				shut_note(path, SN_WARN, "fs.unclean", "ボリュームを正常に閉じられませんでした",
+					  "OSの終了時に、ボリュームを正常に閉じた印を付けられませんでした。\n"
+					  "次の起動時に、ボリュームの点検に時間がかかることがあります。");
+			}
 		}
 		LOCK();
 		v->finished = TRUE;
@@ -1214,7 +1291,7 @@ EXPORT INT knl_obfile_revoke( CONST UB *devnm )
 	}
 	UNLOCK();
 	if ( n > 0 ) {
-		tm_printf((UB *)"ob: %d volume(s) on %s gone, %d object(s) of them open\n", n, (CONST char *)devnm, nt);
+		DLOG(OB, (UB *)"ob: %d volume(s) on %s gone, %d object(s) of them open\n", n, (CONST char *)devnm, nt);
 	}
 	for ( i = 0; i < nt; i++ ) {
 		knl_ob_post(&tell[i], -1, OB_E_DETACH, NULL);
@@ -1283,7 +1360,7 @@ LOCAL void known_note( CONST TS_UUID *vuuid, CONST UB *label, CONST char *path )
 		return;
 	}
 	if ( nm == NULL ) {
-		tm_printf((UB *)"ob: the name of a volume not noted: no memory\n");
+		DLOG(OB, (UB *)"ob: the name of a volume not noted: no memory\n");
 		return;
 	}
 	for ( i = 0; i < obf_nknown && k == NULL; i++ ) {
@@ -1295,7 +1372,7 @@ LOCAL void known_note( CONST TS_UUID *vuuid, CONST UB *label, CONST char *path )
 			OBFKNOWN	*t = (OBFKNOWN *)Kmalloc(sizeof(OBFKNOWN) * (SZ)cap);
 
 			if ( t == NULL ) {
-				tm_printf((UB *)"ob: the volume \"%s\" not noted: no memory\n", (CONST char *)nm);
+				DLOG(OB, (UB *)"ob: the volume \"%s\" not noted: no memory\n", (CONST char *)nm);
 				Kfree(nm);
 				return;
 			}
@@ -1596,10 +1673,12 @@ EXPORT ER knl_obfile_set_top( CONST char *path, CONST TS_UUID *uuid )
 
 /*
  * The top of a native volume just made (knl_tsfs_format, which works
- * below the object layer and gives it no protection) given the default
- * protection of an object crd makes, as ob_cre_obj gives one made with
- * none said: owner and group of crd, mode 0644, no ACL. A top that has a
- * protection already is left as it is.
+ * below the object layer and gives it no protection) given the owner
+ * and group of crd, as ob_cre_obj gives one made with none said, and
+ * mode 0644 whoever crd is: a medium is carried to other users and
+ * machines, and each of them is to find what is on it, though what a
+ * user puts there is that user's alone unless said otherwise. No ACL.
+ * A top that has a protection already is left as it is.
  */
 LOCAL ER obf_setprot( CONST TS_UUID *uuid, CONST T_OBPRT *prt );
 
@@ -1635,12 +1714,17 @@ EXPORT ER knl_obfile_top_prot( CONST char *path, CONST T_OBCRD *crd )
 		Kfree(j);
 		return E_OK;			/* protected already */
 	}
-	if ( j != NULL ) Kfree(j);
 	prt = knl_ob_prt_new(0, 0);
 	if ( prt == NULL ) {
+		if ( j != NULL ) Kfree(j);
 		return E_NOMEM;
 	}
 	knl_ob_prt_default(prt, crd);
+	prt->mode = 0644;
+	if ( knl_ob_json_box(j, len) ) {
+		knl_ob_prt_box(prt);		/* rwxr-xr-x: gone through by all who may list it */
+	}
+	if ( j != NULL ) Kfree(j);
 	er = obf_setprot(&ref.top, prt);
 	Kfree(prt);
 	return er;
@@ -1785,14 +1869,38 @@ LOCAL ER obf_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 	len = knl_tsfs_meta_all(vol, &ru, 0, &j, NULL);
 	er = ( len < 0 ) ? (ER)len : knl_ob_prt_parse(j, len, p_prt);
 	if ( j != NULL ) Kfree(j);
+	/*
+	 * Only this machine's system volume is the system's to own things
+	 * on. A volume put in -- a USB medium, a disk of another machine --
+	 * was written wherever its owner pleased, and the system its
+	 * metadata names is not this one: an object there that says it is
+	 * the system's is nobody's (owner none), so that neither its
+	 * protection nor what trusts the system's objects (accounts,
+	 * programs) takes it at its word, as nosuid does on Linux.
+	 */
+	if ( er >= E_OK && *p_prt != NULL && ts_uuid_cmp(&(*p_prt)->owner, &ob_user_system) == 0
+	  && !vol_is_sys(vol) ) {
+		knl_memset(&(*p_prt)->owner, 0, sizeof((*p_prt)->owner));
+	}
 
 	return er;
 }
 
+/* The protection put into the metadata in place, under the volume's lock (knl_tsfs_edit_meta) */
+LOCAL INT prt_edit( UB **p_buf, INT len, INT *p_cap, void *arg )
+{
+	len = knl_ob_prt_store(p_buf, len, p_cap, (CONST T_OBPRT *)arg);
+	return ( len < 0 ) ? E_NOMEM : len;
+}
+
+/*
+ * The protection written: "tessronos.access" and the two flags that go
+ * with it, read and written back in one hold of the volume's lock, so
+ * that a change of the metadata meanwhile (a link added, a file's
+ * closing writing "tessronos.file") is not written over.
+ */
 LOCAL ER obf_setprot( CONST TS_UUID *uuid, CONST T_OBPRT *prt )
 {
-	UB	*j = NULL;
-	INT	len, cap = 0;
 	TS_UUID	ru;
 	ID	vol = obf_real(uuid, &ru);
 	ER	er;
@@ -1800,12 +1908,7 @@ LOCAL ER obf_setprot( CONST TS_UUID *uuid, CONST T_OBPRT *prt )
 	if ( vol <= 0 ) {
 		return E_NOEXS;
 	}
-	len = knl_tsfs_meta_all(vol, &ru, 0, &j, &cap);
-	er = ( len < 0 ) ? (ER)len : E_OK;
-	if ( er >= E_OK ) {
-		len = knl_ob_prt_store(&j, len, &cap, prt);
-		er = ( len < 0 ) ? E_NOMEM : knl_tsfs_set_meta(vol, &ru, j, len);
-	}
+	er = knl_tsfs_edit_meta(vol, &ru, prt_edit, (void *)prt);
 	if ( er >= E_OK ) {
 		/* the store's own flags say the same as the attributes */
 		er = knl_tsfs_set_flags(vol, &ru,
@@ -1813,7 +1916,6 @@ LOCAL ER obf_setprot( CONST TS_UUID *uuid, CONST T_OBPRT *prt )
 				| ( ( prt->attr & OB_A_PERM ) ? 0 : TSFSO_F_DELETABLE ),
 				TSFSO_F_EDITABLE | TSFSO_F_DELETABLE);
 	}
-	if ( j != NULL ) Kfree(j);
 
 	return er;
 }
@@ -1923,6 +2025,40 @@ LOCAL ER obf_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 	return er;
 }
 
+/*
+ * What TSFS tells after a change (ts_set_gone), by the UUID the object
+ * is known by here (its alias on another machine's volume): an object a
+ * collection threw away, told as gone; an object whose count of links
+ * the links of another moved, told as a change of its attributes (the
+ * count is one of them, "refCount"). The lock is let go only when it
+ * was taken here: a holder of it that let go of a volume's lock would
+ * otherwise lose its own hold.
+ */
+LOCAL void obf_gone( ID vol, CONST TS_UUID *uuid, INT what )
+{
+	TS_UUID		u = *uuid;
+	INT		i;
+	ER		l;
+
+	l = LOCK();
+	for ( i = 0; i < obf_nvol; i++ ) {
+		OBFVOL		*v = obf_vol[i];
+		CONST TS_UUID	*a;
+
+		if ( v->used && v->vol == vol ) {
+			if ( v->foreign && ( a = al_of(v, uuid) ) != NULL ) u = *a;
+			break;
+		}
+	}
+	if ( l >= E_OK ) UNLOCK();
+	if ( what == TS_TOLD_COUNT ) {
+		knl_ob_chg_bump(&u);
+		knl_ob_post(&u, -1, OB_E_CHANGE, NULL);
+	} else {
+		knl_ob_post(&u, -1, OB_E_DELETE, NULL);
+	}
+}
+
 LOCAL ER obf_remove( CONST TS_UUID *uuid )
 {
 	TS_UUID	ru;
@@ -1962,6 +2098,9 @@ LOCAL INT obf_open( CONST TS_UUID *uuid, UINT ops )
 		omode |= TFO_WEXCL;
 	} else if ( ( ops & OB_O_NOEXCL ) != 0 ) {
 		omode |= TFO_NOEXCL;
+	}
+	if ( ( ops & OB_O_KEPT ) != 0 ) {
+		omode |= TFO_KEPT;		/* a POSIX open file's writer or reader, kept open */
 	}
 	od = ts_opn_obj(vol, &ru, omode);
 	if ( od <= 0 ) {
@@ -2116,6 +2255,28 @@ LOCAL ER obf_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize
 	return ( o != NULL ) ? ts_wri_rec(o->od, recno, off, buf, size, p_asize) : E_ID;
 }
 
+LOCAL ER obf_wre( INT h, INT recno, CONST void *buf, SZ size, SZ *p_asize, UD *p_end )
+{
+	OBFHND	*o = hnd_of(h);
+	OBFVOL	*v;
+
+	if ( o != NULL && hnd_gone(o) ) {
+		return E_IO;			/* its volume went */
+	}
+	if ( o != NULL && buf != NULL && ( v = al_vol_of_hnd(o) ) != NULL ) {
+		UB	*w = al_back(v, buf, size);
+		ER	er;
+
+		if ( w == NULL ) {
+			return E_NOMEM;
+		}
+		er = ts_wre_rec(o->od, recno, w, size, p_asize, p_end);
+		Kfree(w);
+		return er;
+	}
+	return ( o != NULL ) ? ts_wre_rec(o->od, recno, buf, size, p_asize, p_end) : E_ID;
+}
+
 /* An open object's metadata whole (knl_meta_all) */
 LOCAL ER od_meta_get( void *ctx, UB *buf, SZ size, SZ *p_asize )
 {
@@ -2232,6 +2393,23 @@ LOCAL ER obf_rpl( INT h, INT recno, CONST void *buf, SZ size )
 	return ( o != NULL ) ? ts_rpl_rec(o->od, recno, buf, size) : E_ID;
 }
 
+/* An attached volume's links are written as its own (al_back): those records go whole */
+LOCAL ER obf_pat( INT h, INT recno, UD expect, UD off, CONST void *buf, SZ size, BOOL end )
+{
+	OBFHND	*o = hnd_of(h);
+
+	if ( o == NULL ) {
+		return E_ID;
+	}
+	if ( hnd_gone(o) ) {
+		return E_IO;			/* its volume went */
+	}
+	if ( al_vol_of_hnd(o) != NULL ) {
+		return E_NOSPT;
+	}
+	return ts_pat_rec(o->od, recno, expect, off, buf, size, end);
+}
+
 LOCAL ER obf_syn( INT h )
 {
 	OBFHND	*o = hnd_of(h);
@@ -2328,6 +2506,63 @@ LOCAL ER obf_lrc( INT h, T_OBREC *buf, INT n, INT *p_cnt )
 	return er;
 }
 
+/*
+ * The size of record rec of a stored object, and its type as obf_lrc
+ * gives it (p_rt NULL: not asked), without opening the object: what
+ * stat asks of every file, read from the volume's inode cache
+ * (knl_tsfs_lst_rec_of). A record that is not there is 0 bytes and of
+ * type ~0. Who may read the attributes is the caller's to judge.
+ * E_NOSPT on a volume that keeps no list of its own (the FAT store).
+ */
+EXPORT ER knl_obfile_rec_info( CONST TS_UUID *uuid, INT rec, UD *p_size, UINT *p_rt )
+{
+	T_RREC	one[8], *r = one;
+	OBFDECL	*dd;
+	TS_UUID	ru;
+	UB	*j = NULL;
+	INT	n = 0, i, k, nd, ex, len;
+	ID	vol = obf_real(uuid, &ru);
+	ER	er;
+
+	*p_size = 0;
+	if ( p_rt != NULL ) *p_rt = ~0U;
+	if ( vol <= 0 ) {
+		return E_NOEXS;
+	}
+	er = knl_tsfs_lst_rec_of(vol, &ru, r, 8, &n);
+	if ( er >= E_OK && n > 8 ) {
+		r = (T_RREC *)Kmalloc(sizeof(T_RREC) * (SZ)n);
+		if ( r == NULL ) return E_NOMEM;
+		er = knl_tsfs_lst_rec_of(vol, &ru, r, n, &n);
+	}
+	for ( i = 0; er >= E_OK && i < n; i++ ) {
+		if ( r[i].recno != rec ) continue;
+		*p_size = r[i].size;
+		if ( p_rt == NULL ) break;
+		*p_rt = r[i].rt;
+		/* the type the metadata declares for it, as obf_lrc gives it */
+		len = knl_tsfs_meta_all(vol, &ru, 0, &j, NULL);
+		if ( len >= 0 ) {
+			ex = exec_rec(j, len);
+			if ( r[i].rt == OB_RT_SYSDATA && r[i].recno == ex ) *p_rt = OB_RT_PROG;
+			nd = decl_read(j, len, NULL, 0x7FFFFFFF);
+			dd = ( nd > 0 ) ? (OBFDECL *)Kmalloc(sizeof(OBFDECL) * (SZ)nd) : NULL;
+			nd = ( dd != NULL ) ? decl_read(j, len, dd, nd) : 0;
+			for ( k = 0; k < nd; k++ ) {
+				if ( dd[k].n == rec ) {
+					*p_rt = dd[k].rt;
+					break;
+				}
+			}
+			if ( dd != NULL ) Kfree(dd);
+		}
+		break;
+	}
+	if ( j != NULL ) Kfree(j);
+	if ( r != one ) Kfree(r);
+	return er;
+}
+
 LOCAL ER obf_gat( INT h, UB *json, SZ size, SZ *p_asize )
 {
 	OBFHND	*o = hnd_of(h);
@@ -2369,6 +2604,28 @@ LOCAL ER obf_sat( INT h, CONST UB *json, SZ size )
 		return er;
 	}
 	return ( o != NULL ) ? ts_set_met(o->od, json, size) : E_ID;
+}
+
+/*
+ * The metadata changed in place under the volume's lock (ts_edit_met).
+ * Another machine's volume with aliases is not: its UUIDs are turned
+ * under the table's lock, which is not taken under the volume's, so the
+ * caller reads it and writes it whole there (E_NOSPT).
+ */
+LOCAL ER obf_eat( INT h, INT (*fn)( UB **p_buf, INT len, INT *p_cap, void *arg ), void *arg )
+{
+	OBFHND	*o = hnd_of(h);
+
+	if ( o == NULL ) {
+		return E_ID;
+	}
+	if ( hnd_gone(o) ) {
+		return E_IO;			/* its volume went */
+	}
+	if ( al_vol_of_hnd(o) != NULL ) {
+		return E_NOSPT;
+	}
+	return ts_edit_met(o->od, fn, arg);
 }
 
 LOCAL ER obf_gic( INT h, UB *buf, SZ size, SZ *p_asize )
@@ -2501,6 +2758,171 @@ LOCAL ER obf_lres( INT h, UB *buf, SZ size, INT *p_cnt )
 	return knl_tsfs_res_lst(o->vol, &u, buf, size, p_cnt);
 }
 
+/* ---------------------------------------------------------------- times */
+
+/* The store's times and the object layer's have the same form */
+LOCAL void tim_out( CONST T_TSFSTIM *t, T_OBTIM *o )
+{
+	o->made.sec = t->made.sec;		o->made.nsec = t->made.nsec;		o->made.resv = 0;
+	o->updated.sec = t->updated.sec;	o->updated.nsec = t->updated.nsec;	o->updated.resv = 0;
+	o->read.sec = t->read.sec;		o->read.nsec = t->read.nsec;		o->read.resv = 0;
+	o->changed.sec = t->changed.sec;	o->changed.nsec = t->changed.nsec;	o->changed.resv = 0;
+}
+
+/* Whether uuid is a stored object (the file manager's) */
+LOCAL BOOL is_stored( CONST TS_UUID *uuid )
+{
+	CONST T_OBMGR	*m = knl_ob_mgr_of(uuid);
+
+	return (BOOL)( m != NULL && m->type == OB_T_STORAGE && m->sub == OB_S_FILE );
+}
+
+EXPORT ER ob_ref_tim( CONST TS_UUID *uuid, T_OBTIM *pk )
+{
+	T_TSFSTIM	t;
+	TS_UUID		ru;
+	ID		vol;
+	ER		er;
+
+	if ( uuid == NULL || pk == NULL ) {
+		return E_PAR;
+	}
+	if ( !is_stored(uuid) ) {
+		return ( knl_ob_mgr_of(uuid) == NULL ) ? E_NOEXS : E_NOSPT;
+	}
+	er = ob_acc_obj(uuid, OB_OP_ATRRD);
+	if ( er < E_OK ) {
+		return er;
+	}
+	vol = obf_real(uuid, &ru);
+	if ( vol <= 0 ) {
+		return E_NOEXS;
+	}
+	er = knl_tsfs_get_tim(vol, &ru, &t);
+	if ( er >= E_OK ) {
+		tim_out(&t, pk);
+	}
+	return er;
+}
+
+/*
+ * The times set (design 7.3): now by whoever may write the object or
+ * change its protection; other times only by who may change its
+ * protection, as Linux lets the owner alone (inode_owner_or_capable)
+ */
+EXPORT ER ob_set_tim( CONST TS_UUID *uuid, UINT mask, CONST T_OBTIM *pk )
+{
+	T_TSFSTIM	t;
+	TS_UUID		ru;
+	CONST T_OBTS	*src[3];
+	T_TSFSTS	*dst[3];
+	BOOL		now = (BOOL)( ( mask & OB_TIM_NOW ) != 0 );
+	D		ns = 0;
+	ID		vol;
+	INT		i;
+	ER		er;
+
+	mask &= ~(UINT)OB_TIM_NOW;
+	if ( uuid == NULL || ( mask & ~(UINT)( OB_TIM_MADE | OB_TIM_UPDATED | OB_TIM_READ ) ) != 0
+	  || ( !now && pk == NULL ) ) {
+		return E_PAR;
+	}
+	if ( !is_stored(uuid) ) {
+		return ( knl_ob_mgr_of(uuid) == NULL ) ? E_NOEXS : E_NOSPT;
+	}
+	knl_memset(&t, 0, sizeof(t));
+	src[0] = ( pk != NULL ) ? &pk->made : NULL;
+	src[1] = ( pk != NULL ) ? &pk->updated : NULL;
+	src[2] = ( pk != NULL ) ? &pk->read : NULL;
+	dst[0] = &t.made;
+	dst[1] = &t.updated;
+	dst[2] = &t.read;
+	if ( ts_get_real(&ns) < E_OK || ns < 0 ) ns = 0;
+	for ( i = 0; i < 3; i++ ) {
+		if ( ( mask & ( 1U << i ) ) == 0 ) continue;
+		if ( now ) {
+			dst[i]->sec = ns / 1000000000LL;
+			dst[i]->nsec = (UW)( ns % 1000000000LL );
+		} else if ( src[i]->nsec >= 1000000000U ) {
+			return E_PAR;
+		} else {
+			dst[i]->sec = src[i]->sec;
+			dst[i]->nsec = src[i]->nsec;
+		}
+	}
+	if ( now ) {
+		er = ob_acc_obj(uuid, OB_OP_WRITE);
+		if ( er == E_OACV ) er = ob_acc_obj(uuid, OB_OP_PROT);
+	} else {
+		er = ob_acc_obj(uuid, OB_OP_PROT);
+	}
+	if ( er < E_OK ) {
+		if ( er == E_OACV ) knl_ob_deny_note("times", uuid, now ? OB_OP_WRITE : OB_OP_PROT, 0);
+		return er;
+	}
+	if ( mask == 0 ) {
+		return E_OK;
+	}
+	vol = obf_real(uuid, &ru);
+	if ( vol <= 0 ) {
+		return E_NOEXS;
+	}
+	er = knl_tsfs_set_tim(vol, &ru, mask, &t);
+	if ( er >= E_OK ) {
+		knl_ob_chg_bump(uuid);
+		knl_ob_post(uuid, -1, OB_E_CHANGE, NULL);
+	}
+	return er;
+}
+
+/* The times read and set with no rights asked: the kernel's own writes (ts/ob.h) */
+EXPORT ER knl_obfile_get_tim( CONST TS_UUID *uuid, T_OBTIM *pk )
+{
+	T_TSFSTIM	t;
+	TS_UUID		ru;
+	ID		vol;
+	ER		er;
+
+	if ( uuid == NULL || pk == NULL ) {
+		return E_PAR;
+	}
+	if ( !is_stored(uuid) ) {
+		return E_NOSPT;
+	}
+	vol = obf_real(uuid, &ru);
+	if ( vol <= 0 ) {
+		return E_NOEXS;
+	}
+	er = knl_tsfs_get_tim(vol, &ru, &t);
+	if ( er >= E_OK ) {
+		tim_out(&t, pk);
+	}
+	return er;
+}
+
+EXPORT ER knl_obfile_set_tim( CONST TS_UUID *uuid, UINT mask, CONST T_OBTIM *pk )
+{
+	T_TSFSTIM	t;
+	TS_UUID		ru;
+	ID		vol;
+
+	if ( uuid == NULL || pk == NULL || ( mask & ~(UINT)( OB_TIM_MADE | OB_TIM_UPDATED | OB_TIM_READ ) ) != 0 ) {
+		return E_PAR;
+	}
+	if ( !is_stored(uuid) ) {
+		return E_NOSPT;
+	}
+	vol = obf_real(uuid, &ru);
+	if ( vol <= 0 ) {
+		return E_NOEXS;
+	}
+	knl_memset(&t, 0, sizeof(t));
+	t.made.sec = pk->made.sec;		t.made.nsec = pk->made.nsec;
+	t.updated.sec = pk->updated.sec;	t.updated.nsec = pk->updated.nsec;
+	t.read.sec = pk->read.sec;		t.read.nsec = pk->read.nsec;
+	return knl_tsfs_set_tim(vol, &ru, mask, &t);
+}
+
 LOCAL CONST T_OBMGR obf_mgr = {
 	OB_T_STORAGE, OB_S_FILE, "file",
 	obf_find, obf_ref, obf_prot, obf_setprot, obf_create, obf_remove,
@@ -2512,7 +2934,10 @@ LOCAL CONST T_OBMGR obf_mgr = {
 	obf_rpl, obf_syn,
 	NULL,			/* nothing comes in to wait for (ob_rea_tmo) */
 	NULL,
-	obf_refnam
+	obf_refnam,
+	obf_wre,
+	obf_eat,
+	obf_pat
 };
 
 EXPORT ER knl_obfile_init( void )
@@ -2528,6 +2953,9 @@ EXPORT ER knl_obfile_init( void )
 	}
 	knl_obxref_init();
 	no = knl_ob_regist(&obf_mgr);
+	if ( no > 0 ) {
+		ts_set_gone(obf_gone);
+	}
 
 	return ( no > 0 ) ? E_OK : (ER)no;
 }

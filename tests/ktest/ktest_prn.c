@@ -29,6 +29,7 @@
 #include <ts/wm.h>
 #include <ts/fn.h>
 #include <ts/xf.h>
+#include <ts/sysdef.h>
 #include <ts/om.h>
 #include <ts/ob.h>
 #include <ts/img.h>
@@ -323,7 +324,7 @@ LOCAL void leave_screen( CONST char *path, CONST T_PRNJOB *job, INT page )
 		all.top = 0;
 		all.right = w;
 		all.bottom = h;
-		dp_set_target(gid, px, (UINT)( w * 4 ), 0, 0);
+		dp_set_target(gid, px, (UINT)( w * 4 ), h, 0, 0);
 		dp_set_origin(gid, 0, 0);
 		dp_set_frame(gid, &all);
 		dp_set_visible(gid, &all);
@@ -565,6 +566,95 @@ LOCAL void test_doc( void )
 	dt_print_src_free(&s);
 	tv_doc_free(d);
 	tad_free(doc);
+}
+
+/*
+ * Colour emoji: the system's face with Noto Color Emoji for its base. A
+ * sequence of emoji joined by zero width joiners is one glyph (as wide as
+ * one emoji), and a colour letter is printed as a picture with its alpha
+ * in a soft mask, not as a glyph of a face.
+ */
+LOCAL CONST char docemoji[] =
+"<tad version=\"1.0\" encoding=\"UTF-8\"><document>"
+"<paper type=\"doc\" length=\"842\" width=\"595\" top=\"57\" bottom=\"57\" left=\"57\" right=\"28\"/>"
+"<docmargin top=\"57\" bottom=\"57\" left=\"57\" right=\"28\"/>"
+"<p><font size=\"24\"/>絵文字 \xF0\x9F\x98\x80\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7"
+"\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5 end</p>"
+"</document></tad>";
+
+LOCAL void test_emoji( void )
+{
+	T_TAD		*doc;
+	T_TVDOC		*d;
+	DTPRSRC		s;
+	T_PRNJOB	job;
+	T_PRNSET	set;
+	T_FNREG		r, was;
+	TS_UUID		u;
+	UB		*pdf = NULL;
+	SZ		len = 0;
+	ID		sys, emo = 0;
+	INT		w1, wf;
+	ER		er;
+
+	start();
+	sys = fn_system();
+	if ( sys <= 0 ) KT_SKIP("no face");
+	er = kt_sysobj(SYSDEF_FONT_BOX, "Noto-COLRv1.ttf", &u);
+	if ( er < E_OK ) KT_SKIP("no emoji face");
+	/* the system's face object carries Noto Color Emoji as its base in its metadata */
+	{
+		TS_UUID	ju;
+		T_FNREG	jr;
+		ID	jf;
+
+		if ( kt_sysobj(SYSDEF_FONT_BOX, "NotoSansJP-Regular.otf", &ju) >= E_OK ) {
+			(void)dt_res_faces();
+			jf = fn_of_obj(&ju, 0);
+			KT_ASSERT(jf > 0);
+			if ( jf > 0 && fn_get_reg(jf, &jr) >= E_OK ) {
+				tm_printf((UB *)"  NotoSansJP base \"%s\"\n", jr.base);
+				KT_ASSERT(knl_strcmp((CONST char *)jr.base, "Noto Color Emoji") == 0);
+			}
+			if ( fn_system() != sys ) (void)fn_set_system(sys);
+		}
+	}
+	KT_ASSERT_ER(fn_open_obj(&u, xf_data_rec(&u), 0, &emo), E_OK);
+	if ( emo <= 0 ) return;
+	KT_ASSERT_ER(fn_get_reg(sys, &was), E_OK);
+	r = was;
+	knl_memset(r.base, 0, sizeof(r.base));
+	knl_memcpy(r.base, "Noto Color Emoji", 16);
+	r.use = FN_USE_ON;
+	KT_ASSERT_ER(fn_set_reg(sys, &r), E_OK);
+
+	KT_ASSERT_ER(fn_set_size(sys, 24), E_OK);
+	w1 = fn_width(sys, (CONST UB *)"\xF0\x9F\x91\xA8");
+	wf = fn_width(sys, (CONST UB *)"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7");
+	tm_printf((UB *)"  emoji %d, the family of three %d\n", w1, wf);
+	KT_ASSERT(w1 > 0);
+	KT_ASSERT_EQ(wf, w1);
+	KT_ASSERT_ER(fn_set_size(sys, 14), E_OK);
+
+	if ( model(docemoji, &doc, &d) ) {
+		dt_print_src_doc(&s, &job, d, doc, PAPER, (CONST UB *)"emoji", TRUE);
+		prn_default(&set);
+		KT_ASSERT_ER(prn_pdf(&job, &set, &pdf, &len), E_OK);
+		if ( pdf != NULL ) {
+			leave("/boot/PRNEMO.PDF", pdf, len);
+			KT_ASSERT(xref_check(pdf, (INT)len) > 0);
+			/* three emoji (a face, the family, the flag): pictures with soft masks */
+			KT_ASSERT(count(pdf, (INT)len, "/Subtype /Image") >= 2);
+			KT_ASSERT(find(pdf, (INT)len, 0, "/SMask ") > 0);
+			KT_ASSERT(find(pdf, (INT)len, 0, "NotoSansJP-Regular") > 0);
+			Kfree(pdf);
+		}
+		dt_print_src_free(&s);
+		tv_doc_free(d);
+		tad_free(doc);
+	}
+	KT_ASSERT_ER(fn_set_reg(sys, &was), E_OK);
+	(void)fn_close(emo);
 }
 
 /* 原稿用紙: the squares, and the letters down each line from the right */
@@ -1190,6 +1280,7 @@ LOCAL void test_mcard( void )
 	start();
 	if ( db == NULL || work == NULL || page == NULL ) return;
 	mc_init(db);
+	if ( !mc_fields_room(db, 3) ) return;		/* the fields are held in memory of the database's own */
 	for ( k = 0; k < 3; k++ ) {
 		MCFIELD	*f = &db->f[k];
 
@@ -1360,7 +1451,7 @@ LOCAL void test_calendar( void )
 	h[0].y = 2026;
 	h[0].m = 11;
 	h[0].d = 3;
-	knl_strcpy((char *)h[0].name, "文化の日");
+	h[0].name = (CONST UB *)"文化の日";
 	ct_buf(&b, x, 512 * 1024);
 	KT_ASSERT_ER(ct_month_xml(&b, 2026, 11, 0, h, 1, NULL, 0), E_OK);
 	ct_buf(&pb, page, 512 * 1024);
@@ -1389,6 +1480,7 @@ EXPORT void ktest_prn( void )
 {
 	KT_RUN(test_deflate);
 	KT_RUN(test_doc);
+	KT_RUN(test_emoji);
 	KT_RUN(test_vertical);
 	KT_RUN(test_figure);
 	KT_RUN(test_pictures);

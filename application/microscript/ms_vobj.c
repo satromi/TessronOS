@@ -15,9 +15,21 @@
  *	as a double click opens it, or to start an accessory by its name.
  *	When a process was started for it, the answer says which, and that
  *	is the segment's PID. The windows an object is open in are found by
- *	what each window says it shows; VCLOSE deletes them, which asks the
- *	program behind each to close, and VWAIT waits until none is left
- *	and the process started for it has ended.
+ *	what each window says it shows; VCLOSE asks each to close as its
+ *	close box does (OB_OPE_CLOSE of its record OB_WR_OPE): the program
+ *	behind it is told OB_E_CLOSE as when the person closes it, and keeps
+ *	or asks about what it has as it would then. VWAIT waits until none is left
+ *	and the process started for it has ended. What VOPEN opened is kept
+ *	in a table twice as long when it is full, the names of accessories
+ *	whole; one not kept for want of memory is still opened, and VCLOSE
+ *	and VWAIT then know it only by what its windows show.
+ *
+ *	VOPEN ...:1 asks the desktop to open the object off the screen
+ *	(DT_F_UNSEEN): its window is made hidden and does not take the keys,
+ *	for the script to work it by its parts alone. Such a window is shown
+ *	before VCLOSE asks it to close, so that what its program asks the
+ *	person then (whether to keep what changed) is seen, and when the
+ *	script ends with it still open.
  */
 
 #include "ms.h"
@@ -26,11 +38,11 @@
 #include <strings.h>
 #include <stdlib.h>
 #include <ts/dtreq.h>
+#include <ts/proc.h>
 #include <ts/json.h>
 #include <ts/obatr.h>
 #include "../dtask.h"
 
-#define OPENED_MAX	64
 #define ANSWER_MS	5000
 
 typedef struct {
@@ -38,13 +50,12 @@ typedef struct {
 	BOOL	tool;		/* an accessory, by name */
 	TS_UUID	target;		/* the object, when not */
 	TS_UUID	proc;		/* the process started; 0 none */
-	char	name[64];
+	BOOL	unseen;		/* opened off the screen (VOPEN ...:1) */
+	const char *name;	/* the accessory's; in `opened` its own copy, elsewhere the table's */
 } OPENED;
 
-static OPENED	opened[OPENED_MAX];
-static TS_UUID	ans_ch;
-static ID	ans_key;
-static UINT	seq;
+static OPENED	*opened;
+static INT	nopened, opencap;
 
 static BOOL uuid_zero( const TS_UUID *u )
 {
@@ -71,109 +82,75 @@ INT ms_pid_of( const TS_UUID *pu )
 
 /*
  * A request to the desktop, name (NULL none) the name it carries, whole
- * (DT_TAIL_NAME), and the process its answer names
+ * (DT_TAIL_NAME), and the process its answer names (tl_desk_ask: a
+ * thread lets the others run while the answer is waited for)
  */
 static ER ask( T_DTREQ *rq, const char *name, TS_UUID *p_proc )
 {
-	static UB	*abuf = NULL;	/* the answer read whole, however long */
-	static SZ	acap = 0;
-	TS_UUID	d;
-	T_DTANS	an;
-	T_OBCRE	c;
-	SZ	asz = 0, room = ( name != NULL ) ? dt_tail_room((SZ)strlen(name)) : 0, n;
-	UB	*msg;
-	ID	k;
-	ER	er;
-	UD	until, now;
+	TL	*t = ms_tl();
 
 	memset(p_proc, 0, sizeof(*p_proc));
-	if ( ob_fnd_nam((const UB *)DT_REQ_NAME, &d) < E_OK ) return E_NOEXS;
-	if ( ans_key <= 0 ) {
-		memset(&c, 0, sizeof(c));
-		c.type = OB_T_CHANNEL;
-		if ( ob_cre_obj(&c, &ans_ch) < E_OK ) return E_NOMEM;
-		ans_key = ob_opn_obj(&ans_ch, OB_OP_READ | OB_O_NOWAIT);
-		if ( ans_key <= 0 ) { (void)ob_del_obj(&ans_ch); ans_key = 0; return E_OBJ; }
-	}
-	rq->seq = ++seq;
-	rq->reply = ans_ch;
-	/* the request and its tail in one message */
-	msg = (UB *)malloc(sizeof(*rq) + (size_t)room);
-	if ( msg == NULL ) return E_NOMEM;
-	rq->tailsz = 0;
-	if ( name != NULL ) (void)dt_tail_put(msg + sizeof(*rq), &rq->tailsz, room, DT_TAIL_NAME, (const UB *)name, -1);
-	memcpy(msg, rq, sizeof(*rq));
-	k = ob_opn_obj(&d, OB_OP_WRITE);
-	if ( k <= 0 ) {
-		free(msg);
-		return E_OBJ;
-	}
-	er = ob_wri_rec(k, 0, 0, msg, (SZ)sizeof(*rq) + (SZ)rq->tailsz, &asz);
-	ob_cls_obj(k);
-	free(msg);
-	if ( er < E_OK ) return er;
-	/*
-	 * Outside a thread the answer is waited for on its channel; a thread
-	 * lets the others run and looks at the channel again soon, as nothing
-	 * tells the window's channel of the answer
-	 */
-	until = ms_now_ms() + ANSWER_MS;
-	for ( BOOL again = FALSE; ( now = ms_now_ms() ) < until; again = TRUE ) {
-		TMO	wait = ( rt.cur != NULL ) ? TMO_POL : (TMO)( until - now );
-
-		while ( ( n = dq_read(ans_key, &abuf, &acap, wait) ) >= 0 ) {
-			wait = TMO_POL;
-			if ( n < (SZ)sizeof(an) ) continue;
-			memcpy(&an, abuf, sizeof(an));
-			if ( an.seq != rq->seq ) continue;
-			*p_proc = an.proc;
-			return an.er;
-		}
-		if ( n == E_NOMEM ) return E_NOMEM;
-		if ( rt.cur != NULL ) th_look(rt.cur, until, again);
-	}
-	return E_TMOUT;
+	if ( t == NULL ) return E_NOMEM;
+	return tl_desk_ask(t, rq, (const UB *)name, p_proc);
 }
 
-static OPENED *remember( BOOL tool, const TS_UUID *target, const char *name, const TS_UUID *proc )
+static OPENED *remember( BOOL tool, const TS_UUID *target, const char *name, const TS_UUID *proc,
+			 BOOL unseen )
 {
 	INT	i, free_at = -1;
+	char	*nm = NULL;
 
-	for ( i = 0; i < OPENED_MAX; i++ ) {
+	for ( i = 0; i < nopened; i++ ) {
 		OPENED	*o = &opened[i];
 
 		if ( !o->used ) { if ( free_at < 0 ) free_at = i; continue; }
 		if ( o->tool == tool && ( tool ? strcmp(o->name, name) == 0
 					       : memcmp(&o->target, target, sizeof(TS_UUID)) == 0 ) ) {
 			if ( !uuid_zero(proc) ) o->proc = *proc;
+			o->unseen = (BOOL)( o->unseen || unseen );
 			return o;
 		}
 	}
-	if ( free_at < 0 ) return NULL;
+	if ( name != NULL ) {
+		nm = strdup(name);
+		if ( nm == NULL ) return NULL;
+	}
+	if ( free_at < 0 ) {
+		if ( nopened == opencap ) {
+			INT	ncap = ( opencap < 16 ) ? 16 : opencap * 2;
+			OPENED	*no = (OPENED *)realloc(opened, sizeof(OPENED) * (size_t)ncap);
+
+			if ( no == NULL ) {
+				free(nm);
+				return NULL;
+			}
+			opened = no;
+			opencap = ncap;
+		}
+		free_at = nopened++;
+	}
 	memset(&opened[free_at], 0, sizeof(OPENED));
 	opened[free_at].used = TRUE;
 	opened[free_at].tool = tool;
 	if ( target != NULL ) opened[free_at].target = *target;
-	if ( name != NULL ) strncpy(opened[free_at].name, name, sizeof(opened[free_at].name) - 1);
+	opened[free_at].name = nm;
 	opened[free_at].proc = *proc;
+	opened[free_at].unseen = unseen;
 	return &opened[free_at];
 }
 
 /* VOPEN of an object; the process started for it (its number), or -1 */
-ER ms_vopen_obj( const TS_UUID *target, INT *p_pid )
+ER ms_vopen_obj( const TS_UUID *target, BOOL unseen, INT *p_pid )
 {
-	T_DTREQ	rq;
 	TS_UUID	pu;
 	ER	er;
 
 	*p_pid = -1;
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_OPEN;
-	rq.target = *target;
-	rq.recno = -1;
-	er = ask(&rq, NULL, &pu);
+	memset(&pu, 0, sizeof(pu));
+	if ( ms_tl() == NULL ) return E_NOMEM;
+	er = tl_obj_open_proc(ms_tl(), target, unseen ? TL_O_UNSEEN : 0, &pu);
 	if ( er < E_OK ) return er;
-	(void)remember(FALSE, target, NULL, &pu);
+	(void)remember(FALSE, target, NULL, &pu, unseen);
 	if ( !uuid_zero(&pu) ) *p_pid = ms_pid_of(&pu);
 	return E_OK;
 }
@@ -190,136 +167,157 @@ ER ms_vopen_tool( const char *name, INT *p_pid )
 	rq.req = DT_RQ_TOOL;
 	er = ask(&rq, name, &pu);
 	if ( er < E_OK ) return er;
-	(void)remember(TRUE, NULL, name, &pu);
+	(void)remember(TRUE, NULL, name, &pu, FALSE);
 	if ( !uuid_zero(&pu) ) *p_pid = ms_pid_of(&pu);
 	return E_OK;
 }
 
+/* Every object of a kind, however many (tl_objs_all): how many, the list in *p_ids (free it) */
+INT ms_objs_all( UINT type, UINT sub, TS_UUID **p_ids )
+{
+	return tl_objs_all(type, sub, p_ids);
+}
+
 /*
- * Every object of a kind, however many: asked a page at a time, each
- * page from the last object of the one before. How many, the list in
- * *p_ids (free it).
+ * The windows that say they show the object, every one of them, put at
+ * the front of *p_list (free it); how many. p_list NULL: only whether
+ * there is one (1) or none (0).
  */
-static INT objs_all( UINT type, UINT sub, TS_UUID **p_ids )
+INT ms_windows_showing( const TS_UUID *target, TS_UUID **p_list )
 {
-	TS_UUID	*ids = NULL, *ni;
-	INT	n = 0, got;
-
-	*p_ids = NULL;
-	for ( ;; ) {
-		ni = (TS_UUID *)realloc(ids, sizeof(TS_UUID) * (size_t)( n + 64 ));
-		if ( ni == NULL ) break;
-		ids = ni;
-		got = 0;
-		if ( ob_lst_obj(type, sub, ( n > 0 ) ? &ids[n - 1] : NULL, ids + n, 64, &got) < E_OK ) break;
-		n += got;
-		if ( got < 64 ) break;
-	}
-	*p_ids = ids;
-	return n;
+	return tl_win_showing(target, p_list);
 }
 
-/* The windows that say they show the object */
-static INT windows_showing( const TS_UUID *target, TS_UUID *out, INT max )
-{
-	TS_UUID	*list;
-	INT	cnt, i, n = 0;
-	UB	*j;
-	char	want[40], got[40];
-
-	/* every window there is, however many */
-	cnt = objs_all(OB_T_WINDOW, OB_S_WINDOW, &list);
-	ms_uuid_str(target, want);
-	for ( i = 0; i < cnt && n < max; i++ ) {
-		ID	k = ob_opn_obj(&list[i], OB_OP_ATRRD);
-		INT	asz;
-		T_JSON	root, tf, w;
-
-		if ( k <= 0 ) continue;
-		asz = ob_atr_read(k, 0, &j);
-		if ( asz >= 0 && js_parse(j, asz, &root) >= E_OK
-		  && js_get(&root, "tessronos", &tf) >= E_OK && js_get(&tf, "window", &w) >= E_OK
-		  && js_get_str(&w, "shows", (UB *)got, sizeof(got)) > 0
-		  && strcasecmp(got, want) == 0 ) {
-			out[n++] = list[i];
-		}
-		free(j);
-		ob_cls_obj(k);
-	}
-	free(list);
-	return n;
-}
-
+/*
+ * Whether the process is still running. An ended one nobody collects
+ * stays an object for a while (PS_ZOMBIE): it has nothing open any more,
+ * so it is taken as gone. One whose state cannot be read is taken as
+ * running, as before.
+ */
 static BOOL proc_alive( const TS_UUID *pu )
 {
 	T_OBREF	r;
+	T_RPRC	rp;
+	UB	b[16];
+	SZ	asz = 0;
+	ID	k, pid = 0;
+	INT	i;
 
-	return (BOOL)( !uuid_zero(pu) && ob_ref_obj(pu, &r) >= E_OK );
+	if ( uuid_zero(pu) || ob_ref_obj(pu, &r) < E_OK ) return FALSE;
+	k = ob_opn_obj(pu, OB_OP_ATRRD);
+	if ( k <= 0 ) return TRUE;
+	if ( ob_get_atv(k, (const UB *)"tessronos.process.pid", b, sizeof(b) - 1, &asz) >= E_OK
+	  && asz > 0 && asz < (SZ)sizeof(b) ) {
+		for ( i = 0; i < (INT)asz && b[i] >= '0' && b[i] <= '9'; i++ ) pid = pid * 10 + ( b[i] - '0' );
+	}
+	ob_cls_obj(k);
+	if ( pid <= 0 || ts_ref_prc(pid, &rp) < E_OK ) return TRUE;
+	return (BOOL)( rp.state == PS_RUNNING || rp.state == PS_EXITING );
 }
 
 /* Whether what VOPEN opened, or anything open on the object, is still there */
 static BOOL still_open( const OPENED *o )
 {
-	TS_UUID	w[4];
-
 	if ( proc_alive(&o->proc) ) return TRUE;
-	return (BOOL)( !o->tool && windows_showing(&o->target, w, 4) > 0 );
+	return (BOOL)( !o->tool && ms_windows_showing(&o->target, NULL) > 0 );
 }
 
-static void close_one( const OPENED *o )
+/*
+ * A window asked to close on the person's path (tl_win_close). Another
+ * program's window is worked only with the leave the person gave this
+ * program (asked the first time, docs/design/10-display.md 10.11.1):
+ * the error when not.
+ */
+static ER close_window( const TS_UUID *w )
 {
-	TS_UUID	w[16];
+	return tl_win_close(ms_tl(), w);
+}
+
+/* A window kept off the screen shown, as another process's OB_WP_SHOWN shows it */
+static void reveal( const TS_UUID *w )
+{
+	T_OBWPOS	wp;
+	SZ		asz = 0;
+	ID		k = ob_opn_obj(w, OB_OP_R | OB_OP_W);
+
+	if ( k <= 0 ) return;
+	if ( ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK && ( wp.flags & OB_WP_SHOWN ) == 0 ) {
+		wp.flags |= OB_WP_SHOWN;
+		wp.z = 1;			/* not brought to the front: the person's work stays in front */
+		(void)ob_wri_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
+	}
+	ob_cls_obj(k);
+}
+
+static ER close_one( const OPENED *o )
+{
+	TS_UUID	*w = NULL;
 	INT	n, i;
+	ER	er = E_OK, e;
 
 	if ( !o->tool ) {
-		n = windows_showing(&o->target, w, 16);
-		for ( i = 0; i < n; i++ ) (void)ob_del_obj(&w[i]);
+		n = ms_windows_showing(&o->target, &w);
+		for ( i = 0; i < n; i++ ) {
+			if ( o->unseen ) reveal(&w[i]);
+			e = close_window(&w[i]);
+			if ( e < E_OK && e != E_NOEXS && er >= E_OK ) er = e;
+		}
+		free(w);
 	}
 	/* an accessory has only its process to end it by */
 	if ( o->tool && proc_alive(&o->proc) ) (void)ob_del_obj(&o->proc);
+	return er;
 }
 
 /*
  * The objects and accessories a VCLOSE or VWAIT names: `targets` and
  * `names`. None named: every object the figure points at, and every
- * accessory VOPEN started.
+ * accessory VOPEN started. The list is made as long as they can be,
+ * in *p_out (free it); how many, or E_NOMEM.
  */
-static INT gather( const TS_UUID *targets, INT nt, const char (*names)[64], INT nn, OPENED *out, INT max )
+static INT gather( const TS_UUID *targets, INT nt, const char *const *names, INT nn, OPENED **p_out )
 {
 	INT	i, k, n = 0;
-	TS_UUID	pu;
+	OPENED	*out;
 
-	memset(&pu, 0, sizeof(pu));
+	*p_out = NULL;
+	out = (OPENED *)calloc((size_t)( ( nt == 0 && nn == 0 ) ? ms_fig.nlink + nopened : nt + nn ) + 1,
+			       sizeof(OPENED));
+	if ( out == NULL ) return E_NOMEM;
+	*p_out = out;
 	if ( nt == 0 && nn == 0 ) {
-		for ( i = 0; i < ms_fig.nlink && n < max; i++ ) {
+		for ( i = 0; i < ms_fig.nlink; i++ ) {
 			memset(&out[n], 0, sizeof(OPENED));
 			out[n].target = ms_fig.link[i].target;
 			n++;
 		}
-		for ( i = 0; i < OPENED_MAX && n < max; i++ ) {
+		for ( i = 0; i < nopened; i++ ) {
 			if ( !opened[i].used ) continue;
 			if ( !opened[i].tool ) {
 				/* its process, with the object already listed */
 				for ( k = 0; k < n; k++ ) {
 					if ( !out[k].tool && memcmp(&out[k].target, &opened[i].target, sizeof(TS_UUID)) == 0 ) break;
 				}
-				if ( k < n ) { out[k].proc = opened[i].proc; continue; }
+				if ( k < n ) { out[k].proc = opened[i].proc; out[k].unseen = opened[i].unseen; continue; }
 			}
 			out[n++] = opened[i];
 		}
 		return n;
 	}
-	for ( i = 0; i < nt && n < max; i++ ) {
+	for ( i = 0; i < nt; i++ ) {
 		memset(&out[n], 0, sizeof(OPENED));
 		out[n].target = targets[i];
-		for ( k = 0; k < OPENED_MAX; k++ ) {
+		for ( k = 0; k < nopened; k++ ) {
 			if ( opened[k].used && !opened[k].tool
-			  && memcmp(&opened[k].target, &targets[i], sizeof(TS_UUID)) == 0 ) out[n].proc = opened[k].proc;
+			  && memcmp(&opened[k].target, &targets[i], sizeof(TS_UUID)) == 0 ) {
+				out[n].proc = opened[k].proc;
+				out[n].unseen = opened[k].unseen;
+			}
 		}
 		n++;
 	}
-	for ( i = 0; i < nn && n < max; i++ ) {
-		for ( k = 0; k < OPENED_MAX; k++ ) {
+	for ( i = 0; i < nn; i++ ) {
+		for ( k = 0; k < nopened; k++ ) {
 			if ( opened[k].used && opened[k].tool && strcmp(opened[k].name, names[i]) == 0 ) {
 				out[n++] = opened[k];
 				break;
@@ -329,33 +327,44 @@ static INT gather( const TS_UUID *targets, INT nt, const char (*names)[64], INT 
 	return n;
 }
 
-void ms_vclose( const TS_UUID *targets, INT nt, const char (*names)[64], INT nn )
+ER ms_vclose( const TS_UUID *targets, INT nt, const char *const *names, INT nn )
 {
-	OPENED	*list = ms_alloc(sizeof(OPENED) * 128);
-	INT	n = gather(targets, nt, names, nn, list, 128), i;
+	OPENED	*list;
+	INT	n = gather(targets, nt, names, nn, &list), i;
+	ER	er = E_OK, e;
 
-	for ( i = 0; i < n; i++ ) close_one(&list[i]);
-	ms_free(list);
+	for ( i = 0; i < n; i++ ) {
+		e = close_one(&list[i]);
+		if ( e < E_OK && er >= E_OK ) er = e;
+	}
+	free(list);
+	return ( n < 0 ) ? n : er;
 }
 
-/* Whether any of them is still open */
-BOOL ms_vopen_any( const TS_UUID *targets, INT nt, const char (*names)[64], INT nn )
+/* Whether any of them is still open; without memory to look, taken as closed */
+BOOL ms_vopen_any( const TS_UUID *targets, INT nt, const char *const *names, INT nn )
 {
-	OPENED	*list = ms_alloc(sizeof(OPENED) * 128);
-	INT	n = gather(targets, nt, names, nn, list, 128), i;
+	OPENED	*list;
+	INT	n = gather(targets, nt, names, nn, &list), i;
 	BOOL	any = FALSE;
 
 	for ( i = 0; i < n && !any; i++ ) any = still_open(&list[i]);
-	ms_free(list);
+	free(list);
 	return any;
 }
 
-/* Before the program ends: the channel the answers came to */
+/* Before the program ends: what it opened off the screen shown, the channel the answers came to */
 void ms_vobj_end( void )
 {
-	if ( ans_key > 0 ) {
-		ob_cls_obj(ans_key);
-		(void)ob_del_obj(&ans_ch);
-		ans_key = 0;
+	INT	i, n, k;
+
+	for ( i = 0; i < nopened; i++ ) {
+		TS_UUID	*w = NULL;
+
+		if ( !opened[i].used || opened[i].tool || !opened[i].unseen ) continue;
+		n = ms_windows_showing(&opened[i].target, &w);
+		for ( k = 0; k < n; k++ ) reveal(&w[k]);
+		free(w);
 	}
+	/* the channel the answers came to is closed with the TL (ms_win_end) */
 }

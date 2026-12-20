@@ -300,21 +300,28 @@ LOCAL UB	*logbuf;
 LOCAL UD	logpos;
 
 /* The program run on an argument, waited for; its exit code, or -1 */
+/*
+ * The program run with an argument, as a program of the system's the
+ * kernel starts (TS_PRC_SYSTEM): the volumes are files on /boot, which
+ * only the system and the administrators reach (design 7.2). Started
+ * for the person, it would be refused there before the person could be
+ * asked for the administrator's password, as the window asks it.
+ */
 LOCAL INT run( CONST void *arg, SZ argsz, TMO tmo )
 {
-	TS_UUID	prog, pu;
-	T_OBCRE	c;
+	TS_UUID	prog;
+	T_CPRC	cp;
 	T_PSTS	psts;
-	ID	pid;
+	ID	vol, pid;
 
 	if ( ts_str_to_uuid(SYSDEF_PROG_BACKUP, &prog) < E_OK ) return -1;
-	knl_memset(&c, 0, sizeof(c));
-	c.type = OB_T_PROCESS;
-	c.prog = prog;
-	c.arg = arg;
-	c.argsz = argsz;
-	if ( ob_cre_obj(&c, &pu) < E_OK ) return -1;
-	pid = knl_prc_of_uuid(&pu);
+	vol = knl_obfile_vol_of(&prog);
+	if ( vol <= 0 ) return -1;
+	knl_memset(&cp, 0, sizeof(cp));
+	cp.prcatr = TS_PRC_SYSTEM;
+	cp.arg = arg;
+	cp.argsz = argsz;
+	pid = ts_cre_prc_obj(vol, &prog, &cp);
 	psts.exitcd = -1;
 	if ( pid <= 0 || ts_wai_prc(pid, &psts, tmo) < E_OK ) return -1;
 	return psts.exitcd;
@@ -948,7 +955,9 @@ LOCAL void test_mcard( void )
 	obj[0].st.f_atype = 0;
 	obj[0].st.f_pubacc = 0x0FFF;
 	obj[0].st.f_ltime = 0xFFFFFFFFU;
-	obj[0].st.f_ctime = obj[0].st.f_mtime = obj[0].st.f_atime = 0x4CB01A1CU;
+	obj[0].st.f_ctime = 0x4CB01A1CU;
+	obj[0].st.f_mtime = 0x4CB01A1CU + 100;
+	obj[0].st.f_atime = 0x4CB01A1CU + 200;
 	mc_rec(&obj[0], OB_RT_MFUSEN, 0, 108);
 	put16le(obj[0].data[0] + 24, 0x8000);		/* an application TessronOS has none for */
 	put16le(obj[0].data[0] + 26, 0x0021);
@@ -1023,6 +1032,15 @@ LOCAL void test_mcard( void )
 	x = rec_read(&k4, 0, &len, NULL);
 	KT_ASSERT(x != NULL && links_of(x, len, &root, 1) == 1);
 	if ( x != NULL ) Kfree(x);
+	/* its times as the archive has them, before anything reads it (design 11.38) */
+	{
+		T_OBTIM	t;
+
+		KT_ASSERT_ER(ob_ref_tim(&root, &t), E_OK);
+		KT_ASSERT(t.made.sec == (D)0x4CB01A1CU && t.made.nsec == 0);
+		KT_ASSERT(t.updated.sec == (D)0x4CB01A1CU + 100 && t.updated.nsec == 0);
+		KT_ASSERT(t.read.sec == (D)0x4CB01A1CU + 200 && t.read.nsec == 0);
+	}
 	n = reach(&root, got, MADE_MAX);
 	KT_ASSERT_EQ(n, 2);
 	m = (UB *)Kmalloc(KT_META_ROOM + 1);
@@ -1356,6 +1374,118 @@ LOCAL UD cap_said( void )
  * begun is taken away again, the room as it was; one that fits is one
  * volume, linked into the cabinet given, within the room there was.
  */
+/*
+ * The links an applist keeps in its data (design 11.35.3): saved as
+ * link records, their targets saved with the object, and given back as
+ * <link> to the targets made again.
+ */
+#define APL_FILE	"/boot/\xEF\xBC\x91\xE3\x83\xBBKTAPL.TAD"	/* １・KTAPL.TAD */
+
+LOCAL void test_apl( void )
+{
+	static T_BKARG	a;
+	static char	json[512];
+	TS_UUID		s, h, k2, root, t, got[MADE_MAX];
+	char		is[40];
+	UB		*x, name[128];
+	INT		len = 0, n, at, i;
+	T_OBCRE		c;
+	ID		k;
+	SZ		asz = 0;
+	INT		rec = -1;
+	CONST char	*xml = "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>付箋</p></document></tad>\n";
+
+	if ( !made ) KT_SKIP("no network");
+	KT_ASSERT_ER(make("KT付箋台本", "basic-text-editor",
+			  "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>台本</p></document></tad>\n", &s), E_OK);
+	ts_uuid_to_str(&s, is, sizeof(is));
+	tm_sprintf((UB *)json, (UB *)"{\"name\":\"KT付箋文書\",\"applist\":{\"basic-text-editor\":{\"defaultOpen\":true},"
+		   "\"tacl\":{\"name\":\"KT\",\"data\":\"<link id=\\\"%s_0.xtad\\\" name=\\\"KT付箋台本\\\"/><args>{}</args>\"}}}", is);
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)json;
+	c.jsonsz = s_len(json);
+	c.near = cab0;
+	KT_ASSERT_ER(ob_cre_obj(&c, &h), E_OK);
+	k = ob_opn_obj(&h, OB_OP_ALL);
+	KT_ASSERT(k > 0);
+	if ( k > 0 ) {
+		KT_ASSERT_ER(ob_apd_rec(k, OB_RT_TAD, 0, &rec), E_OK);
+		KT_ASSERT_ER(ob_wri_rec(k, rec, 0, xml, s_len(xml), &asz), E_OK);
+		ob_cls_obj(k);
+	}
+	KT_ASSERT_EQ(refcnt_of(&s), 1);			/* the link in the data counts */
+
+	(void)fs_unlink(APL_FILE);
+	knl_memset(&a, 0, sizeof(a));
+	a.magic = BK_ARG_MAGIC;
+	a.op = BK_OP_SAVE;
+	a.obj = h;
+	knl_strcpy((char *)a.path, "/boot");
+	knl_strcpy((char *)a.base, "KTAPL");
+	(void)log_from(&logpos, logbuf, LOG_MAX);
+	KT_ASSERT_EQ(run(&a, sizeof(a), 60000), 0);
+	KT_ASSERT(said("backup: saved 2 objects in 1 volumes"));	/* the script went with it */
+	if ( !said("backup: saved") ) show_log();
+
+	KT_ASSERT_ER(make("KT付箋復帰箱", "virtual-object-list", "<tad version=\"1.0\" encoding=\"UTF-8\"><figure></figure></tad>\n",
+			  &k2), E_OK);
+	knl_memset(&a, 0, sizeof(a));
+	a.magic = BK_ARG_MAGIC;
+	a.op = BK_OP_RESTORE;
+	a.obj = k2;
+	knl_strcpy((char *)a.path, APL_FILE);
+	(void)log_from(&logpos, logbuf, LOG_MAX);
+	KT_ASSERT_EQ(run(&a, sizeof(a), 60000), 0);
+	KT_ASSERT(said("backup: restored 2 objects"));
+	KT_ASSERT(said(", 0 lost"));
+	if ( !said("backup: restored") ) show_log();
+
+	x = rec_read(&k2, 0, &len, NULL);
+	n = ( x != NULL ) ? links_of(x, len, &root, 1) : 0;
+	if ( x != NULL ) Kfree(x);
+	KT_ASSERT_EQ(n, 1);
+	if ( n != 1 ) {
+		(void)ob_del_obj(&k2);
+		unmake(&h, 1);
+		(void)ob_del_obj(&s);
+		return;
+	}
+	/* the restored object's applist keeps a <link> to the script made again */
+	{
+		UB	*m = (UB *)Kmalloc(KT_META_ROOM + 1);
+		ID	mk = ob_opn_obj(&root, OB_OP_ATRRD);
+		char	ts[37];
+
+		asz = 0;
+		knl_memset(&t, 0, sizeof(t));
+		KT_ASSERT(m != NULL && mk > 0 && ob_get_atr(mk, m, KT_META_ROOM, &asz) >= E_OK);
+		at = ( m != NULL && asz > 0 ) ? find(m, (INT)asz, "\"data\":\"<link id=\\\"", 0) : -1;
+		KT_ASSERT(at >= 0);
+		if ( at >= 0 && at + 19 + 36 <= (INT)asz ) {
+			for ( i = 0; i < 36; i++ ) ts[i] = (char)m[at + 19 + i];
+			ts[36] = 0;
+			KT_ASSERT_ER(ts_str_to_uuid(ts, &t), E_OK);
+			KT_ASSERT(has(m, (INT)asz, "<args>{}</args>"));
+		}
+		if ( mk > 0 ) ob_cls_obj(mk);
+		if ( m != NULL ) Kfree(m);
+	}
+	KT_ASSERT(ts_uuid_cmp(&t, &s) != 0);		/* made again, not the original */
+	KT_ASSERT(name_of(&t, name, sizeof(name)) && same(name, "KT付箋台本"));
+	KT_ASSERT_EQ(refcnt_of(&t), 1);			/* the restored link counts */
+	n = reach(&root, got, MADE_MAX);
+	KT_ASSERT_EQ(n, 1);				/* record 0 links to nothing */
+
+	(void)ob_del_obj(&k2);
+	(void)ob_del_obj(&root);
+	(void)ob_del_obj(&t);
+	(void)ob_del_obj(&h);
+	(void)ob_del_obj(&s);
+	(void)fs_unlink(APL_FILE);
+}
+
 LOCAL void test_room( void )
 {
 	static T_BKARG	a;
@@ -1531,6 +1661,8 @@ LOCAL void test_window( void )
 	}
 	KT_ASSERT(wid > 0);
 	if ( wid > 0 && pid > 0 ) {
+		/* the administrator's rights for /boot, as when the person has typed the password */
+		KT_ASSERT_ER(knl_ob_adm_give(pid, 0), E_OK);
 		press(wid, 0x28);				/* Enter: save */
 		KT_ASSERT(wait_for("backup: saved 3 objects in 1 volumes", 600));
 		KT_ASSERT(menu_choose(wid, "復帰"));		/* the 復帰 sheet, from the menu */
@@ -1694,6 +1826,7 @@ EXPORT void ktest_bkp( void )
 	KT_RUN(test_btron);
 	KT_RUN(test_mcard);
 	KT_RUN(test_roots);
+	KT_RUN(test_apl);
 	KT_RUN(test_room);
 	KT_RUN_SCREEN(test_window);
 	KT_RUN_SCREEN(test_menu);

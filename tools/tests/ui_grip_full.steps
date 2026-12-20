@@ -1,10 +1,11 @@
 # The corner at a window's foot that sizes it (design 11.1), for tools/ui_run.py: the
 # pointer over it takes the shape of the hand holding (WM_PT_GRIP) and the ordinary one
 # off it; a double press on it makes the window the screen's size (全画面表示) and a
-# second puts it back where it stood. A window of the desktop's own (原紙箱, 893,35 to
-# 1093,635) and the window of a process (予定表, 100,100 to 920,738), each with Ctrl+L
-# as well, which goes the same way: one put full by the corner put back by Ctrl+L, and
-# the other way round. The screen is 1280x800, the message line under 780.
+# second puts it back where it stood. The first window (原紙箱, 893,35 to 1093,635),
+# which is the process of the object list, and the window of another process (予定表,
+# 100,100 to 920,738), each with Ctrl+L as well, which goes the same way: one put full
+# by the corner put back by Ctrl+L, and the other way round.
+# The screen is 1280x800, the message line under 780.
 # The hand holding is laid with its point 4 down from its top, its knuckles black 9 to
 # the right of the point and 4 above it; the ordinary hand points with its top left.
 waitwin 原紙箱
@@ -47,7 +48,7 @@ key 0F 01
 wait 800
 win 原紙箱
 want ok 893 35 1093 635
-# the window of a process
+# the window of another process
 open 019d6f00-1a2b-7c3d-8e4f-a1b2c3d4e5f6
 expect calendar: ready
 wait 800

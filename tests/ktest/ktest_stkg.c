@@ -9,7 +9,7 @@
 
 /*
  *	ktest_stkg.c
- *	The stacks of the kernel's tasks (docs/tessronos/04-kernel.md 4.7.7):
+ *	The stacks of the kernel's tasks (docs/design/04-kernel.md 4.7.7):
  *	- a stack lies in the variable area, fills its pages, and has
  *	  TASK_STK_GUARD_PAGES unmapped pages under it;
  *	- it can be used to its foot, and a task's stack comes back for the

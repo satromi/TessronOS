@@ -1,7 +1,7 @@
 # 基本文章編集から文字をウインドウの外へ運んで離す (design 11.3), for tools/ui_run.py. A copy of
 # 基本文章編集 with 30 paragraphs (mkbig doc 30) is opened at 100,100 (600 by 400), the letters of
 # the second line of its second paragraph picked by carrying the hand across them, and carried
-# by the hand out of the window onto the document TADjsについて, which the desktop opened at the
+# by the hand out of the window onto the document 操作説明, which the desktop opened at the
 # start (a window of the text editor's process too): the process hands them to the desktop as
 # the hand leaves its window (DT_RQ_CARRY with DT_F_TEXT), which drops them there, and takes them
 # out of its text. Saved, record 0 of the copy is the one the desktop's own text editor, since

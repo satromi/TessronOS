@@ -187,6 +187,11 @@ EXPORT void cp_release( void )
 	let_go(&mg_buf, &mg_pages);
 }
 
+EXPORT UD cp_kept_pages( void )
+{
+	return bl_out_pages + bl_lv_pages[0] + bl_lv_pages[1] + bl_row_pages + bl_mid_pages + mg_pages;
+}
+
 /* ---------------------------------------------------------------- corners */
 
 /*
@@ -196,18 +201,33 @@ EXPORT void cp_release( void )
  * gives more steps of cover than an edge needs to look smooth. Worked
  * out again only when the radius changes.
  */
-LOCAL UB	cov_tab[CP_ROUND_MAX * CP_ROUND_MAX];
+#define CP_RAD_KEEP	32		/* corners of this radius and less keep their edges on the stack */
+
+LOCAL UB	*cov_tab = NULL;		/* rad * rad of them, room for cov_cap */
 LOCAL INT	cov_rad = 0;
+LOCAL SZ	cov_cap = 0;
 
 EXPORT CONST UB *cp_corner_cov( INT rad )
 {
 	INT	x, y, i, j, u, in;
 
-	if ( rad <= 0 || rad > CP_ROUND_MAX ) {
+	if ( rad <= 0 ) {
 		return NULL;
 	}
 	if ( rad == cov_rad ) {
 		return cov_tab;
+	}
+	if ( (SZ)rad * rad > cov_cap ) {
+		/* room for this radius; without it the corners are square */
+		UB	*nt = (UB *)Kmalloc((SZ)rad * rad);
+
+		if ( nt == NULL ) {
+			return NULL;
+		}
+		if ( cov_tab != NULL ) Kfree(cov_tab);
+		cov_tab = nt;
+		cov_cap = (SZ)rad * rad;
+		cov_rad = 0;
 	}
 	u = rad * 2 * COV_STEP;
 	for ( y = 0; y < rad; y++ ) {
@@ -240,7 +260,6 @@ EXPORT INT cp_round_of( CONST T_DPRECT *r, INT rad )
 	}
 	if ( rad > w / 2 ) rad = w / 2;
 	if ( rad > h / 2 ) rad = h / 2;
-	if ( rad > CP_ROUND_MAX ) rad = CP_ROUND_MAX;
 
 	return ( rad > 0 ) ? rad : 0;
 }
@@ -277,37 +296,86 @@ LOCAL UINT cover_x( CONST T_DPRECT *r, INT rad, CONST UB *row, INT x )
  * The frame's lines round a corner. The corner is cut on a circle, and
  * the lines that run along the frame's edges -- the outline, the light
  * or dark lines inside it, the band between, and on a thick frame the
- * lines further in -- are drawn again on circles inside that one, a dot
- * further in each, so that the whole frame bends with the corner and no
- * line of it looks cut off. How far in a frame's lines go is given for
- * each edge of each corner (T_CPLINES): the width of a side's strip, or
- * only the outline and the line inside it where a scroll bar or the
- * title band lies along the edge, whose insides are not lines. What
- * each line is, is read from the frame itself just past the corner
+ * lines further in -- are drawn again on curves inside that one, so
+ * that the whole frame bends with the corner and no line of it looks
+ * cut off. How far in a frame's lines go is given for each edge of each
+ * corner (T_CPLINES): the width of a side's strip, from the outline to
+ * the work area, or only the outline and the line inside it where a
+ * scroll bar or the title band lies along the edge, whose insides are
+ * not lines. Nothing of the work area is drawn again: a button or a
+ * border a program draws there near the corner stays as it was drawn,
+ * only cut where the frame's curve passes over it.
+ *
+ * What each line is, is read from the frame itself just past the corner
  * along each of its two edges, so the lines of any frame go round. A
- * pixel is the same sixty-four samples as the cover: a sample on the
- * n-th circle in takes the n-th dot of the edge it is nearer to, one
- * outside the corner the outline, and one further in than that edge's
- * lines the dot after them. A pixel with every sample further in is
- * left as it is; the rest are written from the edges alone, so drawing
- * them again changes nothing.
+ * pixel is the same sixty-four samples as the cover. A sample's depth
+ * in from the curve of the outline is measured against the strip's
+ * width at its angle, which runs from the side edge's width to the end
+ * edge's, and it takes the dot of one of the two edges at the same
+ * share of that edge's width; which of the two goes from all side edge
+ * to all end edge across the corner. So two strips of different widths,
+ * or with different lines, still meet: the outline runs into the
+ * outline and the innermost line into the innermost line. A sample
+ * outside the corner takes the outline, and one further in than the
+ * strip the dot after the edge's lines. A pixel with every sample
+ * further in is left as it is; the rest are written from the edges
+ * alone, so drawing them again changes nothing.
  */
 #define LN_TABS		4		/* the depths last used, kept worked out */
 
+/*
+ * For each pixel at of the corner and each of its two edges e, how many
+ * samples fall on line k: n[( at * 2 + e ) * ( rad + 1 ) + k], room for
+ * the radius it was last made for (cap pixels); on[at] whether any does
+ */
 typedef struct {
 	INT	rad;			/* 0: not worked out */
 	INT	lim[2];			/* lines along the side edge, the end edge */
-	UB	n[CP_ROUND_MAX * CP_ROUND_MAX][2][CP_ROUND_MAX + 1];
-	BOOL	on[CP_ROUND_MAX * CP_ROUND_MAX];
+	UB	*n;
+	BOOL	*on;
+	SZ	cap;			/* pixels n and on have room for, (rad + 1) of n each */
+	INT	stride;			/* rad + 1 of the room */
 } LNTAB;
+
+#define LN_AT(t, at, e, k)	( (t)->n[( (SZ)(at) * 2 + (e) ) * (t)->stride + (k)] )
 
 LOCAL LNTAB	ln_tab[LN_TABS];
 LOCAL INT	ln_next = 0;
 
+/* The order the samples of a pixel take the end edge in, 0 to 63 */
+LOCAL CONST UB	ln_bayer[COV_STEP][COV_STEP] = {
+	{  0, 32,  8, 40,  2, 34, 10, 42 },
+	{ 48, 16, 56, 24, 50, 18, 58, 26 },
+	{ 12, 44,  4, 36, 14, 46,  6, 38 },
+	{ 60, 28, 52, 20, 62, 30, 54, 22 },
+	{  3, 35, 11, 43,  1, 33,  9, 41 },
+	{ 51, 19, 59, 27, 49, 17, 57, 25 },
+	{ 15, 47,  7, 39, 13, 45,  5, 37 },
+	{ 63, 31, 55, 23, 61, 29, 53, 21 }
+};
+
+/* The whole square root of v, rounded down */
+LOCAL BINT ln_isqrt( BINT v )
+{
+	BINT	r = 0, bit = (BINT)1 << 62;
+
+	while ( bit > v ) bit >>= 2;
+	while ( bit != 0 ) {
+		if ( v >= r + bit ) {
+			v -= r + bit;
+			r = ( r >> 1 ) + bit;
+		} else {
+			r >>= 1;
+		}
+		bit >>= 2;
+	}
+	return r;
+}
+
 LOCAL CONST LNTAB *ln_make( INT rad, INT lside, INT lend )
 {
 	LNTAB	*t;
-	INT	x, y, i, j, n, k, u = rad * 2 * COV_STEP;
+	INT	x, y, i, j, k, u = rad * 2 * COV_STEP;
 
 	for ( k = 0; k < LN_TABS; k++ ) {
 		t = &ln_tab[k];
@@ -317,7 +385,27 @@ LOCAL CONST LNTAB *ln_make( INT rad, INT lside, INT lend )
 	}
 	t = &ln_tab[ln_next];
 	ln_next = ( ln_next + 1 ) % LN_TABS;
-	knl_memset(t, 0, sizeof(*t));
+	t->rad = 0;
+	if ( t->n == NULL || (SZ)rad * rad > t->cap || rad + 1 > t->stride ) {
+		/* room for this radius: its pixels, two edges each, every line in */
+		UB	*nn = (UB *)Kmalloc((SZ)rad * rad * 2 * ( rad + 1 ));
+		BOOL	*no = (BOOL *)Kmalloc((SZ)rad * rad * sizeof(BOOL));
+
+		if ( nn == NULL || no == NULL ) {
+			if ( nn != NULL ) Kfree(nn);
+			if ( no != NULL ) Kfree(no);
+			return NULL;		/* the lines are left as they are */
+		}
+		if ( t->n != NULL ) Kfree(t->n);
+		if ( t->on != NULL ) Kfree(t->on);
+		t->n = nn;
+		t->on = no;
+		t->cap = (SZ)rad * rad;
+	}
+	t->stride = rad + 1;
+	t->lim[0] = t->lim[1] = 0;
+	knl_memset(t->n, 0, (SZ)rad * rad * 2 * ( rad + 1 ));
+	knl_memset(t->on, 0, (SZ)rad * rad * sizeof(BOOL));
 	for ( y = 0; y < rad; y++ ) {
 		for ( x = 0; x < rad; x++ ) {
 			INT	at = y * rad + x, lines = 0;
@@ -327,23 +415,35 @@ LOCAL CONST LNTAB *ln_make( INT rad, INT lside, INT lend )
 					INT	px = ( x * COV_STEP + i ) * 2 + 1 - u;
 					INT	py = ( y * COV_STEP + j ) * 2 + 1 - u;
 					INT	d2 = px * px + py * py;
-					/* the side edge where it is further across than down */
-					INT	e = ( -px > -py ) ? 0 : 1;
+					INT	ax = -px, ay = -py;
+					/*
+					 * The edge it is read from: the end edge's share
+					 * grows from none along the side edge to all of it
+					 * along the end edge, the samples of a pixel taking
+					 * one or the other by an ordered threshold, so that
+					 * two edges whose lines differ mix across the
+					 * corner instead of meeting at a step on the diagonal
+					 */
+					INT	e = ( (BINT)ay * 128 > (BINT)( ax + ay ) * ( 2 * ln_bayer[j][i] + 1 ) ) ? 1 : 0;
 					INT	lim = ( e == 0 ) ? lside : lend;
 
-					/* the line it is on: 0 the outline (and outside it), lim further in */
+					/*
+					 * The line it is on: 0 the outline (and outside it),
+					 * lim further in than the lines. How deep it lies is
+					 * measured against the strip's width at its angle,
+					 * between the two edges' widths, so that each edge's
+					 * outline and its innermost line run into the other
+					 * edge's on one curve however wide each strip is
+					 */
 					k = 0;
 					if ( d2 <= u * u ) {
-						for ( n = 1; n <= lim; n++ ) {
-							INT	r = u - n * 2 * COV_STEP;
+						BINT	deep = u - ln_isqrt(d2);	/* in from the outline, samples */
+						BINT	strip = (BINT)lside * ax + (BINT)lend * ay;	/* pixels, times ax + ay */
 
-							if ( r <= 0 || d2 > r * r ) {
-								break;
-							}
-							k = n;
-						}
+						k = (INT)( deep * lim * ( ax + ay ) / ( (BINT)2 * COV_STEP * strip ) );
+						if ( k > lim ) k = lim;
 					}
-					t->n[at][e][k]++;
+					LN_AT(t, at, e, k)++;
 					if ( k < lim ) {
 						lines++;
 					}
@@ -372,18 +472,31 @@ EXPORT void cp_corner_lines( UB *pixels, UINT pitch, CONST T_DPRECT *outer, INT 
 	INT	fw = outer->right - outer->left, fh = outer->bottom - outer->top;
 	INT	c, x, y, n;
 
+	UW	keep[2 * ( CP_RAD_KEEP + 1 )], *edge[2];
+
 	if ( pixels == NULL || lines == NULL || rad < 3 ) {
 		return;
 	}
+	/* the dots of the two edges of a corner, as many as it has lines */
+	edge[0] = keep;
+	if ( rad > CP_RAD_KEEP ) {
+		edge[0] = (UW *)Kmalloc((SZ)2 * ( rad + 1 ) * sizeof(UW));
+		if ( edge[0] == NULL ) {
+			return;			/* no memory: the lines are left as they are */
+		}
+	}
+	edge[1] = edge[0] + rad + 1;
 	for ( c = 0; c < 4; c++ ) {
 		BOOL		right = (BOOL)( ( c & 1 ) != 0 ), bottom = (BOOL)( ( c & 2 ) != 0 );
 		INT		lim[2];
 		CONST LNTAB	*t;
-		UW		edge[2][CP_ROUND_MAX + 1];
 
 		lim[0] = ln_clip(lines->side[c], rad);
 		lim[1] = ln_clip(lines->end[c], rad);
 		t = ln_make(rad, lim[0], lim[1]);
+		if ( t == NULL ) {
+			break;
+		}
 
 		/* the dots of the side edge just below (or above) the corner, and of the end edge beside it */
 		for ( n = 0; n <= lim[0]; n++ ) {
@@ -410,7 +523,7 @@ EXPORT void cp_corner_lines( UB *pixels, UINT pitch, CONST T_DPRECT *outer, INT 
 				}
 				for ( e = 0; e < 2; e++ ) {
 					for ( n = 0; n <= lim[e]; n++ ) {
-						UINT	k = t->n[at][e][n];
+						UINT	k = LN_AT(t, at, e, n);
 						UW	v = edge[e][n];
 
 						if ( k == 0 ) {
@@ -429,6 +542,7 @@ EXPORT void cp_corner_lines( UB *pixels, UINT pitch, CONST T_DPRECT *outer, INT 
 			}
 		}
 	}
+	if ( edge[0] != keep ) Kfree(edge[0]);
 }
 
 /* ---------------------------------------------------------------- 1. the shadow */
@@ -479,12 +593,10 @@ LOCAL UINT shd_of( CONST T_CPWIN *w, INT rad, INT dx, INT dy )
  * 'rad + size' on either way: it is worked out once for each pair of
  * those and looked up for each pixel, rather than a square root a pixel.
  */
-#define SHD_TAB		( CP_ROUND_MAX + 32 + 1 )	/* the most a side of the table holds */
-
 typedef struct {
 	INT	l, r, t, b;		/* the straight part of the outline thrown */
-	INT	n;			/* pairs from 0 to n - 1 held; past that, none */
-	UB	a[SHD_TAB * SHD_TAB];
+	INT	n;			/* pairs from 0 to n - 1 held, n by n of them; past that, none */
+	UB	a[];
 } SHDTAB;
 
 LOCAL void shd_make( SHDTAB *tb, CONST T_CPWIN *w, CONST T_DPRECT *s, INT rad )
@@ -496,12 +608,9 @@ LOCAL void shd_make( SHDTAB *tb, CONST T_CPWIN *w, CONST T_DPRECT *s, INT rad )
 	tb->t = s->top + rad;
 	tb->b = s->bottom - 1 - rad;
 	tb->n = rad + w->shd_size + 1;
-	if ( tb->n > SHD_TAB ) {
-		tb->n = SHD_TAB;
-	}
 	for ( dy = 0; dy < tb->n; dy++ ) {
 		for ( dx = 0; dx < tb->n; dx++ ) {
-			tb->a[dy * SHD_TAB + dx] = (UB)shd_of(w, rad, dx, dy);
+			tb->a[dy * tb->n + dx] = (UB)shd_of(w, rad, dx, dy);
 		}
 	}
 }
@@ -514,7 +623,7 @@ LOCAL UINT shd_at( CONST SHDTAB *tb, INT x, INT y )
 	if ( dx >= tb->n || dy >= tb->n ) {
 		return 0;
 	}
-	return tb->a[dy * SHD_TAB + dx];
+	return tb->a[dy * tb->n + dx];
 }
 
 #define SHD_RUN		64		/* pixels of a shadow darkened at once on the vector unit */
@@ -530,15 +639,15 @@ EXPORT void cp_shadow( CONST T_CPDST *d, CONST T_CPWIN *w )
 	if ( !cp_shadow_extent(w, &e) || !cut(&e, &d->box) ) {
 		return;
 	}
-	/* the table is 4KB and more: from the heap, since a task of the kernel has a small stack */
-	tbp = (SHDTAB *)Kmalloc(sizeof(SHDTAB));
-	if ( tbp == NULL ) {
-		return;				/* no shadow this time */
-	}
 	rad = ( w->shape == NULL ) ? cp_round_of(&w->outer, w->round) : 0;
 	cov = cp_corner_cov(rad);
 	if ( cov == NULL ) {
 		rad = 0;
+	}
+	/* a side of the table for each distance the darkness reaches: from the heap, since a task of the kernel has a small stack */
+	tbp = (SHDTAB *)Kmalloc(sizeof(SHDTAB) + (SZ)( rad + w->shd_size + 1 ) * ( rad + w->shd_size + 1 ));
+	if ( tbp == NULL ) {
+		return;				/* no shadow this time */
 	}
 	s = w->outer;
 	s.left += w->shd_dx;   s.right += w->shd_dx;
@@ -805,8 +914,18 @@ LOCAL CONST T_CPWIN	*pc_for = NULL;
  * depth is the deepest whose halving and doubling spread no more than
  * that, and the smoothing makes up the rest; its weights are of 64, with
  * the middle no less than its neighbours.
+ *
+ * The plans of the distances up to SP_TABLED are the table below, as
+ * they were chosen; those of any distance further are worked out by the
+ * same rule (sp_plan_of): the deepest depth that spreads no more than
+ * the distance asks, and of the weights with m >= b >= a the ones whose
+ * spread is nearest what is left, the heavier middle when two are as
+ * near. A level deeper than the screen's rows halved to one adds
+ * nothing, so the depth goes no deeper than CP_SPREAD_LEVELS - 1.
  */
-LOCAL CONST UB	sp_plan[CP_BLUR_MAX + 1][4] = {	/* depth, a, b, m */
+#define SP_TABLED	16
+
+LOCAL CONST UB	sp_plan[SP_TABLED + 1][4] = {	/* depth, a, b, m */
 	{ 0, 0, 0, 64 },
 	{ 0, 0, 21, 22 }, { 1, 0, 4, 56 }, { 1, 0, 20, 24 }, { 1, 7, 13, 24 },
 	{ 2, 0, 5, 54 }, { 2, 0, 13, 38 }, { 2, 3, 10, 38 }, { 2, 5, 13, 28 },
@@ -824,10 +943,48 @@ LOCAL INT imax( INT a, INT b )
 	return ( a > b ) ? a : b;
 }
 
-/* How many pixels either way the smoothing of a plan reads */
-LOCAL INT sp_taps( INT rad )
+/* The plan of a distance: depth, a, b, m (above) */
+LOCAL void sp_plan_of( INT rad, INT *p )
 {
-	return ( sp_plan[rad][1] != 0 ) ? 2 : ( sp_plan[rad][2] != 0 ) ? 1 : 0;
+	D	v3, q, want, err, best = -1;
+	INT	d, a, b, m, k;
+
+	if ( rad <= SP_TABLED ) {
+		for ( k = 0; k < 4; k++ ) p[k] = sp_plan[( rad > 0 ) ? rad : 0][k];
+		return;
+	}
+	/* three times the spread asked, r (r + 1); the depth whose halving and doubling, (4^d - 1) / 2, stay within it */
+	v3 = (D)rad * ( rad + 1 );
+	for ( d = 0; d + 1 < CP_SPREAD_LEVELS && 3 * ( ( (D)1 << ( 2 * ( d + 1 ) ) ) - 1 ) <= 2 * v3; d++ ) ;
+	q = (D)1 << ( 2 * d );
+	/* what the smoothing makes up, as 8a + 2b of 64 would give it: 64 (2 v3 - 3 (4^d - 1)) / (6 4^d) */
+	want = 64 * ( 2 * v3 - 3 * ( q - 1 ) );
+	p[0] = d;
+	p[1] = 0;
+	p[2] = 0;
+	p[3] = 64;
+	for ( a = 0; a <= 32; a++ ) {
+		for ( b = a; b <= 32; b++ ) {
+			m = 64 - 2 * a - 2 * b;
+			if ( m < b ) {
+				break;
+			}
+			err = (D)( 8 * a + 2 * b ) * 6 * q - want;
+			if ( err < 0 ) err = -err;
+			if ( best < 0 || err < best || ( err == best && m > p[3] ) ) {
+				best = err;
+				p[1] = a;
+				p[2] = b;
+				p[3] = m;
+			}
+		}
+	}
+}
+
+/* How many pixels either way the smoothing of a plan reads */
+LOCAL INT sp_taps( CONST INT *p )
+{
+	return ( p[1] != 0 ) ? 2 : ( p[2] != 0 ) ? 1 : 0;
 }
 
 /*
@@ -837,16 +994,14 @@ LOCAL INT sp_taps( INT rad )
  */
 EXPORT INT cp_spread_reach( INT rad )
 {
-	INT	d;
+	INT	d, p[4];
 
 	if ( rad <= 0 ) {
 		return 0;
 	}
-	if ( rad > CP_BLUR_MAX ) {
-		rad = CP_BLUR_MAX;
-	}
-	d = sp_plan[rad][0];
-	return 3 * ( ( 1 << d ) - 1 ) + ( sp_taps(rad) << d );
+	sp_plan_of(rad, p);
+	d = p[0];
+	return 3 * ( ( 1 << d ) - 1 ) + ( sp_taps(p) << d );
 }
 
 /* v / 2 rounded down, below zero too */
@@ -889,22 +1044,20 @@ LOCAL void plan_axis( INT lo, INT hi, INT blo, INT bhi, INT depth, INT taps,
 
 EXPORT BOOL cp_spread_plan( CONST T_DPRECT *box, CONST T_DPRECT *r, INT rad, T_CPSPREAD *p )
 {
-	INT	xv[CP_BLUR_DEPTH + 1][2], xd[CP_BLUR_DEPTH + 1][2], xu[CP_BLUR_DEPTH + 1][2];
-	INT	yv[CP_BLUR_DEPTH + 1][2], yd[CP_BLUR_DEPTH + 1][2], yu[CP_BLUR_DEPTH + 1][2];
-	INT	k, depth, taps;
+	INT	xv[CP_SPREAD_LEVELS][2], xd[CP_SPREAD_LEVELS][2], xu[CP_SPREAD_LEVELS][2];
+	INT	yv[CP_SPREAD_LEVELS][2], yd[CP_SPREAD_LEVELS][2], yu[CP_SPREAD_LEVELS][2];
+	INT	k, depth, taps, pl[4];
 
 	if ( rad <= 0 || r->left >= r->right || r->top >= r->bottom ) {
 		return FALSE;
 	}
-	if ( rad > CP_BLUR_MAX ) {
-		rad = CP_BLUR_MAX;
-	}
-	depth = sp_plan[rad][0];
-	taps = sp_taps(rad);
+	sp_plan_of(rad, pl);
+	depth = pl[0];
+	taps = sp_taps(pl);
 	p->depth = depth;
-	p->w[0] = p->w[4] = sp_plan[rad][1];
-	p->w[1] = p->w[3] = sp_plan[rad][2];
-	p->w[2] = sp_plan[rad][3];
+	p->w[0] = p->w[4] = pl[1];
+	p->w[1] = p->w[3] = pl[2];
+	p->w[2] = pl[3];
 	plan_axis(r->left, r->right, box->left, box->right, depth, taps, xv, xd, xu);
 	plan_axis(r->top, r->bottom, box->top, box->bottom, depth, taps, yv, yd, yu);
 	for ( k = 0; k <= depth; k++ ) {

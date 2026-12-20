@@ -10,7 +10,7 @@
 /*
  *	dwc2.c
  *	The DesignWare USB 2 controller behind the USB-C port of the
- *	Raspberry Pi 4 and 5, as a host (design 10.14; docs/tessronos/
+ *	Raspberry Pi 4 and 5, as a host (design 10.14; docs/design/
  *	03-platform.md 3.6.7). It sits behind the operations of USBHC_OPS,
  *	beside the xHCI, and everything above sees one more root port.
  *
@@ -69,6 +69,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/usb.h>
 #include "sysdepend.h"
 #include "usbdev.h"
@@ -196,7 +197,7 @@ IMPORT BOOL knl_bootarg( CONST UB *args, CONST char *key, UB *val, INT max );
 #define PROBE_STEADY_MS	100		/* the connection debounced, as a hub's would be */
 
 #define MAX_CHANNELS	16
-#define SYNC_CH		0		/* control and bulk, one at a time under the lock */
+#define SYNC_CH		0		/* control and bulk, one at a time (sync_mtx) */
 #define BOUNCE_ORDER	4		/* 64KB, the most a channel carries here */
 #define BOUNCE_BYTES	( USB_PAGE << BOUNCE_ORDER )
 #define SETUP_ROOM	64		/* the request, then the data, word aligned */
@@ -248,6 +249,7 @@ struct dwc2 {
 	UB	*bounce;
 	UD	bounce_bus;
 	ID	ev;			/* the interrupt says a channel halted */
+	ID	sync_mtx;		/* the channel kept for control and bulk, and the buffer (sync_begin) */
 	BOOL	running;
 	BOOL	ch_busy[MAX_CHANNELS];
 	UB	addr_used[128];
@@ -366,7 +368,7 @@ LOCAL ER chan_abort( DWC2 *d, INT ch )
 	wr(d, HC(ch, HCCHAR), c | CH_ENA | CH_DIS);
 	while ( (rd(d, HC(ch, HCINT)) & CI_HALTED) == 0 ) {
 		if ( knl_usb_ms() - t0 >= HALT_TMO_MS ) {
-			USB_LOG("dwc2: channel %d did not halt (char %08x int %08x)\n", ch,
+			DLOG(USB, (UB *)"dwc2: channel %d did not halt (char %08x int %08x)\n", ch,
 				rd(d, HC(ch, HCCHAR)), rd(d, HC(ch, HCINT)));
 			return E_TMOUT;
 		}
@@ -399,9 +401,13 @@ LOCAL ER sync_run( DWC2 *d, USBDEV *dev, UW epn, BOOL in, INT type, INT mps, UW 
 		while ( ( (hi = rd(d, HC(SYNC_CH, HCINT))) & CI_HALTED ) == 0 ) {
 			UINT	p;
 
+			if ( dev->leaving ) {
+				(void)chan_abort(d, SYNC_CH);
+				return E_IO;		/* the device goes: the manager waits for this */
+			}
 			if ( tmo >= 0 && (INT)( knl_usb_ms() - t0 ) >= tmo ) {
 				(void)chan_abort(d, SYNC_CH);
-				USB_LOG("dwc2: addr %d ep %d %s timed out (char %08x int %08x siz %08x)\n",
+				DLOG(USB, (UB *)"dwc2: addr %d ep %d %s timed out (char %08x int %08x siz %08x)\n",
 					dev->addr, (INT)epn, in ? "in" : "out", rd(d, HC(SYNC_CH, HCCHAR)),
 					rd(d, HC(SYNC_CH, HCINT)), rd(d, HC(SYNC_CH, HCTSIZ)));
 				return E_TMOUT;
@@ -438,7 +444,7 @@ LOCAL ER sync_run( DWC2 *d, USBDEV *dev, UW epn, BOOL in, INT type, INT mps, UW 
 			break;
 		default:
 			if ( (hi & CI_AHBERR) != 0 || ++tries >= XACT_RETRIES ) {
-				USB_LOG("dwc2: addr %d ep %d %s failed (int %08x siz %08x)\n", dev->addr,
+				DLOG(USB, (UB *)"dwc2: addr %d ep %d %s failed (int %08x siz %08x)\n", dev->addr,
 					(INT)epn, in ? "in" : "out", hi, ts);
 				return E_IO;
 			}
@@ -499,7 +505,7 @@ LOCAL ER dw_port_status( USBHC *hc, INT port, UW ack, UW *st )
 		wr(d, GINTMSK, GI_CHANNEL | GI_PORT);
 	}
 	if ( ( v & PRT_CONN ) != ( d->port_seen & PRT_CONN ) ) {
-		USB_LOG("dwc2: port %s (HPRT %08x, line state %d)\n",
+		DLOG(USB, (UB *)"dwc2: port %s (HPRT %08x, line state %d)\n",
 			( (v & PRT_CONN) != 0 ) ? "connected" : "not connected", v, (INT)( ( v >> 10 ) & 3 ));
 	}
 	d->port_seen = v;
@@ -526,7 +532,7 @@ LOCAL ER dw_port_reset( USBHC *hc, INT port, INT *speed )
 	knl_usb_wait(20);		/* reset recovery */
 	v = rd(d, HPRT);
 	if ( (v & PRT_ENA) == 0 ) {
-		USB_LOG("dwc2: port not enabled after reset (HPRT %08x)\n", v);
+		DLOG(USB, (UB *)"dwc2: port not enabled after reset (HPRT %08x)\n", v);
 		return E_IO;
 	}
 	switch ( PRT_SPD(v) ) {
@@ -534,7 +540,7 @@ LOCAL ER dw_port_reset( USBHC *hc, INT port, INT *speed )
 	case 1:	 *speed = USB_SPEED_FULL; break;
 	default: *speed = USB_SPEED_LOW; break;
 	}
-	USB_LOG("dwc2: port reset: HPRT %08x, %s speed\n", v,
+	DLOG(USB, (UB *)"dwc2: port reset: HPRT %08x, %s speed\n", v,
 		( *speed == USB_SPEED_HIGH ) ? "high" : ( *speed == USB_SPEED_FULL ) ? "full" : "low");
 	return E_OK;
 }
@@ -571,11 +577,69 @@ LOCAL void dw_port_power( USBHC *hc, INT port )
 /* ---------------------------------------------------------------- transfers */
 
 /*
+ * The channel kept for control and bulk transfers and the buffer taken
+ * for one transfer. The manager's task, and a task that holds the
+ * manager's lock (its driver keeps its state under it across the
+ * transfer), do it under the lock, as before. A task that asks without
+ * the lock takes it first (and is refused while the device goes or is
+ * reset), and the lock is let go once the channel is taken and taken
+ * again at sync_end, so that a request a device takes tens of seconds
+ * over holds up neither the manager nor the other devices. The device
+ * is not let go nor reset meanwhile (dev->xfers, knl_usb_dev_quiet).
+ * The channel's mutex is taken after the manager's lock and never
+ * waited for under it: while it is another's, the lock is let go in
+ * steps (knl_usb_wait). It is counted as a lock of the kernel's layers
+ * (knl_klock_hold): a task stopped holding it would leave the channel
+ * running.
+ */
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
+
+typedef struct {
+	BOOL	locked;		/* the lock taken here, for a caller without it */
+	BOOL	away;		/* waited for outside the lock: asked without it */
+} SYNCAT;
+
+LOCAL ER sync_begin( DWC2 *d, USBDEV *dev, SYNCAT *a )
+{
+	a->locked = !knl_usb_held();
+	a->away = ( a->locked && !knl_usb_is_manager() );
+	if ( a->locked ) {
+		knl_usb_lock();
+		if ( dev->leaving || dev->resetting > 0 ) {
+			knl_usb_unlock();
+			return E_IO;
+		}
+	}
+	while ( tk_loc_mtx(d->sync_mtx, TMO_POL) < E_OK ) {
+		knl_usb_wait(1);
+	}
+	knl_klock_hold(1);
+	if ( a->away ) {
+		dev->xfers++;
+		knl_usb_unlock();
+	}
+	return E_OK;
+}
+
+LOCAL void sync_end( DWC2 *d, USBDEV *dev, SYNCAT *a )
+{
+	if ( a->away ) {
+		knl_usb_lock();
+		dev->xfers--;
+	}
+	tk_unl_mtx(d->sync_mtx);
+	knl_klock_hold(-1);
+	if ( a->locked ) {
+		knl_usb_unlock();
+	}
+}
+
+/*
  * The three stages. The request and the data share the buffer, the
  * request first, and the data stage starts from DATA1 whatever went
  * before.
  */
-LOCAL ER dw_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data, INT *actual, TMO tmo )
+LOCAL ER dw_control_on( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data, INT *actual, TMO tmo )
 {
 	DWC2	*d = (DWC2 *)hc;
 	INT	len = GET16(setup + 6), got = 0, moved = 0;
@@ -624,8 +688,26 @@ LOCAL ER dw_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data, INT *act
 	return E_OK;
 }
 
+LOCAL ER dw_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data, INT *actual, TMO tmo )
+{
+	DWC2	*d = (DWC2 *)hc;
+	SYNCAT	a;
+	ER	er;
+
+	if ( actual != NULL ) {
+		*actual = 0;
+	}
+	er = sync_begin(d, dev, &a);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = dw_control_on(hc, dev, setup, data, actual, tmo);
+	sync_end(d, dev, &a);
+	return er;
+}
+
 /* A bulk or interrupt transfer, cut in what a channel and the buffer carry at once */
-LOCAL ER dw_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len, INT *actual, TMO tmo )
+LOCAL ER dw_bulk_on( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len, INT *actual, TMO tmo )
 {
 	DWC2	*d = (DWC2 *)hc;
 	DWDEV	*dv = (DWDEV *)dev->hcpriv;
@@ -676,6 +758,24 @@ LOCAL ER dw_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len, IN
 	return er;
 }
 
+LOCAL ER dw_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len, INT *actual, TMO tmo )
+{
+	DWC2	*d = (DWC2 *)hc;
+	SYNCAT	a;
+	ER	er;
+
+	if ( actual != NULL ) {
+		*actual = 0;
+	}
+	er = sync_begin(d, dev, &a);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = dw_bulk_on(hc, dev, ep, data, len, actual, tmo);
+	sync_end(d, dev, &a);
+	return er;
+}
+
 LOCAL ER dw_ep_reset( USBHC *hc, USBDEV *dev, UB ep )
 {
 	DWDEV	*dv = (DWDEV *)dev->hcpriv;
@@ -705,7 +805,7 @@ LOCAL ER dw_dev_init( USBHC *hc, USBDEV *dev )
 
 	if ( knl_usb_tt_hub(dev, &port) != NULL
 	  || ( dev->parent != NULL && dev->speed == USB_SPEED_LOW ) ) {
-		USB_LOG("dwc2: a %s speed device behind a hub is not supported\n",
+		DLOG(USB, (UB *)"dwc2: a %s speed device behind a hub is not supported\n",
 			( dev->speed == USB_SPEED_LOW ) ? "low" : "full");
 		return E_NOSPT;
 	}
@@ -730,7 +830,7 @@ LOCAL ER dw_dev_init( USBHC *hc, USBDEV *dev )
 	PUT16(setup + 6, 0);
 	er = dw_control(hc, dev, setup, NULL, NULL, 1000);
 	if ( er < E_OK ) {
-		USB_LOG("dwc2: SET_ADDRESS %d failed (%d)\n", a, (INT)er);
+		DLOG(USB, (UB *)"dwc2: SET_ADDRESS %d failed (%d)\n", a, (INT)er);
 		Kfree(dev->hcpriv);
 		dev->hcpriv = NULL;
 		return er;
@@ -815,7 +915,7 @@ LOCAL ER dw_stream_open( USBHC *hc, USBDEV *dev, CONST USBEP *ep, INT xfer, USB_
 	UB		*v;
 
 	if ( !d->running || ( ep->addr & 0x80 ) == 0 || ep->type == USB_EP_ISOC ) {
-		USB_LOG("dwc2: endpoint %02x, type %d: only interrupt and bulk IN streams\n",
+		DLOG(USB, (UB *)"dwc2: endpoint %02x, type %d: only interrupt and bulk IN streams\n",
 			(INT)ep->addr, (INT)ep->type);
 		return E_NOSPT;
 	}
@@ -860,7 +960,7 @@ LOCAL ER dw_stream_open( USBHC *hc, USBDEV *dev, CONST USBEP *ep, INT xfer, USB_
 	p->next = d->pipes;
 	d->pipes = p;
 	*out = p;
-	USB_LOG("dwc2: addr %d endpoint %02x: stream of %d bytes, packet %d, every %d ms\n", dev->addr,
+	DLOG(USB, (UB *)"dwc2: addr %d endpoint %02x: stream of %d bytes, packet %d, every %d ms\n", dev->addr,
 		(INT)ep->addr, xfer, ep->size, (INT)p->ivl);
 	knl_usb_kick();
 	return E_OK;
@@ -910,7 +1010,7 @@ LOCAL void pipe_finish( DWC2 *d, struct usb_pipe *p, UW hi )
 	case R_STALL:
 		p->due = now + EP_SLOW_MS;
 		if ( p->errs++ == 0 ) {
-			USB_LOG("dwc2: addr %d endpoint %02x stalled\n", p->dev->addr, (INT)p->ep.addr);
+			DLOG(USB, (UB *)"dwc2: addr %d endpoint %02x stalled\n", p->dev->addr, (INT)p->ep.addr);
 		}
 		if ( dv != NULL ) {
 			dv->toggle[1][epn] = 0;
@@ -921,7 +1021,7 @@ LOCAL void pipe_finish( DWC2 *d, struct usb_pipe *p, UW hi )
 		p->errs++;
 		p->due = now + ( ( p->errs >= XACT_RETRIES ) ? EP_SLOW_MS : p->ivl );
 		if ( p->errs == XACT_RETRIES ) {
-			USB_LOG("dwc2: addr %d endpoint %02x keeps failing (int %08x)\n", p->dev->addr,
+			DLOG(USB, (UB *)"dwc2: addr %d endpoint %02x keeps failing (int %08x)\n", p->dev->addr,
 				(INT)p->ep.addr, hi);
 		}
 		break;
@@ -1053,14 +1153,14 @@ LOCAL ER dw_core_up( DWC2 *d )
 	h2 = rd(d, GHWCFG2);
 	h3 = rd(d, GHWCFG3);
 	d->found_usbcfg = rd(d, GUSBCFG);
-	USB_LOG("dwc2: power was %x, id %08x hwcfg %08x %08x %08x %08x usbcfg %08x\n", d->found_power, id,
+	DLOG(USB, (UB *)"dwc2: power was %x, id %08x hwcfg %08x %08x %08x %08x usbcfg %08x\n", d->found_power, id,
 		rd(d, GHWCFG1), h2, h3, rd(d, GHWCFG4), d->found_usbcfg);
 	if ( (id & ID_MASK) != ID_CORE ) {
-		USB_LOG("dwc2: not this controller\n");
+		DLOG(USB, (UB *)"dwc2: not this controller\n");
 		return E_NOEXS;
 	}
 	if ( HW2_ARCH(h2) != 2 ) {
-		USB_LOG("dwc2: no DMA inside the core (%d)\n", (INT)HW2_ARCH(h2));
+		DLOG(USB, (UB *)"dwc2: no DMA inside the core (%d)\n", (INT)HW2_ARCH(h2));
 		return E_NOSPT;
 	}
 	d->nch = (INT)HW2_NCH(h2);
@@ -1072,12 +1172,12 @@ LOCAL ER dw_core_up( DWC2 *d )
 	wr(d, GAHBCFG, 0);
 	wr(d, GINTMSK, 0);
 	if ( !wait_clear(d, GRSTCTL, 0, RST_AHBIDLE, 100) ) {
-		USB_LOG("dwc2: the bus master stays busy (%08x)\n", rd(d, GRSTCTL));
+		DLOG(USB, (UB *)"dwc2: the bus master stays busy (%08x)\n", rd(d, GRSTCTL));
 		return E_IO;
 	}
 	wr(d, GRSTCTL, rd(d, GRSTCTL) | RST_CORE);
 	if ( !wait_clear(d, GRSTCTL, RST_CORE, RST_AHBIDLE, 100) ) {
-		USB_LOG("dwc2: the core did not come out of reset (%08x)\n", rd(d, GRSTCTL));
+		DLOG(USB, (UB *)"dwc2: the core did not come out of reset (%08x)\n", rd(d, GRSTCTL));
 		return E_IO;
 	}
 	/* host whatever the ID line says */
@@ -1085,7 +1185,7 @@ LOCAL ER dw_core_up( DWC2 *d )
 	v &= ~(UW)( USB_FORCE_DEV | USB_SRP | USB_HNP );
 	wr(d, GUSBCFG, v | USB_FORCE_HOST);
 	if ( !wait_clear(d, GINTSTS, 0, GI_HOSTMODE, 200) ) {
-		USB_LOG("dwc2: did not become a host (GINTSTS %08x, GUSBCFG %08x)\n", rd(d, GINTSTS), rd(d, GUSBCFG));
+		DLOG(USB, (UB *)"dwc2: did not become a host (GINTSTS %08x, GUSBCFG %08x)\n", rd(d, GINTSTS), rd(d, GUSBCFG));
 		return E_IO;
 	}
 	wr(d, PCGCTL, 0);
@@ -1135,6 +1235,7 @@ LOCAL void dw_core_down( DWC2 *d )
 LOCAL ER dw_go( DWC2 *d )
 {
 	T_CFLG	cflg;
+	T_CMTX	cmtx;
 	UD	bpa;
 
 	d->bounce = (UB *)knl_usb_pages_alloc(BOUNCE_ORDER, &d->bounce_bus);
@@ -1144,7 +1245,7 @@ LOCAL ER dw_go( DWC2 *d )
 	bpa = knl_usb_bus_pa(d->bounce_bus);
 	if ( bpa < d->dma_base || bpa + BOUNCE_BYTES - d->dma_base > d->dma_size
 	  || bpa + d->bus_off + BOUNCE_BYTES > 0x100000000ULL ) {
-		USB_LOG("dwc2: the buffer at %08x is out of its reach\n", (UW)bpa);
+		DLOG(USB, (UB *)"dwc2: the buffer at %08x is out of its reach\n", (UW)bpa);
 		knl_usb_pages_free(d->bounce, BOUNCE_ORDER);
 		return E_NOSPT;
 	}
@@ -1157,6 +1258,17 @@ LOCAL ER dw_go( DWC2 *d )
 		knl_usb_pages_free(d->bounce, BOUNCE_ORDER);
 		return E_LIMIT;
 	}
+	cmtx.exinf = NULL;
+	cmtx.mtxatr = TA_INHERIT;
+	cmtx.ceilpri = 0;
+	d->sync_mtx = tk_cre_mtx(&cmtx);
+	if ( d->sync_mtx <= 0 ) {
+		tk_del_flg(d->ev);
+		d->ev = 0;
+		knl_usb_pages_free(d->bounce, BOUNCE_ORDER);
+		return E_LIMIT;
+	}
+	d->hc.bulk_unlocked = TRUE;
 	wr(d, HAINTMSK, (UW)( ( 1UL << d->nch ) - 1 ));
 	wr(d, GINTSTS, 0xffffffff);
 	d->running = TRUE;
@@ -1168,7 +1280,7 @@ LOCAL ER dw_go( DWC2 *d )
 	}
 	wr(d, GINTMSK, GI_CHANNEL | GI_PORT);
 	wr(d, GAHBCFG, AHB_BURST | AHB_DMA | AHB_GLBL);
-	USB_LOG("dwc2: running: %d channels, HPRT %08x\n", d->nch, rd(d, HPRT));
+	DLOG(USB, (UB *)"dwc2: running: %d channels, HPRT %08x\n", d->nch, rd(d, HPRT));
 	return E_OK;
 }
 
@@ -1212,7 +1324,7 @@ LOCAL BOOL node_reg( CONST char *node, CONST char *parent, UD *p_addr )
 #define DECIDE_USE	1
 #define DECIDE_PROBE	2
 
-/* What the command line and the device tree say; a line on the console when it is no */
+/* What the command line and the device tree say; a line in the log (DLOG USB) when it is no */
 LOCAL INT dwc2_decide( CONST char *node )
 {
 	UB		arg[8];
@@ -1221,21 +1333,21 @@ LOCAL INT dwc2_decide( CONST char *node )
 	CONST UB	*mode;
 
 	if ( given && knl_strcmp((CONST char *)arg, "off") == 0 ) {
-		USB_LOG("dwc2: tessronos.dwc2=off: not used\n");
+		DLOG(USB, (UB *)"dwc2: tessronos.dwc2=off: not used\n");
 		return DECIDE_NO;
 	}
 	if ( given && knl_strcmp((CONST char *)arg, "host") == 0 ) {
-		USB_LOG("dwc2: tessronos.dwc2=host: used\n");
+		DLOG(USB, (UB *)"dwc2: tessronos.dwc2=host: used\n");
 		return DECIDE_USE;
 	}
 	mode = knl_dtb_prop(node, "dr_mode", &len);
 	if ( mode != NULL && len >= 5 && knl_strcmp((CONST char *)mode, "host") == 0 ) {
 		if ( knl_dtb_okay(node) ) {
-			USB_LOG("dwc2: %s dr_mode host: used\n", node);
+			DLOG(USB, (UB *)"dwc2: %s dr_mode host: used\n", node);
 			return DECIDE_USE;
 		}
 	} else if ( mode != NULL && len > 0 ) {
-		USB_LOG("dwc2: %s dr_mode is %s: left to that\n", node, (CONST char *)mode);
+		DLOG(USB, (UB *)"dwc2: %s dr_mode is %s: left to that\n", node, (CONST char *)mode);
 		return DECIDE_NO;
 	}
 	return DECIDE_PROBE;
@@ -1248,8 +1360,8 @@ LOCAL BOOL	probe_conn;
 
 /*
  * The block found, from the device tree whatever the status of its node:
- * where it is, what it raises and what it reaches. NULL with a line on the
- * console when the machine has none of that.
+ * where it is, what it raises and what it reaches. NULL with a line in
+ * the log (DLOG USB) when the machine has none of that.
  */
 LOCAL DWC2 *dwc2_describe( ID flgid, CONST char *node, CONST char *parent )
 {
@@ -1259,11 +1371,11 @@ LOCAL DWC2 *dwc2_describe( ID flgid, CONST char *node, CONST char *parent )
 	CONST UB	*irq;
 
 	if ( !node_reg(node, parent, &reg) || !node_to_pa(parent, reg, &pa) ) {
-		USB_LOG("dwc2: %s: no usable reg in its parent's ranges\n", node);
+		DLOG(USB, (UB *)"dwc2: %s: no usable reg in its parent's ranges\n", node);
 		return NULL;
 	}
 	if ( knl_dtb_ranges(parent, "dma-ranges", 0, &child, &parent_pa, &size) < E_OK || size == 0 ) {
-		USB_LOG("dwc2: %s has no dma-ranges\n", parent);
+		DLOG(USB, (UB *)"dwc2: %s has no dma-ranges\n", parent);
 		return NULL;
 	}
 	d = (DWC2 *)Kcalloc(1, sizeof(DWC2));
@@ -1312,7 +1424,7 @@ EXPORT ER knl_dwc2_find( ID flgid, USBHC **out )
 		}
 	}
 	if ( node == NULL ) {
-		USB_LOG("dwc2: the device tree has no such node: not used\n");
+		DLOG(USB, (UB *)"dwc2: the device tree has no such node: not used\n");
 		return E_NOEXS;
 	}
 	how = dwc2_decide(node);
@@ -1369,12 +1481,12 @@ EXPORT BOOL knl_dwc2_probe_step( USBHC **out )
 	if ( !probe_begun ) {
 		probe_begun = TRUE;
 		probe_t0 = now;
-		USB_LOG("dwc2: probing the USB-C port at %08x%08x for up to %d ms\n", (UW)( d->mmio >> 32 ), (UW)d->mmio,
+		DLOG(USB, (UB *)"dwc2: probing the USB-C port at %08x%08x for up to %d ms\n", (UW)( d->mmio >> 32 ), (UW)d->mmio,
 			PROBE_MS);
 		er = dw_core_up(d);
 		if ( er < E_OK ) {
 			dw_core_down(d);
-			USB_LOG("dwc2: probing: the block did not come up (%d): put back, not used\n", (INT)er);
+			DLOG(USB, (UB *)"dwc2: probing: the block did not come up (%d): put back, not used\n", (INT)er);
 			probe_end();
 		}
 		return FALSE;
@@ -1389,11 +1501,11 @@ EXPORT BOOL knl_dwc2_probe_step( USBHC **out )
 			er = dw_go(d);
 			if ( er < E_OK ) {
 				dw_core_down(d);
-				USB_LOG("dwc2: probing: a device, but %d: put back, not used\n", (INT)er);
+				DLOG(USB, (UB *)"dwc2: probing: a device, but %d: put back, not used\n", (INT)er);
 				probe_end();
 				return FALSE;
 			}
-			USB_LOG("dwc2: probing: a device at %d ms (HPRT %08x): used, interrupt %d, bus = physical + %08x\n",
+			DLOG(USB, (UB *)"dwc2: probing: a device at %d ms (HPRT %08x): used, interrupt %d, bus = physical + %08x\n",
 				(INT)( now - probe_t0 ), v, (INT)d->hc.intno, (UW)d->bus_off);
 			probe_d = NULL;
 			*out = &d->hc;
@@ -1404,7 +1516,7 @@ EXPORT BOOL knl_dwc2_probe_step( USBHC **out )
 	probe_conn = FALSE;
 	if ( now - probe_t0 >= PROBE_MS ) {
 		dw_core_down(d);
-		USB_LOG("dwc2: probing: nothing in %d ms (HPRT %08x): put back, not used (GUSBCFG %08x, as found %08x)\n",
+		DLOG(USB, (UB *)"dwc2: probing: nothing in %d ms (HPRT %08x): put back, not used (GUSBCFG %08x, as found %08x)\n",
 			PROBE_MS, v, rd(d, GUSBCFG), d->found_usbcfg);
 		probe_end();
 	}

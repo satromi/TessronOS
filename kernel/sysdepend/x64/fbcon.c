@@ -16,7 +16,7 @@
  *	wide or more), so that a photograph of the screen can be read. It
  *	works from the first line the kernel says, before there is any other
  *	way to draw, and is the console of a machine without a serial port
- *	(the Surface Go 2, docs/private/x64_surface_go2_study.md 2.13).
+ *	(the Surface Go 2).
  *
  *	The top row is a band that says the step of the start-up under way
  *	(knl_fbcon_stage); the console's lines go below it, starting under
@@ -44,6 +44,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -336,7 +337,7 @@ EXPORT void knl_fbcon_init( CONST T_BOOTINFO *bi )
 	 * to the files alone (bootlog.c).
 	 */
 	if ( !knl_dev_mapped(bi->fb.pa) || !knl_dev_mapped(bi->fb.pa + bi->fb.size - 1) ) {
-		tm_printf((UB *)"TessronOS x64: the screen at %x%08x is not mapped; the console goes to the files only\n",
+		DLOG(KNL, (UB *)"TessronOS x64: the screen at %x%08x is not mapped; the console goes to the files only\n",
 			  (UW)(bi->fb.pa >> 32), (UW)bi->fb.pa);
 		return;
 	}
@@ -396,7 +397,7 @@ EXPORT void knl_fbcon_stage( CONST char *s )
 	stage_now[i] = '\0';
 	stage_at = knl_lockup_now();
 	watch_last = 0;
-	tm_printf((UB *)"[stage] %s\n", s);
+	DLOG(KNL, (UB *)"[stage] %s\n", s);
 	if ( fb != NULL && !stopped ) {
 		draw_band((CONST UB *)" TessronOS x64: ", band);
 	}

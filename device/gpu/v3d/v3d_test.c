@@ -9,7 +9,7 @@
 
 /*
  *	v3d_test.c
- *	Tests of the V3D on the board (docs/tessronos/13-gpu.md 13.8.2).
+ *	Tests of the V3D on the board (docs/design/13-gpu.md 13.8.2).
  *
  *	Built with V3D=2, they run once in a task of their own after the
  *	driver has set the GPU up, and write "v3d test:" lines to the
@@ -34,6 +34,11 @@
  *	space to an address where the kernel has a BO, which must fault and
  *	leave the BO as it was, and a frame in the kernel's table after.
  *	Processes get spaces, and so the V3D, only when all three pass.
+ *
+ *	The texture formatting unit is checked at start too (v3d_tfu_check,
+ *	lines "v3d: TFU"): three conversions laid out as Mesa lays out its
+ *	textures, each compared pixel by pixel with what the processor makes
+ *	of the same input. TFU jobs are offered only when all three match.
  */
 
 #include <sys/machine.h>
@@ -49,6 +54,7 @@
 #include "sysman/pfalloc.h"
 #include "../gpudev.h"
 #include "v3d.h"
+#include "v3d_regs.h"
 
 #ifndef CNF_V3D
 #define CNF_V3D		0
@@ -60,6 +66,7 @@
 #define __gen_address_offset(a)	(*(a))
 #define __gen_emit_reloc(d, a)	((void)0)
 #include "mesa/v3d_packet_v71_pack.h"
+#include <ts/dlog.h>
 
 #define TEST_PRI		30		/* below everything that starts the system */
 #define TEST_STKSZ		32768
@@ -432,7 +439,7 @@ LOCAL ER frame_build( FRAMEJOB *fj, CONST FRAME *f )
 	EMIT(&rcl, END_OF_RENDERING);
 
 	if ( bcl.over || rcl.over || gtl.over ) {
-		tm_printf((UB *)"v3d test: the lists do not fit\n");
+		DLOG(GPU, (UB *)"v3d test: the lists do not fit\n");
 		er = E_LIMIT;
 		goto fail;
 	}
@@ -510,7 +517,7 @@ LOCAL UD count_bad( T_GPUBO *bo, UD words, UW want, UD guard, UD *p_guard_bad, U
 	return bad;
 }
 
-#define NTESTS		14
+#define NTESTS		16
 
 LOCAL struct {
 	CONST char	*name;
@@ -552,7 +559,7 @@ LOCAL BOOL test_fill( CONST char *name, UINT w, UINT h, UW color )
 
 	dst = knl_gpu_bo_create(words * 4 + PAGE_SIZE, 0, &er);
 	if ( dst == NULL ) {
-		tm_printf((UB *)"v3d test: %s FAIL: no BO (%d)\n", name, er);
+		DLOG(GPU, (UB *)"v3d test: %s FAIL: no BO (%d)\n", name, er);
 		note(name, FALSE);
 		return FALSE;
 	}
@@ -565,16 +572,16 @@ LOCAL BOOL test_fill( CONST char *name, UINT w, UINT h, UW color )
 	er = frame_run(&f, dst, NULL, &us);
 	bad = count_bad(dst, words, color, guard, &gbad, &first);
 	ok = ( er == E_OK && bad == 0 && gbad == 0 );
-	tm_printf((UB *)"v3d test: %s %dx%d %s: job %s, %ld of %ld pixels wrong",
+	DLOG(GPU, (UB *)"v3d test: %s %dx%d %s: job %s, %ld of %ld pixels wrong",
 		  name, w, h, ok ? "ok" : "FAIL", ername(er), bad, words);
 	if ( bad != 0 ) {
-		tm_printf((UB *)" (first at %ld: %08x)", first, bo_word(dst, first));
+		DLOG(GPU, (UB *)" (first at %ld: %08x)", first, bo_word(dst, first));
 	}
-	tm_printf((UB *)", %ld written past the end, %ld us", gbad, us);
+	DLOG(GPU, (UB *)", %ld written past the end, %ld us", gbad, us);
 	if ( us != 0 ) {
-		tm_printf((UB *)", %ld MB/s", words * 4 / us);
+		DLOG(GPU, (UB *)", %ld MB/s", words * 4 / us);
 	}
-	tm_printf((UB *)", first page %lx\n", knl_gpu_bo_page(dst, 0));
+	DLOG(GPU, (UB *)", first page %lx\n", knl_gpu_bo_page(dst, 0));
 	knl_gpu_bo_put(dst);
 	note(name, ok);
 	return ok;
@@ -593,7 +600,7 @@ LOCAL void test_copy( void )
 	src = knl_gpu_bo_create(words * 4, 0, &er);
 	dst = knl_gpu_bo_create(words * 4, 0, &er);
 	if ( src == NULL || dst == NULL ) {
-		tm_printf((UB *)"v3d test: copy FAIL: no BO\n");
+		DLOG(GPU, (UB *)"v3d test: copy FAIL: no BO\n");
 		goto out;
 	}
 	for ( i = 0; i < words; i++ ) {
@@ -611,7 +618,7 @@ LOCAL void test_copy( void )
 		if ( bo_word(dst, i) != (UW)( i * 0x9E3779B1U ) ) bad++;
 	}
 	ok = ( er == E_OK && bad == 0 );
-	tm_printf((UB *)"v3d test: copy %dx%d %s: job %s, %ld of %ld pixels wrong, %ld us\n",
+	DLOG(GPU, (UB *)"v3d test: copy %dx%d %s: job %s, %ld of %ld pixels wrong, %ld us\n",
 		  w, h, ok ? "ok" : "FAIL", ername(er), bad, words, us);
 	note("copy", ok);
 	goto done;
@@ -661,7 +668,7 @@ LOCAL void test_queue( void )
 	}
 out:
 	ok = ( built == 4 && er == E_OK && bad == 0 && order );
-	tm_printf((UB *)"v3d test: queue of 4 %s: last %s, %ld pixels wrong, fences %s\n",
+	DLOG(GPU, (UB *)"v3d test: queue of 4 %s: last %s, %ld pixels wrong, fences %s\n",
 		  ok ? "ok" : "FAIL", ername(er), bad, order ? "in order" : "OUT OF ORDER");
 	for ( i = 0; i < built; i++ ) frame_free(&fj[i]);
 	for ( i = 0; i < 4; i++ ) {
@@ -689,7 +696,7 @@ LOCAL void test_coherence( void )
 	src = knl_gpu_bo_create(words * 4, 0, &er);
 	dst = knl_gpu_bo_create(words * 4, 0, &er);
 	if ( src == NULL || dst == NULL ) {
-		tm_printf((UB *)"v3d test: coherence FAIL: no BO\n");
+		DLOG(GPU, (UB *)"v3d test: coherence FAIL: no BO\n");
 		note("coherence", FALSE);
 		goto done;
 	}
@@ -722,7 +729,7 @@ LOCAL void test_coherence( void )
 	bo_fresh(src, 0, words * 4);
 
 	ok = ( er == E_OK && fa + fb == words );
-	tm_printf((UB *)"v3d test: coherence %s: job %s; the GPU read %s (A %ld, B %ld); "
+	DLOG(GPU, (UB *)"v3d test: coherence %s: job %s; the GPU read %s (A %ld, B %ld); "
 		  "the processor saw the GPU's writes %s (new %ld, stale %ld)\n",
 		  ok ? "ok" : "FAIL", ername(er),
 		  ( fb == words ) ? "the processor's cache" : ( fa == words ) ? "memory only" : "a mixture",
@@ -749,7 +756,7 @@ LOCAL void test_overflow( void )
 
 	dst = knl_gpu_bo_create(words * 4, 0, &er);
 	if ( dst == NULL ) {
-		tm_printf((UB *)"v3d test: overflow FAIL: no BO\n");
+		DLOG(GPU, (UB *)"v3d test: overflow FAIL: no BO\n");
 		note("overflow", FALSE);
 		return;
 	}
@@ -767,7 +774,7 @@ LOCAL void test_overflow( void )
 		bad = count_bad(dst, words, f.color, 0, &gbad, &first);
 	}
 	ok = ( er == E_OK && bad == 0 );
-	tm_printf((UB *)"v3d test: overflow %s: job %s, out of memory %d time(s), %ld pixels wrong, %ld us\n",
+	DLOG(GPU, (UB *)"v3d test: overflow %s: job %s, out of memory %d time(s), %ld pixels wrong, %ld us\n",
 		  ok ? "ok" : "FAIL", ername(er), (INT)( b.outomem - a.outomem ), bad, us);
 	knl_gpu_bo_put(dst);
 	note("overflow", ok);
@@ -801,7 +808,7 @@ LOCAL void test_fault( void )
 	knl_gpu_dcache_clean_inval((UBINT)scratch, PAGE_SIZE);
 
 	ok = ( er == E_IO && b.faults > a.faults );
-	tm_printf((UB *)"v3d test: MMU fault %s: job %s after %ld us, %d fault(s), last %08x at %08x "
+	DLOG(GPU, (UB *)"v3d test: MMU fault %s: job %s after %ld us, %d fault(s), last %08x at %08x "
 		  "(client %08x), %ld words reached the scratch page\n",
 		  ok ? "ok" : "FAIL", ername(er), us, (INT)( b.faults - a.faults ),
 		  b.fault_sts, b.fault_addr, b.fault_id, nscratch);
@@ -829,7 +836,7 @@ EXPORT BOOL v3d_as_check( void )
 
 	frame_as = knl_gpu_as_create(&er);
 	if ( frame_as == NULL ) {
-		tm_printf((UB *)"v3d: address spaces FAIL: none made (%d); processes do not draw on the V3D\n", er);
+		DLOG(GPU, (UB *)"v3d: address spaces FAIL: none made (%d); processes do not draw on the V3D\n", er);
 		return FALSE;
 	}
 	knl_memset(as_bos, 0, sizeof(as_bos));
@@ -847,7 +854,7 @@ EXPORT BOOL v3d_as_check( void )
 		bad = count_bad(t, words, f.color, guard, &gbad, &first) + gbad;
 	}
 	ok_fill = ( t != NULL && er_fill == E_OK && bad == 0 );
-	tm_printf((UB *)"v3d: address spaces: a frame in a table of its own %s: job %s, %ld pixels wrong, %ld us\n",
+	DLOG(GPU, (UB *)"v3d: address spaces: a frame in a table of its own %s: job %s, %ld pixels wrong, %ld us\n",
 		  ok_fill ? "ok" : "FAIL", ername(er_fill), bad, us);
 
 	/*
@@ -881,12 +888,12 @@ EXPORT BOOL v3d_as_check( void )
 			if ( bo_word(k, i) != AS_KEEP ) changed++;
 		}
 		ok_store = ( er_store == E_IO && changed == 0 && b.faults > a.faults );
-		tm_printf((UB *)"v3d: address spaces: a store to the kernel's BO at %08x %s: job %s, %d fault(s), "
+		DLOG(GPU, (UB *)"v3d: address spaces: a store to the kernel's BO at %08x %s: job %s, %d fault(s), "
 			  "last at %08x, %ld words changed\n", kva, ok_store ? "ok" : "FAIL", ername(er_store),
 			  (INT)( b.faults - a.faults ), b.fault_addr, changed);
 	} else {
 		ok_store = FALSE;
-		tm_printf((UB *)"v3d: address spaces: a store to the kernel's BO FAIL: no BO, or its address in use\n");
+		DLOG(GPU, (UB *)"v3d: address spaces: a store to the kernel's BO FAIL: no BO, or its address in use\n");
 	}
 
 	/* and the kernel's table again */
@@ -902,13 +909,283 @@ EXPORT BOOL v3d_as_check( void )
 	}
 	while ( nskip > 0 ) knl_gpu_bo_put(skipped[--nskip]);
 	ok_back = ( er_back == E_OK && bad == 0 );
-	tm_printf((UB *)"v3d: address spaces: a frame in the kernel's table after %s: job %s, %ld pixels wrong\n",
+	DLOG(GPU, (UB *)"v3d: address spaces: a frame in the kernel's table after %s: job %s, %ld pixels wrong\n",
 		  ok_back ? "ok" : "FAIL", ername(er_back), bad);
 
 	ok_fill = ok_fill && ok_store && ok_back;
-	tm_printf((UB *)"v3d: address spaces %s: processes %s on the V3D\n",
+	DLOG(GPU, (UB *)"v3d: address spaces %s: processes %s on the V3D\n",
 		  ok_fill ? "ok" : "FAIL", ok_fill ? "draw" : "do not draw");
 	return ok_fill;
+}
+
+/* ---------------------------------------------------------------- the TFU */
+
+/*
+ * The conversions of 4 bytes a pixel: a utile is 4 x 4 pixels (64
+ * bytes), a UIF block 2 x 2 utiles (8 x 8 pixels, 256 bytes), and a UIF
+ * image is columns four blocks wide, each column its height in blocks
+ * from top to bottom.
+ */
+#define TFU_CPP		4
+#define UT_W		4
+#define UT_H		4
+#define UB_W		( 2 * UT_W )
+#define UB_H		( 2 * UT_H )
+#define TFU_READAHEAD	64		/* the TFU reads up to this past its input */
+#define TFU_MARK	0xDEADBEEFU	/* what the output BO holds before the job */
+#define TFU_SHOWN	4		/* wrong pixels told a conversion */
+
+/* Byte offset of pixel (x, y) in a UIF image without XOR, 'ph' rows high (a multiple of UB_H) */
+LOCAL UW uif_offset( UW ph, UW x, UW y )
+{
+	UW	mb_x = x / UB_W, mb_y = y / UB_H;
+	UW	px = x % UB_W, py = y % UB_H;
+	UW	mb_h = ph / UB_H;
+	UW	mb_id = ( mb_x / 4 ) * ( mb_h * 4 ) + mb_y * 4 + ( mb_x % 4 );
+
+	return mb_id * 256 + ( ( py >= UT_H ) ? 128 : 0 ) + ( ( px >= UT_W ) ? 64 : 0 )
+	       + ( py % UT_H ) * UT_W * TFU_CPP + ( px % UT_W ) * TFU_CPP;
+}
+
+/* A pixel of the input: every bit of it depends on x and y */
+LOCAL UW tfu_pat( UW x, UW y )
+{
+	UW	v = ( x * 0x9E3779B1U ) ^ ( y * 0x85EBCA77U ) ^ 0x5A5A0F0FU;
+
+	v ^= v >> 13;
+	v *= 0xC2B2AE3DU;
+	v ^= v >> 16;
+	return v;
+}
+
+/* The 2 x 2 box of level 0 at (2x, 2y), each byte rounded to nearest */
+LOCAL UW tfu_box( UW x, UW y )
+{
+	UW	a = tfu_pat(2 * x, 2 * y), b = tfu_pat(2 * x + 1, 2 * y);
+	UW	c = tfu_pat(2 * x, 2 * y + 1), d = tfu_pat(2 * x + 1, 2 * y + 1);
+	UW	r = 0;
+	INT	k;
+
+	for ( k = 0; k < 32; k += 8 ) {
+		UW s = ( ( a >> k ) & 0xFF ) + ( ( b >> k ) & 0xFF ) + ( ( c >> k ) & 0xFF ) + ( ( d >> k ) & 0xFF );
+
+		r |= ( ( s + 2 ) / 4 ) << k;
+	}
+	return r;
+}
+
+/* Each byte within 'tol' of the one wanted */
+LOCAL BOOL tfu_near( UW got, UW want, UW tol )
+{
+	INT	k;
+
+	for ( k = 0; k < 32; k += 8 ) {
+		INT d = (INT)( ( got >> k ) & 0xFF ) - (INT)( ( want >> k ) & 0xFF );
+
+		if ( d > (INT)tol || d < -(INT)tol ) return FALSE;
+	}
+	return TRUE;
+}
+
+LOCAL CONST char *tfu_name[V3D_TFU_T_N] = { "raster to raster", "raster to UIF", "mipmap level 1" };
+
+LOCAL void tfu_bad( INT which, UD *bad, CONST char *what, UW x, UW y, UW got, UW want )
+{
+	if ( *bad < TFU_SHOWN ) {
+		DLOG(GPU, (UB *)"v3d: TFU: %s: %s (%u, %u) is %08x, not %08x\n",
+			  tfu_name[which], what, x, y, got, want);
+	}
+	(*bad)++;
+}
+
+/* The words of a BO from 'from' to its end still TFU_MARK */
+LOCAL void tfu_guard( INT which, T_GPUBO *bo, UD from, UD size, UD *bad )
+{
+	UD	i;
+
+	bo_fresh(bo, from * 4, size - from * 4);
+	for ( i = from; i < size / 4; i++ ) {
+		UW v = bo_word(bo, i);
+
+		if ( v != TFU_MARK ) tfu_bad(which, bad, "past the image, word", (UW)i, 0, v, TFU_MARK);
+	}
+}
+
+/*
+ * One conversion on the TFU, compared with the processor's: the wrong
+ * pixels (and words written past the image), or an error when the job
+ * did not run or did not end.
+ *
+ *  raster to raster  100 x 37, input rows 128 pixels apart, output rows
+ *		      112, as R32F: the copy Mesa's blits ask for.
+ *  raster to UIF     96 x 40 into a UIF image of 40 rows (5 blocks, so
+ *		      a column is not a power of two), as R32F: the upload
+ *		      of a texture.
+ *  mipmap level 1    a 64 x 64 RGBA8 UIF image, level 1 (32 x 32 UIF)
+ *		      made from it in place, level 0 not written, laid out
+ *		      as Mesa lays out a texture of two levels: level 1 at
+ *		      the start and level 0 one page on. Level 1 is compared
+ *		      with the 2 x 2 box of level 0, each byte within 1,
+ *		      since the rounding of the filter is not published.
+ */
+EXPORT INT v3d_tfu_run( INT which )
+{
+	T_GPUBO		*bo[2] = { NULL, NULL };	/* output, input */
+	T_GPUJOB	job;
+	UW		*stage = NULL;
+	UW		w, h, x, y, in_va, out_va;
+	UD		in_size, out_size, bad = 0, i;
+	INT		nbo = 2;
+	D		fence;
+	ER		er = E_OK;
+
+	knl_memset(&job, 0, sizeof(job));
+	job.kind = GPU_JOB_TFU;
+	switch ( which ) {
+	case V3D_TFU_T_RASTER:	w = 100; h = 37; in_size = 128 * h * 4; out_size = 112 * h * 4;	break;
+	case V3D_TFU_T_UIF:	w = 96; h = 40; in_size = 100 * h * 4; out_size = 96 * 40 * 4;	break;
+	case V3D_TFU_T_MIPMAP:	w = 64; h = 64; in_size = 0; out_size = 4096 + 64 * 64 * 4;	nbo = 1; break;
+	default:		return E_PAR;
+	}
+	/* a page more each: the TFU's read ahead, and room to see a write past the image */
+	in_size = ( in_size + TFU_READAHEAD + PAGE_SIZE ) & ~(UD)( PAGE_SIZE - 1 );
+	out_size = ( out_size + 2 * PAGE_SIZE - 1 ) & ~(UD)( PAGE_SIZE - 1 );
+
+	stage = (UW *)Kmalloc(( in_size > out_size ) ? in_size : out_size);
+	bo[0] = knl_gpu_bo_create(out_size, 0, &er);
+	if ( nbo == 2 && bo[0] != NULL ) {
+		bo[1] = knl_gpu_bo_create(in_size, 0, &er);
+	}
+	if ( stage == NULL || bo[0] == NULL || ( nbo == 2 && bo[1] == NULL ) ) {
+		if ( er >= E_OK ) er = E_NOMEM;
+		goto out;
+	}
+	out_va = bo_gpu_kernel(bo[0]);
+
+	/* the output BO marked throughout, then the input written */
+	for ( i = 0; i < out_size / 4; i++ ) stage[i] = TFU_MARK;
+	if ( which == V3D_TFU_T_MIPMAP ) {
+		for ( y = 0; y < h; y++ ) {
+			for ( x = 0; x < w; x++ ) {
+				stage[( 4096 + uif_offset(64, x, y) ) / 4] = tfu_pat(x, y);
+			}
+		}
+	}
+	bo_put(bo[0], 0, stage, out_size);
+	if ( nbo == 2 ) {
+		UW	stride = ( which == V3D_TFU_T_RASTER ) ? 128 : 100;
+
+		knl_memset(stage, 0, in_size);
+		for ( y = 0; y < h; y++ ) {
+			for ( x = 0; x < w; x++ ) stage[y * stride + x] = tfu_pat(x, y);
+		}
+		bo_put(bo[1], 0, stage, in_size);
+		in_va = bo_gpu_kernel(bo[1]);
+		job.u.tfu.iia = in_va;
+		job.u.tfu.iis = stride;
+		job.u.tfu.icfg = ( V3D_TFU_FMT_RASTER << V3D_TFU_ICFG_IFORMAT_SHIFT )
+			       | ( V3D_TEX_R32F << V3D_TFU_ICFG_OTYPE_SHIFT );
+		job.u.tfu.ioa = out_va;
+		if ( which == V3D_TFU_T_RASTER ) {
+			job.u.tfu.ioc = ( V3D_TFU_FMT_RASTER << V3D_TFU_IOC_FORMAT_SHIFT )
+				      | ( 112U << V3D_TFU_IOC_STRIDE_SHIFT );
+		} else {
+			job.u.tfu.ioc = ( V3D_TFU_FMT_UIF_NO_XOR << V3D_TFU_IOC_FORMAT_SHIFT )
+				      | ( ( 40U / UB_H ) << V3D_TFU_IOC_STRIDE_SHIFT );
+		}
+	} else {
+		job.u.tfu.iia = out_va + 4096;
+		job.u.tfu.iis = 64 / UB_H;
+		job.u.tfu.icfg = ( V3D_TFU_FMT_UIF_NO_XOR << V3D_TFU_ICFG_IFORMAT_SHIFT )
+			       | ( V3D_TEX_RGBA8 << V3D_TFU_ICFG_OTYPE_SHIFT );
+		job.u.tfu.ioa = out_va + 4096;
+		job.u.tfu.ioc = V3D_TFU_IOC_DIMTW | ( 1U << V3D_TFU_IOC_NUMMM_SHIFT )
+			      | ( V3D_TFU_FMT_UIF_NO_XOR << V3D_TFU_IOC_FORMAT_SHIFT )
+			      | ( ( 64U / UB_H ) << V3D_TFU_IOC_STRIDE_SHIFT );
+	}
+	job.u.tfu.ios = ( h << 16 ) | w;
+
+	fence = knl_gpu_submit(&job, bo, nbo);
+	er = ( fence > 0 ) ? knl_gpu_wait(fence, JOB_TMO_US) : (ER)fence;
+	if ( er < E_OK ) {
+		goto out;
+	}
+
+	bo_fresh(bo[0], 0, out_size);
+	switch ( which ) {
+	case V3D_TFU_T_RASTER:
+		for ( y = 0; y < h; y++ ) {
+			for ( x = 0; x < w; x++ ) {
+				UW v = bo_word(bo[0], y * 112 + x);
+
+				if ( v != tfu_pat(x, y) ) tfu_bad(which, &bad, "pixel", x, y, v, tfu_pat(x, y));
+			}
+		}
+		tfu_guard(which, bo[0], 112 * h, out_size, &bad);
+		break;
+	case V3D_TFU_T_UIF:
+		for ( y = 0; y < h; y++ ) {
+			for ( x = 0; x < w; x++ ) {
+				UW v = bo_word(bo[0], uif_offset(40, x, y) / 4);
+
+				if ( v != tfu_pat(x, y) ) tfu_bad(which, &bad, "pixel", x, y, v, tfu_pat(x, y));
+			}
+		}
+		tfu_guard(which, bo[0], 96 * 40, out_size, &bad);
+		break;
+	default:
+		for ( y = 0; y < h / 2; y++ ) {
+			for ( x = 0; x < w / 2; x++ ) {
+				UW v = bo_word(bo[0], uif_offset(32, x, y) / 4);
+
+				if ( !tfu_near(v, tfu_box(x, y), 1) ) {
+					tfu_bad(which, &bad, "level 1 pixel", x, y, v, tfu_box(x, y));
+				}
+			}
+		}
+		for ( y = 0; y < h; y++ ) {
+			for ( x = 0; x < w; x++ ) {
+				UW v = bo_word(bo[0], ( 4096 + uif_offset(64, x, y) ) / 4);
+
+				if ( v != tfu_pat(x, y) ) tfu_bad(which, &bad, "level 0 pixel", x, y, v, tfu_pat(x, y));
+			}
+		}
+		tfu_guard(which, bo[0], ( 4096 + 64 * 64 * 4 ) / 4, out_size, &bad);
+		break;
+	}
+out:
+	if ( bo[0] != NULL ) knl_gpu_bo_put(bo[0]);
+	if ( bo[1] != NULL ) knl_gpu_bo_put(bo[1]);
+	if ( stage != NULL ) Kfree(stage);
+	return ( er < E_OK ) ? (INT)er : (INT)( ( bad > 0x7FFFFFFF ) ? 0x7FFFFFFF : bad );
+}
+
+LOCAL BOOL	tfu_ok = FALSE;
+
+/*
+ * The conversions at start, the first one failing ending the check: TFU
+ * jobs are offered for them and stay offered only when all three match.
+ */
+EXPORT BOOL v3d_tfu_check( void )
+{
+	INT	i, r;
+	UD	t0;
+	BOOL	ok = TRUE;
+
+	v3d_tfu_offer(TRUE);
+	for ( i = 0; i < V3D_TFU_T_N && ok; i++ ) {
+		t0 = ticks();
+		r = v3d_tfu_run(i);
+		DLOG(GPU, (UB *)"v3d: TFU: %s: %s (%d) in %lu us\n", tfu_name[i],
+			  ( r == 0 ) ? "matches the processor" : ( r > 0 ) ? "wrong pixels" : ername((ER)r),
+			  r, ticks_us(ticks() - t0));
+		ok = ( r == 0 );
+	}
+	v3d_tfu_offer(ok);
+	tfu_ok = ok;
+	DLOG(GPU, (UB *)"v3d: TFU: %s\n", ok ? "offered (texture uploads, blits and mipmaps on the TFU)"
+					     : "not offered; textures are converted on the processor");
+	return ok;
 }
 
 /* ---------------------------------------------------------------- the task */
@@ -919,7 +1196,7 @@ LOCAL void test_task( INT stacd, void *exinf )
 	INT		i, npass = 0;
 
 	tk_dly_tsk(TEST_DELAY_MS);
-	tm_printf((UB *)"v3d test: start\n");
+	DLOG(GPU, (UB *)"v3d test: start\n");
 
 	test_fill("fill", 64, 64, 0x11223344U);
 	test_fill("fill uneven", 100, 37, 0x55AA00FFU);
@@ -931,9 +1208,12 @@ LOCAL void test_task( INT stacd, void *exinf )
 	test_fault();
 	test_fill("after fault", 64, 64, 0x0F1E2D3CU);
 	note("address spaces", v3d_as_check());
+	if ( v3d_tfu_present() ) {
+		note("tfu", tfu_ok);		/* checked at start (v3d.c) */
+	}
 
 	v3d_stat(&st);
-	tm_printf((UB *)"v3d test: interrupts: core %d (frames %d, flushes %d, out of memory %d), "
+	DLOG(GPU, (UB *)"v3d test: interrupts: core %d (frames %d, flushes %d, out of memory %d), "
 		  "hub %d (MMU faults %d), turned off %d\n",
 		  (INT)st.core_ints, (INT)st.frdone, (INT)st.fldone, (INT)st.outomem,
 		  (INT)st.hub_ints, (INT)st.faults, (INT)st.storms);
@@ -945,11 +1225,11 @@ LOCAL void test_task( INT stacd, void *exinf )
 	for ( i = 0; i < nresult; i++ ) {
 		if ( result[i].ok ) npass++;
 	}
-	tm_printf((UB *)"v3d test: summary %d/%d passed", npass, nresult);
+	DLOG(GPU, (UB *)"v3d test: summary %d/%d passed", npass, nresult);
 	for ( i = 0; i < nresult; i++ ) {
-		if ( !result[i].ok ) tm_printf((UB *)", FAIL %s", result[i].name);
+		if ( !result[i].ok ) DLOG(GPU, (UB *)", FAIL %s", result[i].name);
 	}
-	tm_printf((UB *)"\n");
+	DLOG(GPU, (UB *)"\n");
 	tk_ext_tsk();
 }
 
@@ -968,7 +1248,7 @@ EXPORT void v3d_test_start( void )
 	ctsk.stksz = TEST_STKSZ;
 	tskid = tk_cre_tsk(&ctsk);
 	if ( tskid <= 0 || tk_sta_tsk(tskid, 0) < E_OK ) {
-		tm_printf((UB *)"v3d test: could not start (%d)\n", (INT)tskid);
+		DLOG(GPU, (UB *)"v3d test: could not start (%d)\n", (INT)tskid);
 	}
 }
 

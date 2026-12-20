@@ -19,7 +19,7 @@
       "id": "serial-terminal",
       "kind": "accessory",
       "name": "シリアル通信",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": true,
       "builtin": false,
       "base": []

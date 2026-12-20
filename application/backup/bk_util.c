@@ -222,3 +222,76 @@ EXPORT void bk_vol_file( const char *name, char *out, INT max )
 	if ( n < 0 ) n = 0;
 	strcpy(out + n, ".TAD");
 }
+
+/* ---------------------------------------------------------------- links in the data of applists */
+
+typedef struct {
+	INT	*at, *len;		/* where each plain id's value stands, -1 for one that is not */
+	INT	n, max;
+	BOOL	fail;
+} APLSPAN;
+
+LOCAL INT apl_span( CONST T_JSAPL *l, void *arg )
+{
+	APLSPAN	*s = arg;
+
+	if ( s->n >= s->max ) {
+		INT	m = s->max * 2 + 16;
+		INT	*na = realloc(s->at, sizeof(INT) * (size_t)m);
+		INT	*nl = ( na != NULL ) ? realloc(s->len, sizeof(INT) * (size_t)m) : NULL;
+
+		if ( na != NULL ) s->at = na;
+		if ( nl != NULL ) s->len = nl;
+		if ( na == NULL || nl == NULL ) {
+			s->fail = TRUE;
+			return E_NOMEM;
+		}
+		s->max = m;
+	}
+	s->at[s->n] = ( l->id_at >= 0 && l->id_plain ) ? l->id_at : -1;
+	s->len[s->n] = l->id_len;
+	s->n++;
+	return 0;
+}
+
+EXPORT INT bk_apl_rewrite( BPKBUF *b, INT form, BK_APLFN fn, void *arg )
+{
+	APLSPAN	s;
+	BPKBUF	nb;
+	char	rep[64];
+	INT	k, at = 0, cut;
+
+	if ( b->fail || b->n <= 0 ) {
+		return 0;
+	}
+	memset(&s, 0, sizeof(s));
+	(void)js_apl_links((const UB *)b->s, b->n, form, apl_span, &s);
+	if ( s.fail || s.n == 0 ) {
+		free(s.at);
+		free(s.len);
+		if ( s.fail ) b->fail = TRUE;
+		return s.n;
+	}
+	bpk_buf_init(&nb);
+	for ( k = 0; k < s.n; k++ ) {
+		if ( s.at[k] < at ) continue;
+		cut = 0;
+		rep[0] = 0;
+		if ( !fn(arg, k, (const UB *)b->s + s.at[k], s.len[k], rep, sizeof(rep), &cut)
+		  || cut < 0 || cut > s.len[k] ) continue;
+		bpk_buf_putn(&nb, b->s + at, s.at[k] - at);
+		bpk_buf_puts(&nb, rep);
+		at = s.at[k] + cut;
+	}
+	bpk_buf_putn(&nb, b->s + at, b->n - at);
+	free(s.at);
+	free(s.len);
+	if ( nb.fail ) {
+		bpk_buf_free(&nb);
+		b->fail = TRUE;
+		return s.n;
+	}
+	bpk_buf_free(b);
+	*b = nb;
+	return s.n;
+}

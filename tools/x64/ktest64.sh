@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # tools/x64/ktest64.sh — x64 のカーネル内の試験(KTEST=1 のディスクのイメージ)を、Windows の
-# QEMU の q35 と OVMF で走らせる(docs/tessronos/12-development.md 12.3)。Git Bash から使う
+# QEMU の q35 と OVMF で走らせる(docs/design/12-development.md 12.3)。Git Bash から使う
 #
 #   tools/x64/ktest64.sh <sd.img> [秒] [コンソールの出力先]
 #

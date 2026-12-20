@@ -39,6 +39,15 @@
       ],
       "acl": [],
       "records": []
+    },
+    "font": {
+      "faces": [
+        {
+          "index": 0,
+          "name": "Noto Sans Mono CJK JP",
+          "base": "DejaVu Sans Mono,Noto Color Emoji"
+        }
+      ]
     }
   }
 }

@@ -5,3 +5,6 @@
 *.img binary
 *.bpk binary
 *.TAD binary
+# コード編集のテスト用の CRLF のファイル(レコード1をそのまま持つ)
+etc/xtad/01a0d8c4-5632-7c23-8d34-5e6f70815632_1.bin binary
+etc/xtad/01a0d8c4-563a-7e01-8f12-3c4d5e6f563a_1.bin binary

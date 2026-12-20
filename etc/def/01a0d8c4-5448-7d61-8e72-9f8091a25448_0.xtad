@@ -11,9 +11,9 @@
 </panel>
 <panel num="3" rect="0,0,476,166" title="検索/置換">
 <text x="26" y="38">検索文字列</text>
-<box num="1" rect="118,16,454,42"></box>
+<box num="1" rect="118,16,454,42" jp="true"></box>
 <text x="26" y="72">置換文字列</text>
-<box num="2" rect="118,50,454,76"></box>
+<box num="2" rect="118,50,454,76" jp="true"></box>
 <switch num="5" rect="118,84,278,106" value="0">正規表現</switch>
 <button num="101" rect="22,122,102,148" answer="cancel">取消</button>
 <button num="3" rect="168,122,254,148">全置換</button>
@@ -22,7 +22,7 @@
 </panel>
 <panel num="4" rect="0,0,396,128" title="仮身化">
 <text num="1" x="26" y="36"> </text>
-<box num="2" rect="22,46,374,72"></box>
+<box num="2" rect="22,46,374,72" jp="true"></box>
 <button num="101" rect="192,84,278,110" answer="cancel">取消</button>
 <button num="102" rect="288,84,374,110" emph="true">設定</button>
 </panel>
@@ -58,7 +58,7 @@
 </panel>
 <panel num="8" rect="0,0,476,128" title="基本文章編集">
 <text num="1" x="26" y="36"> </text>
-<box num="2" rect="22,44,454,70"></box>
+<box num="2" rect="22,44,454,70" jp="true"></box>
 <button num="101" rect="272,84,358,110" answer="cancel">取消</button>
 <button num="102" rect="368,84,454,110" emph="true">設定</button>
 </panel>
@@ -88,25 +88,25 @@
 <panel num="10" rect="0,0,456,388" title="基本文章編集">
 <text num="61" x="26" y="30"> </text>
 <text num="21" x="26" y="64"> </text>
-<box num="1" rect="158,44,268,70"></box>
+<box num="1" rect="158,44,268,70" jp="true"></box>
 <text num="41" x="280" y="64"> </text>
 <text num="22" x="26" y="96"> </text>
-<box num="2" rect="158,76,268,102"></box>
+<box num="2" rect="158,76,268,102" jp="true"></box>
 <text num="42" x="280" y="96"> </text>
 <text num="23" x="26" y="128"> </text>
-<box num="3" rect="158,108,268,134"></box>
+<box num="3" rect="158,108,268,134" jp="true"></box>
 <text num="43" x="280" y="128"> </text>
 <text num="24" x="26" y="160"> </text>
 <box num="4" rect="158,140,268,166"></box>
 <text num="44" x="280" y="160"> </text>
 <text num="25" x="26" y="192"> </text>
-<box num="5" rect="158,172,268,198"></box>
+<box num="5" rect="158,172,268,198" jp="true"></box>
 <text num="45" x="280" y="192"> </text>
 <text num="26" x="26" y="224"> </text>
-<box num="6" rect="158,204,268,230"></box>
+<box num="6" rect="158,204,268,230" jp="true"></box>
 <text num="46" x="280" y="224"> </text>
 <text num="27" x="26" y="256"> </text>
-<box num="7" rect="158,236,268,262"></box>
+<box num="7" rect="158,236,268,262" jp="true"></box>
 <text num="47" x="280" y="256"> </text>
 <text num="28" x="26" y="288"> </text>
 <box num="8" rect="158,268,268,294"></box>

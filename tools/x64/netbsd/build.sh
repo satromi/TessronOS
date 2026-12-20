@@ -6,7 +6,7 @@
 # This software is distributed under the T-License 2.2.
 #
 # What tools/netbsd/build.sh does for the Arm machines, for the x64 PC
-# (docs/tessronos/03-platform.md 3.10): the same release and the same
+# (docs/design/03-platform.md 3.10): the same release and the same
 # parts of it, with amd64's machine headers and x86_64's library, compiled
 # with the bare x86_64 toolchain as the kernel is (the kernel's code model,
 # no red zone, no SIMD registers) into one relocatable object:
@@ -31,13 +31,13 @@
 # (vers.c, ioconf.c and the machine header links) are made here. One
 # function of theirs, ip_savecontrol, is wrapped at the link by one of
 # the interface component's. if_arp.c (the probing of an IPv4 address
-# before it is used, docs/tessronos/09-network.md 9.3.1) is compiled
+# before it is used, docs/design/09-network.md 9.3.1) is compiled
 # from a copy with the patches of tools/netbsd/patches for it applied
 # (patched_copy below), as tools/netbsd/build.sh does.
 #
 # The Wi-Fi of the x64 PC is not in it: OpenBSD's IEEE 802.11 layer and
 # iwm are outside the rump kernel (tools/openbsd/build.sh,
-# docs/tessronos/09-network.md 9.6.9).
+# docs/design/09-network.md 9.6.9).
 #
 # Usage: build.sh [fetch|gen|compile|link|notices|all|clean]
 #

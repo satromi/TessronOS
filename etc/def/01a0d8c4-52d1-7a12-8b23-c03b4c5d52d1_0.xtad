@@ -1,0 +1,24 @@
+<tad version="1.0" encoding="UTF-8" filename="機能の設定のデータボックス">
+<document>
+<p>機能の設定のデータボックス</p>
+<p>〈機能〉の〈機能の設定...〉でデスクトップが出すパネルの定義。一覧に「プログラムの名前：機能の名前」と、メニューに出すかどうかを並べ、押しボタンで出すかどうかとプログラムの順を変える。パネル2は、自分のウインドウを持たず〈機能〉から使うプログラムを呼出しなしで開いたときに出し、使い方とそのプログラムが出す機能の名前を並べる。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,640,300" title="機能の設定">
+<text x="16" y="30">〈機能〉のメニューに出す機能と順番：</text>
+<list num="1" rect="16,40,416,284" cols="0,80"></list>
+<button num="11" rect="428,40,620,66">メニューに出す</button>
+<button num="12" rect="428,74,620,100">メニューに出さない</button>
+<button num="13" rect="428,124,620,150">一つ上へ</button>
+<button num="14" rect="428,158,620,184">一つ下へ</button>
+<button num="15" rect="428,258,620,284" answer="ok" emph="true">閉じる</button>
+</panel>
+<panel num="2" rect="0,0,480,250" title="機能から使うプログラム">
+<text num="1" x="16" y="30">この小物は、ウインドウのメニューの〈機能〉から使います。</text>
+<text num="2" x="16" y="56">出す機能：</text>
+<list num="3" rect="16,66,464,196"></list>
+<button num="11" rect="16,210,216,236">機能の設定...</button>
+<button num="15" rect="344,210,464,236" answer="ok" emph="true">閉じる</button>
+</panel>
+</databox>
+</tad>

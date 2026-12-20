@@ -46,7 +46,7 @@
  *	output 7 and its reset on output 9, both low while held. The lens's
  *	supply is left off: the focus is not moved. It is powered in the order
  *	the sensor asks: held, I/O, analogue, the clock, digital, let go, and
- *	10 ms before it is spoken to. Each step's answer goes to the console.
+ *	10 ms before it is spoken to. Each step's answer goes to the log (DLOG CAM).
  */
 
 #include <sys/machine.h>
@@ -56,6 +56,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "../../../kernel/sysdepend/acpi/acpi.h"
 #include "../../gpio/x86_64/gpio_pch.h"
 #include "camx.h"
@@ -128,14 +129,14 @@ LOCAL ER find_pmic( T_CAMPWR *p )
 
 	if ( knl_acpica_i2c(p->dev, &addr, &hz, ctrl, sizeof(ctrl), NULL, NULL, 0, NULL, NULL) != 0
 	  || knl_acpica_int(knl_acpica_handle(ctrl), "_ADR", &adr) != 0 ) {
-		tm_printf((UB *)"campwr: %s: a TPS68470 with no I2C connection\n", p->path);
+		DLOG(CAM, (UB *)"campwr: %s: a TPS68470 with no I2C connection\n", p->path);
 		return E_NOEXS;
 	}
 	p->pmic = knl_dwi2c_bus((UW)adr, knl_acpica_handle(ctrl), hz);
 	p->pmic_addr = (UH)addr;
 	if ( p->pmic == NULL ) return E_NOEXS;
 	er = p->pmic->xfer(p->pmic->ctx, p->pmic_addr, &reg, 1, &rev, 1);
-	tm_printf((UB *)"campwr: %s: TPS68470 at %02x on %s (%d Hz): revision %02x (%d)\n",
+	DLOG(CAM, (UB *)"campwr: %s: TPS68470 at %02x on %s (%d Hz): revision %02x (%d)\n",
 		  p->path, addr, ctrl, hz, rev, (INT)er);
 	p->pmic_ok = (BOOL)( er >= E_OK );
 	return p->pmic_ok ? E_OK : E_IO;
@@ -149,7 +150,7 @@ LOCAL ER tps_wr( T_CAMPWR *p, UB reg, UB v )
 	b[0] = reg;
 	b[1] = v;
 	er = p->pmic->xfer(p->pmic->ctx, p->pmic_addr, b, 2, NULL, 0);
-	if ( er < E_OK ) tm_printf((UB *)"campwr: %s: TPS68470 register %02x not written (%d)\n", p->path, reg, (INT)er);
+	if ( er < E_OK ) DLOG(CAM, (UB *)"campwr: %s: TPS68470 register %02x not written (%d)\n", p->path, reg, (INT)er);
 	return er;
 }
 
@@ -191,7 +192,7 @@ LOCAL ER tps_on( T_CAMPWR *p )
 	tk_dly_tsk(2);
 	if ( er >= E_OK ) er = tps_wr(p, TPS_SGPO, SGPO_POWERDOWN | SGPO_RESET);
 	tk_dly_tsk(12);
-	tm_printf((UB *)"campwr: %s: TPS68470 on (%d): PLLCTL %02x CLKCFG1 %02x VA %02x/%02x VD %02x/%02x VSIO %02x/%02x "
+	DLOG(CAM, (UB *)"campwr: %s: TPS68470 on (%d): PLLCTL %02x CLKCFG1 %02x VA %02x/%02x VD %02x/%02x VSIO %02x/%02x "
 		  "VIO %02x SGPO %02x\n", p->path, (INT)er, tps_rd(p, TPS_PLLCTL), tps_rd(p, TPS_CLKCFG1),
 		  tps_rd(p, TPS_VAVAL), tps_rd(p, TPS_VACTL), tps_rd(p, TPS_VDVAL), tps_rd(p, TPS_VDCTL),
 		  tps_rd(p, TPS_VSIOVAL), tps_rd(p, TPS_S_I2C_CTL), tps_rd(p, TPS_VIOVAL), tps_rd(p, TPS_SGPO));
@@ -225,9 +226,9 @@ EXPORT ER knl_campwr_find( T_CAMPWR *p, CONST char *path )
 	for ( i = 0, m = 0, line[0] = '\0'; i < len && i < (INT)sizeof(p->cldb); i++ ) {
 		m += tm_sprintf((UB *)line + m, (UB *)" %02x", p->cldb[i]);
 	}
-	tm_printf((UB *)"campwr: %s: CLDB (%d bytes):%s\n", path, len, line);
+	DLOG(CAM, (UB *)"campwr: %s: CLDB (%d bytes):%s\n", path, len, line);
 	if ( len < 3 ) return E_NOEXS;
-	tm_printf((UB *)"campwr: %s: version %d, kind %d (%s), controller %d, sensor card %d\n", path,
+	DLOG(CAM, (UB *)"campwr: %s: version %d, kind %d (%s), controller %d, sensor card %d\n", path,
 		  p->cldb[0], p->cldb[1], ( p->cldb[1] == CAMPWR_DISCRETE ) ? "discrete" : ( p->cldb[1] >= 2 ? "TPS68470" : "?" ),
 		  p->cldb[2], p->cldb[3]);
 	if ( p->cldb[1] >= CAMPWR_TPS68470 ) {
@@ -246,20 +247,20 @@ EXPORT ER knl_campwr_find( T_CAMPWR *p, CONST char *path )
 		if ( knl_acpica_gpio(p->dev, i, &pin, g->ctrl, sizeof(g->ctrl), &flags) != 0 ) break;
 		v = 0;
 		if ( knl_acpica_dsm_int(p->dev, gpio_dsm, 0, (unsigned int)( i + 2 ), &v) != 0 ) {
-			tm_printf((UB *)"campwr: %s: line %d (pin %d) has no _DSM entry\n", path, i, pin);
+			DLOG(CAM, (UB *)"campwr: %s: line %d (pin %d) has no _DSM entry\n", path, i, pin);
 			break;
 		}
 		g->pin = (UH)pin;
 		g->dsm = (UW)v;
 		g->type = (UB)( v & 0xff );
 		g->on = ( ( v >> 24 ) & 0xff ) != 0 ? 1 : 0;
-		tm_printf((UB *)"campwr: %s: line %d: pin %d on %s (_CRS: %s%s), _DSM %08x: %s, on at %s%s\n",
+		DLOG(CAM, (UB *)"campwr: %s: line %d: pin %d on %s (_CRS: %s%s), _DSM %08x: %s, on at %s%s\n",
 			  path, i, pin, g->ctrl, ( flags & 1 ) ? "active low" : "active high",
 			  ( flags & 2 ) ? ", output" : "", g->dsm, kind_name(g->type), g->on ? "high" : "low",
 			  ( ( v >> 8 ) & 0xff ) != ( pin & 0xff ) ? " (the _DSM's pin differs)" : "");
 		p->ngpio++;
 	}
-	tm_printf((UB *)"campwr: %s: %d lines, the _DSM says %d\n", path, p->ngpio, (INT)n);
+	DLOG(CAM, (UB *)"campwr: %s: %d lines, the _DSM says %d\n", path, p->ngpio, (INT)n);
 	return ( p->ngpio > 0 ) ? E_OK : E_NOEXS;
 }
 
@@ -324,7 +325,7 @@ EXPORT void knl_campwr_off( T_CAMPWR *p )
 EXPORT void knl_campwr_swap( T_CAMPWR *p )
 {
 	p->swap_rst = !p->swap_rst;
-	tm_printf((UB *)"campwr: %s: reset and powerdown now driven %s the _DSM's levels\n", p->path,
+	DLOG(CAM, (UB *)"campwr: %s: reset and powerdown now driven %s the _DSM's levels\n", p->path,
 		  p->swap_rst ? "against" : "as");
 }
 

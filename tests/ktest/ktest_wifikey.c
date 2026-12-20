@@ -61,9 +61,11 @@
 #include "tstdlib.h"
 
 IMPORT ER   knl_wifi_request( CONST T_OBCRD *crd, CONST char *line );
+IMPORT BOOL knl_wifi_present( void );
 IMPORT ER   knl_wifi_key_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len, UB *pmk );
 IMPORT INT  knl_wifi_state_text( CONST T_OBCRD *crd, UB **p_text );
 IMPORT BOOL knl_wifi_auto_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len );
+IMPORT BOOL knl_wifi_keeps_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len );
 IMPORT int knl_wpa_psk( const char *pass, int pass_len, const unsigned char *ssid,
 			int ssid_len, unsigned char *pmk );
 IMPORT INT  knl_wifi_secret_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len, UB *pmk, BOOL *have_pmk,
@@ -90,7 +92,7 @@ IMPORT int knl_wpa_sae_pt( const unsigned char *ssid, int ssid_len, const char *
 LOCAL TS_UUID	conf;
 LOCAL UB	*was = NULL;		/* the settings as they were */
 LOCAL INT	was_len = 0;
-LOCAL T_OBCRD	*me, *other;		/* 利用者, and another user */
+LOCAL T_OBCRD	*me, *other;		/* the test person logged in (kt_login), and another user */
 
 /* The settings' record 1, read whole as the system; its length, -1 none (Kfree *p) */
 LOCAL INT conf_get( UB **p )
@@ -158,16 +160,16 @@ LOCAL void test_protect( void )
 
 	KT_ASSERT(admin != NULL);
 	if ( admin == NULL ) return;
-	ops = knl_ob_permit_on(&conf, &knl_ob_crd_person);
+	ops = knl_ob_permit_on(&conf, &knl_ob_crd_users);
 	KT_ASSERT(( ops & ( OB_OP_READ | OB_OP_WRITE ) ) == 0);
-	ops = knl_ob_permit_on(&conf, knl_ob_session_crd());
+	ops = knl_ob_permit_on(&conf, knl_ses_crd(knl_ses_front()));
 	KT_ASSERT(( ops & ( OB_OP_READ | OB_OP_WRITE ) ) == 0);
-	*admin = knl_ob_crd_person;
+	*admin = knl_ob_crd_users;
 	if ( admin->ngrp < CNF_OB_MAX_GROUPS ) admin->grp[admin->ngrp++] = ob_group_admin;
 	ops = knl_ob_permit_on(&conf, admin);
 	KT_ASSERT(( ops & OB_OP_READ ) != 0);
 	tm_printf((UB *)"  利用者 may 0x%x of the settings, an administrator 0x%x\n",
-		  knl_ob_permit_on(&conf, &knl_ob_crd_person), ops);
+		  knl_ob_permit_on(&conf, &knl_ob_crd_users), ops);
 	Kfree(admin);
 }
 
@@ -264,16 +266,29 @@ LOCAL void test_others( void )
 
 LOCAL void test_switch( void )
 {
-	/* nobody logged in: the networks of 利用者 */
-	KT_ASSERT_ER(knl_ob_session(NULL), E_OK);
+	/* the test person logged in: theirs */
+	KT_ASSERT_ER(kt_session(NULL), E_OK);
 	KT_ASSERT(knl_wifi_auto_for(me, (CONST UB *)SSID_A, 9));
 	KT_ASSERT(!knl_wifi_auto_for(other, (CONST UB *)SSID_A, 9));
-	/* the other user logs in: theirs are joined, the one before's left */
-	KT_ASSERT_ER(knl_ob_session(other), E_OK);
+	/*
+	 * the other user logs in, the test person's session left locked:
+	 * theirs are joined; the test person's is not joined anew but kept
+	 * when joined, as its owner is still logged in (U-8)
+	 */
+	KT_ASSERT_ER(kt_session(other), E_OK);
 	KT_ASSERT(!knl_wifi_auto_for(me, (CONST UB *)SSID_A, 9));
 	KT_ASSERT(knl_wifi_auto_for(other, (CONST UB *)SSID_A, 9));
-	KT_ASSERT_ER(knl_ob_session(NULL), E_OK);
+	KT_ASSERT(knl_wifi_keeps_for(me, (CONST UB *)SSID_A, 9));
+	KT_ASSERT(knl_wifi_keeps_for(other, (CONST UB *)SSID_A, 9));
+	/* the screen of the lock: those left logged in have theirs joined again */
+	KT_ASSERT_ER(knl_ses_switch(OB_SES_SYSTEM), E_OK);
 	KT_ASSERT(knl_wifi_auto_for(me, (CONST UB *)SSID_A, 9));
+	KT_ASSERT(knl_wifi_auto_for(other, (CONST UB *)SSID_A, 9));
+	/* back to the other's, then to the test person, the other's session ended: theirs is no longer kept */
+	KT_ASSERT_ER(kt_session(other), E_OK);
+	KT_ASSERT_ER(kt_session(NULL), E_OK);
+	KT_ASSERT(knl_wifi_auto_for(me, (CONST UB *)SSID_A, 9));
+	KT_ASSERT(!knl_wifi_keeps_for(other, (CONST UB *)SSID_A, 9));
 	KT_ASSERT_ER(knl_wifi_request(other, "FORGET " HEX_A), E_OK);
 }
 
@@ -297,19 +312,27 @@ LOCAL void test_forget( void )
 LOCAL void test_old( void )
 {
 	static CONST char old[] = "$$WIFI\ton\n$$WIFINET\t" HEX_A " wpa2 auto\n$$WIFIPASS\t0 " PASS_A "\n";
-	/* every user's ("all") and no user, the SSID twice: one network of the person logged in */
+	/* every user's ("all") and no user, the SSID twice: one network of 利用者's */
 	static CONST char owned[] = "$$WIFI\ton\n"
 		"$$WIFINET\t" HEX_B " wpa2 auto all\n"
 		"$$WIFINET\t" HEX_B " wpa2 manual\n"
 		"$$WIFIPASS\t1 " PASS_B "\n";
+	CONST T_OBCRD	*nobody = &knl_ob_crd_users;	/* 利用者, whose the networks of the old forms are */
 	UB	pmk[32], got[32], *t = NULL;
 	char	h[72], us[40];
 	INT	len;
 
-	KT_ASSERT_ER(ts_uuid_to_str(&me->user, us, sizeof(us)), E_OK);
+	/*
+	 * Settings of the old forms are those found on the disk when the
+	 * manager starts. With a card (WIFI_SIM=1) the manager has read them
+	 * already and reads them again only for a request of its own, so the
+	 * settings written here under it are not what it holds.
+	 */
+	if ( knl_wifi_present() ) KT_SKIP("a card's manager holds the settings it read at its start (WIFI_SIM=1)");
+	KT_ASSERT_ER(ts_uuid_to_str(&nobody->user, us, sizeof(us)), E_OK);
 	KT_ASSERT_EQ(knl_wpa_psk(PASS_A, (int)knl_strlen(PASS_A), (CONST UB *)SSID_A, 9, pmk), 0);
 	KT_ASSERT_ER(conf_put((CONST UB *)old, (INT)knl_strlen(old)), E_OK);
-	KT_ASSERT_ER(knl_wifi_key_for(me, (CONST UB *)SSID_A, 9, got), E_OK);	/* 利用者 is logged in */
+	KT_ASSERT_ER(knl_wifi_key_for(nobody, (CONST UB *)SSID_A, 9, got), E_OK);	/* 利用者's until taken over */
 	KT_ASSERT(same32(got, pmk));
 	KT_ASSERT_ER(knl_wifi_key_for(other, (CONST UB *)SSID_A, 9, got), E_NOEXS);
 	len = conf_get(&t);
@@ -325,7 +348,7 @@ LOCAL void test_old( void )
 	}
 	KT_ASSERT_EQ(knl_wpa_psk(PASS_B, (int)knl_strlen(PASS_B), (CONST UB *)SSID_B, 11, pmk), 0);
 	KT_ASSERT_ER(conf_put((CONST UB *)owned, (INT)knl_strlen(owned)), E_OK);
-	KT_ASSERT_ER(knl_wifi_key_for(me, (CONST UB *)SSID_B, 11, got), E_OK);
+	KT_ASSERT_ER(knl_wifi_key_for(nobody, (CONST UB *)SSID_B, 11, got), E_OK);
 	KT_ASSERT(same32(got, pmk));
 	len = conf_get(&t);
 	KT_ASSERT(len > 0);
@@ -565,9 +588,65 @@ LOCAL void test_bsslist( void )
 	knl_wifi_bss_free(h);
 }
 
+/*
+ * saetoken: an anti-clogging request of SAE as the access point sends it
+ * (status 76): under H2E its token is in a container element, and a
+ * container of length 0, one longer than the frame, one of another
+ * element, a group that is not ours and a frame shorter than the group
+ * are dropped (nothing sent, the Commit kept); a well formed one gets
+ * our Commit again with the token. A refusal of a group other than the
+ * one of our Commit (status 77) is dropped too.
+ */
+IMPORT int knl_wpa_sae_start( const unsigned char *own, const unsigned char *bssid, int h2e,
+			      const char *pass, int pass_len, const unsigned char *pt, int pt_len,
+			      unsigned char *out, int *out_len, int *out_status );
+IMPORT int knl_wpa_sae_rx( int seq, int status, const unsigned char *body, int len,
+			   unsigned char *out, int *out_len, int *out_seq, int *out_status );
+IMPORT void knl_wpa_sae_abort( void );
+
+LOCAL void test_saetoken( void )
+{
+	static UB	pt[132], out[2304];
+	static CONST UB	own[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	static CONST UB	ap[6] = { 0x02, 0x66, 0x77, 0x88, 0x99, 0xaa };
+	static CONST UB	zero_len[] = { 19, 0, 0xff, 0x00, 0x5d };
+	static CONST UB	too_long[] = { 19, 0, 0xff, 0x09, 0x5d, 1, 2, 3 };
+	static CONST UB	other_el[] = { 19, 0, 0xff, 0x03, 0x5c, 1, 2 };
+	static CONST UB	other_grp[] = { 20, 0, 0xff, 0x03, 0x5d, 1, 2 };
+	static CONST UB	short_grp[] = { 19 };
+	static CONST UB	good[] = { 19, 0, 0xff, 0x05, 0x5d, 0xa1, 0xa2, 0xa3, 0xa4 };
+	static CONST UB	refuse20[] = { 20, 0 };
+	int		pt_len = 0, out_len = 0, seq = 0, status = 0, first;
+	INT		i;
+	BOOL		found;
+
+	KT_ASSERT_EQ(knl_wpa_sae_pt((CONST UB *)SSID_C, 9, PASS_C, (int)knl_strlen(PASS_C), pt, &pt_len), 0);
+	KT_ASSERT_EQ(knl_wpa_sae_start(own, ap, 1, NULL, 0, pt, pt_len, out, &out_len, &status), 0);
+	first = out_len;
+	KT_ASSERT(first > 2);
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 76, zero_len, sizeof(zero_len), out, &out_len, &seq, &status), 0);
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 76, too_long, sizeof(too_long), out, &out_len, &seq, &status), 0);
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 76, other_el, sizeof(other_el), out, &out_len, &seq, &status), 0);
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 76, other_grp, sizeof(other_grp), out, &out_len, &seq, &status), 0);
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 76, short_grp, sizeof(short_grp), out, &out_len, &seq, &status), 0);
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 77, refuse20, sizeof(refuse20), out, &out_len, &seq, &status), 0);
+	out_len = 0;
+	KT_ASSERT_EQ(knl_wpa_sae_rx(1, 76, good, sizeof(good), out, &out_len, &seq, &status), 1);
+	KT_ASSERT_EQ(seq, 1);
+	KT_ASSERT_EQ(out_len, first + 3 + 4);		/* the container element and the token */
+	for ( found = FALSE, i = 0; i + 4 <= out_len; i++ ) {
+		if ( out[i] == 0xa1 && out[i + 1] == 0xa2 && out[i + 2] == 0xa3 && out[i + 3] == 0xa4 ) {
+			found = TRUE;
+		}
+	}
+	KT_ASSERT(found);
+	knl_wpa_sae_abort();
+}
+
 EXPORT void ktest_wifikey( void )
 {
 	KT_RUN(test_bsslist);			/* needs no settings */
+	KT_RUN(test_saetoken);			/* needs none either */
 	if ( ts_str_to_uuid(SYSDEF_CONF_WIFI, &conf) < E_OK || ( was_len = conf_get(&was) ) < 0 ) {
 		kt_skip("wifikey", "no Wi-Fi settings object on the system volume (WIFI=1 puts it there)");
 		return;
@@ -578,10 +657,12 @@ EXPORT void ktest_wifikey( void )
 		return;
 	}
 	other = me + 1;
-	*me = knl_ob_crd_person;
-	*other = knl_ob_crd_person;
-	other->user.b[15] ^= 0x5a;			/* a user that is not 利用者 */
-	(void)knl_ob_session(NULL);			/* nobody logged in: 利用者 */
+	*me = knl_ob_crd_users;
+	*other = knl_ob_crd_users;
+	me->user = *kt_person();
+	*other = *me;
+	other->user.b[15] ^= 0x5a;			/* a user that is not the test person */
+	(void)kt_session(NULL);				/* the test person logged in */
 
 	KT_RUN(test_protect);
 	KT_RUN(test_save);
@@ -594,7 +675,7 @@ EXPORT void ktest_wifikey( void )
 	KT_RUN(test_wpa3_long);
 
 	/* the settings as they were, read again */
-	(void)knl_ob_session(NULL);
+	(void)kt_session(NULL);
 	(void)conf_put(was, was_len);
 	{
 		UB	got[32];

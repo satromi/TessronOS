@@ -449,7 +449,7 @@ def main():
     if args.http:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import httpd_test
-        httpd_test.serve(args.host, args.http, args.quiet)
+        httpd_test.serve(args.host, args.http, args.quiet, args.directory)
 
     root = os.path.realpath(args.directory)
     if not os.path.isdir(root):

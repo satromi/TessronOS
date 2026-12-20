@@ -31,6 +31,17 @@
  *	Every address an answer carries is taken, however many: the lists
  *	are made as large as the answers are.
  *
+ *	Each lookup asks from a socket bound to a port of its own, chosen at
+ *	random from 1024 to 65535, and each question has a random ID. An
+ *	answer is taken only from the server asked, from its port 53, with
+ *	the ID, and with the one question asked -- the name, the type and
+ *	the class -- in it (RFC 5452 9.1); others are passed over and the
+ *	answer waited for goes on being waited for. Of the records answered,
+ *	only those whose owner is the name asked, or the end of the chain of
+ *	aliases from it that the answer itself carries, are taken (RFC 1034
+ *	3.6.2, RFC 5452 9.2), so that a server cannot slip in addresses of
+ *	names it was not asked.
+ *
  *	Answers are kept for as long as they said they hold, up to five
  *	minutes, so that a page that asks for the same host again and again
  *	asks the network once; each kind of a name is kept on its own. A name
@@ -44,6 +55,7 @@
 #include <ts/uuid.h>
 #include "tstdlib.h"
 #include "so_nb.h"
+#include <ts/dlog.h>
 
 #define DNS_PORT		53
 #define DNS_ROUNDS		4
@@ -72,6 +84,10 @@
 #define ST_NONE			2		/* no such name, or none of the kind */
 #define ST_DONE			3		/* not asked: in the cache, or not wanted */
 #define ST_TRUNC		4		/* the UDP answer was cut short: asked again over TCP */
+#define ST_FOREIGN		5		/* not an answer to the question asked: passed over */
+
+#define PORT_FIRST		1024		/* the source ports a lookup chooses among */
+#define PORT_TRIES		16		/* ports tried in use before the stack chooses one */
 
 typedef struct {
 	char	name[DNS_NAME_MAX + 1];	/* "" free */
@@ -138,7 +154,7 @@ LOCAL BOOL kind_room( KIND *k, INT n )
 	}
 	a = (UB (*)[16])Krealloc(k->addr, (size_t)cap * 16);
 	if ( a == NULL ) {
-		tm_printf((UB *)"net: DNS: no memory for %d addresses\n", n);
+		DLOG(NET, (UB *)"net: DNS: no memory for %d addresses\n", n);
 		return FALSE;
 	}
 	k->addr = a;
@@ -224,7 +240,7 @@ LOCAL void cache_put( CONST char *name, INT kind, CONST KIND *k, UINT ttl_s )
 	if ( k->n > 0 ) {
 		a = (UB (*)[16])Kmalloc((size_t)k->n * 16);
 		if ( a == NULL ) {
-			tm_printf((UB *)"net: DNS: no memory to keep the %d addresses of %s\n", k->n, name);
+			DLOG(NET, (UB *)"net: DNS: no memory to keep the %d addresses of %s\n", k->n, name);
 			return;
 		}
 		knl_memcpy(a, k->addr, (SZ)k->n * 16);
@@ -298,37 +314,104 @@ LOCAL INT make_query( UB *m, UH id, CONST char *name, UH type )
 	return at;
 }
 
-/* Past a name in a message; where it ends, or -1 */
-LOCAL INT skip_name( CONST UB *m, INT len, INT at )
+/*
+ * A name of a message read out, its labels joined by dots in lower case,
+ * compression pointers followed (RFC 1035 4.1.4): written to out (room
+ * for DNS_NAME_MAX + 1 bytes); where the name ends in its place, or -1
+ * for one that runs past the message, is longer than a name can be, or
+ * whose pointers do not point back (which would let them loop).
+ */
+LOCAL INT get_name( CONST UB *m, INT len, INT at, char *out )
 {
-	while ( at < len ) {
+	INT	end = -1, n = 0, k, lim = at;
+
+	for ( ;; ) {
+		if ( at >= len ) {
+			return -1;
+		}
 		if ( m[at] == 0 ) {
-			return at + 1;
+			if ( end < 0 ) end = at + 1;
+			break;
 		}
 		if ( ( m[at] & 0xc0 ) == 0xc0 ) {
-			return ( at + 2 <= len ) ? at + 2 : -1;
+			INT	to;
+
+			if ( at + 2 > len ) {
+				return -1;
+			}
+			to = ( ( m[at] & 0x3f ) << 8 ) | m[at + 1];
+			if ( end < 0 ) end = at + 2;
+			if ( to >= lim ) {
+				return -1;		/* a pointer must go back, before where this one was */
+			}
+			lim = to;
+			at = to;
+			continue;
 		}
-		at += m[at] + 1;
+		if ( ( m[at] & 0xc0 ) != 0 || at + 1 + m[at] > len ) {
+			return -1;
+		}
+		if ( n + ( n > 0 ) + m[at] > DNS_NAME_MAX ) {
+			return -1;
+		}
+		if ( n > 0 ) out[n++] = '.';
+		for ( k = 0; k < m[at]; k++ ) out[n++] = lower((char)m[at + 1 + k]);
+		at += 1 + m[at];
 	}
-	return -1;
+	out[n] = '\0';
+	return end;
+}
+
+/* Whether a name read out of a message is the name asked (which may end in a dot) */
+LOCAL BOOL name_is( CONST char *got, CONST char *asked )
+{
+	while ( *got != '\0' && *got == lower(*asked) ) {
+		got++;
+		asked++;
+	}
+	return ( *got == '\0' && ( *asked == '\0' || ( asked[0] == '.' && asked[1] == '\0' ) ) );
+}
+
+LOCAL BOOL name_same( CONST char *a, CONST char *b )
+{
+	while ( *a != '\0' && *a == *b ) {
+		a++;
+		b++;
+	}
+	return ( *a == *b );
 }
 
 /*
  * An answer read into the kind it answers: ST_OK with the addresses,
  * ST_NONE when the name does not exist or has none of the kind,
  * ST_TRUNC when the answer was cut short to fit (TC: asked again over
- * TCP), E_IO when this server could not say, E_NOMEM when there was no
- * room for the addresses. ttl is the shortest of the records used.
+ * TCP), ST_FOREIGN when it does not carry the one question asked (name,
+ * kind and class), E_IO when this server could not say, E_NOMEM when
+ * there was no room for the addresses. Only the records of the name
+ * asked, or of the end of the chain of aliases from it in the answer,
+ * are taken. ttl is the shortest of the records used.
  */
-LOCAL INT read_answer( CONST UB *m, INT len, INT kind, KIND *k )
+LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k )
 {
-	INT	at, i, qd, an, n = 0;
+	char	target[DNS_NAME_MAX + 1], owner[DNS_NAME_MAX + 1];
+	INT	at, first, i, an, n = 0, hops;
 	UINT	ttl = DNS_TTL_MAX_S;
 	UH	type, class, rdlen;
+	BOOL	moved;
 
 	if ( len < 12 || ( m[2] & 0x80 ) == 0 ) {
 		return E_IO;
 	}
+	/* the question: the one asked, or this is not the answer to it */
+	if ( get16(m + 4) != 1 ) {
+		return ST_FOREIGN;
+	}
+	at = get_name(m, len, 12, target);
+	if ( at < 0 || at + 4 > len || !name_is(target, name)
+	  || get16(m + at) != kind_type[kind] || get16(m + at + 2) != C_IN ) {
+		return ST_FOREIGN;
+	}
+	first = at + 4;
 	if ( m[2] & 0x02 ) {
 		return ST_TRUNC;
 	}
@@ -337,18 +420,42 @@ LOCAL INT read_answer( CONST UB *m, INT len, INT kind, KIND *k )
 	case 3:		k->n = 0; k->ttl = DNS_TTL_NONAME_S; return ST_NONE;
 	default:	return E_IO;
 	}
-	qd = get16(m + 4);
 	an = get16(m + 6);
-	at = 12;
-	for ( i = 0; i < qd; i++ ) {
-		at = skip_name(m, len, at);
-		if ( at < 0 || at + 4 > len ) {
-			return E_IO;
+
+	/* the chain of aliases from the name asked, as far as the answer carries it */
+	for ( hops = 0, moved = TRUE; moved && hops <= an; hops++ ) {
+		moved = FALSE;
+		for ( at = first, i = 0; i < an; i++ ) {
+			at = get_name(m, len, at, owner);
+			if ( at < 0 || at + 10 > len ) {
+				return E_IO;
+			}
+			type = get16(m + at);
+			class = get16(m + at + 2);
+			rdlen = get16(m + at + 8);
+			if ( at + 10 + rdlen > len ) {
+				return E_IO;
+			}
+			if ( type == T_CNAME && class == C_IN && name_same(owner, target) ) {
+				if ( get_name(m, at + 10 + rdlen, at + 10, target) < 0 ) {
+					return E_IO;
+				}
+				if ( get32(m + at + 4) < ttl ) {
+					ttl = get32(m + at + 4);
+				}
+				moved = TRUE;
+				break;
+			}
+			at += 10 + rdlen;
 		}
-		at += 4;
 	}
-	for ( i = 0; i < an; i++ ) {
-		at = skip_name(m, len, at);
+	if ( moved ) {
+		return E_IO;			/* aliases that go round */
+	}
+
+	/* the addresses of the end of the chain */
+	for ( at = first, i = 0; i < an; i++ ) {
+		at = get_name(m, len, at, owner);
 		if ( at < 0 || at + 10 > len ) {
 			return E_IO;
 		}
@@ -358,7 +465,7 @@ LOCAL INT read_answer( CONST UB *m, INT len, INT kind, KIND *k )
 		if ( at + 10 + rdlen > len ) {
 			return E_IO;
 		}
-		if ( type == kind_type[kind] && class == C_IN && rdlen == kind_len[kind] ) {
+		if ( type == kind_type[kind] && class == C_IN && rdlen == kind_len[kind] && name_same(owner, target) ) {
 			if ( !kind_room(k, n + 1) ) {
 				return E_NOMEM;
 			}
@@ -398,7 +505,7 @@ LOCAL BOOL srv_room( T_SOADDR **srv, INT *cap, INT n )
 	c = ( *cap > 0 ) ? *cap * 2 : 4;
 	l = (T_SOADDR *)Krealloc(*srv, (size_t)c * sizeof(T_SOADDR));
 	if ( l == NULL ) {
-		tm_printf((UB *)"net: DNS: no memory for the list of %d name servers\n", n);
+		DLOG(NET, (UB *)"net: DNS: no memory for the list of %d name servers\n", n);
 		return FALSE;
 	}
 	*srv = l;
@@ -455,21 +562,66 @@ LOCAL INT servers( T_SOADDR **p_srv )
 	return n;
 }
 
-/* The socket to ask a server of 'family' over, made when it is first needed */
-LOCAL INT sock_for( INT family, INT *s4, INT *s6 )
-{
-	INT	*p = ( family == AF_INET6 ) ? s6 : s4;
-
-	if ( *p < 0 ) {
-		*p = so_socket(family, SOCK_DGRAM, 0);
-	}
-	return *p;
-}
-
 typedef union {
 	struct sockaddr_in	in;
 	struct sockaddr_in6	in6;
 } SRVADDR;
+
+/*
+ * The socket to ask a server of 'family' over, made when it is first
+ * needed: bound to a port chosen at random (RFC 5452 9.2, RFC 6056), one
+ * in use making another be chosen. After PORT_TRIES ports in use the
+ * stack chooses one.
+ */
+LOCAL INT sock_for( INT family, INT *s4, INT *s6 )
+{
+	INT		*p = ( family == AF_INET6 ) ? s6 : s4;
+	SRVADDR		me;
+	socklen_t	mlen;
+	UH		port;
+	INT		i;
+
+	if ( *p >= 0 ) {
+		return *p;
+	}
+	*p = so_socket(family, SOCK_DGRAM, 0);
+	if ( *p < 0 ) {
+		return *p;
+	}
+	for ( i = 0; i < PORT_TRIES; i++ ) {
+		(void)ts_get_random(&port, sizeof(port));
+		port = (UH)( PORT_FIRST + port % ( 65536 - PORT_FIRST ) );
+		knl_memset(&me, 0, sizeof(me));
+		if ( family == AF_INET6 ) {
+			me.in6.sin6_len = sizeof(me.in6);
+			me.in6.sin6_family = AF_INET6;
+			me.in6.sin6_port = so_htons(port);
+			mlen = sizeof(me.in6);
+		} else {
+			me.in.sin_len = sizeof(me.in);
+			me.in.sin_family = AF_INET;
+			me.in.sin_port = so_htons(port);
+			mlen = sizeof(me.in);
+		}
+		if ( so_bind(*p, (struct sockaddr *)&me, mlen) >= E_OK ) {
+			break;
+		}
+	}
+	return *p;
+}
+
+/* Whether a datagram came from the server asked, from its port 53 */
+LOCAL BOOL from_server( CONST T_SOADDR *server, CONST SRVADDR *from, socklen_t flen )
+{
+	if ( server->family == AF_INET6 ) {
+		return (BOOL)( flen >= (socklen_t)sizeof(from->in6) && from->in6.sin6_family == AF_INET6
+			    && from->in6.sin6_port == so_htons(DNS_PORT)
+			    && same16((CONST UB *)&from->in6.sin6_addr, server->addr) );
+	}
+	return (BOOL)( flen >= (socklen_t)sizeof(from->in) && from->in.sin_family == AF_INET
+		    && from->in.sin_port == so_htons(DNS_PORT)
+		    && from->in.sin_addr.s_addr == *(CONST UW *)server->addr );
+}
 
 /* The socket address of a server's port 53; its length */
 LOCAL socklen_t server_to( CONST T_SOADDR *server, SRVADDR *to )
@@ -500,8 +652,8 @@ LOCAL socklen_t server_to( CONST T_SOADDR *server, SRVADDR *to )
  */
 LOCAL ER ask( INT s, CONST T_SOADDR *server, CONST char *name, KIND *k, INT ms )
 {
-	SRVADDR		to;
-	socklen_t	tolen;
+	SRVADDR		to, from;
+	socklen_t	tolen, flen;
 	struct pollfd	p;
 	UB		m[DNS_MSG_MAX];
 	INT		n, kind, left = 0, st;
@@ -542,9 +694,10 @@ LOCAL ER ask( INT s, CONST T_SOADDR *server, CONST char *name, KIND *k, INT ms )
 		if ( so_poll(&p, 1, (TMO)( ( until - now ) / 1000000ULL + 1 )) <= 0 ) {
 			continue;
 		}
-		n = so_recv(s, m, sizeof(m), MSG_DONTWAIT);
-		if ( n < 12 ) {
-			continue;
+		flen = sizeof(from);
+		n = so_recvfrom(s, m, sizeof(m), MSG_DONTWAIT, (struct sockaddr *)&from, &flen);
+		if ( n < 12 || !from_server(server, &from, flen) ) {
+			continue;		/* not from the server asked */
 		}
 		for ( kind = 0; kind < KINDS; kind++ ) {
 			if ( asked[kind] && get16(m) == k[kind].id ) break;
@@ -552,9 +705,12 @@ LOCAL ER ask( INT s, CONST T_SOADDR *server, CONST char *name, KIND *k, INT ms )
 		if ( kind == KINDS ) {
 			continue;		/* not the answer to these questions */
 		}
+		st = read_answer(m, n, name, kind, &k[kind]);
+		if ( st == ST_FOREIGN ) {
+			continue;		/* the ID, but not the question */
+		}
 		asked[kind] = FALSE;
 		left--;
-		st = read_answer(m, n, kind, &k[kind]);
 		if ( st == ST_OK || st == ST_NONE ) {
 			k[kind].st = st;
 		} else if ( st == ST_TRUNC ) {
@@ -644,7 +800,7 @@ LOCAL ER ask_tcp( CONST T_SOADDR *server, CONST char *name, INT kind, KIND *k )
 	len = get16(hd);
 	m = (UB *)Kmalloc((size_t)( len > 0 ? len : 1 ));
 	if ( m == NULL ) {
-		tm_printf((UB *)"net: DNS: no memory for an answer of %d bytes\n", len);
+		DLOG(NET, (UB *)"net: DNS: no memory for an answer of %d bytes\n", len);
 		er = E_NOMEM;
 		goto out;
 	}
@@ -655,7 +811,7 @@ LOCAL ER ask_tcp( CONST T_SOADDR *server, CONST char *name, INT kind, KIND *k )
 	if ( len < 12 || get16(m) != k->id ) {
 		goto out;
 	}
-	st = read_answer(m, len, kind, k);
+	st = read_answer(m, len, name, kind, k);
 	if ( st == ST_OK || st == ST_NONE ) {
 		k->st = st;
 		er = E_OK;
@@ -804,7 +960,7 @@ out:
 	if ( all > 0 ) {
 		addrs = (T_SOADDR *)Kmalloc((size_t)all * sizeof(T_SOADDR));
 		if ( addrs == NULL ) {
-			tm_printf((UB *)"net: DNS: no memory for the %d addresses of %s\n", all, name);
+			DLOG(NET, (UB *)"net: DNS: no memory for the %d addresses of %s\n", all, name);
 			for ( kind = 0; kind < KINDS; kind++ ) kind_free(&k[kind]);
 			return E_NOMEM;
 		}

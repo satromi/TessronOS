@@ -2,13 +2,13 @@
 # record 0 is the text below (xmlbig) is opened at 100,100: a line, a line with a bold word and a
 # red word, a figure standing in a line, and a last line. Carried by the hand, the button let go
 # at once each time:
-#   1. 太字の語と赤い語, picked, out of the window onto the document TADjsについて that the
+#   1. 太字の語と赤い語, picked, out of the window onto the document 操作説明 that the
 #      desktop opened at the start (a window of the text editor's process): they go there as
 #      one line of letters, and leave the copy
 #   2. 先頭, picked, out of the window and back onto the end of the last line: they move there
 #      (the desktop answers the process DT_F_BACK, and it moves them within its text)
 #   3. the figure, out of the window and back onto the end of the last line: it moves there
-#   4. the figure, from there onto TADjsについて: no window takes a figure carried out of a
+#   4. the figure, from there onto 操作説明: no window takes a figure carried out of a
 #      text but the text's own (the desktop's windows hold no text, and a program's is given
 #      letters and links only), so it is refused and stays in the copy
 # Record 0 of the copy, saved, is the one 1, 2 and 3 make. The desktop's own text editor, since

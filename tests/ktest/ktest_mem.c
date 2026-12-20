@@ -21,10 +21,43 @@ IMPORT UD	knl_kimg_pa;		/* LOAD_PA_VALUE: where the loader put the kernel image 
 #define DBG_UART_PA	0xFEC00000UL	/* a device page: the IOAPIC's registers */
 #endif
 
+#if TS_NETSTACK_NETBSD
+IMPORT UD knl_rump_pages( void );
+#endif
+IMPORT UD knl_sstk_kept_pages( void );
+
+/*
+ * The free pages, with those the network stack has taken counted as
+ * free. The stack runs on the other processors while these tests do,
+ * keeps every page it takes (rumpuser.c) and takes one now and then for
+ * nothing a test did: the plain count would move by it between two
+ * readings. The two counts are read until the stack's stays the same
+ * across the reading of the free one. The stacks of kernel tasks that
+ * have ended count as free as well: they wait on a list, mapped, for the
+ * next task of the same size (knl_sstk_free, design 4.7.7).
+ */
+LOCAL UD mem_free( void )
+{
+	UD	r = 0, k, f;
+
+	do {
+#if TS_NETSTACK_NETBSD
+		r = knl_rump_pages();
+#endif
+		k = knl_sstk_kept_pages();
+		f = knl_pf_free_count(-1);
+	} while (
+#if TS_NETSTACK_NETBSD
+		  knl_rump_pages() != r ||
+#endif
+		  knl_sstk_kept_pages() != k );
+	return f + r + k;
+}
+
 /* allocate and free at several orders: free count returns to the start value */
 LOCAL void test_pages_symmetry( void )
 {
-	UD	before = knl_pf_free_count(-1);
+	UD	before = mem_free();
 	PFRAME	*pf[16];
 	INT	i;
 
@@ -35,17 +68,17 @@ LOCAL void test_pages_symmetry( void )
 		KT_ASSERT((pf[i]->flags & PF_HEAD) != 0);
 		KT_ASSERT_EQ(pf[i]->order, i % 4);
 	}
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before - (4 * (1 + 2 + 4 + 8)));
+	KT_ASSERT_EQ(mem_free(), before - (4 * (1 + 2 + 4 + 8)));
 	for ( i = 15; i >= 0; i-- ) {
 		knl_free_pages(pf[i], (UINT)(i % 4));
 	}
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 }
 
 /* a large block is split and merged back; pages are distinct and page aligned */
 LOCAL void test_pages_split_merge( void )
 {
-	UD	before = knl_pf_free_count(-1);
+	UD	before = mem_free();
 	PFRAME	*big, *small[8];
 	UD	pa0, pa;
 	INT	i, j;
@@ -55,7 +88,7 @@ LOCAL void test_pages_split_merge( void )
 	pa0 = knl_pf_to_pa(big);
 	KT_ASSERT_EQ(pa0 & (PAGE_SIZE * 8 - 1), 0);		/* aligned to its size */
 	knl_free_pages(big, 3);
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 
 	for ( i = 0; i < 8; i++ ) {
 		small[i] = knl_alloc_pages(0, ZONE_NORMAL, 0);
@@ -70,17 +103,17 @@ LOCAL void test_pages_split_merge( void )
 	for ( i = 0; i < 8; i++ ) {
 		knl_free_pages(small[i], 0);
 	}
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 	big = knl_alloc_pages(3, ZONE_NORMAL, 0);		/* merged back: an order-3 block exists again */
 	KT_ASSERT(big != NULL);
 	knl_free_pages(big, 3);
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 }
 
 /* KAF_ZERO, double free is ignored, reserved pages are never returned */
 LOCAL void test_pages_flags( void )
 {
-	UD	before = knl_pf_free_count(-1);
+	UD	before = mem_free();
 	PFRAME	*pf;
 	UD	*p;
 	INT	i;
@@ -99,7 +132,7 @@ LOCAL void test_pages_flags( void )
 	KT_ASSERT_EQ(i, 1024);
 	knl_free_pages(pf, 1);
 	knl_free_pages(pf, 1);					/* double free: ignored */
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 
 	KT_ASSERT(knl_alloc_pages(PF_MAX_ORDER + 1, ZONE_NORMAL, 0) == NULL);
 	KT_ASSERT(knl_pa_to_pf(knl_pf_base + (knl_pf_npages << PAGE_SHIFT)) == NULL);
@@ -109,7 +142,7 @@ LOCAL void test_pages_flags( void )
 	KT_ASSERT(pf != NULL);
 	KT_ASSERT((pf->flags & PF_RESERVED) != 0);
 	knl_free_pages(pf, 0);					/* ignored */
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 	KT_ASSERT(knl_pf_free_count(-1) <= knl_pf_total_count(-1));
 }
 
@@ -158,7 +191,7 @@ LOCAL void test_smb( void )
 	c = tk_get_smb(3000, TA_RNG0 | TA_NOCACHE);
 	KT_ASSERT(c != NULL);
 	KT_ASSERT_ER(tk_rel_smb(c), E_OK);
-	before = knl_pf_free_count(-1);
+	before = mem_free();
 
 	KT_ASSERT_ER(tk_ref_smb(&rsmb), E_OK);
 	KT_ASSERT_EQ(rsmb.blksz, PAGE_SIZE);
@@ -182,21 +215,21 @@ LOCAL void test_smb( void )
 	c = tk_get_smb(3000, TA_RNG0);				/* too big for a buddy block: vmap */
 	KT_ASSERT(c != NULL);
 	KT_ASSERT((UBINT)c >= VMAP_VA_BASE);
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before - 4 - 2 - 3000);
+	KT_ASSERT_EQ(mem_free(), before - 4 - 2 - 3000);
 
 	KT_ASSERT_ER(tk_rel_smb(b), E_OK);
 	KT_ASSERT_ER(tk_rel_smb(b), E_PAR);			/* already released */
 	KT_ASSERT_ER(tk_rel_smb(a), E_OK);
 	KT_ASSERT_ER(tk_rel_smb(c), E_OK);
 	KT_ASSERT_ER(tk_rel_smb(NULL), E_PAR);
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 	KT_ASSERT(tk_get_smb(0, TA_RNG0) == NULL);
 }
 
 /* knl_vmap: guard page between areas, unmap frees everything, lookup */
 LOCAL void test_vmap( void )
 {
-	UD	before = knl_pf_free_count(-1);
+	UD	before = mem_free();
 	UB	*v1, *v2;
 	void	*pa;
 	INT	n;
@@ -211,10 +244,10 @@ LOCAL void test_vmap( void )
 	n = ConvPhysicalAddress(v1, 5 * PAGE_SIZE, &pa);
 	KT_ASSERT(n >= (INT)PAGE_SIZE && n <= 5 * (INT)PAGE_SIZE);
 	KT_ASSERT(knl_pa_to_pf((UD)(UBINT)pa) != NULL);
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before - 6);
+	KT_ASSERT_EQ(mem_free(), before - 6);
 	knl_vunmap(v2, 1);
 	knl_vunmap(v1, 5);
-	KT_ASSERT_EQ(knl_pf_free_count(-1), before);
+	KT_ASSERT_EQ(mem_free(), before);
 	KT_ASSERT_EQ(ConvPhysicalAddress(v1, PAGE_SIZE, &pa), E_PAR);	/* unmapped */
 
 	/* MapMemory: RAM -> linear map, device -> device window */

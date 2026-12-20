@@ -1,16 +1,16 @@
 # ユーザ環境設定 as 利用者 (design 8.7.1, 11.6), for tools/ui_run.py: started from its
-# program as the desktop starts it. The name and the zone are the person's to set:
-# the name is kept in ユーザ情報 and the zone (the offset and the name of the place chosen) in 暦 with no question. The time server
-# is in the network's settings, the administrator's: keeping it asks the desktop for
-# the administrator's password, and the panel put away leaves it as it was while the
-# rest is kept. The window is at 180,90: 使用者 at 600,175, 時刻サーバ at 600,388,
-# タイムゾーン at 500,425 (↑ the next zone east); Ctrl+E closes, and 更新して終了 of the
-# question that comes (in the middle of the screen) is at 790,440.
+# program as the desktop starts it. 使用者 shows the person logged in by their account's
+# name (ktest); it is the account's, not a setting of this window's, and takes no keys.
+# The zone (the offset and the name of the place chosen) is the person's to set and is kept
+# in 暦 with no question. The time server is in the network's settings, the administrator's:
+# keeping it asks the desktop for the administrator's password, and the panel put away
+# (Escape is 〈取消〉) leaves it as it was while the rest is kept. The clock is not touched,
+# so it is not asked about. The window is at 180,90: 時刻サーバ at 600,388, タイムゾーン at
+# 500,425 (↑ the next zone east); Ctrl+E closes, and 更新して終了 of the question that comes
+# (in the middle of the screen) is at 790,440.
 open 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53
 expect userenv: ready
 wait 800
-click 600 175
-text 2
 click 500 425
 key 52
 expect userenv: zone Australia/Adelaide
@@ -20,17 +20,22 @@ text x
 wait 300
 key 08 01
 wait 800
+logmark
 move 790 440
 wait 150
 click 790 440
-wait 1000
+expectsincein 20 TessronOS desktop: panel up
+wait 300
 shot ue_admin
 key 29
+expectsince desktop: the administrator's rights for process
+expectsince : not asked
 expect userenv: the time server not set: no right
 expect userenv: kept
+absent userenv: the time not set
 wait 500
 shot ue_kept
-# opened again: the name and the zone as kept
+# opened again: the zone as kept
 open 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53
 wait 1500
 win ユーザ環境設定

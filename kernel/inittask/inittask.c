@@ -21,6 +21,7 @@
 
 #include "kernel.h"
 #include <ts/lockup.h>
+#include <ts/dlog.h>
 
 #if !USE_IMALLOC
 INT	init_task_stack[INITTASK_STKSZ/sizeof(INT)];
@@ -98,6 +99,7 @@ IMPORT void knl_bootlog_soon( void ) __attribute__((weak));
 LOCAL volatile UW	off_at = 0;
 LOCAL volatile INT	off_fin = 0;
 LOCAL BOOL		off_started = FALSE;
+LOCAL ID		off_tid = 0;
 
 LOCAL UW off_now( void )
 {
@@ -107,14 +109,28 @@ LOCAL UW off_now( void )
 	return (UW)t.lo;
 }
 
+/*
+ * The task sleeps until the time set, or for good while none is; a
+ * change of it (knl_off_limit) wakes it to look again. The wake-up is
+ * counted, so one made before it sleeps is not lost.
+ */
 LOCAL void off_task( INT stacd, void *exinf )
 {
 	(void)stacd;
 	(void)exinf;
-	while ( off_at == 0 || (INT)( off_now() - off_at ) < 0 ) {
-		tk_dly_tsk(200);
+	for ( ;; ) {
+		UW	at = off_at;
+		INT	left;
+
+		if ( at == 0 ) {
+			(void)tk_slp_tsk(TMO_FEVR);
+			continue;
+		}
+		left = (INT)( at - off_now() );
+		if ( left <= 0 ) break;
+		(void)tk_slp_tsk(left);
 	}
-	tm_printf((UB *)"shutdown: NOT FINISHED IN TIME: %s without the steps that remain\n",
+	DLOG(SYS, (UB *)"shutdown: NOT FINISHED IN TIME: %s without the steps that remain\n",
 		  ( off_fin < 0 ) ? "starting again" : "turning off");
 	if ( knl_bootlog_soon != NULL ) {
 		knl_bootlog_soon();
@@ -131,10 +147,14 @@ EXPORT void knl_off_limit( UW ms, INT fin )
 	off_fin = fin;
 	if ( ms == 0 ) {
 		off_at = 0;		/* the going off was cancelled */
+		if ( off_started ) (void)tk_wup_tsk(off_tid);
 		return;
 	}
 	off_at = off_now() + ms;
-	if ( !off_started ) {
+	if ( off_at == 0 ) off_at = 1;	/* 0 is "none" */
+	if ( off_started ) {
+		(void)tk_wup_tsk(off_tid);
+	} else {
 		T_CTSK	c;
 		ID	t;
 
@@ -145,6 +165,7 @@ EXPORT void knl_off_limit( UW ms, INT fin )
 		c.stksz = 64 * 1024;
 		t = tk_cre_tsk(&c);
 		if ( t > 0 && tk_sta_tsk(t, 0) >= E_OK ) {
+			off_tid = t;
 			off_started = TRUE;
 		}
 	}
@@ -172,7 +193,7 @@ LOCAL void shutdown_system( INT fin )
 
 	/* Shutdown message output */
 	if ( fin >= 0 ) {
-		SYSTEM_MESSAGE("\n<< SYSTEM SHUTDOWN >>\n");
+		DLOG(KNL, (UB *)"\n<< SYSTEM SHUTDOWN >>\n");
 	}
 
 	if ( fin < 0 ) {
@@ -202,7 +223,7 @@ LOCAL void init_task_main(void)
 	if(ercd  >= E_OK) {
 
 #if (USE_SYSTEM_MESSAGE && USE_TMONITOR)
-		tm_printf((UB*)"\n\nmicroT-Kernel Version %x.%02x\n\n", VER_MAJOR, VER_MINOR);
+		DLOG(KNL, (UB*)"\n\nmicroT-Kernel Version %x.%02x\n\n", VER_MAJOR, VER_MINOR);
 #endif
 
 #if USE_USERINIT

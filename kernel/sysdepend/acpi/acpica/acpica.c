@@ -48,7 +48,7 @@ int knl_acpica_ready( void )
 static UINT32 fixed_power_button( void *Context )
 {
 	(void)Context;
-	knl_acpi_os_puts("acpi: the power button (fixed event)\n");
+	knl_acpi_os_dlog("acpi: the power button (fixed event)\n");
 	(void)AcpiOsExecute(OSL_NOTIFY_HANDLER, (ACPI_OSD_EXEC_CALLBACK)knl_acpi_os_power_button, NULL);
 	return ACPI_INTERRUPT_HANDLED;
 }
@@ -83,7 +83,7 @@ static void notified( ACPI_HANDLE Device, UINT32 Value, void *Context )
 		strcpy(path, "?");
 	}
 	snprintf(b, sizeof(b), "acpi: notification %02x for %s\n", Value, path);
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 	knl_acpi_os_notify(Device, Value);
 	if ( ( Value == 0x80 && has_id(Device, "PNP0C0C") )
 	  || ( Value == 0xc6 && ( has_id(Device, "MSHW0040") || has_id(Device, "MSHW0028") ) ) ) {
@@ -133,7 +133,7 @@ int knl_acpica_init( void )
 		char	b[96];
 
 		snprintf(b, sizeof(b), "acpi: the interpreter did not start: %s\n", AcpiFormatException(s));
-		knl_acpi_os_puts(b);
+		knl_acpi_os_dlog(b);
 		return -1;
 	}
 	ready = 1;
@@ -148,7 +148,7 @@ int knl_acpica_init( void )
 		(void)AcpiEnableEvent(ACPI_EVENT_POWER_BUTTON, 0);
 	}
 	(void)AcpiInstallNotifyHandler(ACPI_ROOT_OBJECT, ACPI_ALL_NOTIFY, notified, NULL);
-	knl_acpi_os_puts("acpi: the interpreter started: namespace loaded, SCI and events on\n");
+	knl_acpi_os_dlog("acpi: the interpreter started: namespace loaded, SCI and events on\n");
 	return 0;
 }
 
@@ -758,7 +758,8 @@ int knl_acpica_dep( void *dev, int index, char *path, int max )
  * answered with 0x90; 0x83 ends it). When the EC's device says so
  * (_GLK 1) the firmware's global lock is held around each access. A
  * transaction is had by one task at a time; it can take long, so a
- * semaphore guards it, not a spin lock.
+ * mutex with priority inheritance guards it, not a spin lock, and a
+ * task that cannot have it (its wait released) gives up the access.
  *
  * Its own events come as a general purpose event (_GPE, or the ECDT's):
  * while SCI_EVT is set, the query 0x84 gives the event's number, and
@@ -780,7 +781,7 @@ int knl_acpica_dep( void *dev, int index, char *path, int max )
 static ACPI_HANDLE	ec_dev = NULL;
 static UINT16		ec_data = 0, ec_sc = 0;
 static UINT32		ec_gpe = 0;
-static int		ec_sem = 0;
+static int		ec_mtx = 0;
 static int		ec_glk = 0;
 static int		ec_on = 0;
 
@@ -827,17 +828,18 @@ static int ec_transact( UINT8 cmd, int addr, int wval, UINT8 *rval )
 	return 0;
 }
 
-static void ec_take( UINT32 *glk )
+static int ec_take( UINT32 *glk )
 {
-	(void)knl_acpi_os_sem_wait(ec_sem, 1, -1);
+	if ( knl_acpi_os_mtx_lock(ec_mtx, -1) != 0 ) return -1;
 	*glk = 0;
 	if ( ec_glk ) (void)AcpiAcquireGlobalLock(1000, glk);
+	return 0;
 }
 
 static void ec_give( UINT32 glk )
 {
 	if ( ec_glk && glk != 0 ) (void)AcpiReleaseGlobalLock(glk);
-	knl_acpi_os_sem_signal(ec_sem, 1);
+	knl_acpi_os_mtx_unlock(ec_mtx);
 }
 
 static ACPI_STATUS ec_space( UINT32 Function, ACPI_PHYSICAL_ADDRESS Address, UINT32 BitWidth, UINT64 *Value,
@@ -850,7 +852,7 @@ static ACPI_STATUS ec_space( UINT32 Function, ACPI_PHYSICAL_ADDRESS Address, UIN
 	(void)HandlerContext;
 	(void)RegionContext;
 	if ( Address > 0xff || BitWidth == 0 || BitWidth % 8 != 0 ) return AE_BAD_PARAMETER;
-	ec_take(&glk);
+	if ( ec_take(&glk) != 0 ) return AE_TIME;
 	if ( n > 1 && ec_transact(0x82, -1, -1, &ack) == 0 && ack == 0x90 ) burst = 1;
 	if ( Function == ACPI_READ ) *Value = 0;
 	for ( i = 0; i < n && r == 0; i++ ) {
@@ -878,7 +880,7 @@ static void ec_drain( int max )
 
 	for ( n = 0; n < max; n++ ) {
 		q = 0;
-		ec_take(&glk);
+		if ( ec_take(&glk) != 0 ) break;
 		if ( ( ec_in(ec_sc) & EC_SCI_EVT ) == 0 || ec_transact(0x84, -1, -1, &q) != 0 ) q = 0;
 		ec_give(glk);
 		if ( q == 0 ) break;
@@ -933,10 +935,10 @@ static int ec_start( ACPI_HANDLE where, const char *from )
 	unsigned long long	g = 0;
 	char			b[128];
 
-	if ( ec_sem == 0 ) ec_sem = knl_acpi_os_sem_new(1, 1);
-	if ( ec_sem == 0 ) return -1;
+	if ( ec_mtx == 0 ) ec_mtx = knl_acpi_os_mtx_new();
+	if ( ec_mtx == 0 ) return -1;
 	if ( ACPI_FAILURE(AcpiInstallAddressSpaceHandler(where, ACPI_ADR_SPACE_EC, ec_space, NULL, NULL)) ) {
-		knl_acpi_os_puts("acpi: the embedded controller's space not taken\n");
+		knl_acpi_os_dlog("acpi: the embedded controller's space not taken\n");
 		return -1;
 	}
 	ec_on = 1;
@@ -947,7 +949,7 @@ static int ec_start( ACPI_HANDLE where, const char *from )
 	}
 	snprintf(b, sizeof(b), "acpi: embedded controller (%s): data %x, command %x, GPE %u%s\n", from,
 		 ec_data, ec_sc, ec_gpe, ec_glk ? ", global lock" : "");
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 	return 0;
 }
 
@@ -977,7 +979,7 @@ static void ec_late( void )
 		if ( ec_dev == NULL ) return;
 		(void)AcpiWalkResources(ec_dev, METHOD_NAME__CRS, ec_res, &n);
 		if ( n < 2 ) {
-			knl_acpi_os_puts("acpi: the embedded controller has no ports in its _CRS\n");
+			knl_acpi_os_dlog("acpi: the embedded controller has no ports in its _CRS\n");
 			return;
 		}
 		if ( ec_start(ec_dev, "DSDT") != 0 ) return;
@@ -1026,7 +1028,7 @@ static void wake_gpes( void )
 
 	(void)AcpiWalkNamespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX, prw, NULL, &n, NULL);
 	snprintf(b, sizeof(b), "acpi: %d devices wake the machine by a GPE (_PRW)\n", n);
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 }
 
 /*
@@ -1057,7 +1059,7 @@ static void platform_osc( void )
 	arg[3].Buffer.Length = sizeof(caps);
 	arg[3].Buffer.Pointer = (UINT8 *)caps;
 	if ( ACPI_SUCCESS(AcpiEvaluateObject(sb, "_OSC", &args, &out)) ) {
-		knl_acpi_os_puts("acpi: \\_SB._OSC told\n");
+		knl_acpi_os_dlog("acpi: \\_SB._OSC told\n");
 	}
 	if ( out.Pointer != NULL ) ACPI_FREE(out.Pointer);
 }

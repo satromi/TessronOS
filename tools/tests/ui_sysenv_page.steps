@@ -1,5 +1,5 @@
 # システム環境設定's pages opened by the 固有データ of an applist entry, and its 写し
-# (docs/tessronos 11.3, 11.6), for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_
+# (docs/design 11.3, 11.6), for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_
 # DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 build. "openapp UUID APPLIST" opens the
 # object as a link of a program's window opens it, carrying the link's applist; "openput" opens
 # what the last 写しを作る put in the first window. The window is at 160,80; its menu opens at
@@ -88,4 +88,6 @@ wait 500
 shot sp_copy_set
 nwin システム環境設定
 want ok 1
+# the schemes set are kept in the person's look (usres.conf.look), not the machine's
+absent look: the colour scheme not kept
 absent !OACV!

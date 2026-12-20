@@ -40,15 +40,13 @@ shot st_trash_ask
 key 28
 expectsince trash: ask panel answered yes
 # MPEG Player's program object is the administrator's: the desktop asks for the
-# administrator's password, which the disk does not have yet (chosen, typed twice)
+# administrator's password: that of the person logged in (ktest-login), who is of
+# the administrators' group
 wait 1000
 shot st_trash_admin
-text ktest-admin
-key 2b
-text ktest-admin
-wait 300
+text ktest-login
 key 28
-expectsince the administrator's password was set
+expectsince the administrator's rights for process
 expectsince trash: purge (
 expectsince trash: purged 2 of 2
 expectsince trash: 0 objects
@@ -104,33 +102,36 @@ expectsince search: run again
 expectsince search: search panel open
 key 29
 expectsince search: search panel put away
-nwin 検索結果「TADjs」 16件
+nwin 検索結果「TADjs」 13件
 want ok 1
 #
-# ---- 仮身ネットワーク: from TADjsについて of the BTRON window, by 実身操作 > 仮身ネットワーク.
+# ---- 仮身ネットワーク: from 操作説明 of the BTRON window, by 実身操作 > 仮身ネットワーク.
+# 操作説明 is the BTRON window's second link, at 80,72 (its links 27 apart from 8); the menu
+# opens with 閉じる on the pointer's row, 実身操作 eight rows (160) below, its list to the right
+# with 仮身ネットワーク four rows (80) down.
 # The window at 80,60, its work area from 90,89; the first column at 130, the next at 430
 logmark
-click 80 87 1
+click 80 72 1
 wait 600
-move 90 220
+move 90 225
 wait 150
-move 100 227
+move 100 232
 wait 300
-move 200 227
+move 200 232
 wait 150
-move 240 327
+move 240 312
 wait 300
-click 240 327
+click 240 312
 expectsince network: up
 expectsince network: told of changes (0)
-expectsince network: 18 objects 17 links as columns
-nwin 仮身ネットワーク: TADjsについて
+expectsince network: 23 objects 91 links as columns
+nwin 仮身ネットワーク: 操作説明
 want ok 1
-win 仮身ネットワーク: TADjsについて
+win 仮身ネットワーク: 操作説明
 want ok 80 60 980 660
 wait 800
 shot st_network
-# the lines bent at right angles, no arrowheads: the upright of TADjsについて's links stands
+# the lines bent at right angles, no arrowheads: the upright of 操作説明's links stands
 # halfway between its right edge (330) and the left edge of the next column (430), at 380
 pixel 380 300 000000
 pixelnot 372 300 000000
@@ -139,18 +140,18 @@ pixelnot 420 300 000000
 # Ctrl+G and Ctrl+N: the graph, and the columns again, in the same window
 logmark
 key 0A 01
-expectsince network: 18 objects 17 links as a graph
-nwin 仮身グラフ: TADjsについて
+expectsince network: 23 objects 91 links as a graph
+nwin 仮身グラフ: 操作説明
 want ok 1
 wait 800
 shot st_graph
 logmark
 key 11 01
-expectsince network: 18 objects 17 links as columns
+expectsince network: 23 objects 91 links as columns
 # its program run by itself: it starts only from a link, and the window stays the one
 open 01a0d6d1-08d8-7fad-953e-8efd87b6fdb2
 wait 500
-nwin 仮身ネットワーク: TADjsについて
+nwin 仮身ネットワーク: 操作説明
 want ok 1
 logmark
 key 08 01

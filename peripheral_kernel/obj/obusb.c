@@ -37,6 +37,7 @@
 #include <ts/cam.h>
 #include <ts/hid.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 
 typedef struct {
@@ -402,7 +403,7 @@ LOCAL void sync( void )
 		UNLOCK();
 		if ( i < uo_cap ) continue;
 		if ( slot < 0 && ( slot = uo_grow() ) < 0 ) {
-			tm_printf((UB *)"usb: no memory for the object of %s\n", (CONST char *)d[k].name);
+			DLOG(OB, (UB *)"usb: no memory for the object of %s\n", (CONST char *)d[k].name);
 			continue;
 		}
 		knl_memset(&e, 0, sizeof(e));

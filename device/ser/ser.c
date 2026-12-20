@@ -33,6 +33,7 @@
 #include <tm/tmonitor.h>
 #include <ts/ser.h>
 #include <ts/ob.h>
+#include <ts/dlog.h>
 
 #define SER_RING	4096		/* bytes kept of what came in */
 #define SER_POLL_MS	10
@@ -192,6 +193,27 @@ LOCAL INT take( SERPORT *p, UB *buf, INT max )
  * holds, the FIFO taken in first so that it works with interrupts off.
  */
 IMPORT INT	(*tm_getc_hook)( void );
+
+/*
+ * Whether the port named devnm is the console's: what the kernel and
+ * its monitor say goes over it, so that it is the administrators' alone
+ * (its device object, obdev.c, and sr_opn_prt)
+ */
+EXPORT BOOL knl_ser_console( CONST UB *devnm )
+{
+	INT	i, k;
+
+	if ( devnm == NULL ) return FALSE;
+	for ( i = 0; i < ser_n; i++ ) {
+		CONST UB	*n = SER_AT(i)->devnm;
+
+		for ( k = 0; k < L_DEVNM && n[k] != 0 && n[k] == devnm[k]; k++ ) ;
+		if ( ( k == L_DEVNM || n[k] == devnm[k] ) && SER_AT(i)->info.console ) {
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
 
 LOCAL INT console_getc( void )
 {
@@ -563,7 +585,7 @@ LOCAL ER port_add( UD pa, UINT intno, UW clock, CONST char *what, BOOL polled )
 		ser_n--;
 		return (ER)p->devid;
 	}
-	tm_printf((UB *)"TessronOS: %s %s%s\n", p->devnm, p->info.label,
+	DLOG(SYS, (UB *)"TessronOS: %s %s%s\n", p->devnm, p->info.label,
 		  p->info.console ? " (console)" : "");
 	if ( p->info.console ) {
 		tm_getc_hook = console_getc;	/* the monitor reads through us now */
@@ -632,7 +654,7 @@ EXPORT INT knl_ser_init( void )
 		if ( er >= E_OK ) {
 			(void)port_add(RP1_UART0_PA, 0, RP1_UART_CLOCK, "RP1 UART0", TRUE);
 		} else {
-			tm_printf((UB *)"TessronOS: RP1 UART0 not set up (%d)\n", (INT)er);
+			DLOG(SYS, (UB *)"TessronOS: RP1 UART0 not set up (%d)\n", (INT)er);
 		}
 	}
 #endif

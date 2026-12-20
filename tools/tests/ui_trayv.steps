@@ -61,7 +61,7 @@ shot trv_menu_view
 key 29
 key 29
 wait 300
-# a link put in: TADjsについて chosen in the window BTRON and copied
+# a link put in: 操作説明 chosen in the window BTRON and copied
 click 100 90
 key 06 01
 expect trayview: changed, 4 levels, level 1 仮身

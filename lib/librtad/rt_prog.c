@@ -472,41 +472,57 @@ EXPORT INT rt_expr_code( CONST T_TADNODE *expr, UH *code, INT max )
 
 	for ( c = ( expr != NULL ) ? expr->first : NULL; c != NULL; c = c->next ) {
 		if ( c->kind != TAD_ND_ELEM ) continue;
+		/* what fits is written; the length is counted whatever max is */
 		if ( rt_is(c, "const") ) {
-			if ( n + 2 > max ) return -1;
-			code[n++] = RT_EX_CONST;
-			code[n++] = (UH)rt_int(rt_attr(c, "value"), 0);
+			if ( n + 2 <= max ) {
+				code[n] = RT_EX_CONST;
+				code[n + 1] = (UH)rt_int(rt_attr(c, "value"), 0);
+			}
+			n += 2;
 		} else if ( rt_is(c, "var") ) {
 			INT	v = rt_int(rt_attr(c, "id"), 0);
 
-			if ( n + 1 > max || v <= 0 || v > 0x7FFF ) return -1;
-			code[n++] = (UH)v;
+			if ( v <= 0 || v > 0x7FFF ) return -1;
+			if ( n + 1 <= max ) code[n] = (UH)v;
+			n++;
 		} else if ( rt_is(c, "op") ) {
 			UINT	op = rt_op_code(rt_attr(c, "type"));
 
-			if ( n + 1 > max || op == 0 ) return -1;
-			code[n++] = (UH)op;
+			if ( op == 0 ) return -1;
+			if ( n + 1 <= max ) code[n] = (UH)op;
+			n++;
 		}
 	}
 	return n;
+}
+
+/* An <expr> made code in memory of the program's own, as long as it is: its length, 0 none, -1 no memory */
+LOCAL INT expr_make( RT *rt, CONST T_TADNODE *e, UH **p_code )
+{
+	INT	n = rt_expr_code(e, NULL, 0);
+
+	*p_code = NULL;
+	if ( n <= 0 ) return 0;			/* nothing in it, or a word that is none: as if it were not there */
+	*p_code = (UH *)get(rt, sizeof(UH) * (SZ)n);
+	if ( *p_code == NULL ) {
+		rt->oom = TRUE;
+		return -1;
+	}
+	return rt_expr_code(e, *p_code, n);
 }
 
 /* An <expr> child of an element into a node's code; FALSE when there is none */
 LOCAL BOOL expr_of( RT *rt, CONST T_TADNODE *in, CONST char *name, UH **p_code, INT *p_n )
 {
 	CONST T_TADNODE	*e = rt_child(in, name);
-	UH		buf[RT_EX_MAX];
 	INT		n;
 
 	*p_code = NULL;
 	*p_n = 0;
 	if ( e == NULL ) return FALSE;
-	n = rt_expr_code(e, buf, RT_EX_MAX);
-	if ( n <= 0 ) return FALSE;		/* nothing in it: as if it were not there */
-	*p_code = (UH *)get(rt, sizeof(UH) * (SZ)n);
-	if ( *p_code == NULL ) return FALSE;
+	n = expr_make(rt, e, p_code);
+	if ( n <= 0 ) return FALSE;
 	*p_n = n;
-	for ( n = n - 1; n >= 0; n-- ) ( *p_code )[n] = buf[n];
 	return TRUE;
 }
 
@@ -672,16 +688,9 @@ LOCAL RTN *element( RT *rt, CONST T_TADNODE *nd, RTN *up, INT blk )
 		(void)expr_of(rt, nd, "expr", &n->code, &n->ncode);
 		c = rt_child(nd, "endExpr");
 		if ( c != NULL ) {
-			UH	buf[RT_EX_MAX];
-			INT	k, m = rt_expr_code(c, buf, RT_EX_MAX);
+			INT	m = expr_make(rt, c, &n->code2);
 
-			if ( m > 0 ) {
-				n->code2 = (UH *)get(rt, sizeof(UH) * (SZ)m);
-				if ( n->code2 != NULL ) {
-					for ( k = 0; k < m; k++ ) n->code2[k] = buf[k];
-					n->ncode2 = m;
-				}
-			}
+			if ( m > 0 ) n->ncode2 = m;
 		}
 		c = rt_child(nd, "do");
 		n->body = block(rt, ( c != NULL ) ? c->first : nd->first, n, blk);
@@ -748,8 +757,14 @@ LOCAL RTN *element( RT *rt, CONST T_TADNODE *nd, RTN *up, INT blk )
 		n = node(rt, OP_MIDI, nd, up, blk);
 		if ( n == NULL ) return NULL;
 		rt->sounds = TRUE;
-		n->code = (UH *)get(rt, sizeof(UH) * 3 * RT_MIDI_MAX);
-		for ( c = nd->first; c != NULL && n->code != NULL && k < RT_MIDI_MAX; c = c->next ) {
+		/* every <message>, three bytes each, in code: as many as there are */
+		for ( c = nd->first; c != NULL; c = c->next ) {
+			if ( rt_is(c, "message") ) k++;
+		}
+		n->code = ( k > 0 ) ? (UH *)get(rt, (SZ)( 3 * k + 1 )) : NULL;
+		if ( k > 0 && n->code == NULL ) rt->oom = TRUE;
+		k = 0;
+		for ( c = nd->first; c != NULL && n->code != NULL; c = c->next ) {
 			if ( rt_is(c, "message") ) {
 				/* written in hexadecimal, as a MIDI message is read */
 				CONST char	*f[3] = { "status", "data1", "data2" };
@@ -767,7 +782,7 @@ LOCAL RTN *element( RT *rt, CONST T_TADNODE *nd, RTN *up, INT blk )
 						else if ( ch >= 'A' && ch <= 'F' ) v = v * 16 + ( ch - 'A' + 10 );
 						else if ( ch == 'x' || ch == 'X' ) v = 0;
 					}
-					n->code[k * 3 + j] = (UH)( v & 0xFF );
+					( (UB *)n->code )[k * 3 + j] = (UB)( v & 0xFF );
 				}
 				k++;
 			}

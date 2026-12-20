@@ -49,6 +49,8 @@
 #include <ts/hid.h>
 #include <ts/wm.h>
 #include <ts/keymap.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 #define LOOK_MS		1000		/* the settings looked at again, for a change made elsewhere */
@@ -241,7 +243,7 @@ static INT		g_gid = -1;
 static BOOL		g_closing = FALSE;
 static BOOL		g_dirty = TRUE;
 
-static T_KMSTATE	g_st;			/* the layouts and the keys given others, as last read */
+static T_KMSTATEV	g_st;			/* the layouts and the keys given others, as last read */
 static UB		g_down[32];		/* the keys held, a bit each */
 static UINT		g_mods = 0;		/* the modifiers held, as last told */
 static UINT		g_latch = 0;		/* modifiers pressed on the picture, for the next key */
@@ -265,7 +267,7 @@ static void say( CONST char *fmt, ... )
 	vsnprintf(s + n, sizeof(s) - (size_t)n, fmt, ap);
 	va_end(ap);
 	strncat(s, "\n", sizeof(s) - strlen(s) - 1);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
@@ -277,9 +279,9 @@ static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
 
 static void state_read( void )
 {
-	T_KMSTATE	s;
+	T_KMSTATEV	s;
 
-	if ( km_get(&s) >= E_OK ) {
+	if ( km_getv(&s) >= E_OK ) {
 		if ( memcmp(&s, &g_st, sizeof(s)) != 0 ) g_dirty = TRUE;
 		g_st = s;
 	}
@@ -473,7 +475,7 @@ static CONST INT	s_top_num[P_NTOP] = { P_LATIN, P_KANA, P_SHAPE, KM_P_VIEW, P_PI
 static INT		s_top_shown[P_NTOP];
 static CONST char	*s_said_shown;
 static INT		s_nmap_shown;
-static UB		s_from_shown[KM_MAP_MAX], s_to_shown[KM_MAP_MAX];
+static UB		s_from_shown[KM_MAP_ALL], s_to_shown[KM_MAP_ALL];
 static INT		s_back_shown, s_reset_shown;
 
 static void panels_resync( void )
@@ -489,8 +491,8 @@ static void panels_resync( void )
 /* What the panels show, made to agree with the state */
 static void panels_show( void )
 {
-	static char	line[KM_MAP_MAX][72];
-	CONST char	*names[KM_MAP_MAX];
+	static char	line[KM_MAP_ALL][72];
+	CONST char	*names[KM_MAP_ALL];
 	INT		want[P_NTOP];
 	INT		i, sel, off;
 
@@ -597,7 +599,7 @@ static void refused( ER er )
 /* A key given another number, or given its own back, and kept; FALSE, said why, when it was not */
 static BOOL map_change( UB from, UB to )
 {
-	T_KMSTATE	s = g_st;
+	T_KMSTATEV	s = g_st;
 	INT		i, k = 0;
 	ER		er;
 
@@ -609,7 +611,7 @@ static BOOL map_change( UB from, UB to )
 		}
 	}
 	if ( to != from ) {
-		if ( k >= KM_MAP_MAX ) {
+		if ( k >= KM_MAP_ALL ) {
 			g_said = "これ以上キーを付け替えられません";
 			return FALSE;
 		}
@@ -618,7 +620,7 @@ static BOOL map_change( UB from, UB to )
 		k++;
 	}
 	s.nmap = k;
-	er = km_set(&s, KM_SET_MAP);
+	er = km_setv(&s, KM_SET_MAP);
 	if ( er < E_OK ) {
 		refused(er);
 		return FALSE;
@@ -631,11 +633,11 @@ static BOOL map_change( UB from, UB to )
 
 static void map_reset( void )
 {
-	T_KMSTATE	s = g_st;
+	T_KMSTATEV	s = g_st;
 	ER		er;
 
 	s.nmap = 0;
-	er = km_set(&s, KM_SET_MAP);
+	er = km_setv(&s, KM_SET_MAP);
 	if ( er < E_OK ) {
 		refused(er);
 		return;
@@ -646,11 +648,11 @@ static void map_reset( void )
 
 static void set_latin( INT v )
 {
-	T_KMSTATE	s = g_st;
+	T_KMSTATEV	s = g_st;
 	ER		er;
 
 	s.latin = v;
-	er = km_set(&s, KM_SET_LATIN);
+	er = km_setv(&s, KM_SET_LATIN);
 	if ( er < E_OK ) {
 		refused(er);
 		return;
@@ -662,11 +664,11 @@ static void set_latin( INT v )
 
 static void set_kana( INT v )
 {
-	T_KMSTATE	s = g_st;
+	T_KMSTATEV	s = g_st;
 	ER		er;
 
 	s.kana = v;
-	er = km_set(&s, KM_SET_KANA);
+	er = km_setv(&s, KM_SET_KANA);
 	if ( er < E_OK ) {
 		refused(er);
 		return;

@@ -59,11 +59,11 @@ logmark
 key 08 01
 expectsince closed by its process
 # 実行 on the link to 仮身サンプル in the first window: スライド and MPEG Player take any xmlTAD
-click 60 131
+click 60 99
 wait 300
-click 60 131 1
+click 60 99 1
 wait 600
-move 68 372
+move 68 340
 wait 800
 shot exec_menu
 key 29

@@ -1,0 +1,38 @@
+{
+  "name": "shm",
+  "relationship": [],
+  "linktype": false,
+  "makeDate": "2026-10-10T00:00:00Z",
+  "updateDate": "2026-10-10T00:00:00Z",
+  "accessDate": "2026-10-10T00:00:00Z",
+  "periodDate": null,
+  "refCount": 1,
+  "recordCount": 1,
+  "editable": true,
+  "deletable": false,
+  "readable": true,
+  "maker": "TessronOS",
+  "applist": {
+    "basic-figure-editor": {
+      "name": "基本図形編集",
+      "defaultOpen": true
+    },
+    "virtual-object-list": {
+      "name": "仮身一覧",
+      "defaultOpen": false
+    }
+  },
+  "tessronos": {
+    "update": "keep",
+    "access": {
+      "owner": "01a0d680-3aa0-75b3-bd7d-075e14217cd2",
+      "group": "01a0d680-3aa1-7922-ae79-ba5cbbaa2037",
+      "mode": "rwxrwxrwx",
+      "attr": [
+        "perm"
+      ],
+      "acl": [],
+      "records": []
+    }
+  }
+}

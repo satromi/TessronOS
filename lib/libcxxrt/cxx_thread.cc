@@ -13,7 +13,7 @@
  *	(std::thread, std::condition_variable, std::call_once, the atomic
  *	operations on std::shared_ptr), which the
  *	toolchain's libstdc++, configured for one thread, does not have
- *	(include/tscxx, design 17.19).
+ *	(include/tscxx, design 17.19), and the clocks of std::chrono.
  */
 
 #define _GLIBCXX_THREAD_IMPL 1
@@ -24,10 +24,47 @@
 #include <bits/shared_ptr_atomic.h>
 #include <system_error>
 #include <cerrno>
+#include <chrono>
+#include <time.h>
 
 namespace std _GLIBCXX_VISIBILITY(default)
 {
 _GLIBCXX_BEGIN_NAMESPACE_VERSION
+
+/*
+ * The clocks of std::chrono. The toolchain's libstdc++ was configured
+ * without clock_gettime, and its steady_clock::now is system_clock::now,
+ * the calendar's time from gettimeofday. The headers of include/tscxx
+ * have the timed waits (condition_variable::wait_for and wait_until,
+ * timed_mutex, shared_timed_mutex) take a steady_clock time as a
+ * CLOCK_MONOTONIC one (pthread_cond_clockwait, pthread_mutex_clocklock),
+ * so a deadline taken on the calendar lay some fifty years ahead and
+ * the wait ended only when it was signalled. Both clocks are given here,
+ * from clock_gettime; libcxxrt.a is linked whole ahead of libstdc++.a, so
+ * the library's chrono.o, which has both, is not taken.
+ */
+namespace chrono
+{
+_GLIBCXX_BEGIN_INLINE_ABI_NAMESPACE(_V2)
+
+system_clock::time_point system_clock::now() noexcept
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return time_point(duration(chrono::seconds(ts.tv_sec) + chrono::nanoseconds(ts.tv_nsec)));
+}
+
+steady_clock::time_point steady_clock::now() noexcept
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return time_point(duration(chrono::seconds(ts.tv_sec) + chrono::nanoseconds(ts.tv_nsec)));
+}
+
+_GLIBCXX_END_INLINE_ABI_NAMESPACE(_V2)
+}
 
 namespace
 {

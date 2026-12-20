@@ -10,7 +10,7 @@
 /*
  *	objtest.c (Raspberry Pi 4)
  *	Checks on the board of what QEMU's raspi4b does not have or cannot
- *	show (docs/tessronos/08-object.md 8.4, 03-platform.md 3.6.4): the
+ *	show (docs/design/08-object.md 8.4, 03-platform.md 3.6.4): the
  *	banks of pins, the activity LED set through its bank, the
  *	temperature and the clocks the firmware tells, the screen the
  *	firmware hands over, and with them the board as a whole -- the
@@ -26,10 +26,12 @@
  *	one card image is meant to answer as many questions about a board as
  *	it can in one start. Only inputs are touched on the header: GPIO 26
  *	has its pull turned up and down to see a change told, and is put
- *	back as it was. make OBJTEST=0 leaves them out.
+ *	back as it was. Only the desktop's test builds run them; make
+ *	OBJTEST=0 leaves them out there too.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI4
 
@@ -48,15 +50,17 @@
 #include "sysdepend.h"
 
 /*
- * Not in the in-kernel test build: its "FAIL" lines would be taken for
+ * Only in the test builds of the desktop (UITEST=1, TESTAGENT=1), where
+ * the board is being checked: the normal build starts without it. Not in
+ * the in-kernel test build either: its "FAIL" lines would be taken for
  * the tests' own, and the checks that need the board's hardware fail
  * under QEMU as a matter of course
  */
 #ifndef CNF_OBJTEST
-#ifdef USE_KTEST
-#define CNF_OBJTEST	0
-#else
+#if defined(USE_UITEST) && !defined(USE_KTEST)
 #define CNF_OBJTEST	1
+#else
+#define CNF_OBJTEST	0
 #endif
 #endif
 
@@ -80,7 +84,7 @@ LOCAL void note( CONST char *name, BOOL ok, CONST char *what )
 {
 	nrun++;
 	if ( ok ) npass++;
-	tm_printf((UB *)"objtest: %s %s%s%s\n", name, ok ? "ok" : "FAIL", ( what != NULL ) ? ": " : "",
+	DLOG(OB, (UB *)"objtest: %s %s%s%s\n", name, ok ? "ok" : "FAIL", ( what != NULL ) ? ": " : "",
 		  ( what != NULL ) ? what : "");
 }
 
@@ -176,7 +180,7 @@ LOCAL void check_pcie( void )
 
 	for ( i = 0; i < n; i++ ) {
 		if ( ts_pcie_get(i, &d) < E_OK ) continue;
-		tm_printf((UB *)"objtest:   pci %d:%d.%d %04x:%04x class %02x.%02x.%02x\n",
+		DLOG(OB, (UB *)"objtest:   pci %d:%d.%d %04x:%04x class %02x.%02x.%02x\n",
 			  d.bus, d.dev, d.fn, d.vendor, d.device, d.class_code, d.subclass, d.prog_if);
 		if ( d.class_code == 0x0c && d.subclass == 0x03 && d.prog_if == 0x30 ) xhci++;
 	}
@@ -236,7 +240,7 @@ LOCAL void check_banks( void )
 		{
 			UB	*nm = knl_ob_name(&u, NULL, NULL);
 
-			tm_printf((UB *)"objtest:   %s %d pins\n", ( nm != NULL ) ? nm : (UB *)"?", lines);
+			DLOG(OB, (UB *)"objtest:   %s %d pins\n", ( nm != NULL ) ? nm : (UB *)"?", lines);
 			if ( nm != NULL ) Kfree(nm);
 		}
 	}
@@ -434,7 +438,7 @@ LOCAL void test_task( INT stacd, void *exinf )
 	(void)stacd;
 	(void)exinf;
 	tk_dly_tsk(TEST_DELAY_MS);
-	tm_printf((UB *)"objtest: start\n");
+	DLOG(OB, (UB *)"objtest: start\n");
 	check_board();
 	check_sd();
 	check_pcie();
@@ -447,7 +451,7 @@ LOCAL void test_task( INT stacd, void *exinf )
 	check_usb();
 	check_ethernet();
 	check_random();
-	tm_printf((UB *)"objtest: summary %d/%d passed\n", npass, nrun);
+	DLOG(OB, (UB *)"objtest: summary %d/%d passed\n", npass, nrun);
 	tk_ext_tsk();
 }
 
@@ -466,7 +470,7 @@ EXPORT void knl_objtest_start( void )
 	ctsk.stksz = TEST_STKSZ;
 	tid = tk_cre_tsk(&ctsk);
 	if ( tid <= 0 || tk_sta_tsk(tid, 0) < E_OK ) {
-		tm_printf((UB *)"objtest: could not start (%d)\n", (INT)tid);
+		DLOG(OB, (UB *)"objtest: could not start (%d)\n", (INT)tid);
 	}
 }
 

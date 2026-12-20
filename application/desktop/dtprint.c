@@ -54,6 +54,7 @@
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- the pages */
 
@@ -320,6 +321,38 @@ LOCAL T_TVFIG *spool_fig( SPOOL *sp )
 	return ( sp->own.own_fig != NULL ) ? sp->own.own_fig : sp->fig;
 }
 
+/* Whether a node is the element of that name */
+LOCAL BOOL elem_is( CONST T_TADNODE *nd, CONST char *name )
+{
+	INT	i;
+
+	if ( nd == NULL || nd->kind != TAD_ND_ELEM || nd->name == NULL ) return FALSE;
+	for ( i = 0; name[i] != 0 && nd->name[i] == (UB)name[i]; i++ ) ;
+	return (BOOL)( name[i] == 0 && nd->name[i] == 0 );
+}
+
+/*
+ * The model of a record whose body is neither a document nor a figure
+ * but holds one: a slide of 実時間制御TAD (<realtime>, design 15.10)
+ * printed as its figure, the scene before anything plays, as スライド
+ * draws it before it plays
+ */
+LOCAL void spool_inner( SPOOL *sp )
+{
+	CONST T_TADNODE	*b = tad_body(sp->t), *c;
+
+	for ( c = ( b != NULL ) ? b->first : NULL; c != NULL; c = c->next ) {
+		if ( elem_is(c, "figure") ) {
+			if ( tv_fig_of(c, &sp->fig) < E_OK ) sp->fig = NULL;
+			return;
+		}
+		if ( elem_is(c, "document") ) {
+			if ( tv_doc_of(c, &sp->doc) < E_OK ) sp->doc = NULL;
+			return;
+		}
+	}
+}
+
 /* A record read whole and made into its model: TRUE when it is a page */
 LOCAL BOOL spool_load( SPOOL *sp, ID key, INT recno, SZ size )
 {
@@ -355,6 +388,9 @@ LOCAL BOOL spool_load( SPOOL *sp, ID key, INT recno, SZ size )
 		}
 	} else if ( tv_doc(sp->t, &sp->doc) < E_OK ) {
 		sp->doc = NULL;
+	}
+	if ( sp->fig == NULL && sp->doc == NULL && tv_kind(sp->t) == TV_KIND_NONE ) {
+		spool_inner(sp);
 	}
 	if ( sp->fig == NULL && sp->doc == NULL ) {
 		spool_drop(sp);
@@ -565,7 +601,7 @@ EXPORT ER dt_place_on_desktop_appl( CONST TS_UUID *u, CONST UB *name, CONST UB *
 	if ( dt_prog_tell_link(DT_TELL_FIRST, DT_HOW_LINK_PUT, u, name, applist) ) {
 		return E_OK;
 	}
-	if ( ts_str_to_uuid(SYSDEF_CABINET, &cab) >= E_OK ) {
+	if ( dt_first_obj(&cab) ) {
 		return dt_place_in_appl(&cab, u, name, applist);
 	}
 	return E_NOEXS;
@@ -592,7 +628,7 @@ EXPORT ER dt_place_in_appl( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name
 	{
 		TS_UUID	cab;
 
-		if ( ts_str_to_uuid(SYSDEF_CABINET, &cab) >= E_OK && ts_uuid_cmp(&cab, box) == 0
+		if ( dt_first_obj(&cab) && ts_uuid_cmp(&cab, box) == 0
 		  && ( applist == NULL || applist[0] == 0 )
 		  && dt_prog_tell_text(DT_TELL_FIRST, DT_HOW_LINK_PUT, u, name) ) {
 			return E_OK;
@@ -668,6 +704,9 @@ LOCAL INT put_num( UB *b, INT at, INT max, INT v )
  * 印刷の指定 as the text DT_RQ_PRJOB carries it: thirteen numbers apart
  * by spaces, in the order of T_PRNSET
  */
+/* The setting as words: 13 numbers of an INT each with a space between, never longer than this */
+#define SET_TEXT_MAX	( 13 * 12 + 1 )
+
 LOCAL INT set_text( CONST T_PRNSET *s, UB *out, INT max )
 {
 	INT	v[13], i, at = 0;
@@ -755,7 +794,7 @@ LOCAL ER print_write( CONST T_PRNJOB *job, CONST T_PRNSET *set )
 	pr_open_set(set);
 	er = prn_object(job, set, NULL, &u);
 	prn_stat(&st);
-	tm_printf((UB *)"print: %d sheets, %d faces (%d glyphs), %d pictures, %d patterns, %d bytes (%d)\n",
+	DLOG(APP, (UB *)"print: %d sheets, %d faces (%d glyphs), %d pictures, %d patterns, %d bytes (%d)\n",
 		  st.pages, st.faces, st.glyphs, st.images, st.patterns, (INT)st.bytes, (INT)er);
 	if ( er < E_OK ) {
 		(void)wm_msg_put("印刷できませんでした");
@@ -807,6 +846,7 @@ EXPORT ER dt_print_out( DTWIN *host, CONST T_PRNJOB *job, CONST T_PRNSET *set )
  * desktop's own.
  */
 #define PJ_START_MS	60000		/* 基本印刷 has not asked in this long: it did not start */
+#define NOTE_PRINT	0x21		/* the desktop's own number of the notice: a job 基本印刷 did not take */
 #define PJ_POLL_MS	500		/* how often the process working the job is looked for */
 
 #define PJ_SPOOL	1		/* the pages a process made */
@@ -1056,7 +1096,7 @@ LOCAL void pj_end( PJOB *J, ER er, CONST T_PRNSET *set )
 		J->done(J->arg, er, set);
 	}
 	pj_clear(J);
-	tm_printf((UB *)"print: job %u ended (%d)\n", serial, (INT)er);
+	DLOG(APP, (UB *)"print: job %u ended (%d)\n", serial, (INT)er);
 	wm_update();
 	pj_next();
 }
@@ -1083,7 +1123,7 @@ LOCAL void pj_next( void )
 	J->since = ms_now();
 	p = dt_prog_find((CONST UB *)"basic-print");
 	er = ( p != NULL && !p->builtin ) ? dt_prog_run(NULL, p, NULL) : E_NOEXS;
-	tm_printf((UB *)"print: job %u of %d pages, 基本印刷 started (%d)\n", J->serial,
+	DLOG(APP, (UB *)"print: job %u of %d pages, 基本印刷 started (%d)\n", J->serial,
 		  pj_job(J)->npage, (INT)er);
 	if ( er < E_OK ) {
 		(void)wm_msg_put("基本印刷を起動できませんでした");
@@ -1242,7 +1282,7 @@ EXPORT ER dt_print_spool( CONST T_DTREQ *rq, SZ anssz )
 /* Whether two settings are one */
 LOCAL BOOL same_set( CONST T_PRNSET *a, CONST T_PRNSET *b )
 {
-	UB	x[DT_TEXT_MAX], y[DT_TEXT_MAX];
+	UB	x[SET_TEXT_MAX], y[SET_TEXT_MAX];
 	INT	i;
 
 	(void)set_text(a, x, sizeof(x));
@@ -1319,7 +1359,7 @@ LOCAL ER pj_show( PJOB *J, CONST T_DTREQ *rq, T_DTANS *an, ID pid, CONST T_PRNSE
 		J->pxw = sw;
 		J->pxh = sh;
 		J->pxset = *set;
-		tm_printf((UB *)"print: preview of %d sheets, sheet %d, %d x %d shown\n", sheets, k + 1, sw, sh);
+		DLOG(APP, (UB *)"print: preview of %d sheets, sheet %d, %d x %d shown\n", sheets, k + 1, sw, sh);
 	}
 	gid = wm_gid(wid);
 	if ( gid < 0 ) {
@@ -1369,7 +1409,7 @@ EXPORT ER dt_print_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	T_PRNJOB	*job;
 	T_PRNSET	set;
 	TS_UUID		pu;
-	UB		t[DT_TEXT_MAX];
+	UB		t[SET_TEXT_MAX];
 	INT		w, h, pct;
 	ER		er;
 
@@ -1401,7 +1441,7 @@ EXPORT ER dt_print_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 		(void)dt_ans_cat(an, J->name, -1);
 		an->how = (UINT)job->npage;
 		an->flags = ( ( J->how & DT_PRINT_SHOW ) ? DT_F_PJ_SHOW : 0 ) | ( ( J->how & DT_PRINT_SET ) ? DT_F_PJ_SET : 0 );
-		tm_printf((UB *)"print: job %u taken by process %d\n", J->serial, (INT)pid);
+		DLOG(APP, (UB *)"print: job %u taken by process %d\n", J->serial, (INT)pid);
 		return E_OK;
 	}
 	if ( J == NULL || J->pid != pid ) {
@@ -1468,13 +1508,24 @@ EXPORT void dt_print_poll( void )
 	pj_looked = now;
 	if ( J->pid == 0 ) {
 		if ( now - J->since > PJ_START_MS ) {
-			tm_printf((UB *)"print: 基本印刷 did not come for job %u\n", J->serial);
+			UB	*t;
+
+			DLOG(APP, (UB *)"print: 基本印刷 did not come for job %u\n", J->serial);
+			t = dt_cat("印刷できませんでした\n",
+				   ( J->name != NULL && J->name[0] != 0 ) ? "「" : "",
+				   ( J->name != NULL ) ? (CONST char *)J->name : "",
+				   ( J->name != NULL && J->name[0] != 0 ) ? "」を" : "",
+				   "印刷できませんでした。基本印刷が起動しなかったため、印刷を取りやめました。"
+				   "もう一度印刷してください。", NULL);
+			(void)dt_note_own(NOTE_PRINT, "基本印刷", ( t != NULL ) ? (CONST char *)t
+						: "印刷できませんでした\n基本印刷が起動しなかったため、印刷を取りやめました。");
+			if ( t != NULL ) Kfree(t);
 			pj_end(J, E_TMOUT, NULL);
 		}
 		return;
 	}
 	if ( !pj_alive(J) ) {
-		tm_printf((UB *)"print: 基本印刷 gone, job %u put away\n", J->serial);
+		DLOG(APP, (UB *)"print: 基本印刷 gone, job %u put away\n", J->serial);
 		pj_end(J, E_ABORT, NULL);
 	}
 }

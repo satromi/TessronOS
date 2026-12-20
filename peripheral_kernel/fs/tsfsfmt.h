@@ -24,7 +24,8 @@
  *	  84	reference count
  *	  88	entries of the placement table, of the resource table, of
  *		the link table (32 bits each), and the next rid
- *	 104	made, updated, read	64 bit ns since 1985-01-01 UTC
+ *	 104	made, updated, read	64 bit ns since 1985-01-01 UTC,
+ *		unsigned (version 6: all 0 when TSFSO_F_FMT6 is set)
  *	 128	where the metadata text is (a place, 32 bytes)
  *	 160	where the placement table is
  *	 192	where the resource table is
@@ -35,6 +36,22 @@
  *	 320	version 5: the spare place (a place, 32 bytes), runs the
  *		object owns that no record and no management part does;
  *		all 0 when it is empty (TSFSO_F_SPARE when it is not)
+ *
+ *	Version 6, with TSFSO_F_FMT6 (all of 352 to 511 is 0 without it):
+ *	 352	the times: made (btime), updated (mtime: the contents),
+ *		read (atime), changed (ctime: anything of it), 16 bytes
+ *		each: seconds since 1985-01-01 UTC, 64 bit signed; the
+ *		nanoseconds, 32 bit, below 10^9; 4 bytes 0
+ *	 416	the generation: one more each time the block is written
+ *	 424	owner, a UUID		kept for the protection in binary;
+ *	 440	group, a UUID		0 while OB_VALID says nothing of them
+ *	 456	mode and attributes, 32 bit
+ *	 460	which of the binary fields hold something (OB_V_*), 32 bit
+ *	 464	the object's incompatible features (TSFSO_I_*), 32 bit
+ *	 468	the object's read-only features, 32 bit
+ *	 472	kept: the kind of checksum of the data and its flags, 8 bytes
+ *	 480	kept: 32 bytes (a key's identity for the object's own
+ *		encryption, and others)
  *	 512	the inline area, 56 units of 64 bytes
  *
  *	A place (32 bytes) is one of
@@ -56,7 +73,11 @@
  *	 128	up to 165 entries of 24 bytes: at a leaf the logical
  *		block, the block and the blocks of a run; at an index the
  *		first logical block of the child, the child's block and the
- *		blocks below it
+ *		blocks below it. With TSFSO_I_SPARSE (version 6) a leaf may
+ *		leave logical blocks out between its runs (a hole) and a
+ *		run's blocks may carry TSFSO_RUN_UNWRITTEN; an index entry
+ *		then counts the logical blocks from the child's first to the
+ *		end of its last run
  *
  *	The metadata text, the icon and the tables are management parts:
  *	inline, or a run of blocks each with the common head (kind "TFTB")
@@ -130,6 +151,34 @@
 #define OB_PINS		264
 #define OB_ICON		288
 #define OB_SPARE	320		/* version 5 */
+#define OB_TIMES	352		/* version 6 */
+#define OB_T_MADE	0
+#define OB_T_UPDATED	16
+#define OB_T_READ	32
+#define OB_T_CHANGED	48
+#define OB_T_SIZE	16
+#define OB_T_SEC	0
+#define OB_T_NSEC	8
+#define OB_T_RESV	12
+#define OB_GEN		416
+#define OB_OWNER	424
+#define OB_GROUP	440
+#define OB_MODE		456
+#define OB_VALID	460
+#define OB_INCOMPAT	464
+#define OB_ROCOMPAT	468
+#define OB_CSUM		472
+#define OB_RESV		480
+#define OB_V6_FROM	OB_TIMES	/* the fields of version 6, to the end of the head */
+#define OB_V_PROT	0x0001		/* owner, group and mode hold the protection (kept for later) */
+#define OB_V_ACL	0x0002		/* the metadata holds an ACL besides (kept for later) */
+
+/*
+ * The range of a time of version 6: 0001-01-01 00:00:00 to 9999-12-31
+ * 23:59:59.999999999 UTC, in seconds from 1985-01-01
+ */
+#define OB_T_MIN_SEC	(-62608982400LL)
+#define OB_T_MAX_SEC	252928915199LL
 #define OB_INLINE	TSFSO_HEAD_SIZE
 #define INL_UNITS	( TSFSO_INLINE_BYTES / TSFSO_INLINE_UNIT )
 

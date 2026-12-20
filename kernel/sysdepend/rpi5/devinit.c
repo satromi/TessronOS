@@ -13,6 +13,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI5
 
@@ -55,6 +56,7 @@ IMPORT void knl_objtest_start( void );
 IMPORT void knl_sndtest_start( void );
 IMPORT void knl_hevctest_start( void );
 IMPORT void knl_btu_init( void );	/* device/bt/bt_uart.c */
+IMPORT ER   knl_pwrbtn_init( void );	/* pwrbtn.c */
 
 /* Before the kernel starts (no kernel objects available yet) */
 EXPORT ER knl_init_device( void )
@@ -98,10 +100,10 @@ EXPORT ER knl_start_device( void )
 	 * RP1 window is not mapped.
 	 */
 	if ( knl_board.console_rp1 ) {
-		tm_printf((UB *)"TessronOS: console to RP1 UART0 (header pins 8 and 10)\n");
+		DLOG(KNL, (UB *)"TessronOS: console to RP1 UART0 (header pins 8 and 10)\n");
 		if ( rp1_uart_console(CNF_RP1_CONSOLE_BAUD) < E_OK ) {
 			knl_board.console_rp1 = FALSE;
-			tm_printf((UB *)"TessronOS: RP1 UART0 not there; the console stays here\n");
+			DLOG(KNL, (UB *)"TessronOS: RP1 UART0 not there; the console stays here\n");
 		}
 	}
 	STEP("serial");
@@ -152,6 +154,8 @@ EXPORT ER knl_start_device( void )
 	knl_proc_init();	/* process management (design 9.4) */
 	STEP("objects");
 	knl_ob_init();		/* real objects of every kind (design 18) */
+	STEP("power button");
+	(void)knl_pwrbtn_init();	/* a press asks the desktop through the system object (pwrbtn.c) */
 	STEP("hevc");
 	(void)knl_hevc_init();	/* the HEVC decoder as the device object (design 6.7) */
 	(void)wm_cpu_conf_apply();	/* the processors' clock to the limit of the machine's settings */

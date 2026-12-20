@@ -47,6 +47,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include <ts/pcie.h>
 #include <ts/pm.h>
@@ -353,7 +354,7 @@ LOCAL void ulp_off( void )
 		wr(H2ME, ( rd(H2ME) & ~H2ME_ULP ) | H2ME_ENFORCE);
 		for ( i = 0; i < 250 && ( rd(FWSM) & FWSM_ULP_CFG_DONE ); i++ ) tk_dly_tsk(10);
 		wr(H2ME, rd(H2ME) & ~H2ME_ENFORCE);
-		if ( i >= 250 ) tm_printf((UB *)"e1k: the ME did not leave the low power state\n");
+		if ( i >= 250 ) DLOG(NET, (UB *)"e1k: the ME did not leave the low power state\n");
 		return;
 	}
 	if ( !swflag_take() ) return;
@@ -395,7 +396,7 @@ LOCAL void pch_prepare( void )
 	wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) | EXTCNF_GATE_PHY_CFG);
 	ulp_off();
 	if ( !swflag_take() ) {
-		tm_printf((UB *)"e1k: the PHY's semaphore not had\n");
+		DLOG(NET, (UB *)"e1k: the PHY's semaphore not had\n");
 		return;
 	}
 	ok = phy_answers();
@@ -414,7 +415,7 @@ LOCAL void pch_prepare( void )
 		}
 	}
 	swflag_give();
-	tm_printf((UB *)"e1k: PHY %s, ME %s, PHY reset %s\n", ok ? "answers" : "DOES NOT ANSWER",
+	DLOG(NET, (UB *)"e1k: PHY %s, ME %s, PHY reset %s\n", ok ? "answers" : "DOES NOT ANSWER",
 		  me ? "there" : "none", phy_reset_allowed() ? "allowed" : "blocked by the ME");
 }
 
@@ -465,7 +466,7 @@ LOCAL void pch_reset( void )
 	if ( phy ) {
 		tk_dly_tsk(10);
 		for ( i = 0; i < 1500 && ( rd(STATUS) & STATUS_LAN_INIT_DONE ) == 0; i++ ) WaitUsec(150);
-		if ( i >= 1500 ) tm_printf((UB *)"e1k: the LAN did not say it is initialized\n");
+		if ( i >= 1500 ) DLOG(NET, (UB *)"e1k: the LAN did not say it is initialized\n");
 		wr(STATUS, rd(STATUS) & ~( STATUS_LAN_INIT_DONE | STATUS_PHYRA ));
 		tk_dly_tsk(10);
 	}
@@ -599,18 +600,18 @@ LOCAL void irq_report( void )
 
 	if ( intno == 0 ) return;
 	if ( n >= irq_mark ) {
-		tm_printf((UB *)"e1k: %u interrupts arrived (%s, interrupt %d, PRC %d)\n", n,
+		DLOG(NET, (UB *)"e1k: %u interrupts arrived (%s, interrupt %d, PRC %d)\n", n,
 			  ts_pcie_irq_name(irq_kind), intno, (INT)GetIntTarget(intno));
 		while ( irq_mark <= n && irq_mark < 1000000000U ) irq_mark *= 10;
 	} else if ( n == 0 && !irq_silent_told && now_ms() - t_start >= IRQ_SILENT_MS ) {
 		irq_silent_told = TRUE;
 		if ( !e1k_ok || ( rd(STATUS) & STATUS_LU ) == 0 ) {
 			/* with no link there is nothing to receive or send: none is due */
-			tm_printf((UB *)"e1k: no interrupt in %d s, as none is due: the link is down"
+			DLOG(NET, (UB *)"e1k: no interrupt in %d s, as none is due: the link is down"
 				  " (no cable, or nothing at its other end) (%s, interrupt %d)\n",
 				  IRQ_SILENT_MS / 1000, ts_pcie_irq_name(irq_kind), intno);
 		} else {
-			tm_printf((UB *)"e1k: no interrupt arrived in %d s with the link up (%s, interrupt %d)\n",
+			DLOG(NET, (UB *)"e1k: no interrupt arrived in %d s with the link up (%s, interrupt %d)\n",
 				  IRQ_SILENT_MS / 1000, ts_pcie_irq_name(irq_kind), intno);
 		}
 	}
@@ -636,7 +637,7 @@ EXPORT INT knl_e1k_recv( void *frame, SZ size, TMO tmout )
 		if ( pch && ( rd(STATUS) & ( STATUS_LU | STATUS_SPEED_100 | STATUS_SPEED_1000 | STATUS_FD ) ) != link_was ) {
 			link_was = rd(STATUS) & ( STATUS_LU | STATUS_SPEED_100 | STATUS_SPEED_1000 | STATUS_FD );
 			pch_link();
-			tm_printf((UB *)"e1k: link %s\n", ( link_was & STATUS_LU ) ? "up" : "down");
+			DLOG(NET, (UB *)"e1k: link %s\n", ( link_was & STATUS_LU ) ? "up" : "down");
 		}
 		volatile RXD	*d = &rx[rx_next];
 
@@ -796,7 +797,7 @@ LOCAL void e1k_pm_resume( void *arg, INT how )
 	}
 	e1k_asleep = FALSE;
 	tk_unl_mtx(tx_mtx);
-	tm_printf((UB *)"e1k: back from the sleep\n");
+	DLOG(NET, (UB *)"e1k: back from the sleep\n");
 }
 
 LOCAL CONST T_PMDEV	e1k_pm = { "e1k", PM_ORD_NET, e1k_pm_suspend, e1k_pm_resume, NULL };
@@ -864,11 +865,11 @@ EXPORT INT knl_e1k_init( void )
 		link_was = rd(STATUS) & ( STATUS_LU | STATUS_SPEED_100 | STATUS_SPEED_1000 | STATUS_FD );
 		pch_link();
 	}
-	tm_printf((UB *)"TessronOS: e1k %04x:%04x%s, %02x:%02x:%02x:%02x:%02x:%02x, link %s, interrupt %d\n",
+	DLOG(NET, (UB *)"TessronOS: e1k %04x:%04x%s, %02x:%02x:%02x:%02x:%02x:%02x, link %s, interrupt %d\n",
 		  pci.vendor, pci.device, spt ? " (Skylake PCH)" : pch ? " (PCH)" : "",
 		  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
 		  ( rd(STATUS) & STATUS_LU ) ? "up" : "down", intno);
-	tm_printf((UB *)"e1k: interrupt by %s\n", ts_pcie_irq_name(irq_kind));
+	DLOG(NET, (UB *)"e1k: interrupt by %s\n", ts_pcie_irq_name(irq_kind));
 	return 1;
 }
 

@@ -18,7 +18,7 @@ nothing on it, and copies the disk images of DIR (tools/tests/
 mkvoldisk.py) beside the run, where a step plugs them in.
 
 UI_SCREENS=2 in the environment gives the machine a second display (id
-disp2), which the kernel puts right of the first (docs/tessronos 10.4.8);
+disp2), which the kernel puts right of the first (docs/design 10.4.8);
 use another --tag for it, and "hmp screendump FILE disp2" to see it.
 
 The first run starts the machine, waits until the desktop says its
@@ -26,7 +26,13 @@ start is over (TessronOS desktop: settled, once what it opened by itself
 has drawn its window), and keeps the machine as it is then (its memory, and a copy of the
 disk made at the same moment) under ui_<tag> in the temporary directory. Every later run with
 the same kernel and disk starts from that, in a few seconds rather than
-the minutes a start takes. --fresh starts it again.
+the minutes a start takes. --fresh starts it again. What the console
+said up to the moment the machine was kept is kept with it (boot.log)
+and counts as said in every run from that state, as it does in the run
+that started the machine: "expect" and "absent" look at it too, so a
+line the start said (tacl route: manager up) is met whether it came
+before the machine was kept or after. "logmark" and "expectsince" look
+only at what this run's machine says after the mark.
 
 The desktop is driven over the second serial port (dtuitest.c): each
 line of a steps file is sent as it is and the answer waited for, so no
@@ -92,12 +98,61 @@ QEMU = os.environ.get("QEMU", r"C:\Program Files\qemu\qemu-system-aarch64.exe" i
                       else os.path.expanduser("~/.local/xPacks/qemu-arm/bin/qemu-system-aarch64"))
 
 
+def lock_file(path):
+    """The file opened and locked for this process alone, or None when another
+    process holds it; the lock goes when the process ends, however it ends"""
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+# The ports given to QEMU come from a range of their own, outside the ephemeral
+# ports the systems hand out for bind(0) and for the local end of a connection
+# (Linux 32768-60999, Windows 49152-65535), so that no socket opened meanwhile
+# takes one between its choice and QEMU's bind. Each port chosen is held, for as
+# long as this run lasts, by the lock of a file named after it in ui_ports of the
+# temporary directory: two runs at the same time never choose the same port,
+# however close together they start. The Windows QEMU and the WSL one have
+# ranges of their own, for a WSL whose network is mirrored to Windows.
+PORT_RANGE = (20000, 23999) if os.name == "nt" else (24000, 27999)
+_ports_held = []
+
+
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    import random
+    lo, hi = PORT_RANGE
+    d = os.path.join(tempfile.gettempdir(), "ui_ports")
+    os.makedirs(d, exist_ok=True)
+    n = hi - lo + 1
+    first = random.randrange(n)
+    for i in range(n):
+        p = lo + (first + i) % n
+        f = lock_file(os.path.join(d, str(p)))
+        if f is None:
+            continue
+        # held by none of the runs: free on this machine as well (not listened
+        # on by anything else, and not in a range the system keeps for itself)
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", p))
+        except OSError:
+            f.close()
+            continue
+        finally:
+            s.close()
+        _ports_held.append(f)
+        return p
+    raise RuntimeError("ui_run: no free port in %d-%d" % (lo, hi))
 
 
 def machine_args(elf, disk, con_log, ut_port, mon_port, net="socket", wav=None, cdrom=None, vols=False):
@@ -131,8 +186,8 @@ def machine_args(elf, disk, con_log, ut_port, mon_port, net="socket", wav=None, 
 
 
 class Monitor:
-    def __init__(self, path):
-        self.s = connect(path)
+    def __init__(self, path, proc=None):
+        self.s = connect(path, proc=proc)
         self.read_prompt()
 
     def read_prompt(self, tmo=60):
@@ -154,9 +209,14 @@ class Monitor:
         return self.read_prompt(tmo)
 
 
-def connect(port, tmo=30):
+def connect(port, tmo=30, proc=None):
+    """A connection to the port; with proc, only while that QEMU is running, so
+    that a machine that ended (a port it could not have) is never taken for
+    whatever else answers there"""
     end = time.time() + tmo
     while True:
+        if proc is not None and proc.poll() is not None:
+            raise OSError("ui_run: QEMU ended before port %d was reached" % port)
         try:
             return socket.create_connection(("127.0.0.1", port), timeout=5)
         except OSError:
@@ -169,8 +229,8 @@ class Driver:
     """Lines sent on the second serial port; the answers read from the
     console's log, where each is marked "@ut " """
 
-    def __init__(self, path, log):
-        self.s = connect(path)
+    def __init__(self, path, log, proc=None):
+        self.s = connect(path, proc=proc)
         self.log = log
         self.at = os.path.getsize(log) if os.path.exists(log) else 0
         self.lines = []
@@ -282,12 +342,12 @@ def save_state(mon, state):
     srv.close()
 
 
-def feed_state(port, state):
+def feed_state(port, state, proc=None):
     """The kept state given to a machine waiting for it on a port"""
     import threading
 
     def give():
-        c = connect(port, 60)
+        c = connect(port, 60, proc)
         with open(state, "rb") as f:
             while True:
                 d = f.read(1 << 20)
@@ -309,9 +369,11 @@ def key_of(elf, disk):
 class QemuMachine:
     """What ui_steps.run_steps needs, on QEMU"""
 
-    def __init__(self, mon, drv, con, out, tmp, vdir, run_img):
+    def __init__(self, mon, drv, con, out, tmp, vdir, run_img, boot=""):
         self.mon, self.drv, self.con = mon, drv, con
         self.out, self.tmp, self.vdir, self.run_img = out, tmp, vdir, run_img
+        # what the console said before the machine was kept, for a run from the kept state
+        self.boot = boot
 
     def ask(self, text, tmo):
         return self.drv.ask(text, tmo)
@@ -349,10 +411,12 @@ class QemuMachine:
         return os.path.getsize(self.con) if os.path.exists(self.con) else 0
 
     def wait_for(self, text, tmo, since):
+        if since == 0 and text in self.boot:
+            return True
         return wait_for(self.con, text, tmo, since)
 
     def log_lines(self):
-        return open(self.con, encoding="utf-8", errors="replace").read().splitlines()
+        return self.boot.splitlines() + open(self.con, encoding="utf-8", errors="replace").read().splitlines()
 
     def no_answer(self):
         if not os.environ.get("UI_DIAG"):
@@ -377,16 +441,26 @@ def main():
     p.add_argument("--keep-disk", help="the disk as the run left it, copied to this file")
     p.add_argument("--cdrom", help="an image put in a USB CD-ROM drive")
     p.add_argument("--vols", help="a directory of disk images a step plugs in (hmp)")
+    p.add_argument("--login", default="ktest:ktest-login",
+                   help="NAME:PASSWORD typed into the screen of the first user (or of the login) as the "
+                        "machine starts, before its state is kept; \"none\" keeps it at that screen. "
+                        "The default is the person the kernel's tests make (tests/ktest/ktest.h KT_PW), "
+                        "so that a disk a KTEST run has used logs in as well as a fresh one")
     p.add_argument("steps", nargs="*")
     a = p.parse_args()
 
     tmp = os.path.join(tempfile.gettempdir(), "ui_%s" % a.tag)
     os.makedirs(tmp, exist_ok=True)
+    # the kept state, the disk and the console's log of a tag are one run's at a time
+    tag_lock = lock_file(os.path.join(tmp, "lock"))
+    if tag_lock is None:
+        sys.stderr.write("ui_run: another run has the tag %s; give this one a --tag of its own\n" % a.tag)
+        return 2
     os.makedirs(a.out, exist_ok=True)
-    base, state, keyf = [os.path.join(tmp, n) for n in ("base.img", "vm.state", "key")]
+    base, state, keyf, bootf = [os.path.join(tmp, n) for n in ("base.img", "vm.state", "key", "boot.log")]
     run_img, con = [os.path.join(tmp, n) for n in ("run.img", "console.log")]
     uts, mons = free_port(), free_port()
-    key = key_of(a.elf, a.disk) + a.net + ("wav" if a.wav else "") + (key_of(a.cdrom, a.cdrom) if a.cdrom else "")         + ("vols" if a.vols else "")
+    key = key_of(a.elf, a.disk) + a.net + ("wav" if a.wav else "") + (key_of(a.cdrom, a.cdrom) if a.cdrom else "")         + ("vols" if a.vols else "") + "login=" + a.login
     vdir = os.path.join(tmp, "vols")
     if a.vols:
         # the images as they were made, every run: a run writes to them
@@ -394,7 +468,7 @@ def main():
         for n in os.listdir(a.vols):
             if n.endswith(".img"):
                 shutil.copyfile(os.path.join(a.vols, n), os.path.join(vdir, n))
-    warm = (not a.fresh and os.path.exists(state) and os.path.exists(base)
+    warm = (not a.fresh and os.path.exists(state) and os.path.exists(base) and os.path.exists(bootf)
             and os.path.exists(keyf) and open(keyf).read() == key)
     for f in (con,):
         if os.path.exists(f):
@@ -407,7 +481,7 @@ def main():
     t0 = time.time()
     q = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if warm:
-        feed_state(inport, state)
+        feed_state(inport, state, q)
     ok = True
     mon = None
     try:
@@ -416,15 +490,35 @@ def main():
                 sys.stderr.write("ui_run: QEMU ended: %s\n" % q.stderr.read().decode("utf-8", "replace"))
                 return 2
             time.sleep(0.1)
-        mon = Monitor(mons)
-        drv = Driver(uts, con)
+        try:
+            mon = Monitor(mons, q)
+            drv = Driver(uts, con, q)
+        except OSError as e:
+            if q.poll() is None:
+                raise
+            sys.stderr.write("%s: %s\n" % (e, q.stderr.read().decode("utf-8", "replace")))
+            return 2
         if not warm:
             if not wait_for(con, "uitest: ready", 300):
                 sys.stderr.write("ui_run: the desktop did not come up\n")
                 return 2
+            # nobody is logged in as the machine starts: the screen of the first user, or of the
+            # login, comes up first (desktop.c session_login, dtlogin.c)
+            if not wait_for(con, "TessronOS desktop: login screen up", 300):
+                sys.stderr.write("ui_run: no screen of the login\n")
+                return 2
+            if a.login != "none":
+                name, _, pw = a.login.partition(":")
+                if not drv.ask("login %s %s" % (name, pw), 90).startswith("ok"):
+                    sys.stderr.write("ui_run: the screen of the login took nothing\n")
+                    return 2
+                if not wait_for(con, "TessronOS desktop: logged in", 120):
+                    sys.stderr.write("ui_run: %s did not log in\n" % name)
+                    return 2
             # the start over: what the desktop opened by itself (the 原紙箱's process) has
             # drawn its window, as the desktop says once (desktop.c settle_poll)
-            st = wait_any(con, ("TessronOS desktop: settled", "TessronOS desktop: not settled"), 300)
+            st = wait_any(con, ("TessronOS desktop: settled", "TessronOS desktop: not settled"), 300) \
+                if a.login != "none" else "TessronOS desktop: settled"
             if st != "TessronOS desktop: settled":
                 sys.stderr.write("ui_run: the desktop's start did not settle (%s)\n" % (st or "nothing said"))
                 return 2
@@ -436,6 +530,8 @@ def main():
             mon.cmd("stop")
             save_state(mon, state)
             shutil.copyfile(run_img, base)
+            # the console's log as it is now, the machine stopped: what was said before it was kept
+            shutil.copyfile(con, bootf)
             open(keyf, "w").write(key)
             mon.cmd("cont")
         if warm:
@@ -451,7 +547,8 @@ def main():
             sys.stderr.write("ui_run: no answer from the desktop\n")
             return 2
         print("ui_run: up in %.1f s (%s)" % (time.time() - t0, "kept state" if warm else "started"))
-        mach = QemuMachine(mon, drv, con, a.out, tmp, vdir, run_img)
+        boot = open(bootf, encoding="utf-8", errors="replace").read() if warm else ""
+        mach = QemuMachine(mon, drv, con, a.out, tmp, vdir, run_img, boot)
         ok, stopped = ui_steps.run_steps(a.steps, mach)
         if stopped:
             return 1

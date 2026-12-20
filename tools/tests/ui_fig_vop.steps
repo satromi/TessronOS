@@ -3,13 +3,18 @@
 # (tv_vop.c). A copy of 画用紙 (mkbig fig) and of 基本文章編集 (mkbig doc) are linked
 # into BTRON; the figure is opened from its link and the text's link pasted into it. Its
 # menu is shown, 属性変更 (続柄 shown) and 続柄設定 are done, 実身複製 and 新版作成 put
-# links to the copies beside it, 起動アプリの固定 is turned on (the menu then offers
-# 起動アプリを最新にする), 実行's list is shown, and the link is carried out of the
+# links to the copies beside it, 実身操作 is shown (no item of 起動固定, which 管理情報
+# sets), 実行's list is shown, and the link is carried out of the
 # window into BTRON. The pictures are checked against the ones recorded when fg_link.c
 # did these itself, before they were moved to lib/libtv. The link is pressed at 310,188,
 # left of where the copies' links go. The message line (the bottom band) is left out:
 # the shared part says what was done there. Keys with Ctrl (01): C 06, V 19; Enter 28,
-# Esc 29.
+# Esc 29. The pictures with the menu open, and those taken with the pointer where a menu row
+# was chosen, were recorded again in R1.600: the menu holds 〈機能〉 above 仮身操作
+# (docs/design 10.11.4).
+# The pictures that take in the 原紙箱, the first window BTRON or the text 操作説明 were
+# recorded again when the 原紙箱 came to hold MPEG Player and PCM Player, BTRON's links to
+# stand 27 apart and 操作説明 to hold more.
 mkbig fig 30 4
 linkbig 180 45
 mkbig doc 5
@@ -34,23 +39,23 @@ expectsince figure: pasted, 33 shapes 1 picked
 wait 500
 click 600 500
 wait 300
-# the menu: 閉じる at the pointer, 仮身操作 eight rows down
+# the menu: 閉じる at the pointer, 仮身操作 nine rows down
 logmark
 click 310 188 1
 expectsince figure: exec menu on
 expectsince figure: menu
 wait 1500
-move 320 348
+move 320 368
 wait 150
-move 390 348
+move 390 368
 wait 800
 shot fv_menu
 shotsum fv_menu 0 0 1280 780
-want ok 30e96aada01aa2e7
+want ok d02a1871bfa87155
 # 仮身操作 > 属性変更: 続柄 shown
-move 420 408
+move 420 428
 wait 300
-click 430 408
+click 430 428
 expectsince figure: chosen vobj.attr
 wait 1500
 click 420 367
@@ -60,7 +65,7 @@ expectsince figure: attr 基本文章編集
 wait 2000
 shot fv_attr
 shotsum fv_attr 0 0 1280 780
-want ok c4bbdae9b468a821
+want ok ef3a8cd53e40a7b9
 # the menu opens with the last chosen under the pointer: 仮身操作 at 188
 # 仮身操作 > 続柄設定
 logmark
@@ -84,7 +89,7 @@ expectsince figure: relation
 wait 2000
 shot fv_rel
 shotsum fv_rel 0 0 1280 780
-want ok 47294bb041f15da5
+want ok e69e8b6750d49c53
 # 実身操作 > 実身複製, a row under 仮身操作
 logmark
 click 310 188 1
@@ -96,7 +101,7 @@ move 390 208
 wait 800
 shot fv_real
 shotsum fv_real 0 0 1280 780
-want ok 0e0e7e4a35a57c0f
+want ok 9e30d33d5ec888c0
 move 420 228
 wait 300
 click 430 228
@@ -107,60 +112,46 @@ expectsince figure: duplicated
 wait 2000
 shot fv_dup
 shotsum fv_dup 0 0 1280 780
-want ok d7f276dc00a4afc1
-# 実身操作 > 新版作成, with no panel; 実身操作 at 188 now
+want ok ca65088c04ededb0
+# 実身操作 > 新版作成, with no panel; 実身操作 at 208 now (the menu held to the top of the screen)
 logmark
 click 310 188 1
 expectsince figure: menu
 wait 1500
-move 320 188
+move 320 208
 wait 150
-move 390 188
+move 390 208
 wait 800
-move 420 228
+move 420 248
 wait 300
-click 430 228
+click 430 248
 expectsince figure: chosen real.newversion
 expectsince figure: new version
 wait 2000
 shot fv_newver
 shotsum fv_newver 0 0 1280 780
-want ok 61bff38891f70d1b
-# 実身操作 > 起動アプリを固定する, and the menu then offers 起動アプリを最新にする
-logmark
-click 310 188 1
-expectsince figure: menu
-wait 1500
-move 320 188
-wait 150
-move 390 188
-wait 800
-move 420 248
-wait 300
-click 430 248
-expectsince figure: chosen real.lock
-expectsince figure: kept
-wait 1000
+want ok 0f4f61f8f3dc0381
+# 実身操作: no item of 起動固定, which is set in 管理情報 alone
 logmark
 click 310 188 1
 expectsince figure: exec menu on
 expectsince figure: menu
 wait 1500
-move 320 188
+move 320 208
 wait 150
-move 390 188
+move 390 208
 wait 800
-shot fv_real_kept
-shotsum fv_real_kept 0 0 1280 780
-want ok 5768920e64404659
+shot fv_real3
+shotsum fv_real3 0 0 1280 780
+want ok ef8743b8959e8fa5
 # 実行: the programs the desktop offers
-move 320 288
+move 320 308
 wait 150
-move 390 288
+move 390 308
 wait 800
 shot fv_exec
 shotsum fv_exec 0 0 1280 780
-want ok e700dd6888fd8aa1
+want ok faa0b4d91bca73b5
 key 29
 wait 200
 key 29
@@ -187,5 +178,5 @@ expectsince figure: deleted
 wait 2000
 shot fv_carried
 shotsum fv_carried 0 0 1280 780
-want ok e84513f76601ffe2
+want ok e711ef4ebcb57a6b
 absent !OACV!

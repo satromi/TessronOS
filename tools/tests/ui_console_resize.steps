@@ -1,0 +1,73 @@
+# コンソール (design 16.5.19) made larger and put back, for tools/ui_run.py: lines
+# written, then a double press on the corner at the window's foot makes the window
+# the screen's size (全画面表示) and a second puts it back; the lines stay and are
+# drawn again each time, and what is typed after goes on under them. The window is
+# at 100,80 to 760,500, its corner at 755,495; the screen is 1280x800, the message
+# line under 780.
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+want ok 100 80 760 500
+click 420 300
+wait 200
+# 半角
+key 35
+text echo
+key 2C
+text MARK1-abcdefghijklmnopqrstuvwxyz
+key 28
+expect MARK1-abcdefghijklmnopqrstuvwxyz
+text ls
+key 28
+expect [コマンド] hello
+text ls
+key 28
+text ls
+key 28
+text echo
+key 2C
+text MARK2-0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+key 28
+expect MARK2-0123456789
+text hello
+key 2C
+text 5
+key 28
+expect hello: 終了コード 5
+wait 500
+shot con_rs_before
+# 全画面表示 by the corner
+dclick 755 495
+wait 1000
+win コンソール
+want ok 0 0 1280 780
+wait 500
+shot con_rs_full
+# typed in the large window: it goes on under the lines that were there
+logmark
+text echo
+key 2C
+text MARK3-full
+key 28
+expectsince MARK3-full
+wait 500
+shot con_rs_full2
+# and put back by the corner of the screen's size
+dclick 1275 775
+wait 1000
+win コンソール
+want ok 100 80 760 500
+wait 500
+shot con_rs_back
+logmark
+text echo
+key 2C
+text MARK4-back
+key 28
+expectsince MARK4-back
+wait 500
+shot con_rs_back2
+key 08 01
+wait 300
+absent メモリが足りません
+absent !OACV!

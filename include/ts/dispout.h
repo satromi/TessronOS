@@ -9,7 +9,7 @@
 
 /*
  *	dispout.h
- *	The outputs a screen is shown on (docs/tessronos 10.4.9): what each
+ *	The outputs a screen is shown on (docs/design 10.4.9): what each
  *	one is (its connector, its EDID and the modes it offers) and the
  *	state they are set to together (which are on, in which mode, where in
  *	the view), checked as a whole without touching anything and then

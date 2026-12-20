@@ -1,0 +1,60 @@
+<tad version="1.0" encoding="UTF-8" filename="日報を作る">
+<document>
+<p>// 日報を作る</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>日報の原紙を複製して「日報 2026-11-27」のように今日の日付の名前を</p>
+<p>//<tab/>付け、本文の {日付}、{曜日}、{時刻} を今の日時に置き換えて、決まった</p>
+<p>//<tab/>箱に仮身を置いて開きます。今日の日報がもう箱にあるときは、新しく</p>
+<p>//<tab/>作るか、今あるものを開くかを尋ねます。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身をダブルクリックします。</p>
+<p>//<tab/>・原紙を替えるには「paper」の行の仮身を、置く箱を替えるには「box」の</p>
+<p>//<tab/>　行の仮身を、それぞれほかの実身の仮身に置き換えて保存します。</p>
+<p>//<tab/>　原紙の本文に {日付} などを書いておくと、そこが置き換わります。</p>
+<p>//</p>
+<p>// 必要な権限: object(原紙を複製し、箱に仮身を置く)</p>
+<p>//<tab/>初めて動かすときに、許可を尋ねるパネルが出ます。</p>
+<p></p>
+<p>import { children, place } from 'btron:obj';</p>
+<p>import { open, ask, message } from 'btron:desk';</p>
+<p></p>
+<p>// 日報の原紙</p>
+<p>const paper = <link id="01a0d8c4-5c23-7a23-8b23-3c4d5e6f5c23_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000003" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>;</p>
+<p>// 日報を置く箱</p>
+<p>const box = <link id="01a0d8c4-5c21-7a21-8b21-3c4d5e6f5c21_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000004" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:true},&quot;basic-figure-editor&quot;:{&quot;name&quot;:&quot;基本図形編集&quot;,&quot;defaultOpen&quot;:false}}"/>;</p>
+<p></p>
+<p>const pad = (n) =&gt; String(n).padStart(2, '0');</p>
+<p>const WEEK = ['日', '月', '火', '水', '木', '金', '土'];</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const now = new Date();</p>
+<p><tab/>const ymd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;</p>
+<p><tab/>const name = `日報 ${ymd}`;</p>
+<p></p>
+<p><tab/>const there = children(box).find((o) =&gt; o !== null &amp;&amp; o.name === name);</p>
+<p><tab/>if (there) {</p>
+<p><tab/><tab/>const again = await ask(`今日の日報「${name}」は、もうあります。`,</p>
+<p><tab/><tab/><tab/><tab/><tab/>'新しくもう1つ作りますか。',</p>
+<p><tab/><tab/><tab/><tab/><tab/>'〈いいえ〉を押すと、今ある日報を開きます。');</p>
+<p><tab/><tab/>if (!again) {</p>
+<p><tab/><tab/><tab/>await open(there);</p>
+<p><tab/><tab/><tab/>return name;</p>
+<p><tab/><tab/>}</p>
+<p><tab/>}</p>
+<p></p>
+<p><tab/>const day = paper.copy(name);</p>
+<p><tab/>const text = day.read(0)</p>
+<p><tab/><tab/>.replace(/filename="[^"]*"/, `filename="${name}"`)</p>
+<p><tab/><tab/>.replaceAll('{日付}', `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`)</p>
+<p><tab/><tab/>.replaceAll('{曜日}', `${WEEK[now.getDay()]}曜日`)</p>
+<p><tab/><tab/>.replaceAll('{時刻}', `${pad(now.getHours())}:${pad(now.getMinutes())}`);</p>
+<p><tab/>day.write(0, text);</p>
+<p><tab/>place(box, day);</p>
+<p><tab/>await open(day);</p>
+<p><tab/>message(`「${name}」を作り、「${box.name}」に置きました`);</p>
+<p><tab/>return name;</p>
+<p>}</p>
+</document>
+</tad>

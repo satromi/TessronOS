@@ -1,0 +1,56 @@
+<tad version="1.0" encoding="UTF-8" filename="時報">
+<document>
+<p>// 時報</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>毎時0分に、そのときの時刻を読み上げます。音声合成のないシステムでは、</p>
+<p>//<tab/>時の数(1時から12時)だけ短い音を鳴らします。</p>
+<p>//<tab/>〈中止〉のパネルは出さずに動き続けます。動いている間は、</p>
+<p>//<tab/>「台本「時報」が動いています」という通知が出たままになります。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身をダブルクリックすると始まります。</p>
+<p>//<tab/>・止めるには、通知の〈止める〉を押します。</p>
+<p>//<tab/>・動かした人のセッションだけで動きます。ほかの利用者の画面や</p>
+<p>//<tab/>　ロック画面には、通知も音も出しません。</p>
+<p>//</p>
+<p>// 必要な権限:</p>
+<p>//<tab/>stay(〈中止〉のパネルを出さずに動き続ける)、device(音を鳴らす)。</p>
+<p>//<tab/>初めて動かすときに許可を尋ねます。サウンドデバイスへの書込みは、</p>
+<p>//<tab/>デバイスごとに尋ねます。</p>
+<p></p>
+<p>import { speak } from 'btron:desk';</p>
+<p>import { until, sleep } from 'btron:time';</p>
+<p>import { sound, Sound } from 'btron:dev';</p>
+<p></p>
+<p>// 読み上げる。音声合成がなければ、count 回だけ短い音を鳴らす</p>
+<p>async function say(words, count) {</p>
+<p><tab/>try {</p>
+<p><tab/><tab/>await speak(words, { lang: 'ja' });</p>
+<p><tab/><tab/>return;</p>
+<p><tab/>} catch (e) {</p>
+<p><tab/><tab/>// 止められたときと、許可がないときはそのまま終える</p>
+<p><tab/><tab/>if (e instanceof AbortError || e instanceof DeniedError) throw e;</p>
+<p><tab/>}</p>
+<p><tab/>const s = sound;</p>
+<p><tab/>if (s === null) return;</p>
+<p><tab/>const beep = Sound.tone(880, 150);</p>
+<p><tab/>for (let i = 0; i &lt; count; i++) {</p>
+<p><tab/><tab/>await s.play(beep);</p>
+<p><tab/><tab/>await sleep(250);</p>
+<p><tab/>}</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const first = new Date();</p>
+<p><tab/>await say(`時報を始めます。次は${(first.getHours() + 1) % 24}時にお知らせします。`, 1);</p>
+<p><tab/>for (;;) {</p>
+<p><tab/><tab/>const now = new Date();</p>
+<p><tab/><tab/>const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1, 0, 0);</p>
+<p><tab/><tab/>await until(next);</p>
+<p><tab/><tab/>const h = next.getHours();</p>
+<p><tab/><tab/>await say(`${h}時になりました。`, h % 12 || 12);</p>
+<p><tab/>}</p>
+<p>}</p>
+</document>
+</tad>

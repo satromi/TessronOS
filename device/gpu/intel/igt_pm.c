@@ -11,7 +11,7 @@
  *	igt_pm.c
  *	The power of the GT of Intel's integrated graphics of the 9th
  *	generation: forcewake, RC6 and the frequency as the load asks (RPS)
- *	(docs/tessronos/13-gpu.md 13.11.13).
+ *	(docs/design/13-gpu.md 13.11.13).
  *
  *	Forcewake. The registers of the engines and of the GT's power are
  *	reached only while the GT is awake; a forcewake request (one masked
@@ -87,6 +87,7 @@
 #include "sysman/pfalloc.h"
 #include "sysdepend/sysdepend.h"
 #include "igt.h"
+#include <ts/dlog.h>
 
 #define FW_ACK_US	50000		/* forcewake acknowledged within */
 #define IDLE_US		10000		/* nobody near the registers this long: parked */
@@ -244,17 +245,17 @@ EXPORT BOOL igt_fw_init( void )
 	for ( k = 0; k < 3; k++ ) {
 		igt_wr(wells[k].set, MASK_DIS(0xffff));
 		if ( !ack_is(wells[k].ack, FW_KERNEL, 0, FW_ACK_US) ) {
-			tm_printf((UB *)"igt: forcewake %s: the acknowledgement stays set (%08x)\n", wells[k].name,
+			DLOG(GPU, (UB *)"igt: forcewake %s: the acknowledgement stays set (%08x)\n", wells[k].name,
 				  igt_rd(wells[k].ack));
 		}
 		igt_wr(wells[k].set, MASK_EN(FW_KERNEL));
 		r = fw_ack(k);
 		if ( r < 0 ) {
-			tm_printf((UB *)"igt: forcewake %s: NOT acknowledged (%08x)\n", wells[k].name,
+			DLOG(GPU, (UB *)"igt: forcewake %s: NOT acknowledged (%08x)\n", wells[k].name,
 				  igt_rd(wells[k].ack));
 			all = FALSE;
 		} else if ( r > 0 ) {
-			tm_printf((UB *)"igt: forcewake %s: acknowledged after %d kick(s)\n", wells[k].name, r);
+			DLOG(GPU, (UB *)"igt: forcewake %s: acknowledged after %d kick(s)\n", wells[k].name, r);
 		}
 	}
 	ISpinLock(&knl_igt.lock, &imask);
@@ -878,13 +879,13 @@ EXPORT void igt_pm_pin( BOOL on )
 			(void)tm_sprintf((UB *)held, (CONST UB *)"; held down: GT %08x, cores %08x",
 					 plr_now(X64M_PLR_GFX), plr_now(X64M_PLR_CORE));
 		}
-		tm_printf((UB *)"igt: power: held at RP0 for the check: asked %d MHz, running at %d MHz (RPSTAT1 %08x)%s\n",
+		DLOG(GPU, (UB *)"igt: power: held at RP0 for the check: asked %d MHz, running at %d MHz (RPSTAT1 %08x)%s\n",
 			  mhz(knl_igt.f_max), mhz(( stat >> 23 ) & 0x1ff), stat, held);
 	} else {
 		fsamp_take(&s);
 		s.awake -= pin_from.awake;
 		s.parked -= pin_from.parked;
-		tm_printf((UB *)"igt: power: let go after the check: it ran at %ld MHz on average over %ld ms awake "
+		DLOG(GPU, (UB *)"igt: power: let go after the check: it ran at %ld MHz on average over %ld ms awake "
 			  "(at RP0 %ld%% of it), %ld ms parked; asked %d MHz now\n",
 			  ( s.awake > 0 ) ? ( s.cagf - pin_from.cagf ) * 50 / FREQ_SCALE / s.awake : 0, s.awake,
 			  ( s.awake > 0 ) ? ( s.top - pin_from.top ) * 100 / s.awake : 0, s.parked, mhz(knl_igt.f_last));
@@ -978,7 +979,7 @@ LOCAL void pm_task( INT stacd, void *exinf )
 		}
 		if ( rc6_bad ) {
 			rc6_bad = FALSE;
-			tm_printf((UB *)"igt: power: the context RC6 saved was found corrupted (RC6_CTX_INFO 0): "
+			DLOG(GPU, (UB *)"igt: power: the context RC6 saved was found corrupted (RC6_CTX_INFO 0): "
 				  "RC6 off from now on, the wells kept awake\n");
 		}
 		now = igt_now_us();
@@ -994,7 +995,7 @@ LOCAL void pm_task( INT stacd, void *exinf )
 			all = ( now - f_t0 ) / 1000;
 			why_text(why, aw, fs.hw_busy - fs0.hw_busy, now - f_t0);
 			if ( jobs != f_jobs0 || knl_igt.n_park != f_park0 ) {
-				tm_printf((UB *)"igt: freq: %ld s: awake %ld%% at %ld MHz on average (asked %ld), at RP0 %ld%% "
+				DLOG(GPU, (UB *)"igt: freq: %ld s: awake %ld%% at %ld MHz on average (asked %ld), at RP0 %ld%% "
 					  "of it; parked %ld times, boosted %ld times for %ld jobs; waits on queued jobs %ld, "
 					  "on running ones %ld; steps up %ld down %ld; %ld jobs%s\n", ( now - f_t0 ) / 1000000,
 					  ( all > 0 ) ? aw * 100 / all : 0,
@@ -1019,11 +1020,11 @@ LOCAL void pm_task( INT stacd, void *exinf )
 		if ( now - t_last >= (UD)REPORT_MS * 1000 && jobs != jobs_seen ) {
 			rc6 = igt_rd(GT_GFX_RC6);
 			(void)igt_pm_text(line, sizeof(line));
-			tm_printf((UB *)"igt: power: %s; %ld jobs, in RC6 %ld%% of the last %ld s, %ld PM interrupts, "
+			DLOG(GPU, (UB *)"igt: power: %s; %ld jobs, in RC6 %ld%% of the last %ld s, %ld PM interrupts, "
 				  "%ld forcewake kicks, %ld stuck\n", line, jobs - jobs_seen,
 				  (UD)(UW)( rc6 - rc6_last ) * 128 / 1000 / ( ( now - t_last ) / 1000 ),
 				  ( now - t_last ) / 1000000, knl_igt.n_pm_irq, knl_igt.n_fw_kick, knl_igt.n_fw_stuck);
-			tm_printf((UB *)"igt: contexts: %ld switches to the kernel's context; %ld spaces of ended processes "
+			DLOG(GPU, (UB *)"igt: contexts: %ld switches to the kernel's context; %ld spaces of ended processes "
 				  "kept while an engine held them, %ld freed after it left them; %ld images read whole\n",
 				  knl_igt.n_to_kernel, knl_igt.n_held, knl_igt.n_reaped, knl_igt.n_force);
 			rc6_last = rc6;
@@ -1063,7 +1064,7 @@ EXPORT void igt_pm_init( void )
 	knl_igt.f_last = knl_igt.f_rp1;
 	knl_igt.f_cur = knl_igt.f_rp1;
 	udelay(2000);
-	tm_printf((UB *)"igt: power: as found: RC_CONTROL %08x, RC_STATE %08x, PG_ENABLE %08x; both off now; "
+	DLOG(GPU, (UB *)"igt: power: as found: RC_CONTROL %08x, RC_STATE %08x, PG_ENABLE %08x; both off now; "
 		  "RP0 %d MHz, RP1 %d MHz, RPn %d MHz (cap %08x); RP1 asked for, running at %d MHz\n", ctl, st, pg,
 		  knl_igt.rp0, knl_igt.rp1, knl_igt.rpn, cap, ( ( igt_rd(RPSTAT1) >> 23 ) & 0x1ff ) * 50 / FREQ_SCALE);
 }
@@ -1091,10 +1092,10 @@ LOCAL void rc6_start( void )
 	if ( ctx == 0 ) {
 		igt_wr(PG_ENABLE, 0);
 		knl_igt.rc6_on = FALSE;
-		tm_printf((UB *)"igt: power: RC6 NOT used: the context RC6 saves is corrupted (RC6_CTX_INFO 0)\n");
+		DLOG(GPU, (UB *)"igt: power: RC6 NOT used: the context RC6 saves is corrupted (RC6_CTX_INFO 0)\n");
 		return;
 	}
-	tm_printf((UB *)"igt: power: RC6 set up (RC6_CTX_INFO %08x, in RC6 so far %ld ms); asked for by hand after "
+	DLOG(GPU, (UB *)"igt: power: RC6 set up (RC6_CTX_INFO %08x, in RC6 so far %ld ms); asked for by hand after "
 		  "%d ms idle, the wells let go then; render and media power gating on\n", ctx,
 		  (UD)igt_rd(GT_GFX_RC6) * 128 / 100000, IDLE_US / 1000);
 }
@@ -1108,7 +1109,7 @@ LOCAL void rps_start( void )
 
 	if ( knl_igt.f_min == 0 || knl_igt.f_max < knl_igt.f_min ) {
 		knl_igt.rps_on = FALSE;
-		tm_printf((UB *)"igt: power: RPS NOT used: RPn %d MHz, RP0 %d MHz\n", knl_igt.rpn, knl_igt.rp0);
+		DLOG(GPU, (UB *)"igt: power: RPS NOT used: RPn %d MHz, RP0 %d MHz\n", knl_igt.rpn, knl_igt.rp0);
 		return;
 	}
 
@@ -1120,7 +1121,7 @@ LOCAL void rps_start( void )
 		if ( f > knl_igt.f_max ) f = knl_igt.f_max;
 		knl_igt.f_eff = f;
 	}
-	tm_printf((UB *)"igt: power: efficient frequency %d MHz (pcode %d, %08x)\n", mhz(knl_igt.f_eff), er, ddcc);
+	DLOG(GPU, (UB *)"igt: power: efficient frequency %d MHz (pcode %d, %08x)\n", mhz(knl_igt.f_eff), er, ddcc);
 
 	/*
 	 * The ring's frequency for each of the GT's, from the highest down,
@@ -1131,7 +1132,7 @@ LOCAL void rps_start( void )
 		n++;
 		if ( f == 0 ) break;
 	}
-	tm_printf((UB *)"igt: power: the ring's frequency table: %d entries written, %d refused\n", n, bad);
+	DLOG(GPU, (UB *)"igt: power: the ring's frequency table: %d entries written, %d refused\n", n, bad);
 
 	igt_wr(RC_VIDEO_FREQ, FREQ_REQ(knl_igt.f_rp1));
 	igt_wr(RP_IDLE_HYSTERSIS, 0xa);
@@ -1154,7 +1155,7 @@ EXPORT void igt_pm_start( void )
 
 	knl_igt.rc6_on = ( igt_setting("igtrc6", 1) != 0 );
 	knl_igt.rps_on = ( igt_setting("igtrps", 1) != 0 );
-	tm_printf((UB *)"igt: power: RC6 %s, RPS %s (cmdline.txt igtrc6=0, igtrps=0 turn them off)\n",
+	DLOG(GPU, (UB *)"igt: power: RC6 %s, RPS %s (cmdline.txt igtrc6=0, igtrps=0 turn them off)\n",
 		  knl_igt.rc6_on ? "asked for" : "OFF", knl_igt.rps_on ? "asked for" : "OFF");
 	if ( knl_igt.rc6_on ) rc6_start();
 	if ( knl_igt.rps_on ) rps_start();
@@ -1178,7 +1179,7 @@ EXPORT void igt_pm_start( void )
 	if ( knl_igt.pm_tsk > 0 && tk_sta_tsk(knl_igt.pm_tsk, 0) < E_OK ) knl_igt.pm_tsk = 0;
 
 	udelay(2000);
-	tm_printf((UB *)"igt: power: RPS %s: asked %d MHz, running at %d MHz (RPSTAT1 %08x), RP_CONTROL %08x, "
+	DLOG(GPU, (UB *)"igt: power: RPS %s: asked %d MHz, running at %d MHz (RPSTAT1 %08x), RP_CONTROL %08x, "
 		  "PMINTRMSK %08x, GT IER/IMR 2 %08x %08x; task %d\n", knl_igt.rps_on ? "on" : "off",
 		  mhz(knl_igt.f_last), ( ( igt_rd(RPSTAT1) >> 23 ) & 0x1ff ) * 50 / FREQ_SCALE, igt_rd(RPSTAT1),
 		  igt_rd(RP_CONTROL), igt_rd(PMINTRMSK), igt_rd(GT_IER(2)), igt_rd(GT_IMR(2)), knl_igt.pm_tsk);

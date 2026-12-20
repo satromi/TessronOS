@@ -3,7 +3,7 @@
 # paragraph, move on by the one place put in. The first paragraph holds 4 letters, a link and 4
 # letters, with the caret at its end (End 4d): a letter is 3 places (its
 # bytes) and a link one, 25. The menu is opened on the link (閉じる under the pointer at 230,135
-# the first time, 実身操作 220 below, 実身複製 20 below that, to the
+# the first time, 実身操作 240 below, 実身複製 20 below that, to the
 # right), and the console says where the caret and the other end are after it: 26, 26.
 # Keys: Enter 28, Esc 29, Ctrl+E 08 01.
 waitwin 原紙箱
@@ -27,14 +27,14 @@ logmark
 click 230 135 1
 expectsince document: menu
 wait 1000
-move 240 355
+move 240 375
 wait 150
-move 300 355
+move 300 375
 wait 800
 shot dc_menu
-move 370 375
+move 370 395
 wait 300
-click 370 375
+click 370 395
 expectsince document: chosen real.duplicate
 wait 1500
 key 28

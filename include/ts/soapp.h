@@ -252,7 +252,7 @@ IMPORT ER  so_dhcp_start( void );
  * the number as it is now: E_OK when it differed, E_TMOUT when the time
  * ran out. A program that keeps connections or names of the network
  * waits for it in a thread of its own, as a Linux program reads netlink
- * (docs/tessronos 9.3.5).
+ * (docs/design 9.3.5).
  */
 IMPORT ER  so_netwait( UINT *p_gen, TMO tmo );
 

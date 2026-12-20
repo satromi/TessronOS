@@ -68,6 +68,8 @@ static const char *const keywords[] = {
 	"KEYD", "KEYU", "KEYC", "BUTD", "BUTU", "BUTC",
 	"CONSOLE", "SPRINTF", "HTTPREQ", "HTTPHDR", "JSONGET", "JSONLEN",
 	"TCPOPEN", "TCPSEND", "TCPWAIT", "TCPRECV", "TCPCLOSE",
+	"WFIND", "PARTFIND", "PARTGET", "PARTPUSH", "PARTCHOOSE", "PARTTEXT", "PARTWAIT",
+	"FUNCADD", "FUNCDEL", "FUNCWAIT", "FUNCTEXT", "FUNCEND",
 	NULL
 };
 
@@ -1383,6 +1385,18 @@ static MSN *parse_statement( PS *p )
 		if ( strcmp(kw, "TCPWAIT") == 0 ) return parse_generic(p, S_TCPWAIT);
 		if ( strcmp(kw, "TCPRECV") == 0 ) return parse_generic(p, S_TCPRECV);
 		if ( strcmp(kw, "TCPCLOSE") == 0 ) return parse_generic(p, S_TCPCLOSE);
+		if ( strcmp(kw, "WFIND") == 0 ) return parse_generic(p, S_WFIND);
+		if ( strcmp(kw, "PARTFIND") == 0 ) return parse_generic(p, S_PARTFIND);
+		if ( strcmp(kw, "PARTGET") == 0 ) return parse_generic(p, S_PARTGET);
+		if ( strcmp(kw, "PARTPUSH") == 0 ) return parse_generic(p, S_PARTPUSH);
+		if ( strcmp(kw, "PARTCHOOSE") == 0 ) return parse_generic(p, S_PARTCHOOSE);
+		if ( strcmp(kw, "PARTTEXT") == 0 ) return parse_generic(p, S_PARTTEXT);
+		if ( strcmp(kw, "PARTWAIT") == 0 ) return parse_generic(p, S_PARTWAIT);
+		if ( strcmp(kw, "FUNCADD") == 0 ) return parse_generic(p, S_FUNCADD);
+		if ( strcmp(kw, "FUNCDEL") == 0 ) return parse_generic(p, S_FUNCDEL);
+		if ( strcmp(kw, "FUNCWAIT") == 0 ) return parse_generic(p, S_FUNCWAIT);
+		if ( strcmp(kw, "FUNCTEXT") == 0 ) return parse_generic(p, S_FUNCTEXT);
+		if ( strcmp(kw, "FUNCEND") == 0 ) return parse_generic(p, S_FUNCEND);
 	}
 	return parse_set(p, FALSE);
 }

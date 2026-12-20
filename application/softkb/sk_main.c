@@ -65,6 +65,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include <ts/ui.h>
 #include <ts/sysdef.h>
@@ -73,6 +74,8 @@
 #include <ts/keymap.h>
 #include <ts/conf.h>
 #include "sk.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define LOOK_MS		500		/* the input mode looked at again, for a change made elsewhere */
 #define FLASH_MS	150		/* how long a key pressed on the picture stays lit */
@@ -250,7 +253,7 @@ static void say( CONST char *fmt, ... )
 	vsnprintf(s + n, sizeof(s) - (size_t)n, fmt, ap);
 	va_end(ap);
 	strncat(s, "\n", sizeof(s) - strlen(s) - 1);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
@@ -905,12 +908,20 @@ static BOOL key_at( CONST SKVIEW *v, INT x, INT y, SKONE *k )
 
 #define SK_BANDS	3		/* a key by shape told as this many rectangles from top to foot */
 
-static T_DPRECT	g_area[WM_PRESS_RECTS];
-static INT	g_narea;
+static T_DPRECT	*g_area;		/* g_narea of them, room for g_carea; doubled as it fills */
+static INT	g_narea, g_carea;
 
 static void area_add( INT l, INT t, INT r, INT b )
 {
-	if ( g_narea >= WM_PRESS_RECTS || r <= l || b <= t ) return;
+	if ( r <= l || b <= t ) return;
+	if ( g_narea == g_carea ) {
+		INT		nc = ( g_carea < 64 ) ? 64 : g_carea * 2;
+		T_DPRECT	*na = realloc(g_area, sizeof(T_DPRECT) * (size_t)nc);
+
+		if ( na == NULL ) return;	/* no memory: the key keeps the window's way of touching */
+		g_area = na;
+		g_carea = nc;
+	}
 	g_area[g_narea].left = l;
 	g_area[g_narea].top = t;
 	g_area[g_narea].right = r;
@@ -2053,7 +2064,7 @@ static void st_rows( void )
 		sk_each(&v, area_key, NULL);
 		st_hit_ok = TRUE;
 		sk_each(&v, st_area_key, NULL);
-		st_check(st_hit_ok && g_narea < WM_PRESS_RECTS, "every key's middle told, within the list's room");
+		st_check(st_hit_ok, "every key's middle told");
 	}
 	g_page = PG_QWERTY;
 	v.w = sk_pages[PG_QWERTY].w0;

@@ -39,6 +39,8 @@
 #include <ts/obatr.h>
 #include <ts/obdrop.h>
 #include "emu_rom.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #ifdef EMU_SFC
 #include <ts/usb.h>
@@ -166,7 +168,7 @@ static void say( CONST char *fmt, INT a, INT b )
 	INT	n = snprintf(s, sizeof(s), APP_NAME ": ");
 
 	snprintf(s + n, sizeof(s) - (size_t)n, fmt, a, b);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* ---------------------------------------------------------------- the sound */
@@ -807,8 +809,8 @@ static BOOL game_load( CONST TS_UUID *u, CONST char **why, BOOL *core )
 				say("record %d, %d bytes: running\n", r[i].recno, (INT)at);
 			} else {
 				say("record %d: not loaded (%d): ", r[i].recno, er);
-				tm_putstring((CONST UB *)emu_error());
-				tm_putstring((CONST UB *)"\n");
+				DLOG(APP, (CONST UB *)emu_error());
+				DLOG(APP, (CONST UB *)"\n");
 				*why = WHY_LOAD(er);
 			}
 		}
@@ -1333,7 +1335,7 @@ static INT selftest( void )
 	romsz = n;
 	if ( emu_load(rom, n) != 0 ) {
 		say("selftest: not loaded\n", 0, 0);
-		tm_putstring((CONST UB *)emu_error());
+		DLOG(APP, (CONST UB *)emu_error());
 		return 1;
 	}
 	for ( i = 0; i < 30; i++ ) emu_frame();

@@ -45,7 +45,6 @@ typedef	struct ready_queue {
 	QUEUE	tskque[NUM_TSKPRI];	/* Task queue per priority */
 	TCB	*null;			/* When the ready queue is empty, */
 	UINT	bitmap[NUM_BITMAP];	/* Bitmap area per priority */
-	TCB	*klocktsk;	/* READY task with kernel lock */
 } RDYQUE;
 
 IMPORT RDYQUE	knl_ready_queue;
@@ -74,7 +73,6 @@ Inline void knl_ready_queue_initialize( RDYQUE *rq )
 		QueInit(&rq->tskque[i]);
 	}
 	rq->null = NULL;
-	rq->klocktsk = NULL;
 	knl_memset(rq->bitmap, 0, sizeof(rq->bitmap));
 }
 
@@ -83,11 +81,6 @@ Inline void knl_ready_queue_initialize( RDYQUE *rq )
  */
 Inline TCB* knl_ready_queue_top( RDYQUE *rq )
 {
-	/* If there is a task at kernel lock, that is the highest priority task */
-	if ( rq->klocktsk != NULL ) {
-		return rq->klocktsk;
-	}
-
 	return (TCB*)rq->tskque[rq->top_priority].next;
 }
 
@@ -119,10 +112,6 @@ Inline BOOL knl_ready_queue_insert( RDYQUE *rq, TCB *tcb )
 	knl_bitset(rq->bitmap, priority);
 #endif
 
-	if ( tcb->klocked ) {
-		rq->klocktsk = tcb;
-	}
-
 	if ( priority < rq->top_priority ) {
 		rq->top_priority = priority;
 		return TRUE;
@@ -143,10 +132,6 @@ Inline void knl_ready_queue_insert_top( RDYQUE *rq, TCB *tcb )
 #else
 	knl_bitset(rq->bitmap, priority);
 #endif
-
-	if ( tcb->klocked ) {
-		rq->klocktsk = tcb;
-	}
 
 	if ( priority < rq->top_priority ) {
 		rq->top_priority = priority;
@@ -170,16 +155,7 @@ Inline void knl_ready_queue_delete( RDYQUE *rq, TCB *tcb )
 
 	KLK_ASSERT_SCHED("the ready queue");
 
-	if ( rq->klocktsk == tcb ) {
-		rq->klocktsk = NULL;
-	}
-
 	QueRemove(&tcb->tskque);
-	if ( tcb->klockwait ) {
-		/* Delete from kernel lock wait queue */
-		tcb->klockwait = FALSE;
-		return;
-	}
 	if ( !isQueEmpty(&rq->tskque[priority]) ) {
 		return;
 	}

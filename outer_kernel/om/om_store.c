@@ -42,6 +42,7 @@
 #include <ts/dt.h>
 #include <ts/sysdef.h>
 #include <ts/wm.h>
+#include <ts/dlog.h>
 
 /*
  * The table of objects held (design 11.x, om_store): its entries, each
@@ -69,6 +70,9 @@ typedef struct {
 	T_TAD	*doc;
 	UB	*xml;
 	SZ	snap;			/* how long its text came to when last written out */
+	BOOL	redo;			/* the record was replaced by another: read it again */
+	T_TAD	*odoc;			/* what was read before it was read again: a drawing */
+	UB	*oxml;			/* begun on it may still be going through it */
 	UB	*name;			/* the whole name, its escapes undone (NULL none) */
 	SZ	namelen;
 	BOOL	named;			/* the name has been looked for */
@@ -344,6 +348,8 @@ LOCAL void st_release( INT i )
 	app_drop(e);
 	if ( e->doc != NULL ) tad_free(e->doc);
 	if ( e->xml != NULL ) Kfree(e->xml);
+	if ( e->odoc != NULL ) tad_free(e->odoc);
+	if ( e->oxml != NULL ) Kfree(e->oxml);
 	if ( e->icon != NULL ) {
 		if ( e->icon_pins > 0 ) {
 			icon_orphan(e->icon, e->icon_pins);
@@ -356,6 +362,9 @@ LOCAL void st_release( INT i )
 	e->used = FALSE;
 	e->doc = NULL;
 	e->xml = NULL;
+	e->odoc = NULL;
+	e->oxml = NULL;
+	e->redo = FALSE;
 	e->icon = NULL;
 	e->icon_bytes = 0;
 	e->icon_pins = 0;
@@ -619,7 +628,7 @@ LOCAL CONST UB *name_of_u( CONST TS_UUID *id, SZ *p_len, UB **p_own )
 	}
 	Kfree(meta);
 	if ( str && nm == NULL ) {
-		tm_printf((UB *)"om: no memory for an object's name\n");
+		DLOG(OB, (UB *)"om: no memory for an object's name\n");
 		return NULL;
 	}
 	if ( nm != NULL && n == 0 ) {
@@ -692,18 +701,21 @@ LOCAL T_TAD *store_open_u( CONST T_VOBJ *v, void *arg )
 	T_TAD	*doc = NULL;
 	INT	recno = ( v->recno >= 0 ) ? v->recno : 0;
 	INT	slot;
+	ER	er;
 
 	slot = slot_of(&v->target, recno);
-	if ( slot >= 0 && st_tab[slot].doc != NULL ) {
+	if ( slot >= 0 && st_tab[slot].doc != NULL && !st_tab[slot].redo ) {
 		return st_tab[slot].doc;	/* read already */
 	}
 	xml = om_obj_record(&v->target, recno, &size);
 	if ( xml == NULL ) {
-		return NULL;
+		return ( slot >= 0 ) ? st_tab[slot].doc : NULL;
 	}
-	if ( tad_parse(xml, size, NULL, &doc) < E_OK || doc == NULL ) {
+	er = tad_parse(xml, size, NULL, &doc);
+	if ( er < E_OK || doc == NULL ) {
+		DLOG(OB, (UB *)"om: record %d of %d bytes not parsed (%d): %.40s\n", recno, (INT)size, (INT)er, xml);
 		Kfree(xml);
-		return NULL;
+		return ( slot >= 0 ) ? st_tab[slot].doc : NULL;
 	}
 	if ( slot < 0 ) {
 		/* nowhere to keep it, and the tree points into the bytes */
@@ -711,6 +723,18 @@ LOCAL T_TAD *store_open_u( CONST T_VOBJ *v, void *arg )
 		Kfree(xml);
 		return NULL;
 	}
+	if ( st_tab[slot].doc != NULL ) {
+		/*
+		 * Read again after another replaced the record: what was read
+		 * before is kept one more round, for a drawing that took it
+		 * before the record changed and has not finished with it
+		 */
+		if ( st_tab[slot].odoc != NULL ) tad_free(st_tab[slot].odoc);
+		if ( st_tab[slot].oxml != NULL ) Kfree(st_tab[slot].oxml);
+		st_tab[slot].odoc = st_tab[slot].doc;
+		st_tab[slot].oxml = st_tab[slot].xml;
+	}
+	st_tab[slot].redo = FALSE;
 	st_tab[slot].doc = doc;
 	st_tab[slot].xml = xml;
 	st_tab[slot].snap = size;	/* about how long it comes to written out */
@@ -1932,7 +1956,7 @@ LOCAL void meta_forget( CONST TS_UUID *id )
  * name set in what is open, so that saving it does not put the old
  * name back.
  */
-LOCAL ER rename_locked( CONST TS_UUID *id, CONST UB *name );
+LOCAL ER rename_locked( CONST TS_UUID *id, CONST UB *name, BOOL sys );
 
 /*
  * A native volume's label is the name of its top object (design 7.6);
@@ -1947,31 +1971,74 @@ LOCAL void label_follow( CONST TS_UUID *id )
 	ER	er = knl_obfile_label_sync(id);
 
 	if ( er < E_OK && er != E_NOEXS ) {
-		tm_printf((UB *)"om: the volume's label was not written again (%d)\n", er);
+		DLOG(OB, (UB *)"om: the volume's label was not written again (%d)\n", er);
 	}
 }
 
-/* From any task (the file system's rename too): all of it under the table's lock */
+/*
+ * From any task (the file system's rename too): all of it under the
+ * table's lock, and under the object's own (om_obj_lock) taken before
+ * it, so that the metadata read and written back here and that a file's
+ * closing or chmod reads and writes back (xf.c) never write over each
+ * other
+ */
 EXPORT ER om_store_rename( CONST TS_UUID *id, CONST UB *name )
 {
 	ER	er;
 
+	if ( id == NULL ) {
+		return E_PAR;
+	}
+	er = om_obj_lock(id);
+	if ( er < E_OK ) {
+		return er;
+	}
 	st_lock();
-	er = rename_locked(id, name);
+	er = rename_locked(id, name, FALSE);
 	st_unlock();
+	om_obj_unlock(id);
 	if ( er >= E_OK ) {
 		label_follow(id);
 	}
 	return er;
 }
 
-LOCAL ER rename_locked( CONST TS_UUID *id, CONST UB *name )
+/*
+ * om_store_rename with the system's right, for a name taken out of a box
+ * or moved within one by the POSIX layer (objfs): the right asked is the
+ * box's, as Linux asks a directory's, not the object's own. The record's
+ * own copy of the name (its <tad> element) is changed only when the
+ * record may be written: a read-only object's contents stay as they are.
+ */
+EXPORT ER om_store_rename_sys( CONST TS_UUID *id, CONST UB *name )
+{
+	ER	er;
+
+	if ( id == NULL ) {
+		return E_PAR;
+	}
+	er = om_obj_lock(id);
+	if ( er < E_OK ) {
+		return er;
+	}
+	st_lock();
+	er = rename_locked(id, name, TRUE);
+	st_unlock();
+	om_obj_unlock(id);
+	if ( er >= E_OK ) {
+		label_follow(id);
+	}
+	return er;
+}
+
+LOCAL ER rename_locked( CONST TS_UUID *id, CONST UB *name, BOOL sys )
 {
 	UB	*meta, *val;
 	SZ	size = 0, n;
 	INT	at, slot;
 	ER	er;
-	BOOL	ok;
+	BOOL	ok, kept;
+	T_OBTIM	t;
 
 	if ( id == NULL || name == NULL || name[0] == 0 ) {
 		return E_PAR;
@@ -1997,14 +2064,19 @@ LOCAL ER rename_locked( CONST TS_UUID *id, CONST UB *name )
 		Kfree(meta);
 		return E_NOMEM;
 	}
-	er = meta_write(id, meta, size);
+	er = sys ? om_obj_meta_put_sys(id, meta, size) : meta_write(id, meta, size);
 	Kfree(meta);
 	meta_forget(id);
 	if ( er < E_OK ) {
 		return er;
 	}
 
-	/* the record's own name for itself */
+	/*
+	 * The record's own name for itself. A new name is no change of the
+	 * contents (design 7.3): the times its reading and writing here
+	 * move are put back.
+	 */
+	kept = (BOOL)( knl_obfile_get_tim(id, &t) >= E_OK );
 	slot = slot_of(id, 0);
 	if ( slot >= 0 && st_tab[slot].doc == NULL ) {
 		T_VOBJ	v = { .recno = 0 };
@@ -2021,6 +2093,10 @@ LOCAL ER rename_locked( CONST TS_UUID *id, CONST UB *name )
 		  && tad_set_attr(st_tab[slot].doc, root, "filename", name)
 		     >= E_OK ) {
 			er = om_store_save(id, 0);
+			if ( sys && er == E_OACV ) er = E_OK;	/* read-only: the copy in it left */
+			if ( er >= E_OK && kept ) {
+				(void)knl_obfile_set_tim(id, OB_TIM_UPDATED | OB_TIM_READ, &t);
+			}
 		}
 	}
 
@@ -2241,18 +2317,26 @@ LOCAL INT names_of( CONST UB *meta, SZ size, UB **names, ER *p_er )
 				INT	e = json_close(meta, i, ae);
 				INT	v = json_key(meta, i + 1, e, "name");
 
-				if ( v >= 0 && meta[v] == '"' ) {
-					if ( names != NULL ) {
-						SZ	l = 0;
+				/*
+				 * every entry, as app_key counts them, so that a place
+				 * names the same program in both: one written with no
+				 * "name" (what ファイル変換 writes) is given an empty
+				 * one, for who lists it to show the program's own
+				 */
+				if ( names != NULL ) {
+					SZ	l = 0;
 
+					if ( v >= 0 && meta[v] == '"' ) {
 						names[n] = om_json_unquote(meta, v, e, &l);
-						if ( names[n] == NULL ) {
-							*p_er = E_NOMEM;
-							return n;
-						}
+					} else if ( ( names[n] = (UB *)Kmalloc(1) ) != NULL ) {
+						names[n][0] = 0;
 					}
-					n++;
+					if ( names[n] == NULL ) {
+						*p_er = E_NOMEM;
+						return n;
+					}
 				}
+				n++;
 				i = e - 1;
 				continue;
 			}
@@ -2324,7 +2408,9 @@ EXPORT UB **om_store_apps( CONST TS_UUID *id, INT *p_n )
  * The identity of the program at a place in the applist, the same order
  * om_store_apps gives the names in ("basic-text-editor"); and the one
  * the object opens with: the first marked defaultOpen, or the first.
- * Answers the length, or -1.
+ * Answers the whole length, or -1; buf holds what fits of it (max bytes
+ * with the terminator), so a length of max or more is to be asked again
+ * with room enough.
  */
 LOCAL INT app_key( CONST UB *meta, SZ size, INT index, BOOL dflt, UB *buf, INT max )
 {
@@ -2367,12 +2453,16 @@ LOCAL INT app_key( CONST UB *meta, SZ size, INT index, BOOL dflt, UB *buf, INT m
 	if ( fs < 0 || ( !dflt && !found ) ) {
 		return -1;
 	}
+	/* what fits, cut at a letter's end; the whole length answered, as snprintf does */
 	for ( k = 0; k < fl && k < max - 1; k++ ) {
 		buf[k] = meta[fs + k];
 	}
+	if ( k < fl ) {
+		while ( k > 0 && ( meta[fs + k] & 0xC0 ) == 0x80 ) k--;
+	}
 	buf[k] = 0;
 
-	return k;
+	return fl;
 }
 
 EXPORT INT om_store_app_id( CONST TS_UUID *id, INT index, UB *buf, INT max )
@@ -2423,6 +2513,16 @@ EXPORT INT om_store_default_app( CONST TS_UUID *id, UB *buf, INT max )
 EXPORT ER om_store_set_apps( CONST TS_UUID *id, CONST UB *CONST *ids,
 			     CONST UB *CONST *names, INT n, INT dflt )
 {
+	return om_store_set_apps_data(id, ids, names, NULL, n, dflt);
+}
+
+/*
+ * The same, each entry with its 固有データ (design 11.3): datas[i] the
+ * data of entry i, NULL or empty none; datas NULL: none has any.
+ */
+EXPORT ER om_store_set_apps_data( CONST TS_UUID *id, CONST UB *CONST *ids, CONST UB *CONST *names,
+				  CONST UB *CONST *datas, INT n, INT dflt )
+{
 	UB	*meta, *val;
 	SZ	size = 0, k = 0, cap;
 	INT	at, i;
@@ -2437,6 +2537,9 @@ EXPORT ER om_store_set_apps( CONST TS_UUID *id, CONST UB *CONST *ids,
 	for ( i = 0; i < n; i++ ) {
 		cap += om_json_quote(NULL, 0, ids[i], -1)
 		     + om_json_quote(NULL, 0, names[i], -1) + 48;
+		if ( datas != NULL && datas[i] != NULL && datas[i][0] != 0 ) {
+			cap += om_json_quote(NULL, 0, datas[i], -1) + 16;
+		}
 	}
 	val = (UB *)Kmalloc(cap);
 	if ( val == NULL ) {
@@ -2456,6 +2559,12 @@ EXPORT ER om_store_set_apps( CONST TS_UUID *id, CONST UB *CONST *ids,
 		k += meta_quote(val + k, cap - k, names[i]);
 		while ( *tail != 0 ) val[k++] = (UB)*tail++;
 		while ( *d != 0 ) val[k++] = (UB)*d++;
+		if ( datas != NULL && datas[i] != NULL && datas[i][0] != 0 ) {
+			CONST char	*dk = ",\"data\":";
+
+			while ( *dk != 0 ) val[k++] = (UB)*dk++;
+			k += meta_quote(val + k, cap - k, datas[i]);
+		}
 		val[k++] = '}';
 	}
 	val[k++] = '}';
@@ -3781,8 +3890,35 @@ LOCAL void links_fix_doc( T_TAD *doc, CONST TS_UUID *host )
 	if ( knl_obfile_machine(&mine) < E_OK ) knl_memset(&mine, 0, sizeof(mine));
 	(void)tad_lnk_vol_doc(doc, &hv, &mine, vol_of_file, NULL, &failed);
 	if ( failed > 0 ) {
-		tm_printf((UB *)"om: %d links were not given their volume\n", failed);
+		DLOG(OB, (UB *)"om: %d links were not given their volume\n", failed);
 	}
+}
+
+/*
+ * A record replaced by another than the store (a program writing the
+ * object as a file): what is read of it is read again when it is next
+ * asked for, and the date its link's band shows looked for again. Any
+ * task may say so; nothing in use is freed here.
+ */
+EXPORT void om_store_outdated( CONST TS_UUID *id, INT recno )
+{
+	INT	i;
+
+	if ( id == NULL || st_tab == NULL ) {
+		return;
+	}
+	st_lock();
+	for ( i = 0; i < st_max; i++ ) {
+		if ( !st_tab[i].used || !same_id(&st_tab[i].id, id) ) {
+			continue;
+		}
+		if ( st_tab[i].recno == recno && st_tab[i].doc != NULL ) {
+			st_tab[i].redo = TRUE;
+		} else if ( st_tab[i].recno == -1 ) {
+			st_tab[i].described = FALSE;
+		}
+	}
+	st_unlock();
 }
 
 EXPORT void om_store_forget( CONST TS_UUID *id )
@@ -3857,13 +3993,26 @@ LOCAL ER om_store_save_u( CONST TS_UUID *id, INT recno )
 	return er;
 }
 
+/*
+ * Under the object's lock taken before the table's (om_obj_lock, ts/om.h),
+ * which om_obj_record_put takes again: the record's writing waits for a
+ * change of the object under way instead of being refused (E_BUSY).
+ */
 EXPORT ER om_store_save( CONST TS_UUID *id, INT recno )
 {
 	ER r;
 
+	if ( id == NULL ) {
+		return E_PAR;
+	}
+	r = om_obj_lock(id);
+	if ( r < E_OK ) {
+		return r;
+	}
 	st_lock();
 	r = om_store_save_u(id, recno);
 	st_unlock();
+	om_obj_unlock(id);
 	return r;
 }
 
@@ -3956,6 +4105,7 @@ EXPORT T_TAD *om_store_restore( CONST TS_UUID *id, INT recno,
 	}
 	st_tab[slot].doc = doc;
 	st_tab[slot].xml = copy;
+	st_tab[slot].redo = FALSE;
 
 	return doc;
 }
@@ -4024,7 +4174,7 @@ EXPORT UB *om_store_name_dup( CONST TS_UUID *id, SZ *p_len )
 			knl_memcpy(out, nm, n);
 			out[n] = 0;
 		} else {
-			tm_printf((UB *)"om: no memory for a copy of an object's name\n");
+			DLOG(OB, (UB *)"om: no memory for a copy of an object's name\n");
 		}
 	}
 	st_unlock();

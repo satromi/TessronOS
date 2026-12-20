@@ -55,6 +55,7 @@
 #include "tstdlib.h"
 #include "wsap_glue.h"
 #include "wifisim.h"
+#include <ts/dlog.h>
 
 /* The rump kernel's side (tswifi_sim.c) */
 typedef struct {
@@ -281,7 +282,7 @@ EXPORT int knl_wsap_setkey( int cipher, CONST unsigned char *addr, int idx,
 {
 	INT	er = rump_tswifisim_ap_setkey(cipher, addr, idx, key, key_len);
 
-	tm_printf((UB *)"wifisim: AP: %s key set (cipher %d, index %d, %d bytes): %d\n",
+	DLOG(WIFI, (UB *)"wifisim: AP: %s key set (cipher %d, index %d, %d bytes): %d\n",
 		  ( addr[0] & 1 ) ? "group" : "pairwise", cipher, idx, key_len, er);
 	if ( !( addr[0] & 1 ) ) cnt.ptk_set++;
 	return ( er == 0 ) ? 0 : -1;
@@ -296,7 +297,7 @@ EXPORT void knl_wsap_port( CONST unsigned char *sta, int authorized )
 		if ( stas[i].used && same(stas[i].mac, sta, 6) ) stas[i].open = ( authorized != 0 );
 	}
 	if ( authorized ) cnt.handshakes++;
-	tm_printf((UB *)"wifisim: AP: the port of %02x:%02x:%02x:%02x:%02x:%02x %s (%d)\n",
+	DLOG(WIFI, (UB *)"wifisim: AP: the port of %02x:%02x:%02x:%02x:%02x:%02x %s (%d)\n",
 		  sta[0], sta[1], sta[2], sta[3], sta[4], sta[5], authorized ? "opened" : "closed", er);
 }
 
@@ -308,7 +309,7 @@ EXPORT void knl_wsap_kick( CONST unsigned char *sta, int reason )
 
 EXPORT void knl_wsap_say( CONST char *line )
 {
-	tm_printf((UB *)"wifisim: %s", line);		/* one write: the manager's lines go between */
+	DLOG(WIFI, (UB *)"wifisim: %s", line);		/* one write: the manager's lines go between */
 }
 
 EXPORT unsigned long long knl_wsap_ms( void )
@@ -350,7 +351,7 @@ LOCAL void ap_apply( void )
 #endif
 	knl_memset(psk, 0, sizeof(psk));
 	ap_ready = ( er == 0 );
-	tm_printf((UB *)"wifisim: AP \"%s\", %s, %02x:%02x:%02x:%02x:%02x:%02x: %s (%d)\n", ap_ssid,
+	DLOG(WIFI, (UB *)"wifisim: AP \"%s\", %s, %02x:%02x:%02x:%02x:%02x:%02x: %s (%d)\n", ap_ssid,
 		  ap_wpa ? "WPA2-Personal" : "open", ap_mac[0], ap_mac[1], ap_mac[2], ap_mac[3], ap_mac[4],
 		  ap_mac[5], ap_ready ? "ready" : "not ready", er);
 }
@@ -371,7 +372,7 @@ LOCAL void look_stations( void )
 			if ( same(list[i].mac, stas[k].mac, 6) && list[i].gen == stas[k].gen ) here = TRUE;
 		}
 		if ( !here ) {
-			tm_printf((UB *)"wifisim: AP: %02x:%02x:%02x:%02x:%02x:%02x left\n", stas[k].mac[0],
+			DLOG(WIFI, (UB *)"wifisim: AP: %02x:%02x:%02x:%02x:%02x:%02x left\n", stas[k].mac[0],
 				  stas[k].mac[1], stas[k].mac[2], stas[k].mac[3], stas[k].mac[4], stas[k].mac[5]);
 			if ( AP_AUTH ) knl_wsap_leave(stas[k].mac);
 			stas[k].used = FALSE;
@@ -385,7 +386,7 @@ LOCAL void look_stations( void )
 				/* the layer's handshake done: its port open */
 				stas[k].open = TRUE;
 				cnt.handshakes++;
-				tm_printf((UB *)"wifisim: AP: the port of %02x:%02x:%02x:%02x:%02x:%02x opened\n",
+				DLOG(WIFI, (UB *)"wifisim: AP: the port of %02x:%02x:%02x:%02x:%02x:%02x opened\n",
 					  list[i].mac[0], list[i].mac[1], list[i].mac[2], list[i].mac[3],
 					  list[i].mac[4], list[i].mac[5]);
 			}
@@ -398,13 +399,13 @@ LOCAL void look_stations( void )
 		stas[k].gen = list[i].gen;
 		stas[k].open = !ap_wpa;
 		cnt.joins++;
-		tm_printf((UB *)"wifisim: AP: %02x:%02x:%02x:%02x:%02x:%02x associated (join %d, RSN element %d bytes)\n",
+		DLOG(WIFI, (UB *)"wifisim: AP: %02x:%02x:%02x:%02x:%02x:%02x associated (join %d, RSN element %d bytes)\n",
 			  list[i].mac[0], list[i].mac[1], list[i].mac[2], list[i].mac[3], list[i].mac[4],
 			  list[i].mac[5], (INT)list[i].gen, list[i].ie_len);
 		if ( AP_AUTH ) {
 			r = knl_wsap_join(list[i].mac, list[i].ie, list[i].ie_len);
 			if ( r != 0 ) {
-				tm_printf((UB *)"wifisim: AP: the station is refused (reason %d)\n", r);
+				DLOG(WIFI, (UB *)"wifisim: AP: the station is refused (reason %d)\n", r);
 				knl_wsap_kick(list[i].mac, r);
 			}
 		}
@@ -425,7 +426,7 @@ LOCAL void arp_in( CONST UB *f, INT len )
 
 		ip_str(get32(a + 14), s1);
 		ip_str(get32(a + 24), s2);
-		tm_printf((UB *)"wifisim: ARP: who has %s, tell %s\n", s2, s1);
+		DLOG(WIFI, (UB *)"wifisim: ARP: who has %s, tell %s\n", s2, s1);
 	}
 	if ( get32(a + 24) != AP_IP && ( arp_taken_ip == 0 || get32(a + 24) != arp_taken_ip ) ) return;
 	eth_head(o, a + 8, ETH_ARP);
@@ -442,7 +443,7 @@ LOCAL void arp_in( CONST UB *f, INT len )
 		knl_memcpy(o + 6, taken_mac, 6);
 		knl_memcpy(o + 22, taken_mac, 6);
 		put32(o + 28, arp_taken_ip);
-		tm_printf((UB *)"wifisim: ARP: the address asked about is another machine's: answered\n");
+		DLOG(WIFI, (UB *)"wifisim: ARP: the address asked about is another machine's: answered\n");
 	}
 	knl_memcpy(o + 32, a + 8, 10);		/* the asker's address and IP */
 	send_frame(o, 42);
@@ -523,7 +524,7 @@ LOCAL void dns_in( CONST UB *f, CONST UB *ip, CONST UB *u, INT ulen )
 	qlen = (INT)( q + 4 - m );
 	ours = ends_with(name, DOMAIN);
 	cnt.dns++;
-	tm_printf((UB *)"wifisim: DNS: %s (type %d): %s\n", name, qtype,
+	DLOG(WIFI, (UB *)"wifisim: DNS: %s (type %d): %s\n", name, qtype,
 		  !ours ? "no such name" : ( qtype == 1 ) ? "192.168.77.1" : "no such record");
 	knl_memcpy(o + 42, m, qlen);
 	o[42 + 2] = (UB)( 0x84 | ( m[2] & 0x01 ) );	/* a response, authoritative, RD as asked */
@@ -609,7 +610,7 @@ LOCAL void dhcp_in( CONST UB *f, CONST UB *ip, CONST UB *u, INT ulen )
 	if ( type == 1 ) cnt.dhcp_discover++;
 	else if ( type == 3 ) cnt.dhcp_request++;
 	ip_str(req != 0 ? req : ci, s1);
-	tm_printf((UB *)"wifisim: DHCP: %s from %02x:%02x:%02x:%02x:%02x:%02x (asks %s, flags %04x)%s\n",
+	DLOG(WIFI, (UB *)"wifisim: DHCP: %s from %02x:%02x:%02x:%02x:%02x:%02x (asks %s, flags %04x)%s\n",
 		  ( type <= 8 ) ? dhcp_name[type] : "?", b[28], b[29], b[30], b[31], b[32], b[33], s1,
 		  get16(b + 10), dhcp_on ? "" : ": not answered (DHCP off)");
 	if ( !dhcp_on ) return;
@@ -620,7 +621,7 @@ LOCAL void dhcp_in( CONST UB *f, CONST UB *ip, CONST UB *u, INT ulen )
 		reply = 2;
 	} else if ( type == 3 ) {
 		if ( dhcp_slowreq_ms > 0 && ci == 0 && now_ms() - dhcp_offer_ms < (UD)dhcp_slowreq_ms ) {
-			tm_printf((UB *)"wifisim: DHCP: the REQUEST not answered: %d ms after the OFFER\n",
+			DLOG(WIFI, (UB *)"wifisim: DHCP: the REQUEST not answered: %d ms after the OFFER\n",
 				  (INT)( now_ms() - dhcp_offer_ms ));
 			return;
 		}
@@ -634,7 +635,7 @@ LOCAL void dhcp_in( CONST UB *f, CONST UB *ip, CONST UB *u, INT ulen )
 		if ( ci == 0 && req != 0 && ( req & NET_MASK ) != ( AP_IP & NET_MASK )
 		  && dhcp_opt(b + 240, blen - 240, 54, &l) == NULL ) {
 			ip_str(req, s1);
-			tm_printf((UB *)"wifisim: DHCP: the REQUEST for %s not answered: not of this network\n", s1);
+			DLOG(WIFI, (UB *)"wifisim: DHCP: the REQUEST for %s not answered: not of this network\n", s1);
 			return;
 		}
 		reply = ( ( req != 0 && req == yi ) || ( req == 0 && ci == yi ) ) ? 5 : 6;
@@ -695,7 +696,7 @@ LOCAL void dhcp_in( CONST UB *f, CONST UB *ip, CONST UB *u, INT ulen )
 	}
 	else if ( reply == 5 ) cnt.dhcp_ack++;
 	else cnt.dhcp_nak++;
-	tm_printf((UB *)"wifisim: DHCP: %s %s to %s\n", dhcp_name[reply], s2,
+	DLOG(WIFI, (UB *)"wifisim: DHCP: %s %s to %s\n", dhcp_name[reply], s2,
 		  ( ci != 0 && !bcast ) ? "the client's address" : bcast ? "all (broadcast)" : "the client (unicast)");
 	if ( ci != 0 && !bcast ) {
 		udp_send(o, f + 6, ci, 67, 68, n);
@@ -837,7 +838,7 @@ EXPORT void knl_wifisim_ap_start( void )
 	InitSpinLock(&r_lock);
 	ring = (SLOT *)Kmalloc(sizeof(SLOT) * RX_SLOTS);
 	if ( ap_mtx <= 0 || r_sem <= 0 || ring == NULL ) {
-		tm_putstring((UB *)"wifisim: no room for the access point\n");
+		DLOG(WIFI, (UB *)"wifisim: no room for the access point\n");
 		return;
 	}
 	knl_memset(&ct, 0, sizeof(ct));
@@ -897,7 +898,7 @@ EXPORT ER knl_wifisim_ctl( CONST char *cmd )
 	INT		n;
 
 	if ( ring == NULL ) return E_NOEXS;
-	tm_printf((UB *)"wifisim: asked: %s\n", cmd);
+	DLOG(WIFI, (UB *)"wifisim: asked: %s\n", cmd);
 	if ( word_is(cmd, "air", &a) ) {
 		rump_tswifisim_air(( knl_strcmp(a, "on") == 0 ) ? 1 : 0, -1);
 		return E_OK;

@@ -51,6 +51,7 @@
 #include <ts/gpu.h>
 #include "wmobj.h"
 #include "pdraw.h"
+#include <ts/dlog.h>
 
 #define H_WIN		1
 #define H_PNL		2
@@ -94,6 +95,7 @@ typedef struct {
 	UB	*rec[2];		/* the drawing and the shape */
 	SZ	len[2];
 	BOOL	drive;			/* its panels are worked from here */
+	BOOL	keys_due;		/* made to take the keys once its program is ready ("keyslater"): not yet given */
 	TS_UUID	shows;			/* the object it shows, 0 none said */
 	T_OBDROP *drop;			/* the latest drop on it, NULL none */
 	SZ	droplen;		/* its bytes: OB_DROP_SIZE(n), or the letters and their nought */
@@ -113,8 +115,14 @@ typedef struct {
 					   keyboard, told every key and typing them */
 	INT	cand;			/* the window of the candidates listed for it (OB_WR_CAND), 0 none */
 	INT	ncand;			/* the names listed there */
+	T_WMBAR	cbar;			/* what the list's bar shows as the program last wrote it */
 	UINT	hold_code;		/* the key it holds down (WM_KEY_PUT_DOWN), 0 none */
 	UINT	hold_mods;		/* the modifiers held with it */
+	ID	unseen;			/* kept off the screen for this process (wm_obj_unseen), 0 not */
+	T_OBWCONT content;		/* its content object (OB_WR_CONTENT), the UUID zero none */
+	BOOL	has_content;
+	TS_UUID	*also;			/* the other objects it shows (OB_WR_ALSO), Kmalloc; NULL none */
+	INT	nalso;
 } WOWIN;
 
 typedef struct {
@@ -177,6 +185,7 @@ LOCAL INT		wo_nfree = 0;
  * grows.
  */
 LOCAL WOWIN		wo_none;			/* number 0: never used */
+LOCAL INT		wo_ncontent = 0;		/* windows that say a content object */
 LOCAL WOWIN		*wo_tbl0[1] = { &wo_none };
 LOCAL WOWIN		**wo_wtbl = wo_tbl0;
 LOCAL INT		wo_nwin = 0;
@@ -201,6 +210,27 @@ LOCAL INT		wo_down = 0;	/* the window the last press went down on */
 LOCAL UD		wo_down_ms = 0;	/* and when, ms since start */
 LOCAL volatile ID	wo_for_tsk = 0;	/* a task of the system's doing what a process asked */
 LOCAL volatile ID	wo_for_pid = 0;	/* and that process */
+
+/*
+ * The answers of the processes allowed, or refused, to watch and work
+ * other programs' windows (knl_wmobj_peek), by the process's UUID, so
+ * that a number used again is not taken for the process before: the
+ * latest WO_PEEK_MEMO, the oldest let go first. Under the lock; the
+ * person is asked under wo_peek_mtx, one question at a time.
+ */
+#define WO_PEEK_MEMO	64
+#define PEEK_NONE	0		/* not known: the program object is read */
+#define PEEK_YES	1
+#define PEEK_NO		2
+typedef struct {
+	TS_UUID	proc;
+	ID	pid;
+	UB	state;			/* PEEK_* */
+} WOPEEK;
+LOCAL WOPEEK		wo_peek[WO_PEEK_MEMO];
+LOCAL INT		wo_peek_next = 0;
+LOCAL ID		wo_peek_mtx = 0;
+LOCAL FP_WMPEEK		wo_peek_ask = NULL;
 
 #define LOCK()		tk_loc_mtx(wo_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(wo_mtx)
@@ -302,7 +332,32 @@ EXPORT BOOL wm_obj_shown( INT wid, TS_UUID *p_obj )
 	return got;
 }
 
-EXPORT INT wm_obj_showing( CONST TS_UUID *obj )
+/* Whether window wid has obj among the other objects it shows (OB_WR_ALSO) */
+LOCAL BOOL shows_also( INT wid, CONST TS_UUID *obj )
+{
+	BOOL	got = FALSE;
+	INT	i;
+
+	if ( wo_mtx <= 0 || wid < 1 || wid > wo_nwin ) {
+		return FALSE;
+	}
+	LOCK();
+	if ( WOW(wid).used ) {
+		for ( i = 0; i < WOW(wid).nalso && !got; i++ ) {
+			got = (BOOL)( ts_uuid_cmp(&WOW(wid).also[i], obj) == 0 );
+		}
+	}
+	UNLOCK();
+	return got;
+}
+
+/*
+ * The window nearest the viewer that shows obj: by "shows", and with also
+ * by the other objects too. Looked for among the windows wm_list gives,
+ * those of the caller's session and the system's, so that the window of
+ * another person showing the same object is not this person's.
+ */
+LOCAL INT showing( CONST TS_UUID *obj, BOOL also )
 {
 	INT	*wids, n, i, found = 0;
 	TS_UUID	u;
@@ -317,12 +372,23 @@ EXPORT INT wm_obj_showing( CONST TS_UUID *obj )
 	}
 	n = wm_list(wids, n + 1);
 	for ( i = 0; i < n && found == 0; i++ ) {
-		if ( wm_obj_shown(wids[i], &u) && ts_uuid_cmp(&u, obj) == 0 ) {
+		if ( ( wm_obj_shown(wids[i], &u) && ts_uuid_cmp(&u, obj) == 0 )
+		  || ( also && shows_also(wids[i], obj) ) ) {
 			found = wids[i];
 		}
 	}
 	Kfree(wids);
 	return found;
+}
+
+EXPORT INT wm_obj_showing( CONST TS_UUID *obj )
+{
+	return showing(obj, TRUE);
+}
+
+EXPORT INT wm_obj_showing_main( CONST TS_UUID *obj )
+{
+	return showing(obj, FALSE);
 }
 
 EXPORT ER wm_obj_shows( INT wid, CONST TS_UUID *obj )
@@ -410,6 +476,7 @@ EXPORT void knl_wmobj_close( INT wid )
 	TS_UUID	u;
 	UB	*r0 = NULL, *r1 = NULL;
 	T_OBDROP *dr = NULL;
+	TS_UUID	*also = NULL;
 	BOOL	was = FALSE;
 	INT	cpop;
 	UINT	hold_code = 0, hold_mods = 0;
@@ -425,6 +492,13 @@ EXPORT void knl_wmobj_close( INT wid )
 		dr = WOW(wid).drop;
 		WOW(wid).drop = NULL;
 		WOW(wid).used = FALSE;
+		if ( WOW(wid).has_content ) {
+			WOW(wid).has_content = FALSE;
+			wo_ncontent--;
+		}
+		also = WOW(wid).also;
+		WOW(wid).also = NULL;
+		WOW(wid).nalso = 0;
 		was = TRUE;
 		hold_code = WOW(wid).hold_code;
 		hold_mods = WOW(wid).hold_mods;
@@ -446,13 +520,44 @@ EXPORT void knl_wmobj_close( INT wid )
 	if ( r0 != NULL ) Kfree(r0);
 	if ( r1 != NULL ) Kfree(r1);
 	if ( dr != NULL ) Kfree(dr);
+	if ( also != NULL ) Kfree(also);
 	if ( cpop > 0 ) {
 		(void)wm_close(cpop);
 		wm_update();
 	}
 	if ( was ) {
+		knl_wmfunc_win_end(wid);	/* its items, its calls and what they lent go with it */
 		knl_ob_post(&u, -1, OB_E_DELETE, NULL);
 	}
+}
+
+EXPORT BOOL knl_wmobj_content_of( INT wid, T_OBWCONT *c )
+{
+	BOOL	has = FALSE;
+
+	if ( wo_mtx <= 0 || wid < 1 || wid > wo_nwin || c == NULL ) {
+		return FALSE;
+	}
+	LOCK();
+	if ( WOW(wid).used && WOW(wid).has_content ) {
+		*c = WOW(wid).content;
+		has = TRUE;
+	}
+	UNLOCK();
+	return has;
+}
+
+EXPORT ID knl_wmobj_maker_of( INT wid )
+{
+	ID	m = 0;
+
+	if ( wo_mtx <= 0 || wid < 1 || wid > wo_nwin ) {
+		return 0;
+	}
+	LOCK();
+	if ( WOW(wid).used ) m = WOW(wid).maker;
+	UNLOCK();
+	return m;
 }
 
 LOCAL ER fr_remove( INT h );
@@ -468,6 +573,8 @@ LOCAL ER fr_remove( INT h );
  * (ob_lst_obj), and in the table of what is made on its own. The surfaces
  * it drew any window in go first.
  */
+LOCAL void unseen_prc_end( ID pid );
+
 EXPORT void knl_wmobj_prc_end( ID pid )
 {
 	INT	*wids, n = 0, i;
@@ -476,6 +583,7 @@ EXPORT void knl_wmobj_prc_end( ID pid )
 	if ( wo_mtx <= 0 || pid <= 0 ) {
 		return;
 	}
+	unseen_prc_end(pid);		/* the windows it worked unseen shown to the person */
 	knl_wm_surf_prc_end(pid);
 	knl_wm_gsurf_prc_end(pid);		/* the BOs it gave: its windows keep the last picture */
 	LOCK();
@@ -619,6 +727,52 @@ LOCAL BOOL pnl_slot( INT pid )
 	return TRUE;
 }
 
+/*
+ * A choice made on a program's menu before the program's call waits for
+ * it (knl_wmobj_menu_run). The menu is an object, and can be worked by a
+ * script's operation, from the moment it is opened (wm_menu_open), which
+ * is a little before the call begins to wait: a choice made then is kept
+ * by the menu's panel, and the wait takes it as it begins. A panel closed,
+ * or opened anew under the same number, has none. Under the lock.
+ */
+#define WO_MPEND	8
+typedef struct {
+	BOOL	used;
+	INT	pid;			/* the menu's root panel */
+	INT	cmd;			/* what was chosen, 0 nothing (put away) */
+	ID	by;			/* the process that wrote the operation */
+} WOMPEND;
+LOCAL WOMPEND	wo_mpend[WO_MPEND];
+
+LOCAL void mpend_drop( INT pid )
+{
+	INT	i;
+
+	for ( i = 0; i < WO_MPEND; i++ ) {
+		if ( wo_mpend[i].used && wo_mpend[i].pid == pid ) {
+			wo_mpend[i].used = FALSE;
+		}
+	}
+}
+
+/* A choice on menu pid kept until its wait begins: the one before it on that menu replaced */
+LOCAL void mpend_keep( INT pid, INT cmd, ID by )
+{
+	INT	i, at = -1;
+
+	mpend_drop(pid);
+	for ( i = 0; i < WO_MPEND && at < 0; i++ ) {
+		if ( !wo_mpend[i].used ) at = i;
+	}
+	if ( at < 0 ) {
+		at = 0;				/* every one held: a menu that will not be waited for any more gives way */
+	}
+	wo_mpend[at].used = TRUE;
+	wo_mpend[at].pid = pid;
+	wo_mpend[at].cmd = cmd;
+	wo_mpend[at].by = by;
+}
+
 EXPORT ER knl_wmobj_panel( INT pid )
 {
 	WOPNL	p;
@@ -629,7 +783,7 @@ EXPORT ER knl_wmobj_panel( INT pid )
 		return E_OK;			/* no objects' layer: nothing to be */
 	}
 	if ( pid >= WO_PNL_H ) {
-		tm_printf((UB *)"wmobj: %d panels open at once: panel %d is not opened, its parts could have no handles\n",
+		DLOG(WM, (UB *)"wmobj: %d panels open at once: panel %d is not opened, its parts could have no handles\n",
 			  pid - 1, pid);
 		return E_LIMIT;
 	}
@@ -669,6 +823,7 @@ EXPORT ER knl_wmobj_panel( INT pid )
 	}
 	old = WOP(pid).part;
 	WOP(pid) = p;
+	mpend_drop(pid);
 	UNLOCK();
 	if ( old != NULL ) {
 		Kfree(old);
@@ -734,6 +889,7 @@ EXPORT void knl_wmobj_panel_close( INT pid )
 		}
 	}
 	LOCK();
+	mpend_drop(pid);
 	if ( WOP(pid).used ) {
 		u = WOP(pid).uuid;
 		WOP(pid).used = FALSE;
@@ -773,6 +929,28 @@ LOCAL void notice_of( CONST T_WMEV *ev, T_OBNTM *n )
 		n->dz = ev->dz;
 	}
 	n->imode = wm_msg_get_mode();	/* as before this key: a mode key works after the notice (wm_read_event) */
+}
+
+/* A notice to a window by its number, if it is one, and who did what it tells of */
+LOCAL void win_post_by( INT wid, UINT event, CONST T_WMEV *ev, ID by, UINT how )
+{
+	T_OBNTM	n;
+	TS_UUID	u;
+	BOOL	known = FALSE;
+
+	if ( wid < 1 || wid > wo_nwin ) {
+		return;
+	}
+	LOCK();
+	if ( WOW(wid).used ) {
+		u = WOW(wid).uuid;
+		known = TRUE;
+	}
+	UNLOCK();
+	if ( known ) {
+		notice_of(ev, &n);
+		knl_ob_post_by(&u, &u, -1, event, &n, by, how);
+	}
 }
 
 /* A notice to a window by its number, if it is one */
@@ -821,14 +999,356 @@ LOCAL INT *used_pids( INT *p_n )
 	return pids;
 }
 
-LOCAL void drive_panels( CONST T_WMEV *ev )
+/* ---------------------------------------------------------------- keys in their program's order */
+
+/*
+ * The keys typed into a program's window are worked on its panels -- a
+ * box, the かな漢字変換 in it, the button Enter presses -- when the
+ * program has read up to them, not as they come (design 10.11.2, 入力と
+ * 応答の順序). A program reads its notices one at a time and answers
+ * each before it reads the next: what it does in answer to an input
+ * before a key -- a box filled with the cell just pressed, the keys given
+ * to another part, a panel put on a window just made -- is then done
+ * before the key reaches the panel, as a toolkit's widgets and the input
+ * method take a key in the order of the client's queue of events.
+ *
+ * The key's notice to the window goes into the program's channel marked
+ * (knl_ob_post_mark), and the key waits here, by its window. The reader
+ * that takes the notice off works the key in its own task before its
+ * read returns (kq_taken), on the panels the window has then, in the
+ * input mode it was typed in; the program then finds them already
+ * changed by it. A key whose notice does not go into a channel of its
+ * program (no request for keys, a channel full) is worked as it comes,
+ * as is every key of the system's windows and every key while a menu is
+ * open; one behind keys still waiting for the same window has those
+ * worked first, so that the keys keep their order. A press, a let go or
+ * the wheel on the window has the keys still waiting for it worked first,
+ * for the same reason, so that a program told of a button pressed reads
+ * its boxes with every key typed before the press in them.
+ *
+ * The queue has no number of its own for how many keys may wait: each
+ * waits while its notice is in its program's channel, and the channel's
+ * room is what bounds them. A program that stops reading fills its
+ * channel, a key's notice no longer goes in, and the window's keys are
+ * then worked as they come, the oldest first, as before; so are they
+ * when the queue cannot be made larger (no memory, or WO_KQ_MAX places).
+ * A window closed lets its keys be worked on nothing when they are read;
+ * a channel let go of lets the keys of its notices go.
+ *
+ * The keys of one window are worked by one task at a time (kq_wmtx): the
+ * reader working the key it took, or the input's task working the keys
+ * of a window waiting before an input to it that does not wait. The
+ * input's task takes kq_wmtx only when the window has keys waiting or
+ * being worked (kq_busy), so that typing never holds it back behind a
+ * reader; when it does, it waits for one key's work at most. A key the
+ * reader has taken off the queue is thus worked before an input the
+ * input's task works after it, and a key the input's task has worked
+ * from the queue first is not worked again by the reader that comes to
+ * its notice after. kq_wmtx is taken before any other lock (the panels',
+ * the window manager's, the objects', a channel's), by a task holding
+ * none of them; what is put on the screen (wm_update, which waits for
+ * the compositor) is asked for once it is let go.
+ *
+ * The queue's lock (kq_mtx) is taken last of all: under it nothing else
+ * is locked but the memory's, and a key is worked after it is let go.
+ * kq_dropped is called under a channel's lock and takes this one alone.
+ */
+LOCAL BOOL menu_open( void );
+
+#define WO_KQ_FIRST	16		/* places the queue starts with; doubled as it needs */
+#define WO_KQ_MAX	0xFFFF		/* places a mark can name */
+
+typedef struct {
+	BOOL	used;
+	UW	mark;			/* the place (low 16 bits, 1 up) and a generation, as the notice carries it */
+	UINT	imode;			/* the input mode it was typed in */
+	UD	seq;			/* the order the keys came in */
+	T_WMEV	ev;			/* ev.wid: the window it was typed into */
+} WOKEY;
+
+LOCAL WOKEY	*wo_kq = NULL;		/* wo_kq_cap places, under kq_mtx */
+LOCAL INT	wo_kq_cap = 0;
+LOCAL UW	wo_kq_gen = 0;
+LOCAL UD	wo_kq_seq = 0;
+LOCAL volatile INT wo_kq_n = 0;
+LOCAL INT	wo_kq_working = 0;	/* the window whose key a reader is working, under kq_wmtx; 0 none */
+LOCAL ID	kq_mtx = 0;
+LOCAL ID	kq_wmtx = 0;
+
+#define KQLOCK()	tk_loc_mtx(kq_mtx, TMO_FEVR)
+#define KQUNLOCK()	tk_unl_mtx(kq_mtx)
+#define KQWORK()	( ( kq_wmtx > 0 ) ? (void)tk_loc_mtx(kq_wmtx, TMO_FEVR) : (void)0 )
+#define KQDONE()	( ( kq_wmtx > 0 ) ? (void)tk_unl_mtx(kq_wmtx) : (void)0 )
+
+/* A key put to wait for its program: its mark, 0 when there is no room (it is then worked as it comes) */
+LOCAL UW kq_add( CONST T_WMEV *ev, UINT imode )
+{
+	INT	i, free = -1;
+	UW	mark = 0;
+
+	if ( kq_mtx <= 0 ) {
+		return 0;
+	}
+	KQLOCK();
+	for ( i = 0; i < wo_kq_cap && free < 0; i++ ) {
+		if ( !wo_kq[i].used ) free = i;
+	}
+	if ( free < 0 && wo_kq_cap < WO_KQ_MAX ) {
+		/* full: twice as many places, the keys waiting kept in theirs (their marks name them) */
+		INT	cap = ( wo_kq_cap > 0 ) ? wo_kq_cap * 2 : WO_KQ_FIRST;
+		WOKEY	*t;
+
+		if ( cap > WO_KQ_MAX ) cap = WO_KQ_MAX;
+		t = (WOKEY *)Kcalloc((SZ)cap, sizeof(WOKEY));
+		if ( t != NULL ) {
+			if ( wo_kq != NULL ) {
+				knl_memcpy(t, wo_kq, (INT)( sizeof(WOKEY) * (SZ)wo_kq_cap ));
+				Kfree(wo_kq);
+			}
+			free = wo_kq_cap;
+			wo_kq = t;
+			wo_kq_cap = cap;
+		}
+	}
+	if ( free >= 0 ) {
+		WOKEY	*k = &wo_kq[free];
+
+		wo_kq_gen = ( wo_kq_gen + 1 ) & 0xFFFFU;
+		if ( wo_kq_gen == 0 ) wo_kq_gen = 1;
+		mark = ( wo_kq_gen << 16 ) | (UW)( free + 1 );
+		k->used = TRUE;
+		k->mark = mark;
+		k->imode = imode;
+		k->seq = ++wo_kq_seq;
+		k->ev = *ev;
+		wo_kq_n++;
+	}
+	KQUNLOCK();
+	return mark;
+}
+
+/*
+ * The key of a mark taken off the queue: FALSE when it is not waiting
+ * (worked or let go already). working: the window is marked as having a
+ * key worked by the caller, under kq_wmtx, until kq_worked.
+ */
+LOCAL BOOL kq_take( UW mark, WOKEY *out, BOOL working )
+{
+	INT	i = (INT)( mark & 0xFFFF ) - 1;
+	BOOL	got = FALSE;
+
+	if ( kq_mtx <= 0 || i < 0 ) {
+		return FALSE;
+	}
+	KQLOCK();
+	if ( i < wo_kq_cap && wo_kq[i].used && wo_kq[i].mark == mark ) {
+		*out = wo_kq[i];
+		wo_kq[i].used = FALSE;
+		wo_kq_n--;
+		if ( working ) {
+			wo_kq_working = out->ev.wid;
+		}
+		got = TRUE;
+	}
+	KQUNLOCK();
+	return got;
+}
+
+LOCAL void kq_worked( void )
+{
+	KQLOCK();
+	wo_kq_working = 0;
+	KQUNLOCK();
+}
+
+/* Whether window wid has keys waiting, or one being worked by a reader */
+LOCAL BOOL kq_busy( INT wid )
+{
+	INT	i;
+	BOOL	busy = FALSE;
+
+	if ( kq_mtx <= 0 || wid <= 0 ) {
+		return FALSE;
+	}
+	KQLOCK();
+	busy = (BOOL)( wo_kq_working == wid );
+	for ( i = 0; i < wo_kq_cap && wo_kq_n > 0 && !busy; i++ ) {
+		busy = (BOOL)( wo_kq[i].used && wo_kq[i].ev.wid == wid );
+	}
+	KQUNLOCK();
+	return busy;
+}
+
+/* The oldest key waiting for window wid, before 'before' (0: any), taken off */
+LOCAL BOOL kq_oldest( INT wid, UD before, WOKEY *out )
+{
+	INT	i, at = -1;
+
+	if ( kq_mtx <= 0 ) {
+		return FALSE;
+	}
+	KQLOCK();
+	for ( i = 0; i < wo_kq_cap && wo_kq_n > 0; i++ ) {
+		if ( wo_kq[i].used && wo_kq[i].ev.wid == wid && ( before == 0 || wo_kq[i].seq < before )
+		  && ( at < 0 || wo_kq[i].seq < wo_kq[at].seq ) ) {
+			at = i;
+		}
+	}
+	if ( at >= 0 ) {
+		*out = wo_kq[at];
+		wo_kq[at].used = FALSE;
+		wo_kq_n--;
+	}
+	KQUNLOCK();
+	return (BOOL)( at >= 0 );
+}
+
+/*
+ * A key worked on the panels its window has now, as the person's key
+ * is, in the mode it was typed in, in the caller's task, under kq_wmtx.
+ * TRUE when a panel took it to work (the screen to be brought up to date).
+ */
+LOCAL BOOL kq_work( CONST WOKEY *k )
+{
+	INT	*pids, n = 0, i;
+	UINT	ans;
+	BOOL	menu, any = FALSE;
+
+	pids = used_pids(&n);
+	for ( i = 0; i < n; i++ ) {
+		if ( wm_panel_wid(pids[i]) == k->ev.wid && knl_pn_count(pids[i], &menu) >= 0 && !menu ) {
+			ans = WM_ANS_NONE;
+			(void)knl_pn_key_in(pids[i], &k->ev, k->imode, &ans);
+			any = TRUE;
+		}
+	}
+	if ( pids != NULL ) Kfree(pids);
+	return any;
+}
+
+/* Every key waiting for window wid (before 'before', 0 all) worked now, the oldest first; under kq_wmtx */
+LOCAL BOOL kq_flush( INT wid, UD before )
+{
+	WOKEY	k;
+	BOOL	any = FALSE;
+
+	while ( wo_kq_n > 0 && kq_oldest(wid, before, &k) ) {
+		if ( kq_work(&k) ) any = TRUE;
+	}
+	return any;
+}
+
+/* The reader took the key's notice off its channel: the keys before it, then the key, worked in its task */
+LOCAL void kq_taken( UW mark )
+{
+	WOKEY	k;
+	BOOL	any = FALSE;
+
+	KQWORK();
+	if ( kq_take(mark, &k, TRUE) ) {
+		any = kq_flush(k.ev.wid, k.seq);
+		if ( kq_work(&k) ) any = TRUE;
+		kq_worked();
+	}
+	KQDONE();
+	if ( any ) {
+		wm_update();
+	}
+}
+
+/* The notice went with its channel: the key is let go of. Under the channel's lock. */
+LOCAL void kq_dropped( UW mark )
+{
+	WOKEY	k;
+
+	(void)kq_take(mark, &k, FALSE);
+}
+
+/*
+ * Whether a key to the window its event names waits for its program to
+ * read up to it: a program's window the window layer works (driven),
+ * with no menu open to take the keys first. *p_maker: the program.
+ */
+LOCAL BOOL kq_waits_for( CONST T_WMEV *ev, ID *p_maker )
+{
+	BOOL	drive;
+
+	if ( kq_mtx <= 0 || ev->wid < 1 || ev->wid > wo_nwin || menu_open()
+	  || ( *p_maker = wm_obj_maker(ev->wid) ) <= 0 ) {
+		return FALSE;
+	}
+	LOCK();
+	drive = WOW(ev->wid).used && WOW(ev->wid).drive;
+	UNLOCK();
+	return drive;
+}
+
+/*
+ * A key's notice to its window: KQ_WAIT when it went into its program's
+ * channel to wait there (its window's panels take it when it is read),
+ * KQ_TOLD when it was told unmarked and is worked as it comes, KQ_NONE
+ * when it is not one to wait and is still to be told. Either way the
+ * keys still waiting for the window are worked before one that does not
+ * wait (drive_panels, kq_busy).
+ */
+#define KQ_NONE		0
+#define KQ_WAIT		1
+#define KQ_TOLD		2
+
+LOCAL INT kq_post( CONST T_WMEV *ev )
+{
+	T_OBNTM	n;
+	TS_UUID	u;
+	WOKEY	k;
+	ID	maker = 0;
+	UW	mark;
+	BOOL	known = FALSE;
+
+	if ( !kq_waits_for(ev, &maker) ) {
+		return KQ_NONE;
+	}
+	mark = kq_add(ev, wm_msg_get_mode());
+	if ( mark == 0 ) {
+		return KQ_NONE;			/* no room for it: worked as it comes, after the keys waiting */
+	}
+	LOCK();
+	if ( WOW(ev->wid).used ) {
+		u = WOW(ev->wid).uuid;
+		known = TRUE;
+	}
+	UNLOCK();
+	if ( !known ) {
+		(void)kq_take(mark, &k, FALSE);
+		return KQ_NONE;
+	}
+	notice_of(ev, &n);
+	if ( knl_ob_post_mark(&u, OB_E_KEY, &n, maker, mark) ) {
+		return KQ_WAIT;
+	}
+	/* in no channel of the program's (no request for keys, a channel full): not waited for */
+	(void)kq_take(mark, &k, FALSE);
+	return KQ_TOLD;
+}
+
+/* waits: the input is a key waiting for its program (kq_post), not worked on the window's panels now */
+LOCAL void drive_panels( CONST T_WMEV *ev, BOOL waits )
 {
 	INT	*pids, n = 0, i, cmd;
 	UINT	ans;
-	BOOL	menu, drive = FALSE;
+	BOOL	menu, drive = FALSE, held = FALSE, drew = FALSE;
 
 	if ( ev->wid < 1 || ev->wid > wo_nwin ) {
 		return;
+	}
+	/*
+	 * An input to the window worked now, behind keys still waiting for
+	 * it (or one a reader is working): those go first
+	 */
+	if ( !waits && ( ev->type == HID_EV_KEY_DOWN || ev->type == HID_EV_BTN_DOWN
+		      || ev->type == HID_EV_BTN_UP || ev->type == HID_EV_WHEEL ) && kq_busy(ev->wid) ) {
+		KQWORK();
+		held = TRUE;
+		if ( kq_flush(ev->wid, 0) ) drew = TRUE;
 	}
 	pids = used_pids(&n);
 	LOCK();
@@ -854,22 +1374,28 @@ LOCAL void drive_panels( CONST T_WMEV *ev )
 				(void)wm_menu_event(pids[i], ev, &cmd);
 				if ( cmd != 0 && ev->type == HID_EV_BTN_UP ) {
 					wm_panel_close(pids[i]);
-					wm_update();
+					drew = TRUE;
 				}
 			} else if ( ev->type == HID_EV_BTN_DOWN ) {
 				wm_panel_close(pids[i]);	/* pressed elsewhere: let go of */
-				wm_update();
+				drew = TRUE;
 			}
-		} else if ( drive && pwid == ev->wid
+		} else if ( drive && pwid == ev->wid && !waits
 			 && !( ( ev->type == HID_EV_BTN_DOWN || ev->type == HID_EV_BTN_UP )
 			       && ev->code != 0 ) ) {
 			/* the parts are worked by the main button; the other opens the menu */
 			ans = WM_ANS_NONE;
 			(void)wm_panel_event(pids[i], ev, &ans);
-			wm_update();
+			drew = TRUE;
 		}
 	}
 	if ( pids != NULL ) Kfree(pids);
+	if ( held ) {
+		KQDONE();
+	}
+	if ( drew ) {
+		wm_update();
+	}
 }
 
 /*
@@ -892,7 +1418,23 @@ typedef struct {
 	ID	tskid;			/* who waits */
 	T_WMCLICK ck;			/* the opening press, to its release */
 	UD	skip;			/* the opening release, taken before the menu was: not the menu's, 0 none */
+	ID	by;			/* who chose: 0 the person, or the process that wrote the operation */
+	UINT	how;			/* OB_BY_PERSON, OB_BY_OPE */
 } WOMSESS;
+
+/*
+ * Who chose what each task's last menu answered (knl_wmobj_menu_by), by
+ * the task that waited for it: kept after the menu goes, for what the
+ * task does with the answer next (mn_tail_do). The oldest gives way.
+ */
+#define WO_MBY		16
+typedef struct {
+	ID	tskid;
+	ID	by;
+	UINT	how;
+} WOMBY;
+LOCAL WOMBY		wo_mby[WO_MBY];
+LOCAL INT		wo_mby_next = 0;
 
 /*
  * The menus of processes waited for, as many as are open at once: each
@@ -963,6 +1505,11 @@ LOCAL BOOL menu_open( void )
 	return open;
 }
 
+EXPORT BOOL knl_wmobj_menu_up( void )
+{
+	return menu_open();
+}
+
 LOCAL void drive_menus( CONST T_WMEV *ev )
 {
 	BOOL	on;
@@ -982,7 +1529,7 @@ LOCAL void drive_menus( CONST T_WMEV *ev )
 		if ( k != WM_CK_PASS ) {
 			/* a click: the menu stays; another button while it is held, said as the desktop's menus say it */
 			if ( k == WM_CK_EAT ) {
-				tm_printf((UB *)"wmobj: menu: button %d %s while the menu's is held: not taken\n",
+				DLOG(WM, (UB *)"wmobj: menu: button %d %s while the menu's is held: not taken\n",
 					  ev->code, ( ev->type == HID_EV_BTN_DOWN ) ? "pressed" : "let go");
 			}
 			continue;
@@ -1051,12 +1598,24 @@ EXPORT INT knl_wmobj_menu_run( INT pid, UD when )
 		s->when = when;
 		s->cmd = 0;
 		s->tskid = tk_get_tid();
+		s->by = 0;
+		s->how = OB_BY_PERSON;
 		wm_click_begin(&s->ck, when, WM_CK_FIND);	/* the button of the press at when */
 		s->skip = 0;
 		if ( s->ck.code < 32 && wo_up_when[s->ck.code] != 0 && wo_up_when[s->ck.code] >= when ) {
 			/* the opening button let go already: a click, the menu stays */
 			s->ck.live = FALSE;
 			s->skip = wo_up_when[s->ck.code];
+		}
+		/* chosen already, by an operation written before this wait began */
+		for ( i = 0; i < WO_MPEND; i++ ) {
+			if ( wo_mpend[i].used && wo_mpend[i].pid == pid ) {
+				wo_mpend[i].used = FALSE;
+				s->by = wo_mpend[i].by;
+				s->how = OB_BY_OPE;
+				s->cmd = wo_mpend[i].cmd;
+				s->done = TRUE;
+			}
 		}
 	}
 	UNLOCK();
@@ -1076,12 +1635,43 @@ EXPORT INT knl_wmobj_menu_run( INT pid, UD when )
 	LOCK();
 	cmd = s->cmd;
 	s->used = FALSE;
+	for ( i = 0; i < WO_MBY && wo_mby[i].tskid != s->tskid; i++ ) ;
+	if ( i == WO_MBY ) {
+		i = wo_mby_next;
+		wo_mby_next = ( wo_mby_next + 1 ) % WO_MBY;
+	}
+	wo_mby[i].tskid = s->tskid;
+	wo_mby[i].by = ( cmd > 0 ) ? s->by : 0;
+	wo_mby[i].how = ( cmd > 0 ) ? s->how : OB_BY_PERSON;
 	for ( i = 0; i < wo_nms && ( !WOM(i).used || WOM(i).done ); i++ ) ;
 	if ( i == wo_nms ) {
 		tk_clr_flg(wo_ms_flg, 0);	/* nobody else is waiting */
 	}
 	UNLOCK();
 	return cmd;
+}
+
+EXPORT ID knl_wmobj_menu_by( UINT *p_how )
+{
+	ID	tid = tk_get_tid(), by = 0;
+	UINT	how = OB_BY_PERSON;
+	INT	i;
+
+	if ( wo_mtx > 0 ) {
+		LOCK();
+		for ( i = 0; i < WO_MBY; i++ ) {
+			if ( wo_mby[i].tskid == tid ) {
+				by = wo_mby[i].by;
+				how = wo_mby[i].how;
+				break;
+			}
+		}
+		UNLOCK();
+	}
+	if ( p_how != NULL ) {
+		*p_how = how;
+	}
+	return by;
 }
 
 LOCAL UD now_ms( void )
@@ -1094,6 +1684,12 @@ LOCAL UD now_ms( void )
 
 /* While the desktop asks something over a program's window, the input is its panel's */
 LOCAL volatile INT	wo_quiet = 0;
+
+/* Whether the programs are told nothing now (wminput.c: their frames are not worked either) */
+EXPORT BOOL knl_wmobj_quiet( void )
+{
+	return (BOOL)( wo_quiet > 0 );
+}
 
 EXPORT void wm_obj_quiet( BOOL on )
 {
@@ -1112,10 +1708,14 @@ EXPORT void wm_obj_quiet( BOOL on )
 /*
  * The candidates of a conversion, listed for a plain window (OB_WR_CAND):
  * a window of the window manager's own, in front and never having the
- * keys, drawn as the list under a box of a panel is (pd_cand_draw). It
- * is the system's, not the program's, so every program that converts
- * shows the same list; the program only says what is in it.
+ * keys, with the standard frame and a scroll bar down its right side,
+ * the names in its work area (pd_cand_draw) and the bar's knob over the
+ * page shown among all the candidates. It is the system's, not the
+ * program's, so every program that converts shows the same list; the
+ * program only says what is in it, and turns its pages when the bar is
+ * worked (OB_CAND_PREV, OB_CAND_NEXT, OB_CAND_TO).
  */
+#define CAND_ATTR	( WM_ATTR_POPUP | WM_ATTR_NOFOCUS | WM_ATTR_MENU | WM_ATTR_FRAME | WM_ATTR_RBAR )
 
 /* The window the list pop is for, 0 none: called with the lock held */
 LOCAL INT cand_owner( INT pop )
@@ -1131,19 +1731,37 @@ LOCAL INT cand_owner( INT pop )
 }
 
 /*
- * The list put up, changed or taken away as c says; its place from the
- * composition's box in the work area of window wid, under it or, with
- * no room below, over it, and kept on the screen
+ * What the bar shows: the candidates from first (from 1) of total, n of
+ * them; all of them when the program says no more than it lists
  */
-LOCAL ER cand_put( INT wid, CONST T_OBWCAND *c )
+LOCAL void cand_bar( CONST T_OBWCAND *c, INT n, T_WMBAR *b )
+{
+	if ( c->first >= 1 && c->total > n && c->first + n - 1 <= c->total ) {
+		b->lo = 1;
+		b->hi = c->total + 1;
+		b->clo = c->first;
+		b->chi = c->first + n;
+	} else {
+		b->lo = b->clo = 0;
+		b->hi = b->chi = n;
+	}
+}
+
+/*
+ * The list of c put up for the composition in the work area of window
+ * wid, in pop when it is up already or else in a window opened for it:
+ * under the composition's box or, with no room below, over it, and kept
+ * on the screen. The list's window, 0 when c has no names to show, or an
+ * error; with it how many names it shows and what its bar shows. The
+ * lists of plain windows (cand_put) and of the boxes of panels (part.c)
+ * are put up alike.
+ */
+EXPORT INT knl_wm_cand_show( INT wid, INT pop, CONST T_OBWCAND *c, INT *p_n, T_WMBAR *p_bar )
 {
 	T_WMWIN		w;
 	T_DPRECT	o;
-	INT		pop, n, at, cw, ch, sw, sh, gid;
+	INT		n, at, cw, ch, fw, fh, sw, sh, gid;
 
-	LOCK();
-	pop = WOW(wid).used ? WOW(wid).cand : 0;
-	UNLOCK();
 	/* as many of the names as are there whole, each shorter than a box's letters */
 	for ( n = 0, at = 0; n < c->n && n < OB_CAND_MAX; n++ ) {
 		INT	len = 0;
@@ -1152,21 +1770,16 @@ LOCAL ER cand_put( INT wid, CONST T_OBWCAND *c )
 		if ( at + len >= OB_CAND_BYTES || len >= PD_CONV_TEXT ) break;
 		at += len + 1;
 	}
+	*p_n = n;
 	if ( n <= 0 ) {
-		if ( pop > 0 ) {
-			LOCK();
-			if ( WOW(wid).cand == pop ) WOW(wid).cand = 0;
-			WOW(wid).ncand = 0;
-			UNLOCK();
-			(void)wm_close(pop);
-			wm_update();
-		}
-		return E_OK;
+		return 0;
 	}
 	if ( wm_ref(wid, &w) < E_OK ) {
 		return E_NOEXS;
 	}
+	/* the work area the names take, and the frame and bar round it */
 	pd_cand_size(c->names, n, c->total, &cw, &ch);
+	wm_frame_of(CAND_ATTR, &fw, &fh);
 	{
 		T_DPRECT	on;
 
@@ -1176,63 +1789,210 @@ LOCAL ER cand_put( INT wid, CONST T_OBWCAND *c )
 	}
 	o.left = w.work.left + c->x;
 	o.top = w.work.top + c->bottom + 2;
-	if ( o.top + ch > sh && w.work.top + c->top - 2 - ch >= 0 ) {
-		o.top = w.work.top + c->top - 2 - ch;
+	if ( o.top + ch + fh > sh && w.work.top + c->top - 2 - ch - fh >= 0 ) {
+		o.top = w.work.top + c->top - 2 - ch - fh;
 	}
-	if ( o.left + cw > sw ) o.left = sw - cw;
+	if ( o.left + cw + fw > sw ) o.left = sw - cw - fw;
 	if ( o.left < 0 ) o.left = 0;
-	o.right = o.left + cw;
-	o.bottom = o.top + ch;
+	o.right = o.left + cw + fw;
+	o.bottom = o.top + ch + fh;
 	if ( pop > 0 ) {
 		(void)wm_move(pop, &o);
 		(void)wm_raise(pop);
 	} else {
-		pop = wm_open(&o, WM_ATTR_POPUP | WM_ATTR_NOFOCUS | WM_ATTR_MENU, NULL);
+		pop = wm_open(&o, CAND_ATTR, NULL);
 		if ( pop <= 0 ) {
 			return ( pop < 0 ) ? (ER)pop : E_LIMIT;
 		}
 	}
-	LOCK();
-	if ( WOW(wid).used ) {
-		WOW(wid).cand = pop;
-		WOW(wid).ncand = n;
-	}
-	UNLOCK();
+	cand_bar(c, n, p_bar);
+	(void)wm_set_bar(pop, WM_BAR_R, p_bar);
 	gid = wm_gid(pop);
 	if ( gid >= 0 ) {
 		pd_cand_draw(gid, cw, ch, c->names, n, ( c->chosen < n ) ? c->chosen : -1, c->first, c->total);
-		o.right -= o.left;
-		o.bottom -= o.top;
 		o.left = o.top = 0;
+		o.right = cw;
+		o.bottom = ch;
 		(void)wm_damage(pop, &o);
 	}
 	wm_update();
+	return pop;
+}
+
+/* The list put up, changed or taken away as c says (knl_wm_cand_show) */
+LOCAL ER cand_put( INT wid, CONST T_OBWCAND *c )
+{
+	T_WMBAR		bar;
+	INT		pop, got, n;
+
+	LOCK();
+	pop = WOW(wid).used ? WOW(wid).cand : 0;
+	UNLOCK();
+	got = knl_wm_cand_show(wid, pop, c, &n, &bar);
+	if ( got <= 0 ) {
+		if ( got == 0 && pop > 0 ) {
+			LOCK();
+			if ( WOW(wid).cand == pop ) WOW(wid).cand = 0;
+			WOW(wid).ncand = 0;
+			UNLOCK();
+			(void)wm_close(pop);
+			wm_update();
+		}
+		return ( got < 0 ) ? (ER)got : E_OK;
+	}
+	LOCK();
+	if ( WOW(wid).used ) {
+		WOW(wid).cand = got;
+		WOW(wid).ncand = n;
+		WOW(wid).cbar = bar;
+	}
+	UNLOCK();
 	return E_OK;
 }
 
-/* A press on a list: the name under it told to the window it is for, as a press on OB_WR_CAND */
+/*
+ * The bar of a list worked: told to the window the list is for as a
+ * press on OB_WR_CAND with the code of the page asked for, the track
+ * before or after the knob a page back or on, the knob carried the page
+ * of the candidate it was carried to. Let go, the knob goes back to the
+ * page shown until the program writes the page it turned to.
+ */
+LOCAL void cand_scroll( INT pop, INT owner, INT pos, UINT how )
+{
+	T_OBNTM	nt;
+	SYSTIM	now;
+	TS_UUID	u;
+	T_WMBAR	b;
+	UINT	code;
+
+	LOCK();
+	if ( !WOW(owner).used || WOW(owner).cand != pop ) {
+		UNLOCK();
+		return;
+	}
+	u = WOW(owner).uuid;
+	b = WOW(owner).cbar;
+	UNLOCK();
+	if ( how == OB_SCR_DONE ) {
+		(void)wm_set_bar(pop, WM_BAR_R, &b);
+	}
+	if ( b.lo < 1 ) {
+		return;				/* the whole list on one page */
+	}
+	if ( how == OB_SCR_PAGE ) {
+		if ( pos < b.lo || pos >= b.hi ) {
+			return;			/* no page that way: the first page's or the last's */
+		}
+		code = ( pos < b.clo ) ? OB_CAND_PREV : OB_CAND_NEXT;
+	} else {
+		if ( pos < 1 ) pos = 1;
+		if ( pos > (INT)OB_CAND_POS ) pos = (INT)OB_CAND_POS;
+		code = OB_CAND_TO | (UINT)pos;
+	}
+	knl_memset(&nt, 0, sizeof(nt));
+	nt.code = code;
+	if ( tk_get_otm(&now) >= E_OK ) {
+		nt.when = ( (UD)(UW)now.hi << 32 ) | (UD)now.lo;
+	}
+	knl_ob_post(&u, OB_WR_CAND, OB_E_PRESS, &nt);
+}
+
+/* The list whose knob is held, 0 none, and where its start was last told */
+LOCAL INT	cand_hold = 0;
+LOCAL INT	cand_hold_at = 0;
+
+/* The knob held: carried with the pointer, and let go */
+LOCAL BOOL cand_carry( CONST T_WMEV *ev, UINT event )
+{
+	T_WMBAR	b;
+	INT	pop = cand_hold, owner, px = 0, py = 0;
+	UINT	btn = 0;
+
+	if ( pop == 0 || ( event != OB_E_MOVE && event != OB_E_RELEASE ) ) {
+		return FALSE;
+	}
+	LOCK();
+	owner = cand_owner(pop);
+	UNLOCK();
+	if ( event == OB_E_RELEASE ) {
+		if ( ev->code != 0 ) return TRUE;
+		cand_hold = 0;
+		(void)wm_set_pointer(WM_PT_SELECT);
+		if ( owner > 0 && wm_bar(pop, WM_BAR_R, &b) >= E_OK ) {
+			cand_scroll(pop, owner, b.clo, OB_SCR_DONE);
+		}
+		wm_update();
+		return TRUE;
+	}
+	if ( owner <= 0 ) {
+		cand_hold = 0;			/* the list went meanwhile */
+		return FALSE;
+	}
+	if ( ts_hid_pointer(&px, &py, &btn) >= E_OK ) {
+		(void)wm_bar_drag(pop, WM_BAR_R, px, py);
+		if ( wm_num(LK_SCR_LIVE, 1) != 0 && wm_bar(pop, WM_BAR_R, &b) >= E_OK && b.clo != cand_hold_at ) {
+			cand_hold_at = b.clo;
+			cand_scroll(pop, owner, b.clo, OB_SCR_KNOB);
+		}
+		wm_update();
+	}
+	return TRUE;
+}
+
+/*
+ * A press on a list: the name under it told to the window it is for, as
+ * a press on OB_WR_CAND; on its bar, the page turned (cand_scroll) or
+ * the knob taken hold of
+ */
 LOCAL BOOL cand_press( CONST T_WMEV *ev, UINT event )
 {
 	T_OBNTM	nt;
+	T_WMWIN	w;
+	T_WMBAR	b;
 	TS_UUID	u;
-	INT	owner, row = -1;
+	INT	owner, n = 0, row = -1, hit = WM_BARHIT_NONE;
+	UINT	which = 0;
 
 	LOCK();
 	owner = cand_owner(ev->wid);
 	if ( owner > 0 ) {
 		u = WOW(owner).uuid;
-		row = pd_cand_row(ev->y, WOW(owner).ncand);
+		n = WOW(owner).ncand;
 	}
 	UNLOCK();
 	if ( owner <= 0 ) {
 		return FALSE;
 	}
-	if ( event == OB_E_PRESS && ev->code == 0 && row >= 0 ) {
+	if ( event != OB_E_PRESS || ev->code != 0 || wm_ref(ev->wid, &w) < E_OK ) {
+		return TRUE;			/* the list's own: no window under it hears it */
+	}
+	row = pd_cand_row(ev->x, ev->y, w.work.right - w.work.left, w.work.bottom - w.work.top, n);
+	if ( row >= 0 ) {
 		notice_of(ev, &nt);
 		nt.code = (UINT)row;
 		knl_ob_post(&u, OB_WR_CAND, OB_E_PRESS, &nt);
+		return TRUE;
 	}
-	return TRUE;				/* the list's own: no window under it hears it */
+	if ( row == PD_CAND_PREV || row == PD_CAND_NEXT ) {
+		/* a page mark at the foot: as the bar's track before or after the knob */
+		if ( wm_bar(ev->wid, WM_BAR_R, &b) >= E_OK ) {
+			cand_scroll(ev->wid, owner, ( row == PD_CAND_PREV ) ? b.clo - 1 : b.chi, OB_SCR_PAGE);
+		}
+		return TRUE;
+	}
+	hit = wm_bar_at(ev->wid, w.work.left + ev->x, w.work.top + ev->y, &which);
+	if ( hit == WM_BARHIT_NONE || which != WM_BAR_R || wm_bar(ev->wid, WM_BAR_R, &b) < E_OK ) {
+		return TRUE;
+	}
+	if ( hit == WM_BARHIT_KNOB ) {
+		cand_hold = ev->wid;
+		cand_hold_at = b.clo;
+		(void)wm_set_pointer(WM_PT_VGRIP);
+	} else {
+		cand_scroll(ev->wid, owner, ( hit == WM_BARHIT_BEFORE ) ? b.clo - 1 : b.chi, OB_SCR_PAGE);
+	}
+	wm_update();
+	return TRUE;
 }
 
 /*
@@ -1311,7 +2071,7 @@ LOCAL BOOL quiet_passes( CONST T_WMEV *ev )
 EXPORT void knl_wmobj_event( CONST T_WMEV *ev )
 {
 	UINT	event;
-	INT	was;
+	INT	was, kq = KQ_NONE;
 
 	if ( wo_mtx <= 0 || ev == NULL ) {
 		return;
@@ -1355,7 +2115,7 @@ EXPORT void knl_wmobj_event( CONST T_WMEV *ev )
 		drive_menus(ev);
 		return;
 	}
-	if ( ev->wid > 0 && cand_press(ev, event) ) {
+	if ( cand_carry(ev, event) || ( ev->wid > 0 && cand_press(ev, event) ) ) {
 		return;
 	}
 	/*
@@ -1396,7 +2156,10 @@ EXPORT void knl_wmobj_event( CONST T_WMEV *ev )
 	 * and is not a click of that window's; the window it went down on
 	 * was told (release_away).
 	 */
-	if ( event != OB_E_RELEASE || ev->wid == wo_down ) {
+	if ( event == OB_E_KEY ) {
+		kq = kq_post(ev);	/* a key into a program's window waits for the program to read up to it */
+	}
+	if ( kq == KQ_NONE && ( event != OB_E_RELEASE || ev->wid == wo_down ) ) {
 		win_post(ev->wid, event, ev);
 	}
 
@@ -1413,15 +2176,18 @@ EXPORT void knl_wmobj_event( CONST T_WMEV *ev )
 		}
 	}
 	drive_menus(ev);
-	drive_panels(ev);
+	drive_panels(ev, (BOOL)( kq == KQ_WAIT ));
 }
 
 /*
  * A key as the keyboard gave it, told to the windows that never have
  * the keys: OB_E_KEY marked OB_KEY_SEEN (and OB_KEY_UP when let go),
  * which only a request with OB_N_KEYSEEN hears. A screen keyboard
- * lights the keys held with it. A window that is not shown hears
- * nothing, so what is typed is told only to a keyboard on the screen.
+ * lights the keys held with it. Only a window the input could reach
+ * hears it (wm_key_heard): not one that is hidden, nor one of a session
+ * behind, nor any but the screen keyboard of the login and the lock
+ * while their gate is on; and while the keys go into a box of hidden
+ * letters, none of another program than the one that has the keys.
  */
 #define WO_SEEN_MAX	8		/* windows taken at a time, so that the lock is not held while they are told */
 
@@ -1430,7 +2196,7 @@ EXPORT void knl_wmobj_key_seen( CONST T_WMEV *ev )
 	TS_UUID	to[WO_SEEN_MAX];
 	INT	wid[WO_SEEN_MAX];
 	T_OBNTM	n;
-	T_WMWIN	w;
+	BOOL	secret;
 	INT	i, at = 1, cnt;
 
 	if ( wo_mtx <= 0 || ev == NULL
@@ -1441,6 +2207,7 @@ EXPORT void knl_wmobj_key_seen( CONST T_WMEV *ev )
 	n.x = 0;
 	n.y = 0;
 	n.mods |= OB_KEY_SEEN | ( ( ev->type == HID_EV_KEY_UP ) ? OB_KEY_UP : 0 );
+	secret = knl_pn_secret_at(wm_focused());
 	/* every screen keyboard, a few at a time */
 	do {
 		cnt = 0;
@@ -1454,7 +2221,7 @@ EXPORT void knl_wmobj_key_seen( CONST T_WMEV *ev )
 		}
 		UNLOCK();
 		for ( i = 0; i < cnt; i++ ) {
-			if ( wm_ref(wid[i], &w) >= E_OK && w.visible ) {
+			if ( wm_key_heard(wid[i], secret) ) {
 				knl_ob_post(&to[i], -1, OB_E_KEY, &n);
 			}
 		}
@@ -1462,14 +2229,20 @@ EXPORT void knl_wmobj_key_seen( CONST T_WMEV *ev )
 }
 
 /*
- * A button or a key pressed, wherever it goes: OB_E_PRESSED on every
- * window made as an object, a few at a time so that the lock is not
- * held while they are told.
+ * A button or a key pressed, wherever it goes: OB_E_PRESSED on the
+ * windows made as objects that the input could reach (wm_key_heard, as
+ * for OB_KEY_SEEN), a few at a time so that the lock is not held while
+ * they are told. What the press is for counts the turn of what is shown
+ * by turns from it, and nothing more: a key's press is told with neither
+ * its key nor its modifiers, code 0, so that the keys typed into another
+ * program's window are not read from it; a button's carries the button.
  */
 EXPORT void knl_wmobj_press_seen( CONST T_WMEV *ev )
 {
 	TS_UUID	to[WO_SEEN_MAX];
+	INT	wid[WO_SEEN_MAX];
 	T_OBNTM	n;
+	BOOL	secret;
 	INT	i, at = 1, cnt;
 
 	if ( wo_mtx <= 0 || ev == NULL
@@ -1479,15 +2252,26 @@ EXPORT void knl_wmobj_press_seen( CONST T_WMEV *ev )
 	notice_of(ev, &n);
 	n.x = 0;
 	n.y = 0;
+	if ( ev->type == HID_EV_KEY_DOWN ) {
+		n.code = 0;
+		n.mods = 0;
+	}
+	secret = knl_pn_secret_at(wm_focused());
 	do {
 		cnt = 0;
 		LOCK();
 		for ( ; at <= wo_nwin && cnt < WO_SEEN_MAX; at++ ) {
-			if ( WOW(at).used ) to[cnt++] = WOW(at).uuid;
+			if ( WOW(at).used ) {
+				to[cnt] = WOW(at).uuid;
+				wid[cnt] = at;
+				cnt++;
+			}
 		}
 		UNLOCK();
 		for ( i = 0; i < cnt; i++ ) {
-			knl_ob_post(&to[i], -1, OB_E_PRESSED, &n);
+			if ( wm_key_heard(wid[i], secret) ) {
+				knl_ob_post(&to[i], -1, OB_E_PRESSED, &n);
+			}
 		}
 	} while ( cnt == WO_SEEN_MAX );
 }
@@ -1639,10 +2423,13 @@ EXPORT void knl_wmobj_part( INT pid, INT i, UINT event, CONST T_WMEV *ev )
 	TS_UUID	u;
 	BOOL	menu = FALSE, known = FALSE;
 	INT	recno = -1;
+	UINT	how = OB_BY_PERSON;
+	ID	by;
 
 	if ( wo_mtx <= 0 || pid < 1 || pid > wo_npnl || i < 0 ) {
 		return;
 	}
+	by = knl_pn_ope_by(&how);		/* an operation's, under the panels' lock as this is */
 	(void)knl_pn_count(pid, &menu);
 	LOCK();
 	if ( WOP(pid).used ) {
@@ -1656,9 +2443,12 @@ EXPORT void knl_wmobj_part( INT pid, INT i, UINT event, CONST T_WMEV *ev )
 		}
 	}
 	UNLOCK();
+	if ( known && event == OB_E_CHANGE ) {
+		knl_ob_chg_bump(&u);		/* a value changed with no record written: its serial moves on */
+	}
 	if ( known ) {
 		notice_of(ev, &n);
-		knl_ob_post(&u, recno, event, &n);
+		knl_ob_post_by(&u, &u, recno, event, &n, by, how);
 	}
 	/*
 	 * What happens to a part of a panel is told to the panel too, on
@@ -1670,10 +2460,37 @@ EXPORT void knl_wmobj_part( INT pid, INT i, UINT event, CONST T_WMEV *ev )
 		known = WOP(pid).used;
 		u = WOP(pid).uuid;
 		UNLOCK();
+		if ( known && event == OB_E_CHANGE ) {
+			knl_ob_chg_bump(&u);
+		}
 		if ( known ) {
 			notice_of(ev, &n);
-			knl_ob_post(&u, OB_WR_KIND + i, event, &n);
+			knl_ob_post_by(&u, &u, OB_WR_KIND + i, event, &n, by, how);
 		}
+	}
+}
+
+/*
+ * A part's value, place or names written by a program: told to the
+ * panel as a change on the record that links the part, as when the
+ * person changes it, but not back to whoever wrote it (knl_ob_post_by,
+ * called in the writer's task). The part
+ * itself is told by the objects' layer (chg_post).
+ */
+LOCAL void part_written( INT pid, INT i )
+{
+	TS_UUID	u;
+	BOOL	known = FALSE;
+
+	LOCK();
+	if ( pid >= 1 && pid <= wo_npnl && WOP(pid).used && i < WOP(pid).npart ) {
+		u = WOP(pid).uuid;
+		known = TRUE;
+	}
+	UNLOCK();
+	if ( known ) {
+		knl_ob_chg_bump(&u);
+		knl_ob_post_by(&u, &u, OB_WR_KIND + i, OB_E_CHANGE, NULL, ts_get_pid(), OB_BY_WRITE);
 	}
 }
 
@@ -1868,14 +2685,69 @@ LOCAL void drop_activate( INT wid )
  * the question is what the person answers next. When it goes, the keys
  * come back to this window (back).
  */
+/*
+ * Where the keys went, told to the screen (OB_E_FOCUS): the window, or
+ * the part of a panel, whose UUID the notice carries. A window given
+ * the keys again while it has them is not told again.
+ */
+LOCAL TS_UUID	wo_focus_told;		/* the window last told: a window's number is used again, its UUID never */
+
+LOCAL void focus_tell( CONST TS_UUID *u, UINT what )
+{
+	T_OBNTM	n;
+
+	knl_memset(&n, 0, sizeof(n));
+	n.code = what;
+	knl_ob_post_as(&ob_uuid_display, u, OB_REC_ANY, OB_E_FOCUS, &n);
+}
+
+LOCAL void focus_window( INT wid )
+{
+	TS_UUID	u;
+	BOOL	tell = FALSE;
+
+	LOCK();
+	if ( WOW(wid).used && !same_uuid(&WOW(wid).uuid, &wo_focus_told) ) {
+		wo_focus_told = WOW(wid).uuid;
+		u = WOW(wid).uuid;
+		tell = TRUE;
+	}
+	UNLOCK();
+	if ( tell ) {
+		focus_tell(&u, OB_FC_WINDOW);
+	}
+}
+
+EXPORT void knl_wmobj_part_focus( INT pid, INT i )
+{
+	TS_UUID	u;
+	BOOL	tell = FALSE;
+
+	if ( wo_mtx <= 0 || pid < 1 || pid > wo_npnl || i < 0 ) {
+		return;
+	}
+	LOCK();
+	if ( WOP(pid).used && i < WOP(pid).npart ) {
+		u = WOP(pid).part[i];
+		tell = TRUE;
+	}
+	UNLOCK();
+	if ( tell ) {
+		focus_tell(&u, OB_FC_PART);
+	}
+}
+
 EXPORT void knl_wmobj_focused( INT wid )
 {
 	T_WMWIN	w;
 	ID	mk = 0;
 	INT	i, q = 0;
 
-	if ( wo_mtx <= 0 || wid < 1 || wid > wo_nwin || wm_ref(wid, &w) < E_OK
-	  || ( w.attr & WM_ATTR_POPUP ) != 0 ) {
+	if ( wo_mtx <= 0 || wid < 1 || wid > wo_nwin ) {
+		return;
+	}
+	focus_window(wid);
+	if ( wm_ref(wid, &w) < E_OK || ( w.attr & WM_ATTR_POPUP ) != 0 ) {
 		return;
 	}
 	LOCK();
@@ -1906,19 +2778,25 @@ EXPORT void knl_wmobj_focused( INT wid )
 }
 
 
-LOCAL void open_activate( INT wid, ID maker, UINT attr, BOOL sub )
+/* Whether a window just made takes the keys (the ticket of the press that started its program used up) */
+LOCAL BOOL open_wants( INT wid, ID maker, UINT attr, BOOL sub )
 {
 	INT	f;
 	UINT	t;
 
 	if ( maker <= 0 || sub || ( attr & WM_ATTR_OWN ) == 0
 	  || ( attr & ( WM_ATTR_POPUP | WM_ATTR_NOFOCUS | WM_ATTR_FLOAT ) ) != 0 ) {
-		return;
+		return FALSE;
 	}
 	t = knl_ob_act_take(maker);
 	f = wm_focused();
-	if ( !keys_asked() && ( wm_act_good(t)
-			       || ( f != wid && wm_obj_maker(f) == maker && wm_act_age() < OPEN_FOLLOWS_MS ) ) ) {
+	return (BOOL)( !keys_asked() && ( wm_act_good(t)
+				       || ( f != wid && wm_obj_maker(f) == maker && wm_act_age() < OPEN_FOLLOWS_MS ) ) );
+}
+
+LOCAL void open_activate( INT wid, ID maker, UINT attr, BOOL sub )
+{
+	if ( open_wants(wid, maker, attr, sub) ) {
 		(void)wm_focus(wid);
 	}
 }
@@ -2435,6 +3313,523 @@ LOCAL BOOL alive( INT h )
 	return yes;
 }
 
+/* ---------------------------------------------------------------- other programs' windows */
+
+/*
+ * The process a window object is of: the one that made the window, the
+ * object made on its own, or the panel a part or a menu stands on, a
+ * panel the window it was opened for; 0 the system's
+ */
+LOCAL ID owner_of( INT h )
+{
+	INT	i, pid, wid;
+	ID	m = 0;
+	BOOL	found = FALSE;
+
+	switch ( H_KIND(h) ) {
+	case H_WIN:
+		LOCK();
+		if ( WOW(H_A(h)).used ) m = WOW(H_A(h)).maker;
+		UNLOCK();
+		return m;
+	case H_FREE:
+		LOCK();
+		if ( WOF(H_A(h)).used ) m = WOF(H_A(h)).maker;
+		UNLOCK();
+		return m;
+	case H_PNL:
+	case H_PART:
+		break;
+	default:
+		return 0;
+	}
+	pid = H_A(h);
+	LOCK();
+	for ( i = 0; i < wo_nfr && !found; i++ ) {
+		if ( WOF(i).used && WOF(i).pid == pid && WOF(i).sub != OB_S_PART ) {
+			m = WOF(i).maker;	/* the panel a program made and placed as this one */
+			found = TRUE;
+		}
+	}
+	UNLOCK();
+	if ( found ) {
+		return m;
+	}
+	wid = knl_pn_owner_wid(pid);
+	return ( wid > 0 ) ? wm_obj_maker(wid) : 0;
+}
+
+EXPORT void wm_obj_peek_asker( FP_WMPEEK ask )
+{
+	wo_peek_ask = ask;
+}
+
+/* What is kept of process pid: PEEK_*. Under the lock. */
+LOCAL UINT peek_kept( ID pid, CONST TS_UUID *proc )
+{
+	INT	i;
+
+	for ( i = 0; i < WO_PEEK_MEMO; i++ ) {
+		if ( wo_peek[i].state != PEEK_NONE && wo_peek[i].pid == pid && same_uuid(&wo_peek[i].proc, proc) ) {
+			return wo_peek[i].state;
+		}
+	}
+	return PEEK_NONE;
+}
+
+LOCAL void peek_keep( ID pid, CONST TS_UUID *proc, UINT state )
+{
+	INT	i;
+
+	LOCK();
+	for ( i = 0; i < WO_PEEK_MEMO; i++ ) {
+		if ( wo_peek[i].state != PEEK_NONE && wo_peek[i].pid == pid ) {
+			break;
+		}
+	}
+	if ( i == WO_PEEK_MEMO ) {
+		i = wo_peek_next;
+		wo_peek_next = ( wo_peek_next + 1 ) % WO_PEEK_MEMO;
+	}
+	wo_peek[i].pid = pid;
+	wo_peek[i].proc = *proc;
+	wo_peek[i].state = (UB)state;
+	UNLOCK();
+}
+
+EXPORT void knl_wmobj_peek_forget( ID pid )
+{
+	INT	i;
+
+	if ( wo_mtx <= 0 ) {
+		return;
+	}
+	LOCK();
+	for ( i = 0; i < WO_PEEK_MEMO; i++ ) {
+		if ( wo_peek[i].pid == pid ) {
+			wo_peek[i].state = PEEK_NONE;
+		}
+	}
+	UNLOCK();
+}
+
+/*
+ * What a program object says: PEEK_NO when it does not say it would
+ * watch others' windows (tessronos.program.peek), the answer kept in it
+ * (tessronos.program.peekAnswer) when there is one, PEEK_NONE when the
+ * person is yet to be asked. Read with the process's own rights: it may
+ * read the metadata of the program it runs.
+ */
+LOCAL UINT peek_said( CONST TS_UUID *prog )
+{
+	UB	b[8];
+	SZ	asz = 0;
+	ID	key;
+	UINT	st = PEEK_NO;
+
+	if ( knl_ob_uuid_zero(prog) || ( key = ob_opn_obj(prog, OB_OP_ATRRD) ) <= 0 ) {
+		return PEEK_NO;			/* started from a file: no program object to say it */
+	}
+	if ( ob_get_atv(key, (CONST UB *)"tessronos.program.peek", b, sizeof(b), &asz) >= E_OK
+	  && asz == 4 && b[0] == 't' && b[1] == 'r' && b[2] == 'u' && b[3] == 'e' ) {
+		st = PEEK_NONE;
+		asz = 0;
+		if ( ob_get_atv(key, (CONST UB *)"tessronos.program.peekAnswer", b, sizeof(b), &asz) >= E_OK
+		  && asz == 1 ) {
+			st = ( b[0] == '1' ) ? PEEK_YES : ( b[0] == '0' ) ? PEEK_NO : PEEK_NONE;
+		}
+	}
+	ob_cls_obj(key);
+	return st;
+}
+
+/* Whether process pid may: from what is kept, or the program object, or the person when ask */
+LOCAL ER peek_may( ID pid, BOOL ask )
+{
+	TS_UUID	proc, prog;
+	UINT	st;
+	ER	er;
+
+	if ( knl_prc_uuid(pid, &proc, &prog) < E_OK ) {
+		return E_OACV;
+	}
+	LOCK();
+	st = peek_kept(pid, &proc);
+	UNLOCK();
+	if ( st != PEEK_NONE || !ask ) {
+		return ( st == PEEK_YES ) ? E_OK : E_OACV;
+	}
+	if ( wo_peek_mtx > 0 ) {
+		tk_loc_mtx(wo_peek_mtx, TMO_FEVR);
+	}
+	LOCK();
+	st = peek_kept(pid, &proc);		/* asked meanwhile by another of its tasks */
+	UNLOCK();
+	if ( st == PEEK_NONE ) {
+		st = peek_said(&prog);
+		if ( st == PEEK_NONE && wo_peek_ask != NULL ) {
+			er = (*wo_peek_ask)(pid);
+			st = ( er >= E_OK ) ? PEEK_YES : ( er == E_OACV ) ? PEEK_NO : PEEK_NONE;
+			if ( st == PEEK_NONE ) {
+				DLOG(WM, (UB *)"wmobj: pid %d: watching other programs' windows not answered (%d)\n",
+					  (INT)pid, (INT)er);
+			}
+		}
+		if ( st != PEEK_NONE ) {
+			peek_keep(pid, &proc, st);
+		}
+	}
+	if ( wo_peek_mtx > 0 ) {
+		tk_unl_mtx(wo_peek_mtx);
+	}
+	return ( st == PEEK_YES ) ? E_OK : E_OACV;
+}
+
+/* Whether a write of record recno of h needs the leave: an operation, or a part's value, place or names */
+LOCAL BOOL peek_record( INT h, INT recno )
+{
+	if ( recno == OB_REC_ANY || recno == OB_WR_OPE ) {
+		return TRUE;
+	}
+	if ( ( recno == OB_WR_CONTENT || recno == OB_WR_FUNC || recno == OB_WR_FCALL ) && H_KIND(h) == H_WIN ) {
+		return TRUE;			/* what the program edits in it, and the functions it is lent to */
+	}
+	if ( recno != OB_WR_PLACE && recno != OB_WR_STATE && recno != OB_WR_KIND ) {
+		return FALSE;
+	}
+	return (BOOL)( H_KIND(h) == H_PART || ( H_KIND(h) == H_FREE && WOF(H_A(h)).sub == OB_S_PART ) );
+}
+
+/*
+ * Whether a call of 〈機能〉 the caller took lends it window h for record
+ * recno (10.11.4): the window opened and watched, its content and its
+ * calls read. Not its items, its parts or an operation (OB_WR_OPE).
+ */
+LOCAL BOOL peek_lent( INT h, INT recno )
+{
+	TS_UUID	u;
+
+	if ( H_KIND(h) != H_WIN
+	  || ( recno != OB_REC_ANY && recno != OB_WR_CONTENT && recno != OB_WR_FCALL ) ) {
+		return FALSE;
+	}
+	if ( wm_obj_uuid(H_A(h), &u) < E_OK ) {
+		return FALSE;
+	}
+	return knl_wmfunc_granted(&u, WM_FN_GRANT_WIN);
+}
+
+/*
+ * Whether window h's content may be read and changed through its queue
+ * by the calling process as a write of the object the window shows,
+ * without the leave to look at other programs' windows: the process
+ * holds a key that writes that object (opened under the object layer's
+ * rights), and its program says it changes what it writes in the
+ * window that shows it (tessronos.program.peekWrite). For the content
+ * only: not the window's parts, operations or the watching of it.
+ */
+LOCAL BOOL peek_write_lent( INT h )
+{
+	TS_UUID	shows, proc, prog, none;
+	UB	b[8];
+	SZ	asz = 0;
+	ID	pid = ts_get_pid(), key;
+	BOOL	yes = FALSE;
+
+	if ( pid <= 0 || H_KIND(h) != H_WIN ) {
+		return FALSE;
+	}
+	knl_memset(&none, 0, sizeof(none));
+	LOCK();
+	shows = WOW(H_A(h)).shows;
+	yes = WOW(H_A(h)).used;
+	UNLOCK();
+	if ( !yes || ts_uuid_cmp(&shows, &none) == 0 || !knl_ob_key_held(pid, &shows, OB_OP_WRITE) ) {
+		return FALSE;
+	}
+	if ( knl_prc_uuid(pid, &proc, &prog) < E_OK || knl_ob_uuid_zero(&prog)
+	  || ( key = ob_opn_obj(&prog, OB_OP_ATRRD) ) <= 0 ) {
+		return FALSE;
+	}
+	yes = (BOOL)( ob_get_atv(key, (CONST UB *)"tessronos.program.peekWrite", b, sizeof(b), &asz) >= E_OK
+		      && asz == 4 && b[0] == 't' && b[1] == 'r' && b[2] == 'u' && b[3] == 'e' );
+	ob_cls_obj(key);
+	return yes;
+}
+
+LOCAL ER peek_check( INT h, INT recno, BOOL ask )
+{
+	ID	pid = ts_get_pid();
+
+	if ( pid <= 0 || !peek_record(h, recno) || owner_of(h) == pid ) {
+		return E_OK;			/* the system's tasks, or what is the process's own */
+	}
+	if ( peek_lent(h, recno) ) {
+		return E_OK;			/* lent it by the person's choice, for the call */
+	}
+	if ( recno == OB_WR_CONTENT && peek_write_lent(h) ) {
+		return E_OK;			/* its content read as a write of the object it shows */
+	}
+	return peek_may(pid, ask);
+}
+
+EXPORT ER knl_wmobj_peek_self( void )
+{
+	ID	pid = ts_get_pid();
+
+	return ( wo_mtx <= 0 || pid <= 0 ) ? E_OK : peek_may(pid, TRUE);
+}
+
+/*
+ * The requests for notices process pid made with the leave taken back
+ * from it: where the keys go (OB_E_FOCUS), and the windows, panels,
+ * parts and menus of other programs. Its own stay. A request made again
+ * asks the person again (knl_wmobj_peek). Read from the objects' layer a
+ * few at a time and judged with neither lock held, each taken off only
+ * if it still watches what it was read watching.
+ */
+#define PEEK_DROP_PIECE	16
+
+LOCAL void peek_requests_drop( ID pid )
+{
+	ID	nid[PEEK_DROP_PIECE];
+	TS_UUID	u[PEEK_DROP_PIECE];
+	UINT	ev[PEEK_DROP_PIECE];
+	INT	at = 0, n, i, h, cnt = 0;
+
+	while ( ( n = knl_ob_ntf_list(pid, &at, nid, u, ev, PEEK_DROP_PIECE) ) > 0 ) {
+		for ( i = 0; i < n; i++ ) {
+			BOOL	others = FALSE;
+
+			if ( ( ev[i] & OB_E_FOCUS ) != 0 ) {
+				others = TRUE;
+			} else if ( ( h = locate(&u[i]) ) >= 0 ) {
+				others = (BOOL)( owner_of(h) != pid );
+			}
+			if ( others && knl_ob_ntf_take(nid[i], pid, &u[i]) ) cnt++;
+		}
+	}
+	if ( cnt > 0 ) {
+		DLOG(WM, (UB *)"wmobj: pid %d: %d requests for other programs' notices taken off\n", (INT)pid, cnt);
+	}
+}
+
+EXPORT void knl_wmobj_peek_forget_prog( CONST TS_UUID *prog )
+{
+	TS_UUID	proc, pg;
+	ID	pids[WO_PEEK_MEMO];
+	INT	i, n = 0;
+
+	if ( wo_mtx <= 0 || prog == NULL ) {
+		return;
+	}
+	LOCK();
+	for ( i = 0; i < WO_PEEK_MEMO; i++ ) {
+		if ( wo_peek[i].state != PEEK_NONE ) pids[n++] = wo_peek[i].pid;
+	}
+	UNLOCK();
+	/* the program of each is read outside the lock: the process layer has locks of its own */
+	for ( i = 0; i < n; i++ ) {
+		if ( knl_prc_uuid(pids[i], &proc, &pg) >= E_OK && same_uuid(&pg, prog) ) {
+			knl_wmobj_peek_forget(pids[i]);
+			peek_requests_drop(pids[i]);
+		}
+	}
+}
+
+EXPORT ER knl_wmobj_peek( CONST TS_UUID *uuid, INT recno )
+{
+	INT	h;
+
+	if ( wo_mtx <= 0 || uuid == NULL || ts_get_pid() <= 0 ) {
+		return E_OK;
+	}
+	h = locate(uuid);
+	if ( h < 0 ) {
+		return E_OK;			/* gone: what was asked answers that itself */
+	}
+	return peek_check(h, recno, TRUE);
+}
+
+/*
+ * A window's content object (OB_WR_CONTENT, design 10.11.3): said by
+ * the process that made the window, or by the system, alone. A UUID of
+ * zero says there is none.
+ */
+LOCAL ER content_write( INT h, D off, CONST void *buf, SZ size )
+{
+	T_OBWCONT	c;
+	ID		pid = ts_get_pid();
+	BOOL		zero = TRUE;
+	INT		i;
+
+	if ( off != 0 || size != (SZ)sizeof(T_OBWCONT) ) {
+		return E_PAR;
+	}
+	if ( pid > 0 && owner_of(h) != pid ) {
+		return E_OACV;
+	}
+	knl_memcpy(&c, buf, sizeof(c));
+	for ( i = 0; i < (INT)sizeof(c.content); i++ ) {
+		if ( ((UB *)&c.content)[i] != 0 ) zero = FALSE;
+	}
+	LOCK();
+	if ( !WOW(H_A(h)).used ) {
+		UNLOCK();
+		return E_NOEXS;
+	}
+	if ( WOW(H_A(h)).has_content && zero ) wo_ncontent--;
+	if ( !WOW(H_A(h)).has_content && !zero ) wo_ncontent++;
+	WOW(H_A(h)).has_content = !zero;
+	if ( zero ) {
+		knl_memset(&WOW(H_A(h)).content, 0, sizeof(T_OBWCONT));
+	} else {
+		WOW(H_A(h)).content = c;
+	}
+	UNLOCK();
+	return E_OK;
+}
+
+/*
+ * The other objects a window shows (OB_WR_ALSO): written whole by the
+ * process that made the window, or by the system; an empty write takes
+ * them all away
+ */
+LOCAL ER also_write( INT h, D off, CONST void *buf, SZ size )
+{
+	ID	pid = ts_get_pid();
+	INT	n = (INT)( size / (SZ)sizeof(TS_UUID) );
+	TS_UUID	*t = NULL, *old;
+
+	if ( off != 0 || size % (SZ)sizeof(TS_UUID) != 0 || n > OB_ALSO_MAX ) {
+		return E_PAR;
+	}
+	if ( pid > 0 && owner_of(h) != pid ) {
+		return E_OACV;
+	}
+	if ( n > 0 ) {
+		t = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)n);
+		if ( t == NULL ) {
+			return E_NOMEM;
+		}
+		knl_memcpy(t, buf, sizeof(TS_UUID) * (SZ)n);
+	}
+	LOCK();
+	if ( !WOW(H_A(h)).used ) {
+		UNLOCK();
+		if ( t != NULL ) Kfree(t);
+		return E_NOEXS;
+	}
+	old = WOW(H_A(h)).also;
+	WOW(H_A(h)).also = t;
+	WOW(H_A(h)).nalso = n;
+	UNLOCK();
+	if ( old != NULL ) Kfree(old);
+	return E_OK;
+}
+
+/*
+ * An object a process opens or watches that is a window's content
+ * object: another program's only with the leave to look at other
+ * programs' windows, asked as knl_wmobj_peek asks. E_OK for anything
+ * that is no window's content.
+ */
+EXPORT ER knl_wmobj_content_peek( CONST TS_UUID *uuid )
+{
+	TS_UUID	win;
+	INT	i, h;
+	BOOL	found = FALSE;
+
+	if ( wo_mtx <= 0 || uuid == NULL || ts_get_pid() <= 0 || wo_ncontent <= 0 ) {
+		return E_OK;
+	}
+	if ( knl_wmfunc_granted(uuid, WM_FN_GRANT_CONTENT) ) {
+		return E_OK;			/* a call of 〈機能〉 taken on its window */
+	}
+	LOCK();
+	for ( i = 1; i <= wo_nwin && !found; i++ ) {
+		if ( WOW(i).used && WOW(i).has_content && same_uuid(&WOW(i).content.content, uuid) ) {
+			win = WOW(i).uuid;
+			found = TRUE;
+		}
+	}
+	UNLOCK();
+	if ( !found || ( h = locate(&win) ) < 0 ) {
+		return E_OK;
+	}
+	if ( owner_of(h) != ts_get_pid() && peek_write_lent(h) ) {
+		return E_OK;			/* a write of the object the window shows */
+	}
+	return peek_check(h, OB_REC_ANY, TRUE);
+}
+
+/*
+ * A queue a process opens that is the queue of requests of a window's
+ * content (T_OBWCONT.reqq): the window's own program opens it as it
+ * will; another program only to write, as one that may look at other
+ * programs' windows -- the same leave as reading the content, since
+ * what it asks is done as an operation of the window's program, as an
+ * operation written to a part is (OB_WR_OPE). What others ask is read
+ * by the owner alone, so that nobody takes another's requests.
+ */
+EXPORT ER knl_wmobj_reqq_peek( CONST TS_UUID *uuid, UINT ops )
+{
+	TS_UUID	win;
+	INT	i, h;
+	ID	pid = ts_get_pid();
+	BOOL	found = FALSE;
+
+	if ( wo_mtx <= 0 || uuid == NULL || pid <= 0 || wo_ncontent <= 0 ) {
+		return E_OK;
+	}
+	LOCK();
+	for ( i = 1; i <= wo_nwin && !found; i++ ) {
+		if ( WOW(i).used && WOW(i).has_content && same_uuid(&WOW(i).content.reqq, uuid) ) {
+			win = WOW(i).uuid;
+			found = TRUE;
+		}
+	}
+	UNLOCK();
+	if ( !found || ( h = locate(&win) ) < 0 || owner_of(h) == pid ) {
+		return E_OK;
+	}
+	if ( ( ops & ~OB_OP_WRITE ) != 0 ) {
+		return E_OACV;
+	}
+	if ( knl_wmfunc_granted(uuid, WM_FN_GRANT_REQQ) ) {
+		return E_OK;			/* a call of 〈機能〉 taken on its window: written only, as above */
+	}
+	if ( peek_write_lent(h) ) {
+		return E_OK;			/* a write of the object the window shows: written only, as above */
+	}
+	return peek_check(h, OB_REC_ANY, TRUE);
+}
+
+/* The UUID of what a handle names: FALSE when it is gone */
+LOCAL BOOL uuid_of( INT h, TS_UUID *u )
+{
+	BOOL	yes = FALSE;
+
+	if ( !alive(h) ) {
+		return FALSE;
+	}
+	LOCK();
+	switch ( H_KIND(h) ) {
+	case H_WIN:	*u = WOW(H_A(h)).uuid;	yes = WOW(H_A(h)).used;	break;
+	case H_PNL:	*u = WOP(H_A(h)).uuid;	yes = WOP(H_A(h)).used;	break;
+	case H_PART:
+		if ( WOP(H_A(h)).used && H_B(h) < WOP(H_A(h)).npart ) {
+			*u = WOP(H_A(h)).part[H_B(h)];
+			yes = TRUE;
+		}
+		break;
+	case H_FREE:	*u = WOF(H_A(h)).uuid;	yes = WOF(H_A(h)).used;	break;
+	default:	break;
+	}
+	UNLOCK();
+	return yes;
+}
+
 LOCAL BOOL is_menu( INT h )
 {
 	BOOL	menu = FALSE;
@@ -2457,7 +3852,8 @@ LOCAL INT nrec_of( INT h )
 	INT	n = 0;
 
 	if ( H_KIND(h) == H_WIN ) {
-		return OB_WR_GSURF + 1;		/* and the drop record, the bars, the candidates, the question, the BOs */
+		return OB_WR_ALSO + 1;		/* and the drop record, the bars, the candidates, the question, the BOs,
+						   the content, the items of 〈機能〉 and their calls, the other objects shown */
 	}
 	if ( H_KIND(h) == H_PART ) {
 		return OB_WR_TAGS + 1;		/* and a selector's names, a panel of tags' tags */
@@ -2545,6 +3941,68 @@ LOCAL ER rec_bytes( INT h, INT recno, UB **p_buf, SZ *p_len )
 		}
 		*p_buf = b;
 		*p_len = n;
+		return E_OK;
+	}
+	if ( H_KIND(h) == H_WIN && ( recno == OB_WR_FUNC || recno == OB_WR_FCALL ) ) {
+		SZ	max = ( recno == OB_WR_FUNC ) ? (SZ)sizeof(T_OBWFITEM) * OB_FN_ITEMS
+						  : (SZ)sizeof(T_OBWFCALL) * OB_FN_CALLS;
+
+		b = (UB *)Kmalloc(max);
+		if ( b == NULL ) {
+			return E_NOMEM;
+		}
+		er = knl_wmfunc_read(H_A(h), recno, b, max, &n);
+		if ( er < E_OK || n == 0 ) {
+			Kfree(b);
+			return er;
+		}
+		*p_buf = b;
+		*p_len = n;
+		return E_OK;
+	}
+	if ( H_KIND(h) == H_WIN && recno == OB_WR_ALSO ) {
+		TS_UUID	*t;
+		INT	n;
+
+		LOCK();
+		n = WOW(H_A(h)).nalso;
+		UNLOCK();
+		if ( n <= 0 ) {
+			return E_OK;		/* none: an empty record */
+		}
+		t = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)n);
+		if ( t == NULL ) {
+			return E_NOMEM;
+		}
+		LOCK();
+		if ( WOW(H_A(h)).nalso < n ) n = WOW(H_A(h)).nalso;	/* fewer since: as many as there are */
+		if ( n > 0 ) knl_memcpy(t, WOW(H_A(h)).also, sizeof(TS_UUID) * (SZ)n);
+		UNLOCK();
+		if ( n <= 0 ) {
+			Kfree(t);
+			return E_OK;
+		}
+		*p_buf = (UB *)t;
+		*p_len = sizeof(TS_UUID) * (SZ)n;
+		return E_OK;
+	}
+	if ( H_KIND(h) == H_WIN && recno == OB_WR_CONTENT ) {
+		T_OBWCONT	*c = (T_OBWCONT *)Kmalloc(sizeof(T_OBWCONT));
+		BOOL		has;
+
+		if ( c == NULL ) {
+			return E_NOMEM;
+		}
+		LOCK();
+		has = WOW(H_A(h)).has_content;
+		*c = WOW(H_A(h)).content;
+		UNLOCK();
+		if ( !has ) {
+			Kfree(c);		/* none said: an empty record */
+			return E_OK;
+		}
+		*p_buf = (UB *)c;
+		*p_len = sizeof(*c);
 		return E_OK;
 	}
 	if ( recno == OB_WR_PLACE ) {
@@ -2787,6 +4245,7 @@ LOCAL UINT item_state( INT pid, INT i )
 	}
 	if ( ( pt->type & P_DISABLE ) != 0 ) s |= OB_MI_GREY;
 	if ( pt->value != 0 ) s |= OB_MI_TICK;
+	if ( ( pt->type & P_NOW ) != 0 ) s |= OB_MI_NOW;
 	if ( WM_PT_KIND(pt->type) == WM_PT_LABEL ) s |= OB_MI_LINE;
 	if ( pt->sub > 0 ) s |= OB_MI_SUB;
 	Kfree(pt);
@@ -2849,6 +4308,11 @@ LOCAL ER wo_rea( INT h, INT recno, D off, void *buf, SZ size, SZ *p_asize, BOOL 
 	}
 	if ( off < 0 || size < 0 ) {
 		return E_PAR;
+	}
+	/* another program's content and 〈機能〉: only with the leave asked for before the read (svc_rea_rec) */
+	if ( H_KIND(h) == H_WIN && ( recno == OB_WR_CONTENT || recno == OB_WR_FUNC || recno == OB_WR_FCALL )
+	  && ( er = peek_check(h, recno, FALSE) ) < E_OK ) {
+		return er;
 	}
 	er = ( H_KIND(h) == H_FREE ) ? fr_bytes(h, recno, &b, &len)
 				     : rec_bytes(h, recno, &b, &len);
@@ -3094,6 +4558,177 @@ EXPORT void knl_wmobj_gsurf_shown( INT wid, INT idx, UW serial )
 	knl_ob_post(&u, OB_WR_GSURF, OB_E_CHANGE, &nt);
 }
 
+LOCAL INT fr_placed( INT h );
+
+/*
+ * A menu's item chosen by an operation: the program waiting for the
+ * menu (knl_wmobj_menu_run) answered as a click on the row answers it,
+ * and a menu placed on a window that is an object closed as a click
+ * there closes it (drive_panels).
+ */
+LOCAL void menu_chosen( INT pid, INT cmd, ID by )
+{
+	INT	root = knl_pn_menu_root(pid), i, pwid;
+	BOOL	waited = FALSE, driven;
+
+	LOCK();
+	for ( i = 0; i < wo_nms; i++ ) {
+		if ( WOM(i).used && !WOM(i).done && WOM(i).pid == root ) {
+			WOM(i).by = by;
+			WOM(i).how = OB_BY_OPE;
+			menu_done(&WOM(i), cmd);
+			waited = TRUE;
+		}
+	}
+	pwid = wm_panel_wid(root);
+	driven = ( pwid >= 1 && pwid <= wo_nwin && WOW(pwid).used && WOW(pwid).drive );
+	if ( !waited && !driven ) {
+		mpend_keep(root, cmd, by);	/* its program's call has not begun to wait: it takes it when it does */
+	}
+	UNLOCK();
+	if ( !waited && driven ) {
+		wm_panel_close(root);
+	}
+}
+
+/* A window asked to close as its close box asks it: one with no close box is not */
+LOCAL ER ope_close( INT wid, ID by )
+{
+	T_WMWIN	w;
+
+	if ( wm_ref(wid, &w) < E_OK ) {
+		return E_NOEXS;
+	}
+	if ( ( w.attr & WM_ATTR_TITLE ) == 0 || ( w.attr & WM_ATTR_POPUP ) != 0 ) {
+		return E_OBJ;
+	}
+	win_post_by(wid, OB_E_CLOSE, NULL, by, OB_BY_OPE);
+	return E_OK;
+}
+
+#define OPE_MENU_BTN	1		/* the button a menu is opened with: the right one */
+
+/*
+ * A window's menu asked for as the person asks for it: the right button
+ * pressed and let go on the middle of its work area, told to the program
+ * with who did it. The press is kept as one read (knl_wm_press_seen) and
+ * its release as come (wo_up_when), so that the menu the program opens
+ * for it (knl_wmobj_menu_run) takes it as a click and stays open. A
+ * pop-up has no menu.
+ */
+LOCAL ER ope_menu( INT wid, ID by )
+{
+	T_WMWIN	w;
+	T_WMEV	ev;
+	UD	now = 0;
+
+	if ( wm_ref(wid, &w) < E_OK ) {
+		return E_NOEXS;
+	}
+	if ( ( w.attr & WM_ATTR_POPUP ) != 0 ) {
+		return E_OBJ;
+	}
+	(void)ts_get_mono(&now);
+	knl_memset(&ev, 0, sizeof(ev));
+	ev.wid = wid;
+	ev.code = OPE_MENU_BTN;
+	ev.x = ( w.work.right - w.work.left ) / 2;
+	ev.y = ( w.work.bottom - w.work.top ) / 2;
+	ev.when = now;			/* ns, as the input has it */
+	knl_wm_press_seen(now, OPE_MENU_BTN);
+	wo_up_when[OPE_MENU_BTN] = now;
+	ev.type = HID_EV_BTN_DOWN;
+	win_post_by(wid, OB_E_PRESS, &ev, by, OB_BY_OPE);
+	ev.type = HID_EV_BTN_UP;
+	win_post_by(wid, OB_E_RELEASE, &ev, by, OB_BY_OPE);
+	return E_OK;
+}
+
+/* Record OB_WR_OPE written (ts/ob.h): the operation worked as the person's press would be */
+LOCAL ER ope_write( INT h, CONST void *buf, SZ size )
+{
+	T_OBWOPE	op;
+	CONST UB	*text = NULL;
+	INT		tlen = 0, pid, i, cmd = 0, pl;
+	SZ		head = (SZ)sizeof(op);
+	ID		by = ts_get_pid();
+	TS_UUID		su;
+	UW		serial = 0;
+	BOOL		check;
+	ER		er;
+
+	if ( buf == NULL || size < (SZ)sizeof(op) ) {
+		return E_PAR;
+	}
+	knl_memcpy(&op, buf, sizeof(op));
+	if ( ( op.flags & ~(UINT)OB_OPE_SERIAL ) != 0 ) {
+		return E_PAR;
+	}
+	/* the serial the writer read, after the structure and before the letters */
+	check = (BOOL)( ( op.flags & OB_OPE_SERIAL ) != 0 );
+	if ( check ) {
+		if ( size < head + (SZ)sizeof(serial) ) {
+			return E_PAR;
+		}
+		knl_memcpy(&serial, (CONST UB *)buf + head, sizeof(serial));
+		head += (SZ)sizeof(serial);
+		if ( !uuid_of(h, &su) ) {
+			return E_NOEXS;
+		}
+	}
+	if ( size > head ) {
+		SZ	rest = size - head;
+
+		text = (CONST UB *)buf + head;
+		tlen = str_len(text, ( rest < 0x7FFFFFFF ) ? (INT)rest : 0x7FFFFFFF);
+	}
+	if ( by < 0 ) {
+		by = 0;
+	}
+	if ( H_KIND(h) == H_FREE ) {
+		pl = fr_placed(h);		/* what it works is where it is placed */
+		if ( pl <= 0 ) {
+			return E_OBJ;
+		}
+		h = pl;
+	}
+	if ( H_KIND(h) == H_WIN ) {
+		if ( op.op != OB_OPE_CLOSE && op.op != OB_OPE_MENU ) {
+			return E_NOSPT;
+		}
+		if ( check && knl_ob_chg_serial(&su) != serial ) {
+			return E_CTX;
+		}
+		return ( op.op == OB_OPE_MENU ) ? ope_menu(H_A(h), by) : ope_close(H_A(h), by);
+	}
+	if ( op.op == OB_OPE_CLOSE && H_KIND(h) == H_PNL && is_menu(h) ) {
+		/* a menu put away as Esc puts it away: nothing chosen */
+		menu_chosen(H_A(h), 0, by);
+		wm_update();
+		return E_OK;
+	}
+	if ( op.op == OB_OPE_CLOSE || op.op == OB_OPE_MENU ) {
+		return E_NOSPT;
+	}
+	if ( H_KIND(h) == H_PART ) {
+		pid = H_A(h);
+		i = H_B(h);
+	} else if ( H_KIND(h) == H_PNL && ( op.op == OB_OPE_PUSH || is_menu(h) ) ) {
+		pid = H_A(h);
+		i = op.value;			/* the part, or the item, by its record OB_WR_KIND + i */
+	} else {
+		return E_NOSPT;
+	}
+	er = knl_pn_operate_if(pid, i, &op, text, tlen, by, &cmd, check ? &su : NULL, serial);
+	if ( er >= E_OK && cmd != 0 ) {
+		menu_chosen(pid, cmd, by);
+	}
+	if ( er >= E_OK ) {
+		wm_update();
+	}
+	return er;
+}
+
 LOCAL ER wo_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
 		 BOOL nowait )
 {
@@ -3106,6 +4741,46 @@ LOCAL ER wo_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
 	if ( buf == NULL && size > 0 ) {
 		return E_PAR;
 	}
+	/*
+	 * The calls of 〈機能〉 are written by the process that is to take
+	 * each, which may have no leave to watch others' windows: knl_wmfunc_write
+	 * says who may (10.11.4)
+	 */
+	if ( H_KIND(h) == H_WIN && recno == OB_WR_FCALL ) {
+		if ( off != 0 ) {
+			return E_PAR;
+		}
+		er = knl_wmfunc_write(H_A(h), recno, buf, size);
+		if ( er >= E_OK && p_asize != NULL ) {
+			*p_asize = size;
+		}
+		return er;
+	}
+	/* another program's: only with the leave asked for before the write (svc_wri_rec) */
+	if ( ( er = peek_check(h, recno, FALSE) ) < E_OK ) {
+		return er;
+	}
+	if ( H_KIND(h) == H_WIN && recno == OB_WR_FUNC ) {
+		if ( off != 0 ) {
+			return E_PAR;
+		}
+		er = knl_wmfunc_write(H_A(h), recno, buf, size);
+		if ( er >= E_OK && p_asize != NULL ) {
+			*p_asize = size;
+		}
+		return er;
+	}
+	if ( recno == OB_WR_OPE ) {
+		if ( off != 0 ) {
+			return E_PAR;
+		}
+		er = ope_write(h, buf, size);
+		if ( er >= E_OK && p_asize != NULL ) {
+			*p_asize = size;
+		}
+		return er;
+	}
+	er = E_NOSPT;
 	if ( H_KIND(h) == H_FREE ) {
 		er = fr_wri(h, recno, off, buf, size);
 		if ( er >= E_OK && p_asize != NULL ) {
@@ -3140,11 +4815,52 @@ LOCAL ER wo_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
 		} else {
 			er = wm_place(H_A(h), &r);	/* on the screen; what was asked kept for a larger one */
 		}
+		/*
+		 * A window kept off the screen (wm_obj_unseen) is not shown by
+		 * its own program; another process's OB_WP_SHOWN shows it, and
+		 * it is then a window like any other
+		 */
+		if ( ( wp.flags & OB_WP_SHOWN ) != 0 ) {
+			ID	writer = ts_get_pid();
+
+			LOCK();
+			if ( WOW(H_A(h)).used && WOW(H_A(h)).unseen > 0 ) {
+				if ( writer > 0 && writer == WOW(H_A(h)).maker ) {
+					wp.flags &= ~(UINT)OB_WP_SHOWN;
+				} else {
+					WOW(H_A(h)).unseen = 0;
+				}
+			}
+			UNLOCK();
+		}
 		if ( er >= E_OK && ( wp.flags & OB_WP_SHOWN ) != 0 ) {
 			panels_draw_on(H_A(h));	/* what a hidden window's parts were set to, drawn once */
 		}
 		if ( er >= E_OK ) er = wm_show(H_A(h), ( wp.flags & OB_WP_SHOWN ) != 0);
 		if ( er >= E_OK && wp.z == 0 ) er = wm_raise(H_A(h));
+		/* the program ready for the keys of a window made to take them later: they are given now */
+		if ( er >= E_OK && ( wp.flags & OB_WP_FOCUS ) != 0 && ( wp.flags & OB_WP_SHOWN ) != 0 ) {
+			ID	writer = ts_get_pid();
+			BOOL	due = FALSE;
+			T_WMWIN	ww;
+
+			LOCK();
+			if ( WOW(H_A(h)).used && WOW(H_A(h)).keys_due && writer > 0 && writer == WOW(H_A(h)).maker ) {
+				WOW(H_A(h)).keys_due = FALSE;
+				due = TRUE;
+			}
+			UNLOCK();
+			if ( due ) {
+				if ( wm_ref(H_A(h), &ww) >= E_OK && ( ww.attr & WM_ATTR_POPUP ) != 0 ) {
+					INT	was = wm_focused();
+
+					LOCK();
+					if ( WOW(H_A(h)).used ) WOW(H_A(h)).back = was;
+					UNLOCK();
+				}
+				(void)wm_focus(H_A(h));
+			}
+		}
 		wm_update();
 	} else if ( H_KIND(h) == H_WIN && recno == OB_WR_DROP ) {
 		T_OBDRANS	an;
@@ -3158,6 +4874,10 @@ LOCAL ER wo_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
 		er = drop_answer(H_A(h), &an);
 	} else if ( H_KIND(h) == H_WIN && recno == OB_WR_GSURF ) {
 		er = gsurf_write(H_A(h), off, buf, size);
+	} else if ( H_KIND(h) == H_WIN && recno == OB_WR_CONTENT ) {
+		er = content_write(h, off, buf, size);
+	} else if ( H_KIND(h) == H_WIN && recno == OB_WR_ALSO ) {
+		er = also_write(h, off, buf, size);
 	} else if ( H_KIND(h) == H_WIN && recno == OB_WR_ASK ) {
 		T_OBDRANS	an;
 
@@ -3295,6 +5015,7 @@ LOCAL ER wo_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
 			wm_post();
 		}
 		if ( er > E_OK ) {
+			part_written(H_A(h), H_B(h));	/* changed: told to the panel, as the person's change is */
 			er = E_OK;
 		}
 	}
@@ -3356,7 +5077,8 @@ LOCAL ER wo_trn( INT h, INT recno, UD size )
 	/* the place, the state, a drop and the bars are rewritten whole: nothing to cut */
 	if ( recno == OB_WR_PLACE || recno == OB_WR_STATE
 	  || ( H_KIND(h) == H_WIN && ( recno == OB_WR_DROP || recno == OB_WR_BARS || recno == OB_WR_CAND
-				      || recno == OB_WR_ASK || recno == OB_WR_GSURF ) ) ) {
+				      || recno == OB_WR_ASK || recno == OB_WR_GSURF || recno == OB_WR_CONTENT
+				      || recno == OB_WR_FUNC || recno == OB_WR_FCALL || recno == OB_WR_ALSO ) ) ) {
 		return E_OK;
 	}
 	return E_NOSPT;
@@ -3994,6 +5716,7 @@ LOCAL ER fr_map( INT h, INT target, CONST T_OBMAP *m )
 			}
 			md->item[i].grey = ( it->state & OB_MI_GREY ) != 0;
 			md->item[i].tick = ( it->state & OB_MI_TICK ) != 0;
+			md->item[i].now = ( it->state & OB_MI_NOW ) != 0;
 		}
 		UNLOCK();
 		pid = wm_menu_open(H_A(t), md, m->x, m->y);
@@ -4066,6 +5789,106 @@ LOCAL ER fr_unm( INT h, INT target )
 	wm_update();
 
 	return E_OK;
+}
+
+/*
+ * Parts of an open panel copied whole after its last ones (knl_pn_clone),
+ * each copy an object with a UUID of its own like every part of the
+ * panel. The room for the UUIDs is made before the parts are copied, so
+ * that a copy never stands without one; when it cannot be, or the
+ * window layer runs out of memory on the way, nothing is added.
+ */
+EXPORT INT knl_wmobj_panel_clone( INT pid, INT first, INT n, INT *map )
+{
+	INT	was, at = 0, cnt, i;
+	ER	er;
+
+	if ( n <= 0 || map == NULL ) {
+		return E_PAR;
+	}
+	was = knl_pn_count(pid, NULL);
+	if ( was < 0 ) {
+		return was;
+	}
+	if ( wo_mtx > 0 ) {
+		if ( was > WO_PART_H - n ) {
+			return E_LIMIT;		/* past what a part's handle names (WO_PART_H) */
+		}
+		LOCK();
+		er = ( pid <= wo_npnl && WOP(pid).used ) ? pnl_room(&WOP(pid), was + n) : E_OK;
+		UNLOCK();
+		if ( er < E_OK ) {
+			return er;
+		}
+	}
+	cnt = knl_pn_clone(pid, first, n, map, &at);
+	if ( cnt <= 0 ) {
+		return cnt;
+	}
+	if ( wo_mtx > 0 ) {
+		LOCK();
+		er = ( pid <= wo_npnl && WOP(pid).used ) ? pnl_room(&WOP(pid), at + cnt) : E_OK;
+		if ( er >= E_OK && pid <= wo_npnl && WOP(pid).used ) {
+			for ( i = at; i < at + cnt; i++ ) {
+				(void)ts_gen_uuid(&WOP(pid).part[i]);
+			}
+			if ( at + cnt > WOP(pid).npart ) {
+				WOP(pid).npart = at + cnt;
+			}
+		}
+		UNLOCK();
+		if ( er < E_OK ) {
+			/* the panel had more parts by then and there is no room for their names: taken off again */
+			for ( i = at + cnt - 1; i >= at; i-- ) {
+				(void)knl_pn_del(pid, i);
+			}
+			for ( i = 0; i < n; i++ ) {
+				map[i] = 0;
+			}
+			return er;
+		}
+	}
+	if ( panel_seen(pid) ) {
+		wm_panel_draw(pid);
+		wm_update();
+	}
+	return cnt;
+}
+
+/*
+ * The same for a program, by the panel's UUID: a panel it made itself,
+ * placed on a window (or one on a window it made). Another's is E_OACV.
+ */
+EXPORT INT wm_obj_panel_clone( CONST TS_UUID *pnl, INT first, INT n, INT *map )
+{
+	INT	h, pid;
+	ID	me = knl_prc_self(NULL, NULL), mk = -1;
+
+	if ( pnl == NULL || map == NULL || n <= 0 ) {
+		return E_PAR;
+	}
+	h = locate(pnl);
+	if ( h < 0 ) {
+		return h;
+	}
+	if ( H_KIND(h) == H_FREE ) {
+		LOCK();
+		if ( WOF(H_A(h)).sub == OB_S_PANEL ) {
+			mk = WOF(H_A(h)).maker;
+		}
+		UNLOCK();
+		h = fr_placed(h);		/* the panel it is placed as */
+	} else if ( H_KIND(h) == H_PNL ) {
+		mk = wm_obj_maker(wm_panel_wid(H_A(h)));
+	}
+	if ( h <= 0 || H_KIND(h) != H_PNL || mk < 0 || is_menu(h) ) {
+		return E_OBJ;			/* not a panel on a window */
+	}
+	if ( me > 0 && mk != me ) {
+		return E_OACV;
+	}
+	pid = H_A(h);
+	return knl_wmobj_panel_clone(pid, first, n, map);
 }
 
 EXPORT BOOL knl_wmobj_part_look( INT pid, INT i, INT gid, CONST T_DPRECT *r, BOOL on )
@@ -4391,24 +6214,267 @@ LOCAL INT name_all( INT h, UB **p_out )
 	return n;
 }
 
+/*
+ * What a script names a panel, a part and a menu's items by
+ * (docs/design/10-display.md 10.11.5), put after the rest of the
+ * metadata: the definitions they are made from, which do not change as
+ * the window is placed, scaled, coloured or titled.
+ */
+
+/* ,"box":"...","panel":n of a panel made from a definition: nothing when it says none */
+LOCAL INT defid_put( UB *t, INT n, INT max, CONST TS_UUID *box, INT num )
+{
+	if ( knl_ob_uuid_zero(box) ) {
+		return n;
+	}
+	n = knl_oj_put(t, n, max, "\"box\":");
+	n = knl_oj_put_uuid(t, n, max, box);
+	n = knl_oj_put(t, n, max, ",\"panel\":");
+	return knl_oj_put_num(t, n, max, (D)num);
+}
+
+/* The lists a menu's list was opened from, the nearest first: one that would open itself is not followed */
+typedef struct WOCHAIN {
+	INT			num;
+	CONST struct WOCHAIN	*up;
+} WOCHAIN;
+
+LOCAL INT items_put( UB *t, INT n, INT max, CONST T_WMMENU *md, ID owner, CONST WOCHAIN *up );
+
+/*
+ * One item of a menu: its row, the item it is (its definition, code and
+ * value; its place in a list the program filled, with its words), whether
+ * it is grey, and the items of the list it opens (sub, owner's), which a
+ * script reaches by pushing it
+ */
+LOCAL INT item_put( UB *t, INT n, INT max, BOOL *first, INT row, CONST TS_UUID *def, CONST UB *code, D value,
+		    INT inlist, CONST UB *label, BOOL grey, INT sub, ID owner, CONST WOCHAIN *up )
+{
+	CONST WOCHAIN	*c;
+	T_WMMENU	*md = NULL;
+	BOOL		has = (BOOL)( code != NULL && code[0] != 0 );
+
+	for ( c = up; c != NULL && sub > 0; c = c->up ) {
+		if ( c->num == sub ) sub = 0;
+	}
+	if ( sub > 0 && knl_mn_list_get(sub, owner, &md) < 0 ) {
+		md = NULL;
+	}
+	if ( !has && md == NULL ) {
+		return n;			/* a line, or an item no definition names */
+	}
+	n = knl_oj_put(t, n, max, *first ? "{\"row\":" : ",{\"row\":");
+	*first = FALSE;
+	n = knl_oj_put_num(t, n, max, (D)row);
+	if ( has ) {
+		n = knl_oj_put(t, n, max, ",\"def\":");
+		n = knl_oj_put_uuid(t, n, max, def);
+		n = knl_oj_put(t, n, max, ",\"code\":");
+		n = knl_oj_put_str(t, n, max, code);
+		n = knl_oj_put(t, n, max, ",\"value\":");
+		n = knl_oj_put_num(t, n, max, value);
+	}
+	if ( inlist > 0 ) {
+		n = knl_oj_put(t, n, max, ",\"index\":");
+		n = knl_oj_put_num(t, n, max, (D)( inlist - 1 ));
+		n = knl_oj_put(t, n, max, ",\"label\":");
+		n = knl_oj_put_str(t, n, max, ( label != NULL ) ? label : (CONST UB *)"");
+	}
+	if ( grey ) {
+		n = knl_oj_put(t, n, max, ",\"grey\":true");
+	}
+	if ( md != NULL ) {
+		WOCHAIN	me;
+
+		me.num = sub;
+		me.up = up;
+		n = knl_oj_put(t, n, max, ",\"sub\":");
+		n = items_put(t, n, max, md, owner, &me);
+		Kfree(md);
+	}
+	return knl_oj_put(t, n, max, "}");
+}
+
+/* The items of a list a row opens, read from the data box: [ ... ], a row each item */
+LOCAL INT items_put( UB *t, INT n, INT max, CONST T_WMMENU *md, ID owner, CONST WOCHAIN *up )
+{
+	BOOL	first = TRUE;
+	INT	i;
+
+	n = knl_oj_put(t, n, max, "[");
+	for ( i = 0; i < md->nitem && n >= 0; i++ ) {
+		CONST T_WMITEM	*it = &md->item[i];
+
+		n = item_put(t, n, max, &first, i, &it->def, WM_ITEM_CODE(md, it), it->value, it->inlist,
+			     WM_ITEM_LABEL(md, it), it->grey, it->sub, owner, up);
+	}
+	return knl_oj_put(t, n, max, "]");
+}
+
+/* The items of an open menu, its rows the panel's parts: ,"items":[ ... ] */
+LOCAL INT menu_items_put( UB *t, INT n, INT max, INT pid )
+{
+	T_WMPART	pt;
+	T_WMIDENT	*id;
+	BOOL		first = TRUE;
+	ID		owner = 0;
+	INT		i, cnt = knl_pn_count(pid, NULL);
+
+	(void)knl_pn_defid(pid, NULL, NULL, &owner);
+	n = knl_oj_put(t, n, max, ",\"items\":[");
+	for ( i = 0; i < cnt && n >= 0; i++ ) {
+		UB	*label = NULL;
+
+		if ( knl_pn_part(pid, i, &pt) < E_OK ) continue;
+		id = NULL;
+		if ( knl_pn_ident(pid, i, &id, NULL) < E_OK ) return E_NOMEM;
+		if ( id != NULL && id->inlist > 0 && knl_pn_label(pid, i, &label) == E_NOMEM ) {
+			Kfree(id);
+			return E_NOMEM;
+		}
+		n = item_put(t, n, max, &first, i, ( id != NULL ) ? &id->def : NULL, ( id != NULL ) ? id->code : NULL,
+			     ( id != NULL ) ? id->value : 0, ( id != NULL ) ? id->inlist : 0, label,
+			     (BOOL)( ( pt.type & P_DISABLE ) != 0 ), pt.sub, owner, NULL);
+		if ( label != NULL ) Kfree(label);
+		if ( id != NULL ) Kfree(id);
+	}
+	return knl_oj_put(t, n, max, "]");
+}
+
+/* The panels on window wid made from a definition: ,"panels":[{"box":...,"panel":n}, ...] */
+LOCAL INT win_panels_put( UB *t, INT n, INT max, INT wid )
+{
+	TS_UUID	box;
+	BOOL	first = TRUE;
+	INT	i, num, np;
+
+	LOCK();
+	np = wo_npnl;
+	UNLOCK();
+	for ( i = 1; i <= np && n >= 0; i++ ) {
+		BOOL	used;
+
+		LOCK();
+		used = WOP(i).used;
+		UNLOCK();
+		if ( !used || wm_panel_wid(i) != wid || knl_pn_defid(i, &box, &num, NULL) < E_OK
+		  || knl_ob_uuid_zero(&box) ) {
+			continue;
+		}
+		n = knl_oj_put(t, n, max, first ? ",\"panels\":[{" : ",{");
+		first = FALSE;
+		n = defid_put(t, n, max, &box, num);
+		n = knl_oj_put(t, n, max, "}");
+	}
+	if ( !first ) {
+		n = knl_oj_put(t, n, max, "]");
+	}
+	return n;
+}
+
+/* All of it for what handle *ctx names, in t of max bytes: its length, -1 short of room (knl_oj_make) */
+LOCAL INT ids_put( void *ctx, UB *t, INT max )
+{
+	INT	h = *(INT *)ctx, n = knl_oj_put(t, 0, max, "");
+
+	switch ( H_KIND(h) ) {
+	case H_WIN:
+		n = win_panels_put(t, n, max, H_A(h));
+		break;
+	case H_PNL: {
+		TS_UUID	box;
+		INT	num = 0;
+
+		if ( knl_pn_defid(H_A(h), &box, &num, NULL) >= E_OK && !knl_ob_uuid_zero(&box) ) {
+			n = knl_oj_put(t, n, max, ",");
+			n = defid_put(t, n, max, &box, num);
+		}
+		if ( is_menu(h) ) {
+			INT	from = 0, row = -1;
+			TS_UUID	fu;
+
+			n = menu_items_put(t, n, max, H_A(h));
+			/* a list a row opened: the menu it hangs from and that row, so a script pushing the row knows the list */
+			if ( knl_pn_menu_from(H_A(h), &from, &row) >= E_OK && from > 0
+			  && uuid_of(H_MAKE(H_PNL, from, 0), &fu) ) {
+				n = knl_oj_put(t, n, max, ",\"from\":");
+				n = knl_oj_put_uuid(t, n, max, &fu);
+				n = knl_oj_put(t, n, max, ",\"fromrow\":");
+				n = knl_oj_put_num(t, n, max, (D)row);
+			}
+		}
+		break;
+	}
+	case H_FREE: {
+		TS_UUID	box;
+		INT	num;
+
+		LOCK();
+		box = WOF(H_A(h)).box;
+		num = WOF(H_A(h)).boxnum;
+		UNLOCK();
+		if ( num > 0 ) {
+			n = knl_oj_put(t, n, max, ",");
+			n = defid_put(t, n, max, &box, num);
+		}
+		break;
+	}
+	case H_PART: {
+		T_WMIDENT	*id = NULL;
+		INT		sheet = 0;
+
+		if ( knl_pn_ident(H_A(h), H_B(h), &id, &sheet) == E_NOMEM ) return E_NOMEM;
+		n = knl_oj_put(t, n, max, ",\"sheet\":");
+		n = knl_oj_put_num(t, n, max, (D)sheet);
+		if ( id != NULL && !knl_ob_uuid_zero(&id->def) ) {
+			n = knl_oj_put(t, n, max, ",\"def\":");
+			n = knl_oj_put_uuid(t, n, max, &id->def);
+			n = knl_oj_put(t, n, max, ",\"code\":");
+			n = knl_oj_put_str(t, n, max, id->code);
+			n = knl_oj_put(t, n, max, ",\"value\":");
+			n = knl_oj_put_num(t, n, max, id->value);
+			if ( id->inlist > 0 ) {
+				n = knl_oj_put(t, n, max, ",\"index\":");
+				n = knl_oj_put_num(t, n, max, (D)( id->inlist - 1 ));
+			}
+		} else if ( id != NULL ) {
+			n = knl_oj_put(t, n, max, ",\"key\":");
+			n = knl_oj_put_str(t, n, max, id->code);
+		}
+		if ( id != NULL ) Kfree(id);
+		break;
+	}
+	default:
+		break;
+	}
+	return n;
+}
+
 LOCAL ER wo_gat( INT h, UB *json, SZ size, SZ *p_asize )
 {
+	TS_UUID	su;
 	UB	*name;
-	UB	*j;
-	INT	n, max;
+	UB	*j, *ids = NULL;
+	INT	n, max, ni;
 
 	if ( !alive(h) ) {
 		return E_NOEXS;
 	}
+	ni = knl_oj_make(ids_put, &h, &ids);
+	if ( ni < 0 ) {
+		return ( ni == -1 ) ? E_LIMIT : (ER)ni;
+	}
 	n = name_all(h, &name);
 	if ( n < 0 ) {
+		Kfree(ids);
 		return (ER)n;
 	}
-	/* the name, each byte of it escaped at most six wide, and a few numbers */
-	max = ( n < ( 0x7FFFFFFF - 1024 ) / 6 ) ? n * 6 + 1024 : 0x7FFFFFFF;
+	/* the name, each byte of it escaped at most six wide, a few numbers, and the definitions */
+	max = ( n < ( 0x7FFFFFFF - 1024 - ni ) / 6 ) ? n * 6 + 1024 + ni : 0x7FFFFFFF;
 	j = (UB *)Kmalloc(max);
 	if ( j == NULL ) {
 		Kfree(name);
+		Kfree(ids);
 		return E_NOMEM;
 	}
 	n = knl_oj_put(j, 0, max, "{\"name\":");
@@ -4428,6 +6494,19 @@ LOCAL ER wo_gat( INT h, UB *json, SZ size, SZ *p_asize )
 		if ( !knl_ob_uuid_zero(&sh) ) {
 			n = knl_oj_put(j, n, max, ",\"shows\":");
 			n = knl_oj_put_uuid(j, n, max, &sh);
+		}
+		/*
+		 * the window it is subordinate to, as it was made with "sub": a
+		 * script stuck on a window (11.34.1) is found from either
+		 */
+		{
+			T_WMWIN	w;
+			TS_UUID	pu;
+
+			if ( wm_ref(H_A(h), &w) >= E_OK && w.parent > 0 && wm_obj_uuid(w.parent, &pu) >= E_OK ) {
+				n = knl_oj_put(j, n, max, ",\"sub\":");
+				n = knl_oj_put_uuid(j, n, max, &pu);
+			}
 		}
 	}
 	if ( H_KIND(h) == H_FREE ) {
@@ -4451,8 +6530,15 @@ LOCAL ER wo_gat( INT h, UB *json, SZ size, SZ *p_asize )
 			Kfree(pt);
 		}
 	}
+	if ( uuid_of(h, &su) ) {
+		/* the change serial now, as a notice carries it after a change (T_OBNTM.serial) */
+		n = knl_oj_put(j, n, max, ",\"serial\":");
+		n = knl_oj_put_num(j, n, max, (D)knl_ob_chg_serial(&su));
+	}
+	n = knl_oj_put(j, n, max, (CONST char *)ids);
 	n = knl_oj_put(j, n, max, "}}}");
 	Kfree(name);
+	Kfree(ids);
 	if ( n < 0 ) {
 		Kfree(j);
 		return E_LIMIT;
@@ -4466,6 +6552,49 @@ LOCAL ER wo_gat( INT h, UB *json, SZ size, SZ *p_asize )
 	return E_OK;
 }
 
+/*
+ * A part's key (10.11.5), written as "key" of its metadata: by the
+ * process that made the panel it is on and placed it (ui_key), so that
+ * a script's leave to work other programs' windows does not rename what
+ * it names them by. An empty key, or null, takes it away.
+ */
+LOCAL ER part_key_set( INT h, CONST UB *json, SZ size )
+{
+	TS_UUID		pu;
+	UB		*key;
+	ID		maker = 0;
+	INT		root, v, n, i, pid = H_A(h);
+	ER		er;
+
+	root = knl_oj_root(json, (INT)size);
+	v = ( root >= 0 ) ? knl_oj_member(json, (INT)size, root, "key") : -1;
+	if ( v < 0 ) {
+		return E_OK;
+	}
+	LOCK();
+	pu = WOP(pid).uuid;
+	for ( i = 0; i < wo_nfr; i++ ) {
+		if ( WOF(i).used && WOF(i).sub == OB_S_PANEL && same_uuid(&WOF(i).uuid, &pu) ) {
+			maker = WOF(i).maker;
+		}
+	}
+	UNLOCK();
+	if ( maker == 0 || maker != knl_prc_self(NULL, NULL) ) {
+		return E_OACV;
+	}
+	key = (UB *)Kmalloc(size + 1);		/* unescaped, a string is never longer than the text it is in */
+	if ( key == NULL ) {
+		return E_NOMEM;
+	}
+	n = knl_oj_str(json, (INT)size, v, key, (INT)size + 1);
+	if ( n < 0 ) {
+		n = 0;				/* null: none */
+	}
+	er = knl_pn_set_key(pid, H_B(h), key, n);
+	Kfree(key);
+	return er;
+}
+
 /* A window's title comes from the name written; nothing else is kept */
 LOCAL ER wo_sat( INT h, CONST UB *json, SZ size )
 {
@@ -4475,6 +6604,9 @@ LOCAL ER wo_sat( INT h, CONST UB *json, SZ size )
 
 	if ( !alive(h) ) {
 		return E_NOEXS;
+	}
+	if ( H_KIND(h) == H_PART ) {
+		return part_key_set(h, json, size);
 	}
 	if ( H_KIND(h) != H_WIN && H_KIND(h) != H_FREE ) {
 		return E_OK;
@@ -4617,6 +6749,121 @@ LOCAL ER wo_setprot( CONST TS_UUID *uuid, CONST T_OBPRT *prt )
 
 
 /*
+ * The windows asked to be kept off the screen (wm_obj_unseen): the object
+ * each is to show and the process it is kept off the screen for, until
+ * such a window is made or WM_UNSEEN_MS passes. A table grown twice as
+ * long when full, under the lock.
+ */
+typedef struct {
+	TS_UUID	obj;
+	ID	pid;
+	UD	at;			/* ms, when it was asked */
+} WOUNSEEN;
+LOCAL WOUNSEEN	*wo_uns = NULL;
+LOCAL INT	wo_nuns = 0, wo_uns_cap = 0;
+
+/* Under the lock: entry k let go */
+LOCAL void uns_drop( INT k )
+{
+	wo_uns[k] = wo_uns[--wo_nuns];
+}
+
+/* Under the lock: what was asked too long ago forgotten */
+LOCAL void uns_expire( void )
+{
+	UD	now = now_ms();
+	INT	k;
+
+	for ( k = wo_nuns - 1; k >= 0; k-- ) {
+		if ( now - wo_uns[k].at > WM_UNSEEN_MS ) uns_drop(k);
+	}
+}
+
+EXPORT ER wm_obj_unseen( CONST TS_UUID *obj, ID pid )
+{
+	INT	k;
+	ER	er = E_OK;
+
+	if ( wo_mtx <= 0 || obj == NULL ) {
+		return E_PAR;
+	}
+	LOCK();
+	uns_expire();
+	for ( k = wo_nuns - 1; k >= 0; k-- ) {
+		if ( same_uuid(&wo_uns[k].obj, obj) ) uns_drop(k);	/* the latest ask is the one kept */
+	}
+	if ( pid > 0 ) {
+		if ( wo_nuns == wo_uns_cap ) {
+			INT		cap = ( wo_uns_cap < 8 ) ? 8 : wo_uns_cap * 2;
+			WOUNSEEN	*t = (WOUNSEEN *)Kmalloc(sizeof(WOUNSEEN) * (SZ)cap);
+
+			if ( t == NULL ) {
+				er = E_NOMEM;
+			} else {
+				if ( wo_nuns > 0 ) knl_memcpy(t, wo_uns, sizeof(WOUNSEEN) * (SZ)wo_nuns);
+				if ( wo_uns != NULL ) Kfree(wo_uns);
+				wo_uns = t;
+				wo_uns_cap = cap;
+			}
+		}
+		if ( er >= E_OK ) {
+			wo_uns[wo_nuns].obj = *obj;
+			wo_uns[wo_nuns].pid = pid;
+			wo_uns[wo_nuns].at = now_ms();
+			wo_nuns++;
+		}
+	}
+	UNLOCK();
+	return er;
+}
+
+/* A window made to show obj: the process it is to be kept off the screen for, taken; 0 none */
+LOCAL ID unseen_take( CONST TS_UUID *obj )
+{
+	ID	pid = 0;
+	INT	k;
+
+	LOCK();
+	uns_expire();
+	for ( k = 0; k < wo_nuns; k++ ) {
+		if ( same_uuid(&wo_uns[k].obj, obj) ) {
+			pid = wo_uns[k].pid;
+			uns_drop(k);
+			break;
+		}
+	}
+	UNLOCK();
+	return pid;
+}
+
+/* A process ended: what it asked kept off the screen shown, what it asked for forgotten */
+LOCAL void unseen_prc_end( ID pid )
+{
+	INT	*wids, n = 0, i;
+
+	LOCK();
+	for ( i = wo_nuns - 1; i >= 0; i-- ) {
+		if ( wo_uns[i].pid == pid ) uns_drop(i);
+	}
+	wids = (INT *)Kmalloc(sizeof(INT) * (SZ)( wo_nwin + 1 ));
+	for ( i = 1; i <= wo_nwin && wids != NULL; i++ ) {
+		if ( WOW(i).used && WOW(i).unseen == pid ) {
+			WOW(i).unseen = 0;
+			wids[n++] = i;
+		}
+	}
+	UNLOCK();
+	for ( i = 0; i < n; i++ ) {
+		panels_draw_on(wids[i]);	/* what its parts were set to while unseen, drawn once */
+		(void)wm_show(wids[i], TRUE);
+	}
+	if ( wids != NULL ) Kfree(wids);
+	if ( n > 0 ) {
+		wm_update();
+	}
+}
+
+/*
  * A window made as an object: where it goes and what frame it wears
  * are in the metadata given, {"rect":[l,t,r,b],"attr":n}, and its title
  * is the name. "full":1 makes it the whole screen, "wide":1 as wide as
@@ -4635,9 +6882,9 @@ LOCAL ER wo_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 	INT		wid;
 	ER		er = E_SYS;
 	TS_UUID		shows, icon, parent;
-	BOOL		has_shows = FALSE, has_icon = FALSE, has_parent = FALSE, hidden = FALSE;
+	BOOL		has_shows = FALSE, has_icon = FALSE, has_parent = FALSE, hidden = FALSE, later = FALSE;
 	UB		sh[40];
-	ID		maker;
+	ID		maker, unseen;
 
 	if ( c->sub == 0 && c->json != NULL && c->jsonsz > 0 ) {
 		/* a copy of a definition is what the definition says it is */
@@ -4721,6 +6968,9 @@ LOCAL ER wo_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 		}
 		v = ( root >= 0 ) ? knl_oj_member(j, len, root, "hidden") : -1;
 		hidden = (BOOL)( v >= 0 && knl_oj_num(j, len, v, &d) && d != 0 );
+		/* the keys given once the program says it is ready for them (OB_WP_FOCUS written), not now */
+		v = ( root >= 0 ) ? knl_oj_member(j, len, root, "keyslater") : -1;
+		later = (BOOL)( v >= 0 && knl_oj_num(j, len, v, &d) && d != 0 );
 		/* the object whose icon the window wears: the program's, for a program's own window */
 		v = ( root >= 0 ) ? knl_oj_member(j, len, root, "icon") : -1;
 		if ( v >= 0 && knl_oj_str(j, len, v, sh, sizeof(sh)) > 0
@@ -4729,6 +6979,11 @@ LOCAL ER wo_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 		}
 	}
 	maker = knl_prc_self(NULL, NULL);
+	/* a window a script asked to work unseen: made hidden, and it stays so (wm_obj_unseen) */
+	unseen = has_shows ? unseen_take(&shows) : 0;
+	if ( unseen > 0 ) {
+		hidden = TRUE;
+	}
 	wid = wm_open(&r, attr, (CONST char *)c->name);
 	if ( wid < 0 ) {
 		return (ER)wid;
@@ -4743,6 +6998,7 @@ LOCAL ER wo_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 		WOW(wid).prt.mode = prt->mode & 0777;
 		WOW(wid).drive = TRUE;	/* nobody else reads its input */
 		WOW(wid).maker = maker;
+		WOW(wid).unseen = unseen;
 		if ( has_shows ) {
 			WOW(wid).shows = shows;
 		}
@@ -4764,15 +7020,28 @@ LOCAL ER wo_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 	 * A window a program asks something in (a pop-up, over its own) has
 	 * the keys while it is up: what is typed is typed into it.
 	 */
-	if ( er >= E_OK && ( attr & WM_ATTR_POPUP ) != 0 ) {
+	if ( er >= E_OK && later && maker > 0
+	  && ( ( attr & WM_ATTR_POPUP ) != 0 || ( unseen <= 0 && open_wants(wid, maker, attr, has_parent) ) ) ) {
+		/*
+		 * Made to take the keys once its program is ready for them: it
+		 * takes them when the program writes OB_WP_FOCUS, after it has
+		 * asked for its keys and put its panel on it (10.11.2), so that
+		 * no key typed into it goes before there is anything to take it
+		 */
+		LOCK();
+		if ( wid <= wo_nwin && WOW(wid).used ) WOW(wid).keys_due = TRUE;
+		UNLOCK();
+	} else if ( er >= E_OK && later ) {
+		/* it would not have taken them now: nor does it later */
+	} else if ( er >= E_OK && ( attr & WM_ATTR_POPUP ) != 0 ) {
 		INT	was = wm_focused();
 
 		LOCK();
 		if ( wid <= wo_nwin && WOW(wid).used ) WOW(wid).back = was;
 		UNLOCK();
 		(void)wm_focus(wid);
-	} else if ( er >= E_OK ) {
-		open_activate(wid, maker, attr, has_parent);
+	} else if ( er >= E_OK && unseen <= 0 ) {
+		open_activate(wid, maker, attr, has_parent);	/* one kept off the screen does not take the keys */
 	}
 	if ( er < E_OK ) {
 		(void)wm_close(wid);
@@ -4934,7 +7203,8 @@ LOCAL CONST T_OBMGR wo_mgr = {
 	NULL,			/* nothing to wait for */
 	NULL,			/* nothing comes in to wait for (ob_rea_tmo) */
 	NULL,
-	wo_refnam
+	wo_refnam,
+	NULL			/* nothing written after the end (O_APPEND) */
 };
 
 /* The window manager registered with the name manager, which must be up */
@@ -4951,6 +7221,23 @@ EXPORT ER knl_wmobj_init( void )
 	wo_mtx = tk_cre_mtx(&cmtx);
 	if ( wo_mtx <= 0 ) {
 		return (ER)wo_mtx;
+	}
+	cmtx.mtxatr = TA_TFIFO;
+	wo_peek_mtx = tk_cre_mtx(&cmtx);	/* one question of the person's at a time; none: asked as they come */
+	if ( wo_peek_mtx < 0 ) {
+		wo_peek_mtx = 0;
+	}
+	cmtx.mtxatr = TA_TFIFO;
+	kq_mtx = tk_cre_mtx(&cmtx);
+	cmtx.mtxatr = TA_INHERIT;		/* the input's task may wait on a reader of a program's */
+	kq_wmtx = tk_cre_mtx(&cmtx);
+	if ( kq_mtx > 0 && kq_wmtx > 0 ) {
+		knl_obchan_hooks(kq_taken, kq_dropped);
+	} else {
+		/* none: every key is worked as it comes */
+		if ( kq_mtx > 0 ) (void)tk_del_mtx(kq_mtx);
+		if ( kq_wmtx > 0 ) (void)tk_del_mtx(kq_wmtx);
+		kq_mtx = kq_wmtx = 0;
 	}
 	no = knl_ob_regist(&wo_mgr);
 

@@ -14,6 +14,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_ARMV8A
 
@@ -35,7 +36,7 @@ LOCAL void print_boot_info( void )
 	UD	frq;
 
 	Asm("mrs %0, cntfrq_el0" : "=r"(frq));
-	tm_printf((UB*)"TessronOS: CNTFRQ=%d Hz  CPUs=%d  PSCI=%s  DTB=%x%08x (%d bytes)\n",
+	DLOG(KNL, (UB*)"TessronOS: CNTFRQ=%d Hz  CPUs=%d  PSCI=%s  DTB=%x%08x (%d bytes)\n",
 		(UW)frq, knl_num_cpu,
 		(knl_psci_method == PSCI_METHOD_SMC) ? "smc" :
 		(knl_psci_method == PSCI_METHOD_HVC) ? "hvc" :
@@ -43,11 +44,11 @@ LOCAL void print_boot_info( void )
 		(UW)(knl_dtb_addr >> 32), (UW)knl_dtb_addr, (UW)knl_dtb_size);
 	for ( i = 0; i < knl_mem_range_n; i++ ) {
 		UD	e = knl_mem_range[i].start + knl_mem_range[i].size;
-		tm_printf((UB*)"TessronOS: RAM[%d] %x%08x-%x%08x (%d MB)\n", i,
+		DLOG(KNL, (UB*)"TessronOS: RAM[%d] %x%08x-%x%08x (%d MB)\n", i,
 			(UW)(knl_mem_range[i].start >> 32), (UW)knl_mem_range[i].start,
 			(UW)(e >> 32), (UW)e, (UW)(knl_mem_range[i].size >> 20));
 	}
-	tm_printf((UB*)"TessronOS: pages %d total, %d free (%d MB); Imalloc %x%08x-%x%08x\n",
+	DLOG(KNL, (UB*)"TessronOS: pages %d total, %d free (%d MB); Imalloc %x%08x-%x%08x\n",
 		(UW)knl_pf_total_count(-1), (UW)knl_pf_free_count(-1), (UW)(knl_pf_free_count(-1) >> 8),
 		(UW)((UBINT)knl_lowmem_top >> 32), (UW)(UBINT)knl_lowmem_top,
 		(UW)((UBINT)knl_lowmem_limit >> 32), (UW)(UBINT)knl_lowmem_limit);

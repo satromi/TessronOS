@@ -115,7 +115,7 @@ shot calc_dropped
 # the link stands in the cell under the outline's corner (design 11.4: 744,229, G4, from 700,218), not
 # under the hand: opened by a double press on it
 dclick 760 228
-expect calc: opened TADjsについて
+expect calc: opened 操作説明
 wait 1000
 key 08 01
 # closed, the text's view goes back into the cell's link, by the program (DT_F_LINK)

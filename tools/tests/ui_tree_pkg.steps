@@ -1,0 +1,77 @@
+# A package of a tree (design 12.1.1) on システム環境設定's 〈バージョン〉, for tools/ui_run.py:
+# mktree makes a small one (ut-tree 1.0-1, a box and a file), a window of the desktop's holds its link.
+# Dropped on the list it is installed in steps after the administrator's password (of ktest-login, as
+# ui_run logs in): it is told, listed after the programs with its version, and its 詳細情報 shown;
+# 削除 of 〈操作〉 asks, asks for the password, deletes its objects and takes it out of the list.
+# The window of システム環境設定 is at 160,80: the tab バージョン at 435,124, the list's last row at
+# 300,502 once turned to its end, 詳細情報 at 698,554; the administrator's panel's field at 640,417
+# and 許可 at 843,487.
+mktree
+want ok 0
+xml <tad version="1.0" encoding="UTF-8"><figure>
+xml <link id="01a0d8c4-5500-7f05-8b12-3c4d5e6f7b74_0.xtad" vobjid="01a0d8c3-2500-7021-9a10-c1d2e3f40c23"
+xml vobjleft="10" vobjtop="10" vobjright="160" vobjbottom="29" height="19" chsz="14" frcol="#000000"
+xml chcol="#000000" tbcol="#e1f2f9" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true"/>
+xml </figure></tad>
+xmlopen ツリーの置き場
+wait 500
+open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
+expectin 40 sysenv: ready
+wait 800
+win システム環境設定
+click 435 124
+wait 800
+shot tree_sheet
+logmark
+drag 140 107 450 495
+wait 1500
+shot tree_admin
+# the administrator's password of the person logged in (ktest-login)
+click 640 417
+text ktest-login
+click 843 487
+expectsincein 60 sysenv: tree install ut-tree 
+wait 800
+shot tree_installed
+key 28
+wait 800
+move 400 430
+wheel -40
+wait 500
+shot tree_list
+click 300 502
+wait 300
+click 698 554
+wait 800
+shot tree_detail
+key 28
+wait 500
+click 640 400 1
+wait 500
+shot tree_menu
+move 670 440
+wait 400
+shot tree_ops
+move 735 460
+wait 300
+click 735 460
+wait 1000
+shot tree_confirm
+logmark
+click 776 451
+wait 1500
+shot tree_del_admin
+click 640 417
+text ktest-login
+click 843 487
+expectsincein 60 sysenv: tree remove ut-tree
+expectsince TessronOS desktop: ut-tree 1.0-1 deleted (2 objects, 0 kept)
+wait 800
+shot tree_deleted
+# gone: the top, the file in it, and the row of the list
+refs 01a0d8c4-5d70-7f20-8b12-3c4d5e6f7e01
+want ok -1
+refs 01a0d8c4-5d70-7f20-8b12-3c4d5e6f7e02
+want ok -1
+expectsince sysenv: trees 0
+absent !OACV!

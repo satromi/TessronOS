@@ -11,15 +11,15 @@
  *	gl_drm.c
  *	The DRM shim: the calls of the DRM user library that Mesa's drivers
  *	make (tools/mesa/shim/xf86drm.h), given to the GPU SVCs of a process
- *	(gp_, include/ts/gpuapp.h; docs/tessronos/13-gpu.md 13.6.2).
+ *	(gp_, include/ts/gpuapp.h; docs/design/13-gpu.md 13.6.2).
  *
- *	A descriptor of the GPU (GPUFD_BASE up) is a context of gp_. The
+ *	A descriptor of the GPU (FK_GPU) is a context of gp_. The
  *	V3D's requests (DRM_IOCTL_V3D_*) go to gp_ one to one: a BO's number
  *	is the context's number of it, a job's BOs are named by those
  *	numbers, and its fence is kept in the synchronisation object the
  *	request names. The synchronisation objects are the shim's own: a
  *	fence number, or signalled; waiting on one is waiting for its fence.
- *	One is turned into a sync_file descriptor (SYNCFD_BASE up) that
+ *	One is turned into a sync_file descriptor (FK_SYNC) that
  *	carries its fence as it was, and back (drmSyncobjExportSyncFile,
  *	drmSyncobjImportSyncFile): the driver v3d keeps the fences of its
  *	frames so. The driver is told the GPU takes no several
@@ -29,7 +29,7 @@
  *	A BO is mapped by an mmap of the GPU's descriptor at the offset
  *	DRM_IOCTL_V3D_MMAP_BO answered; the mapping is that of gp_map_bo and
  *	stays while the BO does, so munmap of it does nothing. A BO is
- *	handed to another process as a "PRIME" descriptor (PRIMEFD_BASE up)
+ *	handed to another process as a "PRIME" descriptor (FK_PRIME)
  *	that carries the name of gp_shr_bo, or by that name itself
  *	(DRM_IOCTL_GEM_FLINK, DRM_IOCTL_GEM_OPEN). A PRIME descriptor sent
  *	over a local socket (SCM_RIGHTS, lib/libcxxrt/ts_chan.c) goes as the
@@ -73,23 +73,19 @@
 #endif
 
 /*
- * The descriptors of the shim: 0x3400 to 0x357f, between the eventfds
+ * The descriptors of the shim: 0x3400 to 0x37ff, between the eventfds
  * (0x3000 up, lib/libcxxrt/ts_evfd.c) and the random sources (0x3800 up,
  * ts_urandom.c). libcxxrt asks for the memory objects (0x3c00 to 0x3fff,
  * ts_mman.c) before it asks the shim, so a descriptor in their range
  * never reaches it: close, fcntl and mmap of one would fail with EBADF.
+ * The GPU's, the PRIME and the sync_file descriptors share the range,
+ * each entry saying which it is; the entries are made FD_CHUNK at a time
+ * as they are needed. All of the range in use: EMFILE.
  */
 #define GPUFD_BASE	0x3400
-#define GPUFD_MAX	64
-#define PRIMEFD_BASE	( GPUFD_BASE + GPUFD_MAX )
-#define PRIMEFD_MAX	64
-#define SYNCFD_BASE	( PRIMEFD_BASE + PRIMEFD_MAX )
-#define SYNCFD_MAX	256
-#define GPUFD_END	( SYNCFD_BASE + SYNCFD_MAX )
-#if GPUFD_END > 0x3800
-#error "the GPU's descriptors reach the random sources"
-#endif
-#define SYNC_MAX	1024
+#define GPUFD_END	0x3800
+#define FD_N		( GPUFD_END - GPUFD_BASE )
+#define FD_CHUNK	64
 #define MMAP_SHIFT	12		/* the offset of a BO's mmap: its number in pages */
 
 typedef struct {
@@ -111,6 +107,9 @@ typedef struct {
 	BOENT		*bo;		/* by number */
 	uint32_t	next_bo;	/* a pretended V3D's last BO number */
 	uint32_t	next_va;	/* and where its next BO is in the GPU's space */
+	D		last_fence;	/* the fence of the latest job submitted on it */
+	D		bad_fence;	/* the latest fence found ended in an error */
+	uint32_t	nbad;		/* the jobs found ended in an error (job_ended) */
 #ifdef __x86_64__
 	int		intel;		/* Intel's GPU (gl_drm_i915.c): its requests are i915's */
 	struct i915_fd	*i9;
@@ -125,11 +124,25 @@ typedef struct {
 
 /* A sync_file descriptor: a fence carried as a descriptor */
 typedef struct {
-	int		used;
 	int		signaled;
 	D		fence;
 	int		ctx;		/* of gp_, to wait with; 0 pretended */
 } SYNCFD;
+
+/* A descriptor of the shim */
+#define FK_FREE		0
+#define FK_GPU		1		/* a context of gp_ */
+#define FK_PRIME	2		/* a BO handed on */
+#define FK_SYNC		3		/* a sync_file */
+
+typedef struct {
+	int		kind;
+	GCTX		*c;		/* FK_GPU */
+	int		name;		/* FK_PRIME: the name of gp_shr_bo; -1 a key only */
+	ID		key;		/* FK_PRIME: the key of its BO object, 0 none yet */
+	uint64_t	size;		/* FK_PRIME: the size of its BO, 0 not known yet */
+	SYNCFD		s;		/* FK_SYNC */
+} FDENT;
 
 /*
  * A pretended V3D (ts_gl_drm_fake), for the tests of a machine without
@@ -157,41 +170,79 @@ static int	i915_device( int fd, drmDevicePtr *device );
 static const uint32_t	fake_core[3] = { 0x07443356, 0x81001441, 0xc0078101 };
 static const uint32_t	fake_hub[4] = { 0x42554856, 0x00081117, 0x00001900, 0x00000700 };
 
+/*
+ * Everything below is under mu. The contexts are made one by one and
+ * kept for the next (the descriptors and Intel's state point at them);
+ * the table of them and that of the synchronisation objects double when
+ * they are full.
+ */
 static pthread_mutex_t	mu = PTHREAD_MUTEX_INITIALIZER;
-static int		gfd[GPUFD_MAX];		/* the GCTX index + 1; 0: free */
-static GCTX		gctx[GPUFD_MAX];
-static int		pfd[PRIMEFD_MAX];	/* the name a PRIME descriptor carries; -1 a key only; 0: free */
-static ID		pkey[PRIMEFD_MAX];	/* the key of its BO object, 0 none yet */
-static uint64_t		psize[PRIMEFD_MAX];	/* the size of its BO, 0 not known yet */
-static SYNC		sync_tab[SYNC_MAX];
-static SYNCFD		sfd_tab[SYNCFD_MAX];
+static FDENT		*fdt[FD_N / FD_CHUNK];	/* the descriptors, FD_CHUNK to a piece */
+static GCTX		**gctab;
+static int		gcn, gccap;
+static SYNC		*sync_tab;		/* by handle less one */
+static uint32_t		sync_cap;
+
+/* The entry of a descriptor of the shim, of the kind; NULL when it is none */
+static FDENT *fd_ent( int fd, int kind )
+{
+	int	i = fd - GPUFD_BASE;
+	FDENT	*e;
+
+	if ( i < 0 || i >= FD_N || fdt[i / FD_CHUNK] == NULL ) {
+		return NULL;
+	}
+	e = &fdt[i / FD_CHUNK][i % FD_CHUNK];
+	return ( e->kind == kind ) ? e : NULL;
+}
+
+/* A new descriptor of the kind, its entry in *p_e: -1 with EMFILE when the range is full, ENOMEM */
+static int fd_alloc( int kind, FDENT **p_e )
+{
+	int	k, i;
+
+	for ( k = 0; k < FD_N / FD_CHUNK; k++ ) {
+		if ( fdt[k] == NULL ) {
+			fdt[k] = calloc(FD_CHUNK, sizeof(FDENT));
+			if ( fdt[k] == NULL ) {
+				errno = ENOMEM;
+				return -1;
+			}
+		}
+		for ( i = 0; i < FD_CHUNK; i++ ) {
+			FDENT	*e = &fdt[k][i];
+
+			if ( e->kind == FK_FREE ) {
+				memset(e, 0, sizeof(*e));
+				e->kind = kind;
+				*p_e = e;
+				return GPUFD_BASE + k * FD_CHUNK + i;
+			}
+		}
+	}
+	errno = EMFILE;
+	return -1;
+}
 
 static SYNCFD *sfd_of( int fd )
 {
-	int i = fd - SYNCFD_BASE;
+	FDENT	*e = fd_ent(fd, FK_SYNC);
 
-	if ( i < 0 || i >= SYNCFD_MAX || !sfd_tab[i].used ) {
-		return NULL;
-	}
-	return &sfd_tab[i];
+	return ( e != NULL ) ? &e->s : NULL;
 }
 
 /* A new sync_file descriptor; with the lock held */
 static int sfd_new( int signaled, D fence, int ctx )
 {
-	int i;
+	FDENT	*e;
+	int	fd = fd_alloc(FK_SYNC, &e);
 
-	for ( i = 0; i < SYNCFD_MAX; i++ ) {
-		if ( !sfd_tab[i].used ) {
-			sfd_tab[i].used = 1;
-			sfd_tab[i].signaled = signaled;
-			sfd_tab[i].fence = fence;
-			sfd_tab[i].ctx = ctx;
-			return SYNCFD_BASE + i;
-		}
+	if ( fd >= 0 ) {
+		e->s.signaled = signaled;
+		e->s.fence = fence;
+		e->s.ctx = ctx;
 	}
-	errno = EMFILE;
-	return -1;
+	return fd;
 }
 
 /*
@@ -233,12 +284,9 @@ static int set_errno( ER er )
 /* The context of a GPU descriptor; with the lock held */
 static GCTX *ctx_of( int fd )
 {
-	int i = fd - GPUFD_BASE;
+	FDENT	*e = fd_ent(fd, FK_GPU);
 
-	if ( i < 0 || i >= GPUFD_MAX || gfd[i] == 0 ) {
-		return NULL;
-	}
-	return &gctx[gfd[i] - 1];
+	return ( e != NULL ) ? e->c : NULL;
 }
 
 static int fd_ctx( int fd )
@@ -255,20 +303,131 @@ static int fd_ctx( int fd )
 	return ctx;
 }
 
-/* A new descriptor on the context; with the lock held */
-static int fd_new( int ci )
+/* The context of a gp_ context number; with the lock held */
+static GCTX *ctx_by_num( int ctx )
 {
-	int i;
+	int	i;
 
-	for ( i = 0; i < GPUFD_MAX; i++ ) {
-		if ( gfd[i] == 0 ) {
-			gfd[i] = ci + 1;
-			gctx[ci].refs++;
-			return GPUFD_BASE + i;
+	for ( i = 0; i < gcn; i++ ) {
+		if ( gctab[i]->ctx == ctx ) {
+			return gctab[i];
 		}
 	}
-	errno = EMFILE;
-	return -1;
+	return NULL;
+}
+
+/* A job submitted on a context: the latest one, looked at by job_failures */
+static void job_submitted( int ctx, D fence )
+{
+	GCTX	*c;
+
+	pthread_mutex_lock(&mu);
+	c = ctx_by_num(ctx);
+	if ( c != NULL && fence > c->last_fence ) {
+		c->last_fence = fence;
+	}
+	pthread_mutex_unlock(&mu);
+}
+
+/*
+ * What a wait for a job's fence answered. E_IO is a job that did not
+ * finish: the engine refused a command (an MMU fault on the V3D), or the
+ * job ran past the time limit and the kernel reset the GPU. Its work is
+ * lost, which the driver tells the program as a reset of the context
+ * (glGetGraphicsResetStatus). The fences are numbered in the order the
+ * jobs were submitted and each failed job is counted once however often
+ * it is waited for: only a fence later than the last counted one adds.
+ */
+static void job_ended( int ctx, D fence, ER er )
+{
+	GCTX	*c;
+
+	if ( er != E_IO || fence <= 0 ) {
+		return;
+	}
+	pthread_mutex_lock(&mu);
+	c = ctx_by_num(ctx);
+	if ( c != NULL && fence > c->bad_fence ) {
+		c->bad_fence = fence;
+		c->nbad++;
+	}
+	pthread_mutex_unlock(&mu);
+}
+
+/*
+ * The jobs of the descriptor's context found ended in an error, for the
+ * driver's question of the resets (the V3D's reset counters, i915's
+ * GET_RESET_STATS). The latest job is looked at without waiting first,
+ * so that a failure is told even when nothing waited for it yet.
+ */
+static uint32_t job_failures( int fd )
+{
+	GCTX		*c;
+	int		ctx = 0;
+	D		last = 0;
+	uint32_t	n = 0;
+
+	pthread_mutex_lock(&mu);
+	c = ctx_of(fd);
+	if ( c != NULL && !c->fake ) {
+		ctx = c->ctx;
+		last = c->last_fence;
+	}
+	pthread_mutex_unlock(&mu);
+	if ( ctx > 0 && last > 0 ) {
+		job_ended(ctx, last, gp_wai_fen(ctx, last, TMO_POL));
+	}
+	pthread_mutex_lock(&mu);
+	c = ctx_of(fd);
+	if ( c != NULL ) {
+		n = c->nbad;
+	}
+	pthread_mutex_unlock(&mu);
+	return n;
+}
+
+/* A new descriptor on the context; with the lock held */
+static int fd_new( GCTX *c )
+{
+	FDENT	*e;
+	int	fd = fd_alloc(FK_GPU, &e);
+
+	if ( fd >= 0 ) {
+		e->c = c;
+		c->refs++;
+	}
+	return fd;
+}
+
+/* A context not in use, one more made when every one is: NULL with ENOMEM. With the lock held. */
+static GCTX *ctx_free( void )
+{
+	GCTX	*c;
+	int	i;
+
+	for ( i = 0; i < gcn; i++ ) {
+		if ( gctab[i]->ctx == 0 ) {
+			return gctab[i];
+		}
+	}
+	if ( gcn >= gccap ) {
+		int	cap = ( gccap > 0 ) ? gccap * 2 : 8;
+		GCTX	**t = realloc(gctab, (size_t)cap * sizeof(GCTX *));
+
+		if ( t == NULL ) {
+			errno = ENOMEM;
+			return NULL;
+		}
+		gctab = t;
+		gccap = cap;
+	}
+	c = calloc(1, sizeof(GCTX));
+	if ( c == NULL ) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	gctab[gcn++] = c;
+	return c;
 }
 
 void ts_gl_drm_fake( int on )
@@ -283,7 +442,8 @@ int ts_gl_drm_faked( void )
 
 int ts_gl_drm_open( void )
 {
-	int	ctx, i, fd = -1;
+	GCTX	*c;
+	int	ctx, fd = -1;
 
 	if ( fake_on ) {
 		ctx = FAKE_CTX + ++fake_last;
@@ -304,28 +464,33 @@ int ts_gl_drm_open( void )
 		}
 	}
 	pthread_mutex_lock(&mu);
-	for ( i = 0; i < GPUFD_MAX; i++ ) {
-		if ( gctx[i].ctx == 0 ) {
-			gctx[i].ctx = ctx;
-			gctx[i].refs = 0;
-			gctx[i].fake = fake_on;
-			gctx[i].nbo = 0;
-			gctx[i].bo = NULL;
-			gctx[i].next_bo = 0;
-			gctx[i].next_va = FAKE_VA;
+	c = ctx_free();
+	if ( c != NULL ) {
+		c->ctx = ctx;
+		c->refs = 0;
+		c->fake = fake_on;
+		c->nbo = 0;
+		c->bo = NULL;
+		c->next_bo = 0;
+		c->next_va = FAKE_VA;
+		c->last_fence = c->bad_fence = 0;
+		c->nbad = 0;
 #ifdef __x86_64__
-			gctx[i].intel = ( fake_on == FAKE_INTEL || ( !fake_on && ts_gl_gpu_kind() == TS_GL_GPU_INTEL ) );
-			gctx[i].i9 = NULL;
-			if ( gctx[i].intel && i915_open(&gctx[i]) < 0 ) {
-				gctx[i].ctx = 0;
-				break;
-			}
+		c->intel = ( fake_on == FAKE_INTEL || ( !fake_on && ts_gl_gpu_kind() == TS_GL_GPU_INTEL ) );
+		c->i9 = NULL;
+		if ( c->intel && i915_open(c) < 0 ) {
+			c->ctx = 0;
+			c = NULL;
+		}
 #endif
-			fd = fd_new(i);
-			if ( fd < 0 ) {
-				gctx[i].ctx = 0;
-			}
-			break;
+	}
+	if ( c != NULL ) {
+		fd = fd_new(c);
+		if ( fd < 0 ) {
+#ifdef __x86_64__
+			i915_close(c);
+#endif
+			c->ctx = 0;
 		}
 	}
 	pthread_mutex_unlock(&mu);
@@ -408,30 +573,30 @@ static void bo_forget( int fd, uint32_t handle )
 int ts_gpu_fd_close( int fd )
 {
 	GCTX	*c;
-	int	ctx = 0, i = fd - PRIMEFD_BASE;
+	FDENT	*e;
+	int	ctx = 0;
 
 	pthread_mutex_lock(&mu);
-	if ( i >= 0 && i < PRIMEFD_MAX && pfd[i] != 0 ) {
-		ID	k = pkey[i];
+	if ( ( e = fd_ent(fd, FK_PRIME) ) != NULL ) {
+		ID	k = e->key;
 
-		pfd[i] = 0;
-		pkey[i] = 0;
-		psize[i] = 0;
+		memset(e, 0, sizeof(*e));
 		pthread_mutex_unlock(&mu);
 		if ( k > 0 ) (void)ob_cls_obj(k);
 		return 0;
 	}
-	if ( sfd_of(fd) != NULL ) {
-		sfd_of(fd)->used = 0;
+	if ( ( e = fd_ent(fd, FK_SYNC) ) != NULL ) {
+		memset(e, 0, sizeof(*e));
 		pthread_mutex_unlock(&mu);
 		return 0;
 	}
-	c = ctx_of(fd);
-	if ( c == NULL ) {
+	e = fd_ent(fd, FK_GPU);
+	if ( e == NULL ) {
 		pthread_mutex_unlock(&mu);
 		return -1;
 	}
-	gfd[fd - GPUFD_BASE] = 0;
+	c = e->c;
+	memset(e, 0, sizeof(*e));
 	if ( --c->refs == 0 ) {
 		uint32_t	j;
 
@@ -478,7 +643,7 @@ int ts_gpu_fd_fcntl( int fd, int cmd, int arg )
 	switch ( cmd ) {
 	case F_DUPFD:
 	case F_DUPFD_CLOEXEC:
-		r = fd_new((int)( c - gctx ));
+		r = fd_new(c);
 		break;
 	case F_GETFL:
 		r = O_RDWR;
@@ -500,15 +665,16 @@ int ts_gpu_fd_fcntl( int fd, int cmd, int arg )
  */
 int ts_gpu_fd_lseek( int fd, off_t off, int whence, off_t *pos )
 {
-	int		i = fd - PRIMEFD_BASE;
+	FDENT		*e;
 	uint64_t	size;
 
 	pthread_mutex_lock(&mu);
-	if ( i < 0 || i >= PRIMEFD_MAX || pfd[i] == 0 ) {
+	e = fd_ent(fd, FK_PRIME);
+	if ( e == NULL ) {
 		pthread_mutex_unlock(&mu);
 		return -1;
 	}
-	size = psize[i];
+	size = e->size;
 	pthread_mutex_unlock(&mu);
 	if ( size == 0 ) {
 		errno = ESPIPE;			/* a key received and not taken in yet */
@@ -568,14 +734,14 @@ void *ts_gpu_fd_mmap( int fd, size_t len, off_t off )
 
 int ts_gpu_fd_munmap( void *addr, size_t len )
 {
-	uint32_t	i, j;
-	int		found = 0;
+	uint32_t	j;
+	int		i, found = 0;
 
 	(void)len;
 	pthread_mutex_lock(&mu);
-	for ( i = 0; i < GPUFD_MAX && !found; i++ ) {
-		for ( j = 0; gctx[i].ctx != 0 && j < gctx[i].nbo; j++ ) {
-			if ( gctx[i].bo[j].addr == addr ) {
+	for ( i = 0; i < gcn && !found; i++ ) {
+		for ( j = 0; gctab[i]->ctx != 0 && j < gctab[i]->nbo; j++ ) {
+			if ( gctab[i]->bo[j].addr == addr ) {
 				found = 1;
 				break;
 			}
@@ -589,31 +755,39 @@ int ts_gpu_fd_munmap( void *addr, size_t len )
 
 static SYNC *sync_of( uint32_t handle )
 {
-	if ( handle == 0 || handle > SYNC_MAX || !sync_tab[handle - 1].used ) {
+	if ( handle == 0 || handle > sync_cap || !sync_tab[handle - 1].used ) {
 		return NULL;
 	}
 	return &sync_tab[handle - 1];
 }
 
+/* As many objects as the driver makes: the table doubles when it is full; ENOMEM without memory */
 int drmSyncobjCreate( int fd, uint32_t flags, uint32_t *handle )
 {
-	int i;
+	uint32_t	i;
 
 	(void)fd;
 	pthread_mutex_lock(&mu);
-	for ( i = 0; i < SYNC_MAX; i++ ) {
-		if ( !sync_tab[i].used ) {
-			sync_tab[i].used = 1;
-			sync_tab[i].fence = 0;
-			sync_tab[i].signaled = ( flags & DRM_SYNCOBJ_CREATE_SIGNALED ) != 0;
-			*handle = (uint32_t)( i + 1 );
+	for ( i = 0; i < sync_cap && sync_tab[i].used; i++ ) ;
+	if ( i == sync_cap ) {
+		uint32_t	cap = ( sync_cap > 0 ) ? sync_cap * 2 : 256;
+		SYNC		*t = ( cap > sync_cap ) ? realloc(sync_tab, (size_t)cap * sizeof(SYNC)) : NULL;
+
+		if ( t == NULL ) {
 			pthread_mutex_unlock(&mu);
-			return 0;
+			errno = ENOMEM;
+			return -1;
 		}
+		memset(t + sync_cap, 0, (size_t)( cap - sync_cap ) * sizeof(SYNC));
+		sync_tab = t;
+		sync_cap = cap;
 	}
+	sync_tab[i].used = 1;
+	sync_tab[i].fence = 0;
+	sync_tab[i].signaled = ( flags & DRM_SYNCOBJ_CREATE_SIGNALED ) != 0;
+	*handle = i + 1;
 	pthread_mutex_unlock(&mu);
-	errno = ENOSPC;
-	return -1;
+	return 0;
 }
 
 int drmSyncobjDestroy( int fd, uint32_t handle )
@@ -701,6 +875,7 @@ int drmSyncobjWait( int fd, uint32_t *handles, unsigned num_handles, int64_t tim
 		}
 		tmo = ( timeout_nsec == INT64_MAX ) ? TMO_FEVR : ( left <= 0 ) ? 0 : (TMO_U)( left / 1000 );
 		er = gp_wai_fen(ctx, fence, tmo);
+		job_ended(ctx, fence, er);
 		if ( er < E_OK ) {
 			return set_errno(er);
 		}
@@ -837,6 +1012,7 @@ int ts_gl_sync_wait( int fd, int timeout )
 		return 0;
 	}
 	er = gp_wai_fen(ctx, fence, ( timeout < 0 ) ? TMO_FEVR : (TMO_U)timeout * 1000);
+	job_ended(ctx, fence, er);
 	if ( er == E_TMOUT ) {
 		errno = ETIME;
 		return -1;
@@ -916,7 +1092,7 @@ int drmSyncobjQuery2( int fd, uint32_t *handles, uint64_t *points, uint32_t hand
 
 /* ---------------------------------------------------------------- the V3D's requests */
 
-static int v3d_get_param( struct drm_v3d_get_param *p )
+static int v3d_get_param( int fd, struct drm_v3d_get_param *p )
 {
 	T_GPUINFO	i;
 
@@ -935,6 +1111,14 @@ static int v3d_get_param( struct drm_v3d_get_param *p )
 	case DRM_V3D_PARAM_SUPPORTS_TFU:	p->value = ( i.feature & GPU_FEAT_TFU ) != 0;	break;
 	case DRM_V3D_PARAM_SUPPORTS_CSD:	p->value = ( i.feature & GPU_FEAT_CSD ) != 0;	break;
 	case DRM_V3D_PARAM_SUPPORTS_CACHE_FLUSH: p->value = ( i.feature & GPU_FEAT_CACHE ) != 0; break;
+	/*
+	 * The V3D runs one job at a time and each job carries all of its
+	 * state, so a reset by the time limit loses the work of the job that
+	 * ran past it and of no other context: both counters are the jobs of
+	 * this descriptor's context that did not finish (job_failures).
+	 */
+	case DRM_V3D_PARAM_GLOBAL_RESET_COUNTER:
+	case DRM_V3D_PARAM_CONTEXT_RESET_COUNTER: p->value = job_failures(fd);	break;
 	default:
 		p->value = 0;			/* perfmon, multisync, the CPU queue, super pages */
 		break;
@@ -964,6 +1148,7 @@ static int submit( int ctx, T_GPUJOB *job, const uint32_t *handles, int n, uint3
 	if ( fence <= 0 ) {
 		return set_errno((ER)fence);
 	}
+	job_submitted(ctx, fence);
 	if ( out_sync != 0 ) {
 		sync_set(out_sync, 0, fence);
 	}
@@ -1225,7 +1410,7 @@ int drmIoctl( int fd, unsigned long request, void *arg )
 		return ( er < E_OK ) ? set_errno(er) : 0;
 	}
 	case DRM_IOCTL_V3D_GET_PARAM:
-		return v3d_get_param(arg);
+		return v3d_get_param(fd, arg);
 	case DRM_IOCTL_V3D_SUBMIT_CL:
 		return v3d_submit_cl(ctx, arg);
 	case DRM_IOCTL_V3D_SUBMIT_TFU:
@@ -1340,6 +1525,7 @@ int drmPrimeHandleToFD( int fd, uint32_t handle, uint32_t flags, int *prime_fd )
 	int	ctx = fd_ctx(fd), i;
 	INT	name;
 	T_GPBO	b;
+	FDENT	*e;
 
 	(void)flags;
 	if ( ctx <= 0 ) {
@@ -1354,31 +1540,29 @@ int drmPrimeHandleToFD( int fd, uint32_t handle, uint32_t flags, int *prime_fd )
 		b.size = 0;
 	}
 	pthread_mutex_lock(&mu);
-	for ( i = 0; i < PRIMEFD_MAX; i++ ) {
-		if ( pfd[i] == 0 ) {
-			pfd[i] = name;
-			psize[i] = (uint64_t)b.size;
-			*prime_fd = PRIMEFD_BASE + i;
-			pthread_mutex_unlock(&mu);
-			return 0;
-		}
+	i = fd_alloc(FK_PRIME, &e);
+	if ( i >= 0 ) {
+		e->name = name;
+		e->size = (uint64_t)b.size;
+		*prime_fd = i;
 	}
 	pthread_mutex_unlock(&mu);
-	errno = EMFILE;
-	return -1;
+	return ( i >= 0 ) ? 0 : -1;
 }
 
 int drmPrimeFDToHandle( int fd, int prime_fd, uint32_t *handle )
 {
-	int	ctx = fd_ctx(fd), i = prime_fd - PRIMEFD_BASE, name = 0;
+	int	ctx = fd_ctx(fd), name = 0;
 	T_GPBO	b;
 	ID	key = 0;
 	ER	er;
+	FDENT	*e;
 
 	pthread_mutex_lock(&mu);
-	if ( i >= 0 && i < PRIMEFD_MAX ) {
-		name = pfd[i];
-		key = pkey[i];
+	e = fd_ent(prime_fd, FK_PRIME);
+	if ( e != NULL ) {
+		name = e->name;
+		key = e->key;
 	}
 	pthread_mutex_unlock(&mu);
 	if ( ctx <= 0 || ( name <= 0 && key <= 0 ) ) {
@@ -1401,8 +1585,9 @@ int drmPrimeFDToHandle( int fd, int prime_fd, uint32_t *handle )
 	}
 	bo_note(fd, &b);
 	pthread_mutex_lock(&mu);
-	if ( i >= 0 && i < PRIMEFD_MAX && pfd[i] != 0 ) {
-		psize[i] = (uint64_t)b.size;
+	e = fd_ent(prime_fd, FK_PRIME);
+	if ( e != NULL ) {
+		e->size = (uint64_t)b.size;
 	}
 	pthread_mutex_unlock(&mu);
 	*handle = b.handle;
@@ -1419,13 +1604,15 @@ ID ts_gpu_fd_key( int fd )
 	T_OBGBMAKE	mk;
 	T_OBCRE		c;
 	TS_UUID		u;
-	int		i = fd - PRIMEFD_BASE, name = 0;
-	ID		k = 0;
+	FDENT		*e;
+	int		name = 0;
+	ID		k = 0, got = -1;
 
 	pthread_mutex_lock(&mu);
-	if ( i >= 0 && i < PRIMEFD_MAX && pfd[i] != 0 ) {
-		name = pfd[i];
-		k = pkey[i];
+	e = fd_ent(fd, FK_PRIME);
+	if ( e != NULL ) {
+		name = e->name;
+		k = e->key;
 	}
 	pthread_mutex_unlock(&mu);
 	if ( name == 0 ) return -1;
@@ -1437,42 +1624,39 @@ ID ts_gpu_fd_key( int fd )
 	c.sub = OB_S_GPUBO;
 	c.arg = &mk;
 	c.argsz = sizeof(mk);
-	if ( ob_cre_obj(&c, &u) < E_OK ) return -1;
-	k = ob_opn_obj(&u, OB_OP_R);
-	if ( k <= 0 ) {
-		(void)ob_del_obj(&u);
-		return -1;
-	}
+	/* with no name, opened as it is made: a restricted process (the browser's GPU process) opens nothing by UUID */
+	if ( ob_cre_key(&c, OB_OP_R, &k, &u) < E_OK || k <= 0 ) return -1;
 	pthread_mutex_lock(&mu);
-	if ( pfd[i] == name && pkey[i] == 0 ) {
-		pkey[i] = k;
+	e = fd_ent(fd, FK_PRIME);
+	if ( e != NULL && e->name == name && e->key == 0 ) {
+		e->key = k;
 		k = 0;
+	}
+	if ( e != NULL ) {
+		got = e->key;
 	}
 	pthread_mutex_unlock(&mu);
 	if ( k > 0 ) {
-		(void)ob_cls_obj(k);			/* another thread made one meanwhile */
+		(void)ob_cls_obj(k);			/* another thread made one meanwhile, or closed the descriptor */
 	}
-	return pkey[i];
+	return got;
 }
 
 /* A PRIME descriptor holding a key received (ts_chan.c); -1 when there is no room */
 int ts_gpu_fd_from_key( ID key )
 {
-	int	i;
+	FDENT	*e;
+	int	fd;
 
 	pthread_mutex_lock(&mu);
-	for ( i = 0; i < PRIMEFD_MAX; i++ ) {
-		if ( pfd[i] == 0 ) {
-			pfd[i] = -1;
-			pkey[i] = key;
-			psize[i] = 0;
-			pthread_mutex_unlock(&mu);
-			return PRIMEFD_BASE + i;
-		}
+	fd = fd_alloc(FK_PRIME, &e);
+	if ( fd >= 0 ) {
+		e->name = -1;
+		e->key = key;
+		e->size = 0;
 	}
 	pthread_mutex_unlock(&mu);
-	errno = EMFILE;
-	return -1;
+	return fd;
 }
 
 /* ---------------------------------------------------------------- devices */

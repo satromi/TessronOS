@@ -18,18 +18,24 @@
  *	the person who uses the machine. They are taken once the store is
  *	there; the look table's entries are what the window layer, the
  *	keyboard and the pointer read as they go, so nothing else is told.
- *	The name is taken at the start only: a name changed is the machine's
- *	from its next start, as the accessory says.
+ *	The name is taken once for each person: a name changed is the
+ *	machine's from its next start, as the accessory says.
  *
  *	The machine's settings (SYSDEF_CONF_DEV) are taken here too: the
- *	colour scheme, the wallpaper, the keyboard's kind and the mode it
- *	starts in, and the output the sound plays on (SOUND_OUT). The
- *	network's are the network layer's (so_conf.c).
+ *	keyboard's kind and the mode it starts in, and the output the sound
+ *	plays on (SOUND_OUT). The network's are the network layer's
+ *	(so_conf.c). The colour scheme and the wallpaper are each person's,
+ *	in the look of their own object in USERS (usres.conf.look); the
+ *	machine's own lines of them are the login screen's.
  *
- *	All three objects are watched once taken: a program that writes one
- *	of them -- a settings accessory -- has it taken again, as a notice
- *	of the change (OB_E_CHANGE) reaches a task of this file. Nobody asks
- *	the system to take them; writing them is enough.
+ *	The objects are watched once taken: a program that writes one of
+ *	them -- a settings accessory -- has it taken again, as a notice of
+ *	the change (OB_E_CHANGE) reaches a task of this file. Nobody asks
+ *	the system to take them; writing them is enough. Each time another
+ *	session is made the active one (knl_ses_hook, and wm_conf_follow from
+ *	the desktop), the new person's ユーザ情報 is taken -- what it does not
+ *	say back at the defaults, not left as the one before set it -- and
+ *	their objects are watched in place of the one before's.
  */
 
 #include <sys/machine.h>
@@ -50,8 +56,10 @@
 #include <ts/cpuclk.h>
 #include <ts/snd.h>
 #include "obj/obj.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
-LOCAL UB	user_name[CF_NAME_MAX * 4 + 1];	/* UTF-8, up to twelve letters */
+LOCAL UB	user_name[CF_VAL_MAX];	/* UTF-8, the whole value of its line (a value is CF_VAL_MAX at most) */
 LOCAL BOOL	user_named = FALSE;
 
 /*
@@ -259,12 +267,23 @@ LOCAL CONST struct {
 	{ SYSROLE_SOUNDS,	SYSDEF_SND_BOX },
 	{ SYSROLE_CERTS,	SYSDEF_CA_CERTS },
 	{ SYSROLE_ROOT,		SYSDEF_ROOT },
+	{ SYSROLE_PROCS,	SYSDEF_PROC },		/* kept in memory by the process manager */
+	{ SYSROLE_DEVS,		SYSDEF_DEVLIST },	/* and by the device manager */
+	{ SYSROLE_USRES,	SYSDEF_USRES },		/* the users' own objects (design 8.7.7) */
 };
 
 EXPORT BOOL knl_sys_find( CONST char *role, CONST char *fixed, TS_UUID *p_u )
 {
 	T_OBREF	r;
 
+	/* ユーザ情報, 小物の設定, 機能の設定: the person's own, in USERS (design 8.7.7) */
+	if ( knl_usres_sys(role, p_u) ) {
+		return TRUE;
+	}
+	/* the asker's own session (design 8.7.8): no link of システム, kept by the kernel */
+	if ( knl_ses_sys(role, p_u) ) {
+		return TRUE;
+	}
 	if ( role != NULL && knl_conf_link_get(SYSDEF_SYSTEM_BOX, role, p_u) && ob_ref_obj(p_u, &r) >= E_OK ) {
 		return TRUE;
 	}
@@ -320,7 +339,7 @@ EXPORT void knl_sys_mark( void )
 			if ( n >= 0 && ob_ref_obj(&root, &r) >= E_OK && ( r.flags & OB_F_AUTOREF ) == 0 ) {
 				(void)ob_lnk_obj(&u);
 			}
-			if ( n >= 0 ) tm_printf((UB *)"uconf: the link to %s put back in システム\n", sys_roles[i].role);
+			if ( n >= 0 ) DLOG(WM, (UB *)"uconf: the link to %s put back in システム\n", sys_roles[i].role);
 		}
 		if ( n >= 0 && n != len ) {
 			len = n;
@@ -401,20 +420,59 @@ EXPORT void knl_input_sync( void )
 	}
 }
 
+/*
+ * Whose ユーザ情報 the settings now in the look table are (conf_who): the
+ * person they were last taken for. The ユーザ情報 read is that of the
+ * person the reader works for (knl_usres_sys): the active session's for
+ * the watcher.
+ */
+LOCAL TS_UUID	conf_who;
+LOCAL BOOL	conf_who_ok = FALSE;
+
+LOCAL void conf_person( TS_UUID *u )
+{
+	ID		pid = ts_get_pid();
+	CONST T_OBCRD	*crd = ( pid > 0 ) ? knl_ob_crd_of(pid) : knl_ses_crd(knl_ses_of(0));
+
+	*u = ( crd != NULL ) ? crd->user : ob_user_system;
+}
+
+/* Whether the settings in the look table are another person's than the one the reader works for */
+LOCAL BOOL conf_moved( void )
+{
+	TS_UUID	u;
+
+	conf_person(&u);
+	return (BOOL)( !conf_who_ok || ts_uuid_cmp(&u, &conf_who) != 0 );
+}
+
 EXPORT ER wm_conf_apply( void )
 {
 	UB	*text;
 	char	v[CF_VAL_MAX];
 	INT	len, i, n, got = 0;
+	TS_UUID	who;
+	BOOL	moved;
 
+	conf_person(&who);
+	/* the first taking finds the table as the system starts it, which is what nothing said leaves */
+	moved = (BOOL)( conf_who_ok && ts_uuid_cmp(&who, &conf_who) != 0 );
 	len = conf_text_of(SYSROLE_CONF_USER, SYSDEF_CONF_USER, &text);
 	if ( len < 0 ) {
 		return (ER)len;
+	}
+	conf_who = who;
+	conf_who_ok = TRUE;
+	if ( moved ) {
+		/* another person's: the name and what their ユーザ情報 does not say are not the one before's */
+		user_name[0] = 0;
+		user_named = FALSE;
 	}
 	for ( i = 0; i < cf_user_nitem; i++ ) {
 		CONST CF_ITEM	*it = &cf_user_items[i];
 
 		if ( !cf_get(text, len, it->key, 0, v, sizeof(v)) ) {
+			if ( moved ) (void)knl_look_setting(it->look, (UW)it->dflt);
 			continue;
 		}
 		n = cf_num(v, it->dflt);
@@ -424,7 +482,7 @@ EXPORT ER wm_conf_apply( void )
 		got++;
 	}
 	if ( !user_named && cf_get(text, len, CF_USER_NAME, 0, v, sizeof(v)) ) {
-		for ( i = 0; v[i] != 0 && i < (INT)sizeof(user_name) - 1; i++ ) {
+		for ( i = 0; v[i] != 0 && i < (INT)sizeof(user_name) - 1; i++ ) {	/* v holds no more than this */
 			user_name[i] = (UB)v[i];
 		}
 		user_name[i] = 0;
@@ -432,7 +490,7 @@ EXPORT ER wm_conf_apply( void )
 	}
 	Kfree(text);
 	knl_input_sync();
-	tm_printf((UB *)"user: %d settings taken, the user is \"%s\"\n", got, user_name);
+	DLOG(WM, (UB *)"user: %d settings taken, the user is \"%s\"\n", got, user_name);
 	return E_OK;
 }
 
@@ -487,20 +545,14 @@ EXPORT ER wm_cpu_conf_apply( void )
 }
 
 /*
- * The machine's settings: SCHEME n (the colour scheme), the wallpaper --
- * the link of record 0 whose relationship is CF_ROLE_WALL, and how it is
- * laid in the line WALLPAPER uuid [mode] (a system before kept the
- * picture in that line alone: it is followed, and the link made from it,
- * once) --, KBTYPE 0x41 or 0x40 (a
- * Japanese or an English keyboard), KBMODE (the input mode the desktop
- * starts in: 0 かな, 1 英数), the windows' look (WIN_*, cf_look_items), the
- * watchdog (WATCHDOG seconds, 0 off) and the processors' clock (CPU_MHZ).
- * A line not there leaves what is, but for the watchdog and the clock,
- * which go back to their defaults. The wallpaper is read again only
- * when its line has changed: writing another line of the object is not
- * to load a picture the size of the screen again.
+ * The machine's settings: KBTYPE 0x41 or 0x40 (a Japanese or an English
+ * keyboard), KBMODE (the input mode the desktop starts in: 0 かな, 1
+ * 英数), the windows' look (WIN_*, cf_look_items), the watchdog (WATCHDOG
+ * seconds, 0 off) and the processors' clock (CPU_MHZ). A line not there
+ * leaves what is, but for the watchdog and the clock, which go back to
+ * their defaults. Its SCHEME and WALLPAPER lines are drawn only while
+ * nobody is at the machine (wm_look_apply).
  */
-LOCAL char	wall_line[CF_VAL_MAX];		/* the WALLPAPER line last laid */
 
 /*
  * The mixer's settings (include/ts/snd.h): the whole's volume as
@@ -592,7 +644,7 @@ LOCAL void snd_out_conf( CONST UB *text, INT len, BOOL changed )
 			UB	*id = (UB *)Kmalloc((SZ)n + 1);
 
 			if ( id == NULL ) {
-				tm_printf((UB *)"settings: no memory for SOUND_OUT\n");
+				DLOG(WM, (UB *)"settings: no memory for SOUND_OUT\n");
 				snd_out_last = 0;	/* taken again at the next write */
 			} else {
 				knl_memcpy(id, v, (SZ)n);
@@ -744,7 +796,10 @@ LOCAL void snd_keep( void )
 		ob_cls_obj(key);
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"wm: the mixer's settings not kept (%d)\n", (INT)er);
+		DLOG(WM, (UB *)"wm: the mixer's settings not kept (%d)\n", (INT)er);
+		knl_sys_note(SN_WARN, "conf.mixer", NULL, NULL, "ミキサーの設定を保存できません",
+			     "音量の設定を保存できませんでした。次に起動したときは、前の音量に戻ります。\n"
+			     "システムのディスクの空きを確かめてください。");
 	}
 	if ( m != NULL ) Kfree(m);
 	if ( a != NULL ) Kfree(a);
@@ -762,7 +817,7 @@ EXPORT ER wm_dev_conf_apply( void )
 LOCAL ER dev_conf_apply( BOOL watched )
 {
 	UB	*text;
-	char	v[CF_VAL_MAX], w[64], *map;
+	char	v[CF_VAL_MAX], *map;
 	INT	len, i, n;
 	BOOL	looked = FALSE;
 
@@ -770,41 +825,12 @@ LOCAL ER dev_conf_apply( BOOL watched )
 	if ( len < 0 ) {
 		return (ER)len;
 	}
-	if ( cf_get(text, len, "SCHEME", 0, v, sizeof(v)) && v[0] != 0
-	  && cf_num(v, -1) >= 0 && (UINT)cf_num(v, -1) != wm_scheme() ) {
-		(void)wm_set_scheme((UINT)cf_num(v, 0));
-	}
+	/* its colour scheme and wallpaper written while they are what is drawn: nobody at the machine */
 	{
-		TS_UUID	u, lu;
-		char	m[8], now[CF_VAL_MAX];
-		INT	mode = WM_WALL_FIT;
-		BOOL	line = (BOOL)( cf_get(text, len, "WALLPAPER", 0, v, sizeof(v)) && cf_word(v, 0, w, sizeof(w)) );
-		BOOL	has = FALSE;
-		char	idb[TS_UUID_STRLEN + 1];
-		CONST char *dev = knl_sys_id(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, idb);
+		TS_UUID	lk;
 
-		if ( line && cf_word(v, 1, m, sizeof(m)) ) mode = cf_num(m, WM_WALL_FIT);
-		if ( knl_conf_link_get(dev, CF_ROLE_WALL, &lu) ) {
-			u = lu;
-			has = TRUE;
-		} else if ( line && ts_str_to_uuid(w, &u) >= E_OK ) {
-			has = TRUE;
-			(void)knl_conf_link_put(dev, CF_ROLE_WALL, &u, "壁紙：");
-		}
-		if ( has ) {
-			(void)ts_uuid_to_str(&u, now, sizeof(now));
-			n = (INT)knl_strlen(now);
-			now[n++] = ' ';
-			n += cf_itoa(mode, now + n);
-			now[n] = 0;
-		}
-		if ( has && knl_strcmp(now, wall_line) != 0
-		  && wm_load_wall_obj(&u, xf_data_rec(&u), (UINT)mode) >= E_OK ) {
-			knl_obsys_wall(&u, mode);
-			for ( i = 0; now[i] != 0 && i < (INT)sizeof(wall_line) - 1; i++ ) {
-				wall_line[i] = now[i];
-			}
-			wall_line[i] = 0;
+		if ( watched && !knl_usres_sys(SYSROLE_CONF_LOOK, &lk) ) {
+			(void)wm_look_apply();
 		}
 	}
 	for ( i = 0; i < cf_look_nitem; i++ ) {
@@ -857,20 +883,16 @@ LOCAL ER dev_conf_apply( BOOL watched )
 	return E_OK;
 }
 
-/* One line of the machine's settings written: the key's value, "" for the key alone */
-EXPORT ER wm_dev_conf_put( CONST char *key, CONST char *val )
+/* One line of record 1 of settings object u written: the key's value, "" for the key alone */
+LOCAL ER conf_line_put( CONST TS_UUID *u, CONST char *key, CONST char *val )
 {
-	TS_UUID	u;
 	UB	*text;
 	ID	k;
 	SZ	asz = 0;
 	INT	len, cap = 0, room;
 	ER	er;
 
-	if ( !knl_sys_find(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, &u) ) {
-		return E_SYS;
-	}
-	k = conf_open(&u, OB_OP_R | OB_OP_WRITE);
+	k = conf_open(u, OB_OP_R | OB_OP_WRITE);
 	if ( k < E_OK ) {
 		return (ER)k;
 	}
@@ -890,6 +912,28 @@ EXPORT ER wm_dev_conf_put( CONST char *key, CONST char *val )
 	return er;
 }
 
+/* One line of the machine's settings written */
+EXPORT ER wm_dev_conf_put( CONST char *key, CONST char *val )
+{
+	TS_UUID	u;
+
+	if ( !knl_sys_find(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, &u) ) {
+		return E_SYS;
+	}
+	return conf_line_put(&u, key, val);
+}
+
+/* The same in any settings object, named by its UUID as text */
+EXPORT ER knl_conf_line_put( CONST char *uuid, CONST char *key, CONST char *val )
+{
+	TS_UUID	u;
+
+	if ( uuid == NULL || key == NULL || ts_str_to_uuid(uuid, &u) < E_OK ) {
+		return E_PAR;
+	}
+	return conf_line_put(&u, key, val);
+}
+
 /* A setting of the machine's read: the value's words into v; FALSE when there is no such line */
 EXPORT BOOL wm_dev_conf_get( CONST char *key, char *v, INT max )
 {
@@ -904,6 +948,238 @@ EXPORT BOOL wm_dev_conf_get( CONST char *key, char *v, INT max )
 	if ( len > 0 ) got = cf_get(text, len, key, 0, v, max);
 	Kfree(text);
 	return got;
+}
+
+/* ---------------------------------------------------------------- the look: the colour scheme and the wallpaper */
+
+/*
+ * 外観の設定 (usres.conf.look, design 8.7.8). The colour scheme is the
+ * line SCHEME n; the wallpaper is the link of record 0 whose
+ * relationship is CF_ROLE_WALL, with how it is laid in the line
+ * WALLPAPER uuid [mode] (a system before kept the picture in that line
+ * alone: it is followed, and the link made from it, once). What is
+ * drawn is the look of the person at the machine (knl_usres_sys: the
+ * one of their own object in USERS); while there is none -- the login
+ * screen, a volume without USERS -- it is the machine's settings, whose
+ * lines are kept as the login screen's. A look with no SCHEME line is
+ * the light scheme the system starts in, so that a person who chose
+ * none is not drawn in the one before's.
+ *
+ * The picture is read again only when it is not the one laid: writing
+ * another line is not to load a picture the size of the screen again.
+ */
+LOCAL char	wall_line[CF_VAL_MAX];		/* the wallpaper laid, "uuid mode"; "" none of a look's */
+
+LOCAL void wall_mark( CONST TS_UUID *u, INT mode )
+{
+	char	now[CF_VAL_MAX];
+	INT	n, i;
+
+	if ( u == NULL || ts_uuid_to_str(u, now, sizeof(now)) < E_OK ) {
+		wall_line[0] = 0;
+		return;
+	}
+	n = (INT)knl_strlen(now);
+	now[n++] = ' ';
+	n += cf_itoa(mode, now + n);
+	now[n] = 0;
+	for ( i = 0; now[i] != 0 && i < (INT)sizeof(wall_line) - 1; i++ ) {
+		wall_line[i] = now[i];
+	}
+	wall_line[i] = 0;
+}
+
+LOCAL BOOL wall_same( CONST TS_UUID *u, INT mode )
+{
+	char	now[CF_VAL_MAX];
+	INT	n;
+
+	if ( ts_uuid_to_str(u, now, sizeof(now)) < E_OK ) {
+		return FALSE;
+	}
+	n = (INT)knl_strlen(now);
+	now[n++] = ' ';
+	n += cf_itoa(mode, now + n);
+	now[n] = 0;
+	return (BOOL)( knl_strcmp(now, wall_line) == 0 );
+}
+
+EXPORT ER wm_look_apply( void )
+{
+	TS_UUID	u, w;
+	UB	*text = NULL, *t0 = NULL;
+	char	v[CF_VAL_MAX], word[TS_UUID_STRLEN + 1], m[8], idb[TS_UUID_STRLEN + 1];
+	INT	len, len0, scheme = WM_SCHEME_LIGHT, mode = WM_WALL_FIT;
+	BOOL	person, line, has = FALSE;
+	ID	key;
+	ER	er;
+
+	person = knl_usres_sys(SYSROLE_CONF_LOOK, &u);
+	if ( !person && !knl_sys_find(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, &u) ) {
+		return E_SYS;
+	}
+	key = conf_open(&u, OB_OP_READ);
+	if ( key < E_OK ) {
+		return (ER)key;
+	}
+	len = knl_ob_rea_all(key, 1, 0, &text, NULL);
+	len0 = knl_ob_rea_all(key, 0, 0, &t0, NULL);
+	ob_cls_obj(key);
+
+	if ( len > 0 && cf_get(text, len, "SCHEME", 0, v, sizeof(v)) && cf_num(v, -1) >= 0 ) {
+		scheme = cf_num(v, -1);
+	}
+	if ( (UINT)scheme != wm_scheme() && wm_set_scheme((UINT)scheme) >= E_OK ) {
+		knl_obsys_changed(OB_SYS_SCHEME);
+	}
+
+	line = (BOOL)( len > 0 && cf_get(text, len, "WALLPAPER", 0, v, sizeof(v)) && cf_word(v, 0, word, sizeof(word)) );
+	if ( line && cf_word(v, 1, m, sizeof(m)) ) {
+		mode = cf_num(m, WM_WALL_FIT);
+	}
+	if ( len0 > 0 && cf_link_get(t0, len0, CF_ROLE_WALL, &w) ) {
+		has = TRUE;
+	} else if ( line && ts_str_to_uuid(word, &w) >= E_OK ) {
+		has = TRUE;
+		if ( ts_uuid_to_str(&u, idb, sizeof(idb)) >= E_OK ) {
+			(void)knl_conf_link_put(idb, CF_ROLE_WALL, &w, "壁紙：");
+		}
+	}
+	if ( text != NULL ) Kfree(text);
+	if ( t0 != NULL ) Kfree(t0);
+	DLOG(WM, (UB *)"look: the %s's, scheme %d%s\n", person ? "person" : "machine", scheme,
+		  has ? "" : ", no wallpaper of its own");
+	if ( !has ) {
+		wall_mark(NULL, 0);
+		return E_NOEXS;
+	}
+	if ( wall_same(&w, mode) ) {
+		return E_OK;
+	}
+	er = wm_load_wall_obj(&w, xf_data_rec(&w), (UINT)mode);
+	if ( er < E_OK ) {
+		wall_mark(NULL, 0);		/* a picture gone: the desktop lays the system's (E_NOEXS) */
+		return er;
+	}
+	knl_obsys_wall(&w, mode);
+	knl_obsys_changed(OB_SYS_WALL);
+	wall_mark(&w, mode);
+	return E_OK;
+}
+
+/*
+ * A look made for one who had the machine's before (obusres.c, once):
+ * the machine's SCHEME and WALLPAPER lines and its wallpaper link
+ * written into it, those the machine has
+ */
+EXPORT ER knl_look_take_machine( CONST TS_UUID *look )
+{
+	UB	*text = NULL;
+	char	v[CF_VAL_MAX], idb[TS_UUID_STRLEN + 1], db[TS_UUID_STRLEN + 1];
+	CONST char *dev = knl_sys_id(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, db);
+	TS_UUID	w;
+	INT	len;
+	ER	er = E_OK;
+
+	if ( look == NULL || ts_uuid_to_str(look, idb, sizeof(idb)) < E_OK ) {
+		return E_PAR;
+	}
+	len = conf_text_of(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, &text);
+	if ( len < 0 ) {
+		return (ER)len;
+	}
+	if ( cf_get(text, len, "SCHEME", 0, v, sizeof(v)) && v[0] != 0 ) {
+		er = knl_conf_line_put(idb, "SCHEME", v);
+	}
+	if ( er >= E_OK && cf_get(text, len, "WALLPAPER", 0, v, sizeof(v)) && v[0] != 0 ) {
+		er = knl_conf_line_put(idb, "WALLPAPER", v);
+	}
+	Kfree(text);
+	if ( er >= E_OK && knl_conf_link_get(dev, CF_ROLE_WALL, &w) ) {
+		er = knl_conf_link_put(idb, CF_ROLE_WALL, &w, "壁紙：");
+	}
+	return er;
+}
+
+/*
+ * The look of the calling process's person, written with its rights;
+ * FALSE for a task of the kernel and for the system's processes, which
+ * have none
+ */
+LOCAL BOOL look_caller( TS_UUID *p_u, CONST T_OBCRD **p_crd )
+{
+	ID		pid = ts_get_pid();
+	CONST T_OBCRD	*crd = ( pid > 0 ) ? knl_ob_crd_of(pid) : NULL;
+
+	*p_crd = crd;
+	if ( crd == NULL || ts_uuid_cmp(&crd->user, &ob_user_system) == 0 ) {
+		return FALSE;
+	}
+	return knl_usres_sys(SYSROLE_CONF_LOOK, p_u);
+}
+
+EXPORT ER knl_look_may( void )
+{
+	CONST T_OBCRD	*crd;
+	TS_UUID		u;
+
+	if ( !look_caller(&u, &crd) ) {
+		/* the kernel's and the system's own; a person without a look sets what is drawn alone */
+		return ( ts_get_pid() > 0 && crd == NULL ) ? E_OACV : E_OK;
+	}
+	return ( ( knl_ob_permit_on(&u, crd) & OB_OP_WRITE ) != 0 ) ? E_OK : E_OACV;
+}
+
+EXPORT void knl_look_keep_scheme( UINT n )
+{
+	CONST T_OBCRD	*crd;
+	TS_UUID		u;
+	char		idb[TS_UUID_STRLEN + 1], v[16];
+	ER		er;
+
+	if ( !look_caller(&u, &crd) || ts_uuid_to_str(&u, idb, sizeof(idb)) < E_OK ) {
+		return;
+	}
+	(void)cf_itoa((INT)n, v);
+	er = knl_conf_line_put(idb, "SCHEME", v);
+	if ( er < E_OK ) {
+		DLOG(WM, (UB *)"look: the colour scheme not kept (%d)\n", (INT)er);
+		knl_sys_note(SN_WARN, "conf.scheme", ( crd != NULL ) ? &crd->user : NULL, NULL, "配色を保存できません",
+			     "配色を保存できませんでした。次にログインしたときは、前の配色に戻ります。\n"
+			     "システムのディスクの空きを確かめてください。");
+	}
+}
+
+/* The wallpaper the system object just laid: marked as laid, and kept as the caller's */
+EXPORT void knl_look_keep_wall( CONST TS_UUID *w, INT mode )
+{
+	CONST T_OBCRD	*crd;
+	TS_UUID		u;
+	char		idb[TS_UUID_STRLEN + 1], v[CF_VAL_MAX];
+	INT		n;
+	ER		er;
+
+	if ( w == NULL ) {
+		return;
+	}
+	wall_mark(w, mode);
+	if ( !look_caller(&u, &crd) || ts_uuid_to_str(&u, idb, sizeof(idb)) < E_OK ) {
+		return;
+	}
+	/* the picture is the link; the line keeps how it is laid, and the picture for a system before */
+	er = knl_conf_link_put(idb, CF_ROLE_WALL, w, "壁紙：");
+	if ( er >= E_OK && ts_uuid_to_str(w, v, sizeof(v)) >= E_OK ) {
+		n = (INT)knl_strlen(v);
+		v[n++] = ' ';
+		(void)cf_itoa(mode, v + n);
+		er = knl_conf_line_put(idb, "WALLPAPER", v);
+	}
+	if ( er < E_OK ) {
+		DLOG(WM, (UB *)"look: the wallpaper not kept (%d)\n", (INT)er);
+		knl_sys_note(SN_WARN, "conf.wallpaper", ( crd != NULL ) ? &crd->user : NULL, NULL, "壁紙を保存できません",
+			     "壁紙を保存できませんでした。次にログインしたときは、前の壁紙に戻ります。\n"
+			     "システムのディスクの空きを確かめてください。");
+	}
 }
 
 /* ---------------------------------------------------------------- emptied at each start */
@@ -945,7 +1221,7 @@ LOCAL void clear_list_make( CONST TS_UUID *dev, CONST char *devid )
 	ob_cls_obj(key);
 	if ( !listed && ts_str_to_uuid(SYSDEF_TMP, &tmp) >= E_OK && ob_ref_obj(&tmp, &r) >= E_OK ) {
 		if ( knl_conf_link_put(devid, CF_ROLE_CLEAR, &tmp, "起動のたびに空にする実身：") < E_OK ) return;
-		tm_printf((UB *)"uconf: tmp put in the list of what is emptied at each start\n");
+		DLOG(WM, (UB *)"uconf: tmp put in the list of what is emptied at each start\n");
 	}
 	(void)wm_dev_conf_put(CF_CLEAR_LIST, "1");
 }
@@ -976,14 +1252,32 @@ EXPORT void knl_sys_clear_start( CONST char *path )
 		if ( !knl_obfile_on(&u, path) || ob_ref_obj(&u, &r) < E_OK || r.type != OB_T_STORAGE ) {
 			continue;		/* on another volume, emptied as that one is attached */
 		}
+		/*
+		 * The list is a record of the settings object, which the ordinary
+		 * users' group may write, and what a line says is not kept with who
+		 * wrote it. What the list may do is therefore what that group may
+		 * do: an object is emptied only when the group may write it, as
+		 * for tmp. One closed to the group (another person's, the system's)
+		 * is left as it is, whoever put it in the list.
+		 */
+		if ( ( knl_ob_permit_on(&u, &knl_ob_crd_users) & OB_OP_WRITE ) == 0 ) {
+			DLOG(WM, (UB *)"uconf: not emptied at the start: the users may not write it\n");
+			continue;
+		}
 		if ( om_obj_links_set(&u, NULL, 0) >= E_OK ) {
 			UB	*nm = knl_ob_name(&u, NULL, NULL);
 
-			tm_printf((UB *)"uconf: %s emptied at the start\n", ( nm != NULL ) ? nm : (UB *)"");
+			DLOG(WM, (UB *)"uconf: %s emptied at the start\n", ( nm != NULL ) ? nm : (UB *)"");
 			if ( nm != NULL ) Kfree(nm);
 		}
 	}
 	if ( text != NULL ) Kfree(text);
+
+	/* shm (/dev/shm): the system's own, emptied at each start as Linux's tmpfs is */
+	if ( ts_str_to_uuid(SYSDEF_DEVSHM, &u) >= E_OK && knl_obfile_on(&u, path)
+	  && ob_ref_obj(&u, &r) >= E_OK && r.type == OB_T_STORAGE ) {
+		(void)om_obj_links_set(&u, NULL, 0);
+	}
 }
 
 /* ---------------------------------------------------------------- watched */
@@ -1011,21 +1305,33 @@ LOCAL ID conf_watch_one( CONST TS_UUID *u, ID port )
 }
 
 /*
- * The three settings objects watched. Their disk taken out (the system's,
- * OB_E_DETACH), each key is let go at once so that the volume is not held,
- * and the objects are looked for again until they are back.
+ * The settings objects watched: the network's, the person's ユーザ情報, the
+ * machine's and the person's look (W_LOOK, none while nobody is at the
+ * machine). Their disk taken out (the system's, OB_E_DETACH), each key is
+ * let go at once so that the volume is not held, and the objects are
+ * looked for again until they are back. Another person at the machine
+ * (watch_moved, wm_conf_follow), the person's two are that person's.
  */
+#define W_NET		0
+#define W_USER		1
+#define W_DEV		2
+#define W_LOOK		3
+#define NWATCH		4
+
+LOCAL volatile BOOL	watch_moved = FALSE;
+
 LOCAL void conf_watch( INT stacd, void *exinf )
 {
-	CONST char *CONST which[3] = { SYSDEF_CONF_NET, SYSDEF_CONF_USER, SYSDEF_CONF_DEV };
-	CONST char *CONST role[3] = { SYSROLE_CONF_NET, SYSROLE_CONF_USER, SYSROLE_CONF_DEV };
-	TS_UUID	u[3], ch;
+	CONST char *CONST which[NWATCH] = { SYSDEF_CONF_NET, SYSDEF_CONF_USER, SYSDEF_CONF_DEV, NULL };
+	CONST char *CONST role[NWATCH] = { SYSROLE_CONF_NET, SYSROLE_CONF_USER, SYSROLE_CONF_DEV, SYSROLE_CONF_LOOK };
+	CONST INT	person[2] = { W_USER, W_LOOK };
+	TS_UUID	u[NWATCH], ch;
 	T_OBCRE	c;
 	T_OBNTM	m;
-	ID	port = 0, key[3];
+	ID	port = 0, key[NWATCH];
 	SZ	asz = 0;
-	INT	i, lost_rounds = 0;
-	BOOL	found[3];
+	INT	i, k, lost_rounds = 0;
+	BOOL	found[NWATCH];
 
 	knl_memset(&c, 0, sizeof(c));
 	c.type = OB_T_CHANNEL;
@@ -1042,34 +1348,46 @@ LOCAL void conf_watch( INT stacd, void *exinf )
 #if !USE_KTEST
 	(void)so_conf(SO_CONF_APPLY);
 #endif
-	for ( i = 0; i < 3; i++ ) {
+	for ( i = 0; i < NWATCH; i++ ) {
 		key[i] = 0;
 		found[i] = knl_sys_find(role[i], which[i], &u[i]);
 		if ( found[i] ) key[i] = conf_watch_one(&u[i], port);
 	}
 	for ( ;; ) {
-		BOOL	got[3] = { FALSE, FALSE, FALSE };
+		BOOL	got[NWATCH] = { FALSE, FALSE, FALSE, FALSE };
 		BOOL	lost = FALSE;
 
+		if ( watch_moved ) {
+			watch_moved = FALSE;
+			/* the person now at the machine: their ユーザ情報 taken, unless the desktop took it already */
+			if ( conf_moved() ) (void)wm_conf_apply();
+			for ( k = 0; k < 2; k++ ) {
+				i = person[k];
+				if ( key[i] > 0 ) (void)ob_cls_obj(key[i]);
+				key[i] = 0;
+				found[i] = knl_sys_find(role[i], which[i], &u[i]);
+				if ( found[i] ) key[i] = conf_watch_one(&u[i], port);
+			}
+		}
 		if ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) < E_OK || asz == 0 ) {
-			for ( i = 0; i < 3; i++ ) {
+			for ( i = 0; i < NWATCH; i++ ) {
 				if ( found[i] && key[i] == 0 ) lost = TRUE;
 			}
 			if ( lost && ++lost_rounds >= WATCH_RETRY ) {
 				lost_rounds = 0;
-				for ( i = 0; i < 3; i++ ) {
+				for ( i = 0; i < NWATCH; i++ ) {
 					if ( found[i] && key[i] == 0 && ( key[i] = conf_watch_one(&u[i], port) ) > 0 ) {
-						tm_printf((UB *)"settings: %s watched again\n", which[i]);
+						DLOG(WM, (UB *)"settings: %s watched again\n", role[i]);
 					}
 				}
 			}
-			tk_dly_tsk(200);		/* nothing yet */
+			(void)tk_slp_tsk(200);		/* nothing yet: woken at once by a change of the session (conf_ses) */
 			continue;
 		}
 		/* a write and the cut after it are one change: what else comes soon is the same */
 		for ( ;; ) {
-			for ( i = 0; i < 3; i++ ) {
-				if ( ts_uuid_cmp(&m.uuid, &u[i]) != 0 ) continue;
+			for ( i = 0; i < NWATCH; i++ ) {
+				if ( !found[i] || ts_uuid_cmp(&m.uuid, &u[i]) != 0 ) continue;
 				if ( m.event == OB_E_DETACH ) {
 					if ( key[i] > 0 ) (void)ob_cls_obj(key[i]);
 					key[i] = 0;
@@ -1083,22 +1401,51 @@ LOCAL void conf_watch( INT stacd, void *exinf )
 		}
 #if !USE_KTEST
 		if ( got[0] ) {
-			tm_printf((UB *)"settings: the network's were written\n");
+			DLOG(WM, (UB *)"settings: the network's were written\n");
 			(void)so_conf(SO_CONF_APPLY);
 		}
 #endif
 		if ( got[1] ) {
-			tm_printf((UB *)"settings: the person's were written\n");
+			DLOG(WM, (UB *)"settings: the person's were written\n");
 			(void)wm_conf_apply();
 		}
-		if ( got[2] ) {
-			tm_printf((UB *)"settings: the machine's were written\n");
+		if ( got[W_DEV] ) {
+			DLOG(WM, (UB *)"settings: the machine's were written\n");
 			(void)dev_conf_apply(TRUE);
+		}
+		if ( got[W_LOOK] ) {
+			DLOG(WM, (UB *)"settings: the person's look was written\n");
+			(void)wm_look_apply();
 		}
 	}
 }
 
-/* The three settings objects watched from now on */
+/* Another person at the machine: their ユーザ情報 taken, and their settings watched */
+EXPORT void wm_conf_follow( void )
+{
+	(void)wm_conf_apply();
+	watch_moved = TRUE;
+	if ( watch_tsk > 0 ) (void)tk_wup_tsk(watch_tsk);
+}
+
+/*
+ * Another session made the active one (knl_ses_hook): the watcher takes
+ * the new person's ユーザ情報 and watches their settings, whoever
+ * switched the session. Nothing is read here, in the task that switched.
+ */
+LOCAL void conf_ses( UINT ev, ID sid, ID other, CONST TS_UUID *user )
+{
+	(void)sid;
+	(void)other;
+	(void)user;
+	if ( ev != OB_SES_EV_SWITCH ) {
+		return;
+	}
+	watch_moved = TRUE;
+	if ( watch_tsk > 0 ) (void)tk_wup_tsk(watch_tsk);
+}
+
+/* The settings objects watched from now on */
 EXPORT ER wm_conf_watch( void )
 {
 	T_CTSK	ct;
@@ -1106,6 +1453,7 @@ EXPORT ER wm_conf_watch( void )
 	if ( watch_tsk > 0 ) {
 		return E_OK;
 	}
+	(void)knl_ses_hook(conf_ses);
 	knl_memset(&ct, 0, sizeof(ct));
 	ct.tskatr = TA_HLNG | TA_RNG0;
 	ct.task = (FP)conf_watch;
@@ -1113,7 +1461,7 @@ EXPORT ER wm_conf_watch( void )
 	ct.stksz = 16 * 1024;
 	watch_tsk = tk_cre_tsk(&ct);
 	if ( watch_tsk <= 0 ) {
-		tm_printf((UB *)"settings: the watcher could not be made (%d)\n", (INT)watch_tsk);
+		DLOG(WM, (UB *)"settings: the watcher could not be made (%d)\n", (INT)watch_tsk);
 		return (ER)watch_tsk;
 	}
 	return tk_sta_tsk(watch_tsk, 0);
@@ -1126,9 +1474,14 @@ EXPORT INT wm_user_name( UB *buf, INT max )
 	if ( buf == NULL || max <= 0 ) {
 		return 0;
 	}
+	/* what fits, cut at a letter's end; the whole length answered, as snprintf does */
 	for ( i = 0; user_name[i] != 0 && i < max - 1; i++ ) {
 		buf[i] = user_name[i];
 	}
+	if ( user_name[i] != 0 ) {
+		while ( i > 0 && ( user_name[i] & 0xC0 ) == 0x80 ) i--;
+	}
 	buf[i] = 0;
+	while ( user_name[i] != 0 ) i++;
 	return i;
 }

@@ -54,19 +54,29 @@
  *	stopping it waits until it has stopped, so that whoever stopped it
  *	may then take the addresses away. The tables of routers, prefixes,
  *	name servers and temporary addresses have no fixed size: a table
- *	with no free place is made twice as large (RFC 4861 and RFC 8106 set
- *	no limit on how many there are). The name servers are read by other
- *	tasks under sl_lock, so their larger table is made first and put in
- *	place of the old one with the lock held.
+ *	with no free place is made twice as large. RFC 4861 and RFC 8106 set
+ *	no limit on how many there are, but each is what any machine on the
+ *	link may make up, so each has a limit of its own, a setting given at
+ *	start-up: ipv6.max_addresses (16) for the addresses made from the
+ *	prefixes and the temporary ones together, ipv6.max_routers (16) for
+ *	the default routers and ipv6.max_rdnss (16) for the name servers.
+ *	What comes past a limit is left out, and an entry whose lifetime
+ *	runs out makes room again. The name servers are read by other tasks
+ *	under sl_lock, so their larger table is made first and put in place
+ *	of the old one with the lock held.
  */
 
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include <ts/time.h>
 #include <ts/uuid.h>
+#include <ts/sysdef.h>
+#include <ts/sysnote.h>
 #include "tstdlib.h"
+#include <ts/board.h>
 #include "so_nb.h"
 
 #define SL_TASK_PRI		30
@@ -150,6 +160,9 @@ LOCAL volatile BOOL	sl_temp_want = FALSE;	/* temporary addresses asked for */
 LOCAL BOOL		sl_temp_on = FALSE;	/* and being made */
 LOCAL UW		sl_desync;		/* seconds taken off a temporary address's preferred lifetime */
 LOCAL UB		sl_msg[1500];
+LOCAL INT		sl_max_addr = 16;	/* ipv6.max_addresses: made and temporary together */
+LOCAL INT		sl_max_rtr = 16;	/* ipv6.max_routers */
+LOCAL INT		sl_max_ns = 16;		/* ipv6.max_rdnss */
 LOCAL UW		sl_shape = 0;		/* what the programs were last told of (shape) */
 
 /* The programs told that the network's configuration changed (so_prc.c, so_netwait) */
@@ -212,9 +225,9 @@ LOCAL void say( CONST char *what, CONST UB *a, UW life )
 
 	knl_so_ip6_text(t, sizeof(t), a);
 	if ( life == LIFE_INFINITE ) {
-		tm_printf((UB *)"net: IPv6 %s %s\n", what, t);
+		DLOG(NET, (UB *)"net: IPv6 %s %s\n", what, t);
 	} else {
-		tm_printf((UB *)"net: IPv6 %s %s (%d s)\n", what, t, (INT)life);
+		DLOG(NET, (UB *)"net: IPv6 %s %s (%d s)\n", what, t, (INT)life);
 	}
 }
 
@@ -223,21 +236,29 @@ LOCAL void say( CONST char *what, CONST UB *a, UW life )
 /*
  * A free place in a table worked by the task alone (*tab of *n places
  * of sz bytes, each beginning with its BOOL used): the first free one,
- * else one of the places added by making the table twice as large; -1
- * when there is no memory, said on the console.
+ * else one of the places added by making the table twice as large, to
+ * no more than max places; -1 when max are in use already, or when
+ * there is no memory, said on the console.
  */
-LOCAL INT tab_free( void **tab, INT *n, SZ sz, CONST char *what )
+LOCAL INT tab_free( void **tab, INT *n, SZ sz, INT max, CONST char *what )
 {
 	UB	*t = (UB *)*tab;
-	INT	i, cap;
+	INT	i, cap, used = 0;
 
+	for ( i = 0; i < *n; i++ ) {
+		if ( *(BOOL *)( t + (SZ)i * sz ) ) used++;
+	}
+	if ( used >= max ) {
+		return -1;			/* the limit: what is past it is left out */
+	}
 	for ( i = 0; i < *n; i++ ) {
 		if ( !*(BOOL *)( t + (SZ)i * sz ) ) return i;
 	}
 	cap = ( *n > 0 ) ? *n * 2 : 4;
+	if ( cap > max ) cap = max;
 	t = (UB *)Krealloc(*tab, (size_t)( (SZ)cap * sz ));
 	if ( t == NULL ) {
-		tm_printf((UB *)"net: IPv6: no memory for %d %s\n", cap, what);
+		DLOG(NET, (UB *)"net: IPv6: no memory for %d %s\n", cap, what);
 		return -1;
 	}
 	knl_memset(t + (SZ)*n * sz, 0, (SZ)( cap - *n ) * sz);
@@ -245,6 +266,35 @@ LOCAL INT tab_free( void **tab, INT *n, SZ sz, CONST char *what )
 	*tab = t;
 	*n = cap;
 	return i;
+}
+
+/* The addresses made: from the prefixes and temporary, counted against ipv6.max_addresses */
+LOCAL INT addr_count( void )
+{
+	INT	i, n = 0;
+
+	for ( i = 0; i < sl_nmade; i++ ) {
+		if ( sl_made[i].used ) n++;
+	}
+	for ( i = 0; i < sl_ntemp; i++ ) {
+		if ( sl_temp[i].used ) n++;
+	}
+	return n;
+}
+
+/* A limit given at start-up as key=number, of at least 1; `def` without one */
+LOCAL INT set_num( CONST char *key, UB *v, INT size, INT def )
+{
+	INT	k = 0, i;
+
+	if ( !knl_bootarg(knl_bootargs, key, v, size) ) {
+		return def;
+	}
+	for ( i = 0; v[i] >= '0' && v[i] <= '9'; i++ ) {
+		if ( k > 100000 ) return def;
+		k = k * 10 + ( v[i] - '0' );
+	}
+	return ( i > 0 && k >= 1 ) ? k : def;
 }
 
 /*
@@ -269,9 +319,15 @@ LOCAL BOOL ns_room( INT more )
 	if ( cap < sl_nns + more - free ) {
 		cap = sl_nns + more - free;
 	}
+	if ( cap > sl_max_ns ) {
+		cap = sl_max_ns;		/* the rest of the option is left out */
+	}
+	if ( cap <= sl_nns ) {
+		return TRUE;
+	}
 	t = (TIMED *)Kcalloc((size_t)cap, sizeof(TIMED));
 	if ( t == NULL ) {
-		tm_printf((UB *)"net: IPv6: no memory for %d name servers\n", cap);
+		DLOG(NET, (UB *)"net: IPv6: no memory for %d name servers\n", cap);
 		return FALSE;
 	}
 	if ( sl_nns > 0 ) {
@@ -320,7 +376,10 @@ LOCAL BOOL take_iid( UINT gen )
 		}
 		if ( l != NULL ) Kfree(l);
 		if ( got == 0 ) {
-			tm_printf((UB *)"net: IPv6 link-local address in use by another machine\n");
+			DLOG(NET, (UB *)"net: IPv6 link-local address in use by another machine\n");
+			knl_sys_note(SN_WARN, "net.ipv6.dup", NULL, NULL, "ＩＰｖ６アドレスが重なっています",
+				     "このコンピュータのＩＰｖ６のリンクローカルアドレスを、ほかの機器が使っているため、ＩＰｖ６を使えません。\n"
+				     "ＩＰｖ４での通信は続けられます。");
 			return FALSE;
 		}
 		if ( got == 1 ) {
@@ -363,7 +422,7 @@ LOCAL void route_again( void )
 		return;
 	}
 	if ( rump_tsnet_defroute6(SO_IFNAME, have ? gw : NULL) != 0 && have ) {
-		tm_printf((UB *)"net: IPv6 default route not set\n");
+		DLOG(NET, (UB *)"net: IPv6 default route not set\n");
 		have = FALSE;
 	}
 	ISpinLock(&sl_lock, &imask);
@@ -373,7 +432,7 @@ LOCAL void route_again( void )
 	if ( have ) {
 		say("default router", gw, LIFE_INFINITE);
 	} else {
-		tm_printf((UB *)"net: IPv6 no default router\n");
+		DLOG(NET, (UB *)"net: IPv6 no default router\n");
 	}
 }
 
@@ -420,7 +479,7 @@ LOCAL BOOL temp_set( TEMP *p, UD until, UD pref_until, UD now, BOOL fresh )
 	}
 	e = rump_tsnet_setaddr6(SO_IFNAME, p->addr, sl_made[p->from].plen, vl, pl, f);
 	if ( e != 0 ) {
-		if ( fresh ) tm_printf((UB *)"net: IPv6 temporary address not set (%d)\n", e);
+		if ( fresh ) DLOG(NET, (UB *)"net: IPv6 temporary address not set (%d)\n", e);
 		return FALSE;
 	}
 	p->until = until;
@@ -457,7 +516,8 @@ LOCAL void temp_new( INT pi, INT tries, UD now )
 		m->temp_try = now + (UD)TEMP_RETRY_S * NS_PER_S;
 		return;
 	}
-	i = tab_free((void **)&sl_temp, &sl_ntemp, sizeof(TEMP), "temporary addresses");
+	i = ( addr_count() < sl_max_addr )
+	  ? tab_free((void **)&sl_temp, &sl_ntemp, sizeof(TEMP), sl_max_addr, "temporary addresses") : -1;
 	if ( i < 0 ) {
 		m->temp_try = now + (UD)TEMP_RETRY_S * NS_PER_S;
 		return;
@@ -522,7 +582,7 @@ LOCAL void temp_prefix( INT pi, UD now )
 LOCAL void temp_tick( UD now )
 {
 	T_SOIF6	*l = NULL;
-	TEMP	*p;
+	TEMP	*p = NULL;
 	BOOL	young = FALSE;
 	INT	i, j, n;
 
@@ -588,13 +648,13 @@ LOCAL void temp_turn( void )
 	sl_temp_on = sl_temp_want;
 	if ( !sl_temp_on ) {
 		for ( i = 0; i < sl_ntemp; i++ ) temp_drop(&sl_temp[i]);
-		tm_printf((UB *)"net: IPv6 temporary addresses ended\n");
+		DLOG(NET, (UB *)"net: IPv6 temporary addresses ended\n");
 		return;
 	}
 	(void)ts_get_random(&r, sizeof(r));
 	sl_desync = r % ( MAX_DESYNC_S + 1 );
 	for ( i = 0; i < sl_nmade; i++ ) sl_made[i].temp_try = 0;
-	tm_printf((UB *)"net: IPv6 temporary addresses begun\n");
+	DLOG(NET, (UB *)"net: IPv6 temporary addresses begun\n");
 }
 
 /* ---------------------------------------------------------------- lifetimes */
@@ -660,7 +720,7 @@ LOCAL void take_router( CONST UB *from, UW life, UD now )
 	}
 	if ( i == sl_nrtr ) {
 		if ( life == 0 ) return;
-		i = tab_free((void **)&sl_rtr, &sl_nrtr, sizeof(TIMED), "routers");
+		i = tab_free((void **)&sl_rtr, &sl_nrtr, sizeof(TIMED), sl_max_rtr, "routers");
 		if ( i < 0 ) return;
 		knl_memcpy(sl_rtr[i].addr, from, 16);
 	}
@@ -689,13 +749,15 @@ LOCAL void take_prefix( CONST UB *o, UD now )
 	}
 	if ( i == sl_nmade ) {
 		if ( valid == 0 ) return;
-		i = tab_free((void **)&sl_made, &sl_nmade, sizeof(MADE), "addresses from the routers' prefixes");
+		i = ( addr_count() < sl_max_addr )
+		  ? tab_free((void **)&sl_made, &sl_nmade, sizeof(MADE), sl_max_addr,
+			     "addresses from the routers' prefixes") : -1;
 		if ( i < 0 ) return;
 		knl_memcpy(sl_made[i].addr, a, 16);
 		sl_made[i].plen = ( o[3] & PI_ONLINK ) ? 64 : 128;
 		e = rump_tsnet_setaddr6(SO_IFNAME, a, sl_made[i].plen, valid, pref, SO_IF6_AUTOCONF);
 		if ( e != 0 ) {
-			tm_printf((UB *)"net: IPv6 address not set (%d)\n", e);
+			DLOG(NET, (UB *)"net: IPv6 address not set (%d)\n", e);
 			return;
 		}
 		sl_made[i].used = TRUE;
@@ -902,7 +964,7 @@ LOCAL void sl_client( UINT gen )
 	ifindex = so_ifnametoindex(SO_IFNAME);
 	s = listen_socket(ifindex);
 	if ( s < 0 ) {
-		tm_printf((UB *)"net: IPv6 router advertisements cannot be listened to (%d)\n", s);
+		DLOG(NET, (UB *)"net: IPv6 router advertisements cannot be listened to (%d)\n", s);
 		while ( sl_gen == gen ) (void)tk_slp_tsk(TMO_FEVR);
 		return;
 	}
@@ -930,8 +992,8 @@ LOCAL void sl_client( UINT gen )
 			knl_memcpy(was, sl_iid, 8);
 			if ( !take_iid(gen) ) break;
 			if ( !same(was, sl_iid, 8) ) {
-				tm_putstring((UB *)"net: IPv6: the interface identifier changed with the card: "
-					     "the addresses from the routers are made again\n");
+				DLOG(NET, (UB *)"net: IPv6: the interface identifier changed with the card: "
+					  "the addresses from the routers are made again\n");
 				forget();
 			}
 			now = now_ns();
@@ -998,6 +1060,13 @@ EXPORT ER knl_so_slaac_run( void )
 		return E_OK;
 	}
 	InitSpinLock(&sl_lock);
+	{
+		UB	v[12];
+
+		sl_max_addr = set_num("ipv6.max_addresses", v, sizeof(v), sl_max_addr);
+		sl_max_rtr = set_num("ipv6.max_routers", v, sizeof(v), sl_max_rtr);
+		sl_max_ns = set_num("ipv6.max_rdnss", v, sizeof(v), sl_max_ns);
+	}
 	sl_gen++;
 	sl_want = TRUE;
 	ctsk.exinf   = NULL;
@@ -1034,7 +1103,7 @@ EXPORT void knl_so_slaac_stop( BOOL forget_all )
 			(void)tk_dly_tsk(50);
 		}
 		if ( sl_running ) {
-			tm_printf((UB *)"net: IPv6 router advertisements still being listened to\n");
+			DLOG(NET, (UB *)"net: IPv6 router advertisements still being listened to\n");
 		}
 	}
 	if ( forget_all ) {

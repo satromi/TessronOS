@@ -78,11 +78,12 @@ LOCAL BOOL is_object( CONST TS_UUID *u, UINT type )
  */
 LOCAL void test_processes( void )
 {
-	ID	pids[16], own = 0;
+	ID	*pids = NULL, own = 0;
 	TS_UUID	u;
 	INT	n, i;
 
-	n = knl_prc_list(pids, 16);
+	/* every process in the table, however many earlier suites left running */
+	n = knl_prc_list_all(&pids);
 	if ( n < 1 ) {
 		T_CPRC	cprc;
 		UW	arg[8];
@@ -98,10 +99,11 @@ LOCAL void test_processes( void )
 		for ( i = 0; own > 0 && i < 50 && knl_own_list(TK_OWN_SEM, own, NULL, 0) < 1; i++ ) {
 			tk_dly_tsk(100);
 		}
-		n = knl_prc_list(pids, 16);
+		if ( pids != NULL ) Kfree(pids);
+		n = knl_prc_list_all(&pids);
 	}
-	KT_ASSERT(n >= 1);
-	for ( i = 0; i < n && i < 16; i++ ) {
+	KT_ASSERT(n >= 1 && pids != NULL);
+	for ( i = 0; i < n && pids != NULL; i++ ) {
 		TS_UUID	nil;
 
 		KT_ASSERT_ER(knl_prc_uuid(pids[i], &u, NULL), E_OK);
@@ -121,6 +123,7 @@ LOCAL void test_processes( void )
 			(void)ts_wai_prc(own, &psts, 5000);
 		}
 	}
+	if ( pids != NULL ) Kfree(pids);
 }
 
 /*
@@ -130,16 +133,36 @@ LOCAL void test_processes( void )
  */
 LOCAL void test_process_core_objects( void )
 {
-	ID	pids[16];
+	ID	*pids = NULL;
 	INT	n, i, kind, sum;
 
-	n = knl_prc_list(pids, 16);
+	/* every process in the table, however many earlier suites left running: none at all is right too */
+	n = knl_prc_list_all(&pids);
+	KT_ASSERT(n >= 0 && pids != NULL);
+	if ( pids == NULL ) return;
 	for ( kind = TK_OWN_TSK; kind <= TK_OWN_MBF; kind++ ) {
-		for ( i = 0, sum = 0; i < n && i < 16; i++ ) {
+		for ( i = 0, sum = 0; i < n; i++ ) {
 			sum += knl_own_list(kind, pids[i], NULL, 0);
+		}
+		if ( knl_own_list(kind, TK_OWN_ANY, NULL, 0) != sum ) {
+			/* the owners not in the table: what was left behind, said */
+			ID	o;
+			INT	k, c;
+			BOOL	in;
+
+			for ( o = 1; o < CNF_PID_MAX; o++ ) {
+				c = knl_own_list(kind, o, NULL, 0);
+				if ( c <= 0 ) continue;
+				for ( k = 0, in = FALSE; k < n && !in; k++ ) in = (BOOL)( pids[k] == o );
+				if ( !in ) {
+					tm_printf((UB *)"  %d object(s) of kind %d left by pid %d, not in the table\n",
+						  c, kind, (INT)o);
+				}
+			}
 		}
 		KT_ASSERT_EQ(knl_own_list(kind, TK_OWN_ANY, NULL, 0), sum);
 	}
+	Kfree(pids);
 }
 
 /* every device the device management knows, and every subunit of one */
@@ -229,7 +252,7 @@ LOCAL void test_windows( void )
 	if ( n == 0 ) KT_SKIP("no window open");
 }
 
-/* the tray, once it has been used */
+/* the tray of the session this task works for, once it has been used */
 LOCAL void test_tray( void )
 {
 	T_TRSTS	*sts = (T_TRSTS *)Kmalloc(sizeof(T_TRSTS));
@@ -239,7 +262,7 @@ LOCAL void test_tray( void )
 	if ( sts == NULL ) return;
 	KT_ASSERT_ER(tr_get_sts(sts), E_OK);
 	Kfree(sts);
-	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_TRAY, &u), E_OK);
+	KT_ASSERT_ER(knl_tray_uuid(knl_ses_of(0), &u), E_OK);
 	KT_ASSERT(is_object(&u, OB_T_STORAGE));
 }
 

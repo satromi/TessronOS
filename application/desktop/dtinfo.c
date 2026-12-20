@@ -27,8 +27,10 @@
  *	only the desktop keeps it asks here, for the link it was started on
  *	and no other, and only the process started for it is answered:
  *	the list 実行 shows (DT_RQ_APPS with DT_F_INFO), the applist written
- *	(DT_RQ_INFO_APPS), and 起動アプリの固定 of the link in the window it
- *	was chosen in (DT_RQ_INFO_KEEP), while that window stays open.
+ *	(DT_RQ_INFO_APPS), and 起動固定 of the link (DT_RQ_INFO_KEEP): the
+ *	program whose window holds the link named it when it asked for
+ *	管理情報 (DT_F_LINK), and is told the applist the link is to have
+ *	(DT_HOW_LINK_KEEP), which it writes into its record itself.
  */
 
 #include <sys/machine.h>
@@ -41,6 +43,7 @@
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define IF_START_MS	30000		/* a start that has not shown a window by then is forgotten */
 
@@ -62,10 +65,16 @@ typedef struct infoproc {
 	UINT	state;
 	TS_UUID	proc;			/* the process, once IS_STARTED */
 	UW	asked;			/* when it was started, in ms */
+	BOOL	shown;			/* its window has been seen */
 	T_VOBJ	link;			/* the link it was started on */
 	DTWIN	*parent;		/* the window the link was chosen in, while it stays open */
 	INT	parent_wid;
 	BOOL	parent_sealed;
+	/* the program holding the link, as it named it (DT_F_LINK): told DT_HOW_LINK_KEEP */
+	BOOL	named;
+	TS_UUID	holder;			/* the object whose record holds the link */
+	TS_UUID	chan;			/* the program's channel */
+	TS_UUID	holder_proc;		/* that program's process */
 } INFOPROC;
 
 LOCAL INFOPROC	*info_head;
@@ -130,8 +139,15 @@ LOCAL BOOL stands( INFOPROC *e )
 			return TRUE;
 		}
 	} else if ( st == IS_STARTED && knl_prc_of_uuid(&e->proc) > 0 ) {
-		/* there, or still putting its window up */
-		if ( window_of(e) > 0 || (UW)( now_ms() - e->asked ) < IF_START_MS ) {
+		/*
+		 * there, or still putting its window up; one whose window has
+		 * been shown and is gone is closing (its process not yet ended)
+		 */
+		if ( window_of(e) > 0 ) {
+			e->shown = TRUE;
+			return TRUE;
+		}
+		if ( !e->shown && (UW)( now_ms() - e->asked ) < IF_START_MS ) {
 			return TRUE;
 		}
 	}
@@ -155,7 +171,44 @@ LOCAL INFOPROC *asker( ID from, CONST TS_UUID *target )
 	return NULL;
 }
 
+/*
+ * The link a program named in its request (DT_F_LINK, text the object
+ * holding it, its vobjid and the channel, parted by tabs and ending at a
+ * line feed or the end): FALSE when it named none, or asked in the older
+ * form, which cannot be told an applist
+ */
+LOCAL BOOL link_named( CONST T_DTREQ *rq, ID from, INFOPROC *e )
+{
+	SZ		tl = 0;
+	CONST UB	*t;
+	INT		i, f = 0, at[3];
+	TS_UUID		vid;
+
+	if ( rq == NULL || ( rq->flags & DT_F_LINK ) == 0 || !dt_rq_tailed() ) {
+		return FALSE;
+	}
+	t = dt_rq_word(rq, DT_TAIL_TEXT, &tl);
+	at[0] = 0;
+	for ( i = 0; t != NULL && i < (INT)tl && t[i] != '\n'; i++ ) {
+		if ( t[i] == '\t' && f < 2 ) at[++f] = i + 1;
+	}
+	if ( t == NULL || f != 2
+	  || ts_str_to_uuid((CONST char *)t + at[0], &e->holder) < E_OK
+	  || ts_str_to_uuid((CONST char *)t + at[1], &vid) < E_OK
+	  || ts_str_to_uuid((CONST char *)t + at[2], &e->chan) < E_OK
+	  || from <= 0 || knl_prc_uuid(from, &e->holder_proc, NULL) < E_OK ) {
+		return FALSE;
+	}
+	e->link.vobjid = vid;		/* the request says the link's look, not its vobjid */
+	return TRUE;
+}
+
 EXPORT void dt_real_info( DTWIN *d, CONST T_VOBJ *v )
+{
+	dt_real_info_req(d, v, NULL, 0);
+}
+
+EXPORT void dt_real_info_req( DTWIN *d, CONST T_VOBJ *v, CONST T_DTREQ *rq, ID from )
 {
 	CONST DTPROG	*p;
 	INFOPROC	*e = NULL;
@@ -176,7 +229,7 @@ EXPORT void dt_real_info( DTWIN *d, CONST T_VOBJ *v )
 				wm_raise(wid);
 				(void)wm_focus(wid);
 				wm_update();
-				tm_printf((UB *)"info: brought forward\n");
+				DLOG(APP, (UB *)"info: brought forward\n");
 			}
 			return;			/* or being started: it comes up by itself */
 		}
@@ -212,6 +265,7 @@ EXPORT void dt_real_info( DTWIN *d, CONST T_VOBJ *v )
 	e->parent = d;
 	e->parent_wid = ( d != NULL ) ? d->wid : 0;
 	e->parent_sealed = FALSE;
+	e->named = link_named(rq, from, e);
 	e->asked = now_ms();
 	__atomic_store_n(&e->state, IS_STARTING, __ATOMIC_RELEASE);
 	er = dt_prog_start_info(d, p, v, e->slot);
@@ -257,7 +311,7 @@ LOCAL ER apps_set( CONST INFOPROC *e, CONST T_DTREQ *rq )
 	CONST UB	*t = dt_rq_word(rq, DT_TAIL_TEXT, &tl);
 	INT		lines = 1, i = 0, n = 0, dflt;
 	UB		*buf;
-	CONST UB	**ids, **names;
+	CONST UB	**ids, **names, **datas;
 	ER		er = E_OK;
 
 	/* as many programs as the text has lines, however many */
@@ -268,7 +322,8 @@ LOCAL ER apps_set( CONST INFOPROC *e, CONST T_DTREQ *rq )
 	buf = (UB *)Kmalloc((size_t)( tl + 1 ));
 	ids = (CONST UB **)Kmalloc(sizeof(UB *) * (size_t)lines);
 	names = (CONST UB **)Kmalloc(sizeof(UB *) * (size_t)lines);
-	if ( buf == NULL || ids == NULL || names == NULL ) {
+	datas = (CONST UB **)Kcalloc((SZ)lines, sizeof(UB *));
+	if ( buf == NULL || ids == NULL || names == NULL || datas == NULL ) {
 		er = E_NOMEM;
 		goto done;
 	}
@@ -284,7 +339,13 @@ LOCAL ER apps_set( CONST INFOPROC *e, CONST T_DTREQ *rq )
 		}
 		buf[i++] = 0;
 		names[n] = &buf[i];
-		while ( buf[i] != 0 && buf[i] != '\n' ) i++;
+		while ( buf[i] != 0 && buf[i] != '\n' && buf[i] != '\t' ) i++;
+		if ( buf[i] == '\t' ) {
+			/* its 固有データ, to the end of the line */
+			buf[i++] = 0;
+			datas[n] = &buf[i];
+			while ( buf[i] != 0 && buf[i] != '\n' ) i++;
+		}
 		n++;
 	}
 	if ( buf[i] != 0 ) {
@@ -294,11 +355,12 @@ LOCAL ER apps_set( CONST INFOPROC *e, CONST T_DTREQ *rq )
 	if ( dflt >= n ) {
 		dflt = -1;
 	}
-	er = om_store_set_apps(&e->link.target, ids, names, n, dflt);
+	er = om_store_set_apps_data(&e->link.target, ids, names, datas, n, dflt);
 done:
 	if ( buf != NULL ) Kfree(buf);
 	if ( ids != NULL ) Kfree((void *)ids);
 	if ( names != NULL ) Kfree((void *)names);
+	if ( datas != NULL ) Kfree((void *)datas);
 	return er;
 }
 
@@ -330,8 +392,50 @@ LOCAL ER apps_list( CONST INFOPROC *e, CONST T_DTREQ *rq, T_DTANS *an )
 		if ( er >= E_OK ) er = dt_ans_cat(an, p->name, -1);
 		if ( !p->listed ) an->flags |= DT_F_KIND;
 		if ( rq->recno == dflt ) an->flags |= DT_F_DEFAULT;
+		if ( p->own ) an->flags |= DT_F_LINK;	/* the link's own TACL 付箋 */
+		/* the entry's 固有データ in the object's applist, to be written back with it */
+		if ( er >= E_OK && p->listed && p->raw != NULL && p->raw[0] != 0 ) {
+			SZ	dl = 0;
+			UB	*d = om_app_data(&e->link.target, NULL, p->raw, &dl);
+
+			if ( d != NULL ) {
+				er = dt_ans_data(an, d, dl);
+				Kfree(d);
+			}
+		}
 	}
 	dt_app_free(a, n);
+	return er;
+}
+
+/*
+ * 起動固定 set or let go: the copy of the link kept here given the
+ * applist it is to have, and the program that holds the link told it
+ * (DT_HOW_LINK_KEEP), for it to write into its record and save
+ */
+LOCAL ER keep_tell( INFOPROC *e, BOOL keep )
+{
+	T_DTANS	an;
+	UB	*apl = NULL, text[2 * ( TS_UUID_STRLEN + 1 ) + 1];
+	SZ	al = 0;
+	INT	n;
+	ER	er;
+
+	er = dt_app_keep_list(&e->link, keep, &apl, &al);
+	if ( er < E_OK ) {
+		return er;
+	}
+	ts_uuid_text(&e->holder, (char *)text);
+	for ( n = 0; text[n] != 0; n++ ) ;
+	text[n++] = '\t';
+	ts_uuid_text(&e->link.vobjid, (char *)text + n);
+	knl_memset(&an, 0, sizeof(an));
+	an.er = E_OK;
+	an.how = DT_HOW_LINK_KEEP;
+	an.into = e->link.target;
+	er = dt_tell_words(&e->chan, &an, TRUE, text, -1, ( apl != NULL ) ? apl : (CONST UB *)"", al, NULL);
+	DLOG(APP, (UB *)"info: keep %s told (%d)\n", keep ? "on" : "off", (INT)er);
+	if ( apl != NULL ) Kfree(apl);
 	return er;
 }
 
@@ -351,7 +455,9 @@ EXPORT ER dt_info_req( CONST T_DTREQ *rq, T_DTANS *an, ID from )
 		return apps_set(e, rq);
 	case DT_RQ_INFO_KEEP:
 		pw = parent_of(e);
-		lockable = (BOOL)( pw != NULL && !e->parent_sealed && dt_app_lockable(&e->link) );
+		/* the program that holds the link still there to be told, and a program to fix it to */
+		lockable = (BOOL)( e->named && !e->parent_sealed && knl_prc_of_uuid(&e->holder_proc) > 0
+				   && dt_app_lockable(&e->link) );
 		an->flags = 0;
 		if ( lockable ) an->flags |= DT_F_LOCKABLE;
 		if ( dt_app_locked(&e->link) ) an->flags |= DT_F_KEEP;
@@ -370,9 +476,31 @@ EXPORT ER dt_info_req( CONST T_DTREQ *rq, T_DTANS *an, ID from )
 		if ( !lockable ) {
 			return E_NOEXS;
 		}
-		/* the copy kept here as the window's record has it now */
-		(void)om_link_lock(&e->link, (BOOL)( ( rq->flags & DT_F_KEEP ) != 0 ));
-		return E_OK;
+		return keep_tell(e, (BOOL)( ( rq->flags & DT_F_KEEP ) != 0 ));
+	case DT_RQ_INFO_LINK: {
+		/* the link's own applist made what 付箋指定 says (a TACL 付箋 for this link only) */
+		SZ		al = 0;
+		CONST UB	*apl = dt_rq_word(rq, DT_TAIL_DATA, &al);
+		TS_UUID		parent;
+		ER		er;
+
+		pw = parent_of(e);
+		if ( e->named ) {
+			parent = e->holder;
+		} else if ( pw != NULL ) {
+			parent = pw->id;
+		} else {
+			return E_NOEXS;
+		}
+		er = dt_link_apl_write(&parent, &e->link.vobjid,
+				       ( e->named && knl_prc_of_uuid(&e->holder_proc) > 0 ) ? &e->chan : NULL, apl, al);
+		if ( er >= E_OK ) {
+			/* the copy kept here as the link is now, for 起動固定 set after it */
+			(void)tad_vobj_set(&e->link, TAD_W_APPLIST, ( al > 0 ) ? apl : NULL, ( al > 0 ) ? al : 0);
+		}
+		DLOG(APP, (UB *)"info: link applist %s (%d)\n", ( al > 0 ) ? "set" : "taken off", (INT)er);
+		return er;
+	}
 	default:
 		return E_PAR;
 	}

@@ -25,8 +25,21 @@
  *
  *	Pairing asks for no number: this end says it has neither a display
  *	nor a keyboard, so Secure Simple Pairing is "just works"; a device of
- *	the older pairing is offered the PIN 0000. A link key given is kept
- *	in the device's object (bt_keep), and given back when asked.
+ *	the older pairing is offered the PIN 0000. That is answered only to
+ *	the device a person chose to pair (knl_bt_pair), within PAIR_WINDOW_MS
+ *	of choosing it: any other device asking to pair, or the same one
+ *	later, is refused, and a link key the controller gives outside that
+ *	window is not kept. A link key given in it is kept in the device's
+ *	object (bt_keep), and given back when asked.
+ *
+ *	Every BR/EDR link is authenticated and encrypted before it carries
+ *	anything but L2CAP's signalling: a failure of either drops the link,
+ *	and an encryption key shorter than the start-up setting
+ *	"bt.min_enc_key_size" (7 bytes unless it says more, the KNOB attack,
+ *	CVE-2019-9506) drops it too. A channel a device asks for before that
+ *	is answered "pending" (authentication pending, Core 5.4 Vol 3 Part A
+ *	4.3) and taken or refused once the link is secure, as a keyboard that
+ *	reconnects opens its channels at once.
  *
  *	A device's report descriptor is asked of its service records (SDP)
  *	once the link is encrypted, and it is read in the report protocol as
@@ -61,19 +74,22 @@
  *	through knl_btx_open into the same task: only the way a command and an
  *	ACL packet go out and what comes back comes in differ (BTTRANS).
  *
- *	Everything that happens goes to the console ("bt: ..."): most of this
- *	can be seen working only on real controllers.
+ *	Everything that happens goes to the investigation log ("bt: ...",
+ *	DLOG(BT), make DLOG=bt): most of this can be seen working only on
+ *	real controllers.
  */
 
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/om.h>
 #include <ts/sysdef.h>
 #include <ts/conf.h>
 #include <ts/bt.h>
+#include <ts/sysnote.h>
 #include "../usb/usbdev.h"
 #include "../../peripheral_kernel/obj/obj.h"
 #include <ts/board.h>
@@ -109,6 +125,11 @@ IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 #define C_NAME_CANCEL	0x041a
 #define C_IOCAP_REPLY	0x042b
 #define C_CONFIRM_REPLY	0x042c
+#define C_CONFIRM_NEG	0x042d
+#define C_PASSKEY_NEG	0x042f
+#define C_IOCAP_NEG	0x0434
+#define C_PIN_NEG	0x040e
+#define C_READ_KEY_SIZE	0x1408
 #define C_SET_MASK	0x0c01
 #define C_RESET		0x0c03
 #define C_WRITE_NAME	0x0c13
@@ -140,6 +161,7 @@ IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 #define E_EXT_INQ	0x2f
 #define E_IOCAP_REQ	0x31
 #define E_CONFIRM_REQ	0x33
+#define E_PASSKEY_REQ	0x34
 #define E_NUM_DONE	0x13
 #define E_LE_META	0x3e
 #define E_VENDOR	0xff
@@ -150,6 +172,7 @@ IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 #define PSM_HID_CTRL	0x0011
 #define PSM_HID_INTR	0x0013
 #define PSM_AVDTP	0x0019
+#define L_CMD_REJ	0x01
 #define L_CONN_REQ	0x02
 #define L_CONN_RSP	0x03
 #define L_CONF_REQ	0x04
@@ -161,6 +184,23 @@ IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 #define CID_CTRL	0x0040		/* our ends of the two channels */
 #define CID_INTR	0x0041
 #define CID_SDP		0x0042
+
+/* The results of a connection request, and the status of one pending (Core 5.4 Vol 3 Part A 4.3) */
+#define L_CR_PEND	1
+#define L_CR_BAD_PSM	2
+#define L_CR_SEC_BLOCK	3
+#define L_CS_AUTHEN	1
+
+/* Error codes (Core 5.4 Vol 1 Part F) as reasons and statuses */
+#define HE_UNKNOWN_CMD	0x01
+#define HE_KEY_MISSING	0x06
+#define HE_AUTH_FAILURE	0x05
+#define HE_NOT_ALLOWED	0x18		/* pairing not allowed */
+#define HE_INSUFF_SEC	0x2f		/* insufficient security */
+#define LK_DEBUG	0x03		/* a debug combination key: known to anyone */
+
+#define PAIR_WINDOW_MS	60000		/* how long after a person chose a device it may pair */
+#define ENC_KEY_FULL	16		/* the longest encryption key: what a controller without the size has */
 
 /* HID over L2CAP */
 #define HIDP_DATA_IN		0xa1
@@ -207,6 +247,29 @@ IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 IMPORT ID knl_obfile_first_vol( void );
 
 LOCAL BTC	*bt_c = NULL;		/* the controller: one is used */
+
+/*
+ * The shortest encryption key a BR/EDR link may have, in bytes: the
+ * start-up setting "bt.min_enc_key_size" (7 to 16), else 7: a device
+ * that agrees to a key of a byte or two (the KNOB attack, CVE-2019-9506)
+ * is not kept. And how many channel requests of one device are
+ * held while its link is made secure, beyond which more are refused:
+ * "bt.max_held_conn", else 16.
+ */
+LOCAL INT	bt_min_key = 7;
+LOCAL INT	bt_held_max = 16;
+
+/* A start-up setting's decimal digits; -1 when there are none or too many */
+LOCAL INT bt_num( CONST UB *v )
+{
+	INT	k = 0, i;
+
+	for ( i = 0; v[i] >= '0' && v[i] <= '9'; i++ ) {
+		if ( k > 100000 ) return -1;
+		k = k * 10 + ( v[i] - '0' );
+	}
+	return ( i > 0 ) ? k : -1;
+}
 
 /* Whether the n bytes at a and b are the same */
 EXPORT BOOL same_bt_bytes( CONST void *a, CONST void *b, INT n )
@@ -360,7 +423,7 @@ EXPORT void knl_btx_ring_grow( BTC *c )
 	ISpinUnlock(&c->rlk, &im);
 	if ( ob != NULL ) Kfree(ob);
 	if ( lost > 0 ) {
-		tm_printf((UB *)"bt: %d packets from the controller lost: the ring of %d bytes was full%s\n",
+		DLOG(BT, (UB *)"bt: %d packets from the controller lost: the ring of %d bytes was full%s\n",
 			  (INT)lost, (INT)c->rcap / ( nb != NULL ? 2 : 1 ), ( nb != NULL ) ? ", made bigger" :
 			  ( c->rcap * 2 > RING_LIMIT ) ? ", which is as big as it may be" : ", and no room to make it bigger");
 	}
@@ -390,7 +453,7 @@ EXPORT BOOL knl_btx_ring_take( BTC *c, UB *p_kind, CONST UB **p_b, INT *p_len )
 			while ( cap < len ) cap *= 2;
 			nb = (UB *)Kmalloc((SZ)cap);
 			if ( nb == NULL ) {
-				tm_printf((UB *)"bt: a packet of %d bytes from the controller let go: no room for it\n", len);
+				DLOG(BT, (UB *)"bt: a packet of %d bytes from the controller let go: no room for it\n", len);
 				c->head = h + RI_HEAD + (UW)len;
 				continue;
 			}
@@ -428,7 +491,7 @@ LOCAL void cmd_now( BTC *c, BTCMDQ *q )
 	c->cmd_ms = knl_btx_now();
 	er = c->gone ? E_IO : c->tr->cmd(c, q->b, q->n);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"bt: command %04x not taken (%d)\n", c->cmd_op, (INT)er);
+		DLOG(BT, (UB *)"bt: command %04x not taken (%d)\n", c->cmd_op, (INT)er);
 		c->cmd_busy = FALSE;
 	}
 	Kfree(q);
@@ -444,12 +507,12 @@ EXPORT ER knl_btx_cmd( BTC *c, UH op, CONST UB *p, INT n )
 	BTCMDQ	*q;
 
 	if ( n < 0 || n > HCI_PARAM_MAX || ( n > 0 && p == NULL ) ) {
-		tm_printf((UB *)"bt: command %04x of %d bytes of parameters refused: they take one byte's length\n", op, n);
+		DLOG(BT, (UB *)"bt: command %04x of %d bytes of parameters refused: they take one byte's length\n", op, n);
 		return E_PAR;
 	}
 	q = (BTCMDQ *)Kmalloc(offsetof(BTCMDQ, b) + 3 + (SZ)n);
 	if ( q == NULL ) {
-		tm_printf((UB *)"bt: command %04x not sent: no room for it\n", op);
+		DLOG(BT, (UB *)"bt: command %04x not sent: no room for it\n", op);
 		return E_NOMEM;
 	}
 	q->next = NULL;
@@ -513,7 +576,7 @@ EXPORT void knl_btx_tx_pump( BTC *c )
 		if ( max <= 0 ) max = 27;		/* not told: the least a controller takes (Core 5.4 Vol 4 Part E 7.8.2) */
 		if ( n > max ) n = max;
 		if ( !txp_room(c, n) ) {
-			tm_printf((UB *)"bt: no room for a packet of %d bytes going out: tried again later\n", n);
+			DLOG(BT, (UB *)"bt: no room for a packet of %d bytes going out: tried again later\n", n);
 			return;
 		}
 		/* a first piece flushable on the classic link, not on LE, which has no such thing */
@@ -525,7 +588,7 @@ EXPORT void knl_btx_tx_pump( BTC *c )
 		knl_memcpy(c->txp + 4, f->b + c->tx_off, n);
 		( *room )--;
 		er = c->gone ? E_IO : c->tr->acl(c, c->txp, n + 4);
-		if ( er < E_OK ) tm_printf((UB *)"bt: ACL out on %d failed (%d)\n", f->handle, (INT)er);
+		if ( er < E_OK ) DLOG(BT, (UB *)"bt: ACL out on %d failed (%d)\n", f->handle, (INT)er);
 		c->tx_off += n;
 		if ( c->tx_off >= f->n ) {
 			c->tx_off = 0;
@@ -554,12 +617,12 @@ LOCAL ER l2_send2( BTC *c, PEER *p, UH cid, CONST UB *hd, INT hn, CONST UB *data
 	INT	all = hn + n;
 
 	if ( all < 0 || all > 0xffff ) {
-		tm_printf((UB *)"bt: a frame of %d bytes for channel %04x refused: L2CAP's length is 16 bits\n", all, cid);
+		DLOG(BT, (UB *)"bt: a frame of %d bytes for channel %04x refused: L2CAP's length is 16 bits\n", all, cid);
 		return E_PAR;
 	}
 	f = (BTFRAME *)Kmalloc(offsetof(BTFRAME, b) + 4 + (SZ)all);
 	if ( f == NULL ) {
-		tm_printf((UB *)"bt: a frame of %d bytes for channel %04x lost: no room for it\n", all, cid);
+		DLOG(BT, (UB *)"bt: a frame of %d bytes for channel %04x lost: no room for it\n", all, cid);
 		return E_NOMEM;
 	}
 	f->next = NULL;
@@ -626,6 +689,14 @@ LOCAL PEER *peer_of_handle( BTC *c, UH h )
 	return NULL;
 }
 
+/* The requests held for a link let go */
+LOCAL void held_free( PEER *p )
+{
+	if ( p->held != NULL ) Kfree(p->held);
+	p->held = NULL;
+	p->nheld = p->held_cap = 0;
+}
+
 /*
  * A device's entry: the one of its address, else one let go, else a new
  * one. NULL only when there is no memory for it. The entries are never
@@ -647,6 +718,7 @@ EXPORT PEER *knl_btx_peer_new( BTC *c, CONST UB *a )
 		INT	sc = p->sdp_cap, rc = p->rd_cap, idx = p->idx;
 		void	*bap = p->bap;
 
+		held_free(p);
 		knl_memset(p, 0, sizeof(*p));
 		p->sdp_buf = sb;
 		p->sdp_cap = sc;
@@ -660,7 +732,7 @@ EXPORT PEER *knl_btx_peer_new( BTC *c, CONST UB *a )
 			PEER	**nt = (PEER **)Kmalloc(sizeof(PEER *) * (SZ)cap);
 
 			if ( nt == NULL ) {
-				tm_printf((UB *)"bt: no room for the table of %d devices\n", cap);
+				DLOG(BT, (UB *)"bt: no room for the table of %d devices\n", cap);
 				return NULL;
 			}
 			for ( i = 0; i < c->npeer; i++ ) nt[i] = c->peer[i];
@@ -670,7 +742,7 @@ EXPORT PEER *knl_btx_peer_new( BTC *c, CONST UB *a )
 		}
 		p = (PEER *)Kcalloc(1, sizeof(PEER));
 		if ( p == NULL ) {
-			tm_printf((UB *)"bt: no room for another device\n");
+			DLOG(BT, (UB *)"bt: no room for another device\n");
 			return NULL;
 		}
 		p->idx = c->npeer;
@@ -768,6 +840,36 @@ LOCAL TS_UUID *bt_links( INT *p_n )
 	*p_n = knl_conf_links_get(conf, CF_ROLE_BTDEV, ids, n);
 	if ( *p_n > n ) *p_n = n;
 	return ids;
+}
+
+/*
+ * A failure told to every person (knl_sys_note), about device p or, with
+ * p NULL, the adapter: "「name」" and what, then on a line of its own what
+ * the person can do. The notice opens the Bluetooth device object, whose
+ * page of システム環境設定 pairs the devices again. The name is cut at
+ * a character's end past 60 bytes.
+ */
+EXPORT void knl_btx_note( INT level, CONST char *key, CONST PEER *p, CONST char *title,
+			  CONST char *what, CONST char *todo )
+{
+	static TS_UUID	bo;
+	static BOOL	bo_ok = FALSE;
+	char	t[512], nm[64];
+	INT	n = 0, i;
+
+	if ( !bo_ok ) bo_ok = ( ts_str_to_uuid(BT_DEV_UUID, &bo) >= E_OK );
+	if ( p != NULL ) {
+		for ( i = 0; i < (INT)sizeof(nm) - 4 && p->name[i] != 0; i++ ) nm[i] = ( p->name[i] < 0x20 ) ? ' ' : (char)p->name[i];
+		while ( i > 0 && p->name[i] != 0 && ( p->name[i] & 0xc0 ) == 0x80 ) i--;	/* not in a character */
+		nm[i] = '\0';
+		n = knl_oj_put((UB *)t, n, (INT)sizeof(t), "「");
+		n = knl_oj_put((UB *)t, n, (INT)sizeof(t), ( i > 0 ) ? nm : "名前のない機器");
+		n = knl_oj_put((UB *)t, n, (INT)sizeof(t), "」");
+	}
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), what);
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), "\n");
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), todo);
+	knl_sys_note(level, key, NULL, bo_ok ? &bo : NULL, title, ( n >= 0 ) ? t : todo);
 }
 
 EXPORT ER knl_btx_keep( PEER *p )
@@ -897,17 +999,29 @@ LOCAL void bt_recall( BTC *c )
 			p->has_irk = (BOOL)k.has_irk;
 			p->audio = (BOOL)( k.audio || COD_MAJOR(k.cod) == COD_MAJOR_AUDIO );
 			knl_memcpy(p->irk, k.irk, 16);
-			tm_printf((UB *)"bt: kept device %02x:%02x:%02x:%02x:%02x:%02x \"%s\", class %06x\n",
+			DLOG(BT, (UB *)"bt: kept device %02x:%02x:%02x:%02x:%02x:%02x \"%s\", class %06x\n",
 				  k.addr[5], k.addr[4], k.addr[3], k.addr[2], k.addr[1], k.addr[0], p->name, k.cod);
 			got++;
 		}
 		(void)ob_cls_obj(key);
 	}
-	if ( got != n ) tm_printf((UB *)"bt: %d of the %d devices kept read back\n", got, n);
+	if ( got != n ) DLOG(BT, (UB *)"bt: %d of the %d devices kept read back\n", got, n);
 	if ( ids != NULL ) Kfree(ids);
 }
 
 /* ---------------------------------------------------------------- the report descriptor */
+
+/*
+ * What a descriptor may say of a report: a field's size up to 256 bits,
+ * its count up to 12288 usages, and a report up to 16384 bytes, more
+ * than any keyboard, mouse or remote gives, so that a descriptor cannot
+ * make the reading of a report run long or past its bytes. A
+ * descriptor past any of them is not used: the device is read in the
+ * boot protocol, as one that gives none.
+ */
+#define RD_SIZE_MAX		256
+#define RD_COUNT_MAX		12288
+#define RD_REPORT_BITS_MAX	( 16384 * 8 )
 
 /* The bits at off of a report, up to 32 of them */
 LOCAL UW report_bits( CONST UB *r, INT len, INT off, INT n )
@@ -959,6 +1073,12 @@ EXPORT void knl_btx_rd_layout( CONST UB *rd, INT n, KBDLAY *l )
 			case 8:	rid = v & 0xff; break;
 			case 9:	rcount = v; break;
 			default: break;
+			}
+			if ( rsize > RD_SIZE_MAX || rcount > RD_COUNT_MAX ) {
+				DLOG(BT, (UB *)"bt: a report descriptor with a field of %u bits, %u of them: not used\n", rsize, rcount);
+				knl_memset(l, 0, sizeof(*l));
+				l->mod_off = l->arr_off = l->bm_off = -1;
+				return;
 			}
 		} else if ( type == 2 ) {
 			switch ( tag ) {
@@ -1012,7 +1132,13 @@ EXPORT void knl_btx_rd_layout( CONST UB *rd, INT n, KBDLAY *l )
 						l->rid = (INT)rid;
 					}
 				}
-				if ( rsize * rcount < 0x10000 ) o[rid] += (INT)( rsize * rcount );
+				o[rid] += (INT)( rsize * rcount );	/* each under 2^22: no overflow before the check */
+				if ( o[rid] > RD_REPORT_BITS_MAX ) {
+					DLOG(BT, (UB *)"bt: a report descriptor with a report of %d bits: not used\n", o[rid]);
+					knl_memset(l, 0, sizeof(*l));
+					l->mod_off = l->arr_off = l->bm_off = -1;
+					return;
+				}
 			}
 			usage = umin = umax = 0;
 		}
@@ -1034,7 +1160,8 @@ LOCAL void kbd_boot( CONST KBDLAY *l, CONST UB *r, INT len, UB *k )
 		}
 	}
 	if ( l->bm_off >= 0 ) {
-		for ( i = 0; i < l->bm_n; i++ ) {
+		/* the bits past the report that came are not there to read */
+		for ( i = 0; i < l->bm_n && ( l->bm_off + i ) < 8 * len; i++ ) {
 			INT	u = l->bm_min + i;
 
 			if ( report_bits(r, len, l->bm_off + i, 1) == 0 ) continue;
@@ -1179,10 +1306,10 @@ LOCAL void hid_ready( BTC *c, PEER *p )
 	}
 	knl_usb_unlock();
 	if ( p->report_proto ) {
-		tm_printf((UB *)"bt: \"%s\" taken in the report protocol: keyboard slot %d, ID %d; other slot %d\n",
+		DLOG(BT, (UB *)"bt: \"%s\" taken in the report protocol: keyboard slot %d, ID %d; other slot %d\n",
 			  p->name, p->hd, p->lay.rid, p->hd2);
 	} else {
-		tm_printf((UB *)"bt: \"%s\" taken as a %s, boot protocol: input slot %d\n", p->name, kbd ? "keyboard" : "mouse", p->hd);
+		DLOG(BT, (UB *)"bt: \"%s\" taken as a %s, boot protocol: input slot %d\n", p->name, kbd ? "keyboard" : "mouse", p->hd);
 	}
 }
 
@@ -1249,7 +1376,7 @@ LOCAL void sdp_end( BTC *c, PEER *p )
 		knl_bta_open(c, p);
 		return;
 	}
-	if ( p->rdlen == 0 ) tm_printf((UB *)"bt: \"%s\": no report descriptor, boot protocol\n", p->name);
+	if ( p->rdlen == 0 ) DLOG(BT, (UB *)"bt: \"%s\": no report descriptor, boot protocol\n", p->name);
 	if ( p->rcid_ctrl == 0 ) knl_btx_l2_open(c, p, PSM_HID_CTRL, CID_CTRL);
 	else chan_up(c, p);
 }
@@ -1261,18 +1388,18 @@ LOCAL void sdp_in( BTC *c, PEER *p, CONST UB *f, INT n )
 
 	if ( p->sdp != SDP_RUN ) return;
 	if ( n < 7 || f[0] != SDP_PDU_SSA_RSP ) {
-		tm_printf((UB *)"bt: \"%s\": the service records answered %02x\n", p->name, ( n > 0 ) ? f[0] : 0);
+		DLOG(BT, (UB *)"bt: \"%s\": the service records answered %02x\n", p->name, ( n > 0 ) ? f[0] : 0);
 		sdp_end(c, p);
 		return;
 	}
 	cnt = ( f[5] << 8 ) | f[6];
 	if ( 7 + cnt >= n ) {
-		tm_printf((UB *)"bt: \"%s\": an answer of the service records cut short (%d bytes said, %d came)\n", p->name, cnt, n - 8);
+		DLOG(BT, (UB *)"bt: \"%s\": an answer of the service records cut short (%d bytes said, %d came)\n", p->name, cnt, n - 8);
 		sdp_end(c, p);
 		return;
 	}
 	if ( !sdp_room(p, p->sdp_got + cnt) ) {
-		tm_printf((UB *)"bt: \"%s\": no room for %d bytes of its service records\n", p->name, p->sdp_got + cnt);
+		DLOG(BT, (UB *)"bt: \"%s\": no room for %d bytes of its service records\n", p->name, p->sdp_got + cnt);
 		sdp_end(c, p);
 		return;
 	}
@@ -1298,10 +1425,10 @@ LOCAL void sdp_in( BTC *c, PEER *p, CONST UB *f, INT n )
 			knl_memcpy(p->rd, rd, len);
 			p->rdlen = len;
 			knl_btx_rd_layout(p->rd, p->rdlen, &p->lay);
-			tm_printf((UB *)"bt: \"%s\": report descriptor of %d bytes: keyboard %d (ID %d), pointer %d, consumer %d\n",
+			DLOG(BT, (UB *)"bt: \"%s\": report descriptor of %d bytes: keyboard %d (ID %d), pointer %d, consumer %d\n",
 				  p->name, len, p->lay.has_kbd, p->lay.rid, p->lay.has_ptr, p->lay.has_cc);
 		} else if ( len > 0 ) {
-			tm_printf((UB *)"bt: \"%s\": no room for a report descriptor of %d bytes\n", p->name, len);
+			DLOG(BT, (UB *)"bt: \"%s\": no room for a report descriptor of %d bytes\n", p->name, len);
 		}
 	}
 	sdp_end(c, p);
@@ -1352,6 +1479,102 @@ LOCAL void chan_up( BTC *c, PEER *p )
 	}
 }
 
+/* Whether ours is one of this end's channels on a BR/EDR link */
+LOCAL BOOL chan_known( UH ours )
+{
+	return ( CID_IS_X(ours) || ours == CID_CTRL || ours == CID_INTR || ours == CID_SDP
+	      || ours == CID_AV_SIG || ours == CID_AV_MEDIA );
+}
+
+/* A connection request answered: taken, its configuration begun, or refused (L_CR_*) */
+LOCAL void conn_rsp( BTC *c, PEER *p, UB ident, UH ours, UH scid, UH result, UH status )
+{
+	UB	r[8];
+
+	r[0] = (UB)ours;
+	r[1] = (UB)( ours >> 8 );
+	r[2] = (UB)scid;
+	r[3] = (UB)( scid >> 8 );
+	r[4] = (UB)result;
+	r[5] = (UB)( result >> 8 );
+	r[6] = (UB)status;
+	r[7] = (UB)( status >> 8 );
+	knl_btx_sig_send(c, p, L_CONN_RSP, ident, r, 8);
+}
+
+/* A channel a device asks for on a link that is secure */
+LOCAL void conn_req( BTC *c, PEER *p, UB ident, UH psm, UH scid )
+{
+	UH	ours;
+
+	/* a source CID below 0x0040 is a fixed channel's, not one a request may name */
+	if ( scid < 0x0040 ) {
+		conn_rsp(c, p, ident, 0, scid, 6, 0);		/* an invalid source CID */
+		return;
+	}
+	if ( psm == PSM_AVDTP && p->audio ) {
+		/* of the two channels of AVDTP, the signalling comes first */
+		ours = ( p->rcid_av == 0 ) ? CID_AV_SIG : CID_AV_MEDIA;
+		*chan_rcid(p, ours) = scid;
+		conn_rsp(c, p, ident, ours, scid, 0, 0);
+		l2_config(c, p, scid);
+		return;
+	}
+	if ( psm != PSM_HID_CTRL && psm != PSM_HID_INTR && psm != PSM_AVDTP
+	  && ( ours = knl_bta_accept(c, p, psm) ) != 0 ) {
+		/* the audio side's: this end's records, the remote control, RFCOMM */
+		*chan_rcid(p, ours) = scid;
+		conn_rsp(c, p, ident, ours, scid, 0, 0);
+		l2_config(c, p, scid);
+		return;
+	}
+	if ( psm != PSM_HID_CTRL && psm != PSM_HID_INTR ) {
+		conn_rsp(c, p, ident, 0, scid, L_CR_BAD_PSM, 0);
+		return;
+	}
+	ours = ( psm == PSM_HID_CTRL ) ? CID_CTRL : CID_INTR;
+	if ( psm == PSM_HID_CTRL ) p->rcid_ctrl = scid; else p->rcid_intr = scid;
+	conn_rsp(c, p, ident, ours, scid, 0, 0);
+	l2_config(c, p, scid);
+}
+
+/*
+ * A channel asked for before the link is secure: held and answered
+ * pending, the same request again (its source CID) replacing the one
+ * held. Past bt_held_max requests, or with no memory, it is refused.
+ */
+LOCAL void conn_hold( BTC *c, PEER *p, UB ident, UH psm, UH scid )
+{
+	INT	i;
+
+	for ( i = 0; i < p->nheld && p->held[i].scid != scid; i++ ) ;
+	if ( i == p->nheld ) {
+		if ( p->nheld >= bt_held_max ) {
+			DLOG(BT, (UB *)"bt: \"%s\": %d channels asked for before the link is secure: refused\n", p->name, p->nheld + 1);
+			conn_rsp(c, p, ident, 0, scid, L_CR_SEC_BLOCK, 0);
+			return;
+		}
+		if ( p->nheld >= p->held_cap ) {
+			INT	cap = ( p->held_cap > 0 ) ? p->held_cap * 2 : 4;
+			L2HELD	*nh = (L2HELD *)Kmalloc(sizeof(L2HELD) * (SZ)cap);
+
+			if ( nh == NULL ) {
+				conn_rsp(c, p, ident, 0, scid, L_CR_SEC_BLOCK, 0);
+				return;
+			}
+			if ( p->nheld > 0 ) knl_memcpy(nh, p->held, sizeof(L2HELD) * (SZ)p->nheld);
+			if ( p->held != NULL ) Kfree(p->held);
+			p->held = nh;
+			p->held_cap = cap;
+		}
+		p->nheld++;
+	}
+	p->held[i].ident = ident;
+	p->held[i].psm = psm;
+	p->held[i].scid = scid;
+	conn_rsp(c, p, ident, 0, scid, L_CR_PEND, L_CS_AUTHEN);
+}
+
 LOCAL void sig_in( BTC *c, PEER *p, CONST UB *d, INT n )
 {
 	while ( n >= 4 ) {
@@ -1363,57 +1586,38 @@ LOCAL void sig_in( BTC *c, PEER *p, CONST UB *d, INT n )
 		/* a command shorter than its fields is passed over: they would be read past what came */
 		if ( len < ( ( code == L_CONN_RSP ) ? 6 : ( code == L_CONN_REQ || code == L_DISC_REQ ) ? 4
 			   : ( code == L_CONF_REQ || code == L_CONF_RSP || code == L_INFO_REQ ) ? 2 : 0 ) ) {
-			tm_printf((UB *)"bt: \"%s\": a signalling command %02x of %d bytes, too short, passed over\n", p->name, code, len);
+			DLOG(BT, (UB *)"bt: \"%s\": a signalling command %02x of %d bytes, too short, passed over\n", p->name, code, len);
+			d += len + 4;
+			n -= len + 4;
+			continue;
+		}
+		/*
+		 * Until the link is authenticated and encrypted with a key long
+		 * enough, a channel asked for is held and nothing else is taken
+		 * but the question of what this end has: a channel is not
+		 * configured, opened or closed on a link nobody has proved
+		 */
+		if ( !p->secure && code != L_CONN_REQ && code != L_INFO_REQ ) {
 			d += len + 4;
 			n -= len + 4;
 			continue;
 		}
 		switch ( code ) {
 		case L_CONN_REQ: {
-			UH	psm = (UH)( d[4] | ( d[5] << 8 ) ), scid = (UH)( d[6] | ( d[7] << 8 ) ), ours;
+			UH	psm = (UH)( d[4] | ( d[5] << 8 ) ), scid = (UH)( d[6] | ( d[7] << 8 ) );
 
-			/* of the two channels of AVDTP, the signalling comes first */
-			ours = ( psm == PSM_HID_CTRL ) ? CID_CTRL
-			     : ( psm == PSM_AVDTP ) ? ( ( p->rcid_av == 0 ) ? CID_AV_SIG : CID_AV_MEDIA ) : CID_INTR;
-			r[0] = (UB)ours;
-			r[1] = (UB)( ours >> 8 );
-			r[2] = (UB)scid;
-			r[3] = (UB)( scid >> 8 );
-			r[4] = r[5] = r[6] = r[7] = 0;
-			if ( psm == PSM_AVDTP && p->audio ) {
-				*chan_rcid(p, ours) = scid;
-				knl_btx_sig_send(c, p, L_CONN_RSP, ident, r, 8);
-				l2_config(c, p, scid);
-				break;
-			}
-			if ( psm != PSM_HID_CTRL && psm != PSM_HID_INTR && psm != PSM_AVDTP
-			  && ( ours = knl_bta_accept(c, p, psm) ) != 0 ) {
-				/* the audio side's: this end's records, the remote control, RFCOMM */
-				r[0] = (UB)ours;
-				r[1] = (UB)( ours >> 8 );
-				*chan_rcid(p, ours) = scid;
-				knl_btx_sig_send(c, p, L_CONN_RSP, ident, r, 8);
-				l2_config(c, p, scid);
-				break;
-			}
-			if ( psm != PSM_HID_CTRL && psm != PSM_HID_INTR ) {
-				r[0] = r[1] = 0;
-				r[4] = 2;	/* the PSM is not one served */
-				knl_btx_sig_send(c, p, L_CONN_RSP, ident, r, 8);
-				break;
-			}
-			if ( psm == PSM_HID_CTRL ) p->rcid_ctrl = scid; else p->rcid_intr = scid;
-			knl_btx_sig_send(c, p, L_CONN_RSP, ident, r, 8);
-			l2_config(c, p, scid);
+			if ( !p->secure ) conn_hold(c, p, ident, psm, scid);
+			else conn_req(c, p, ident, psm, scid);
 			break;
 		}
 		case L_CONN_RSP: {
 			UH	dcid = (UH)( d[4] | ( d[5] << 8 ) ), scid = (UH)( d[6] | ( d[7] << 8 ) );
 			UH	res = (UH)( d[8] | ( d[9] << 8 ) );
 
+			if ( !chan_known(scid) ) break;	/* not a channel this end asked for */
 			if ( res == 1 ) break;	/* pending: another answer comes */
 			if ( res != 0 ) {
-				tm_printf((UB *)"bt: \"%s\": channel %04x refused (%d)\n", p->name, scid, res);
+				DLOG(BT, (UB *)"bt: \"%s\": channel %04x refused (%d)\n", p->name, scid, res);
 				if ( scid == CID_SDP ) sdp_end(c, p);
 				if ( CID_IS_X(scid) ) knl_bta_chan_closed(c, p, scid);
 				break;
@@ -1424,9 +1628,20 @@ LOCAL void sig_in( BTC *c, PEER *p, CONST UB *d, INT n )
 		}
 		case L_CONF_REQ: {
 			UH	dcid = (UH)( d[4] | ( d[5] << 8 ) );
-			UH	peer_end = *chan_rcid(p, dcid);
+			UH	peer_end;
 			INT	o = 8;
 
+			if ( !chan_known(dcid) || *chan_rcid(p, dcid) == 0 ) {
+				/* a channel that is not open: rejected, invalid CID in request */
+				r[0] = 2;
+				r[1] = 0;
+				r[2] = d[4];
+				r[3] = d[5];
+				r[4] = r[5] = 0;
+				knl_btx_sig_send(c, p, L_CMD_REJ, ident, r, 6);
+				break;
+			}
+			peer_end = *chan_rcid(p, dcid);
 			/* its options: what is wanted of them is the MTU it takes on the media channel */
 			while ( ( dcid == CID_AV_MEDIA || CID_IS_X(dcid) ) && o + 2 <= len + 4 ) {
 				if ( ( d[o] & 0x7f ) == 1 && d[o + 1] == 2 && o + 4 <= len + 4 ) {
@@ -1452,6 +1667,7 @@ LOCAL void sig_in( BTC *c, PEER *p, CONST UB *d, INT n )
 		case L_CONF_RSP: {
 			UH	scid = (UH)( d[4] | ( d[5] << 8 ) );
 
+			if ( !chan_known(scid) || *chan_rcid(p, scid) == 0 ) break;	/* not a channel open */
 			p->cfg_out |= chan_bit(scid);
 			if ( CID_IS_X(scid) ) p->cfgx_out |= (UB)( 1 << ( scid - CID_X_FIRST ) );
 			chan_up(c, p);
@@ -1509,13 +1725,16 @@ LOCAL void l2_in( BTC *c, PEER *p, CONST UB *f, INT n )
 	if ( len + 4 > n ) return;
 	f += 4;
 	if ( cid == CID_SIG ) {
-		sig_in(c, p, f, len);
+		if ( !p->le ) sig_in(c, p, f, len);
+	} else if ( p->le ) {
+		/* an LE link: its own fixed channels, LE's pairing guarding what they carry */
+		if ( cid == CID_ATT || cid == CID_LE_SIG || cid == CID_SMP ) knl_btl_l2_in(c, p, cid, f, len);
+	} else if ( !p->secure ) {
+		return;			/* BR/EDR: nothing but the signalling before the link is secure */
 	} else if ( cid == CID_SDP ) {
 		sdp_in(c, p, f, len);
 	} else if ( cid == CID_INTR && len >= 2 && f[0] == HIDP_DATA_IN ) {
-		knl_btx_report_in(p, f + 1, len - 1);
-	} else if ( cid == CID_ATT || cid == CID_LE_SIG || cid == CID_SMP ) {
-		if ( p->le ) knl_btl_l2_in(c, p, cid, f, len);
+		if ( p->rcid_intr != 0 && p->hid_on ) knl_btx_report_in(p, f + 1, len - 1);
 	} else if ( cid == CID_AV_SIG ) {
 		knl_bta_sig_in(c, p, f, len);
 	} else if ( CID_IS_X(cid) ) {
@@ -1557,8 +1776,10 @@ LOCAL void acl_in( BTC *c, CONST UB *b, INT n )
 /* The start given up: the adapter stays there, saying why, and asks nothing more */
 LOCAL void start_stuck( BTC *c, UH op, UH status )
 {
-	tm_printf((UB *)"bt: the start stopped at step %d: command %04x %s %02x; the adapter is not usable\n",
+	DLOG(BT, (UB *)"bt: the start stopped at step %d: command %04x %s %02x; the adapter is not usable\n",
 		  c->step, op, ( status == 0xffff ) ? "got no answer," : "answered status", status & 0xff);
+	knl_btx_note(SN_ERROR, "bt.start", NULL, "Bluetoothのアダプタが起動しません", "アダプタが応答しないため、Bluetoothを使えません。",
+		     "ＵＳＢのアダプタは挿し直してください。内蔵のものは、コンピュータを再起動してください。");
 	c->st.state = BT_ST_NOANSWER;
 	c->st.op = op;
 	c->st.status = status;
@@ -1641,7 +1862,7 @@ LOCAL void start_next( BTC *c )
 		if ( !c->ready ) {
 			c->ready = TRUE;
 			c->st.state = BT_ST_READY;
-			tm_printf((UB *)"bt: controller ready, address %02x:%02x:%02x:%02x:%02x:%02x\n",
+			DLOG(BT, (UB *)"bt: controller ready, address %02x:%02x:%02x:%02x:%02x:%02x\n",
 				  c->addr[5], c->addr[4], c->addr[3], c->addr[2], c->addr[1], c->addr[0]);
 		}
 		break;
@@ -1662,7 +1883,7 @@ EXPORT BTFOUND *knl_btx_found_at( BTC *c, CONST UB *addr )
 /*
  * A device the search found: the entry of its address, once however
  * often it is seen, else a new one at the end, as many as there are.
- * NULL only when there is no memory for it, said on the console.
+ * NULL only when there is no memory for it, said in the log (DLOG BT).
  */
 EXPORT BTFOUND *knl_btx_found_add( BTC *c, CONST UB *addr, UW cod, CONST UB *name, INT nlen )
 {
@@ -1679,7 +1900,7 @@ EXPORT BTFOUND *knl_btx_found_add( BTC *c, CONST UB *addr, UW cod, CONST UB *nam
 				BTFOUND	**nt = (BTFOUND **)Kmalloc(sizeof(BTFOUND *) * (SZ)cap);
 
 				if ( nt == NULL ) {
-					tm_printf((UB *)"bt: no room for the table of %d devices found\n", cap);
+					DLOG(BT, (UB *)"bt: no room for the table of %d devices found\n", cap);
 					return NULL;
 				}
 				for ( k = 0; k < c->found_made; k++ ) nt[k] = c->found[k];
@@ -1689,7 +1910,7 @@ EXPORT BTFOUND *knl_btx_found_add( BTC *c, CONST UB *addr, UW cod, CONST UB *nam
 			}
 			e = (BTFOUND *)Kmalloc(sizeof(BTFOUND));
 			if ( e == NULL ) {
-				tm_printf((UB *)"bt: no room for device %d found\n", i + 1);
+				DLOG(BT, (UB *)"bt: no room for device %d found\n", i + 1);
 				return NULL;
 			}
 			c->found[c->found_made++] = e;
@@ -1699,7 +1920,7 @@ EXPORT BTFOUND *knl_btx_found_add( BTC *c, CONST UB *addr, UW cod, CONST UB *nam
 		knl_memcpy(e->f.addr, addr, 6);
 		__sync_synchronize();		/* the entry before the count that shows it */
 		c->nfound = i + 1;
-		tm_printf((UB *)"bt: found %02x:%02x:%02x:%02x:%02x:%02x, class %06x\n",
+		DLOG(BT, (UB *)"bt: found %02x:%02x:%02x:%02x:%02x:%02x, class %06x\n",
 			  addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], cod);
 	}
 	f = &e->f;
@@ -1709,13 +1930,13 @@ EXPORT BTFOUND *knl_btx_found_add( BTC *c, CONST UB *addr, UW cod, CONST UB *nam
 
 		/* a name is BT_NAME_MAX bytes at most: one longer is not one the specification has */
 		if ( nlen > BT_NAME_MAX ) {
-			tm_printf((UB *)"bt: a name of %d bytes, longer than %d: its first %d taken\n", nlen, BT_NAME_MAX, BT_NAME_MAX);
+			DLOG(BT, (UB *)"bt: a name of %d bytes, longer than %d: its first %d taken\n", nlen, BT_NAME_MAX, BT_NAME_MAX);
 			nlen = BT_NAME_MAX;
 		}
 		knl_memcpy(f->name, name, nlen);
 		f->name[nlen] = 0;
 		if ( first ) {
-			tm_printf((UB *)"bt: %02x:%02x:%02x:%02x:%02x:%02x is \"%s\"\n",
+			DLOG(BT, (UB *)"bt: %02x:%02x:%02x:%02x:%02x:%02x is \"%s\"\n",
 				  addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], f->name);
 		}
 	}
@@ -1796,7 +2017,7 @@ LOCAL void name_next( BTC *c )
 	}
 	if ( c->scanning ) {
 		c->scanning = FALSE;
-		tm_printf((UB *)"bt: search over, %d found (after %d ms)\n", c->nfound, (INT)( knl_btx_now() - c->scan_at ));
+		DLOG(BT, (UB *)"bt: search over, %d found (after %d ms)\n", c->nfound, (INT)( knl_btx_now() - c->scan_at ));
 	}
 }
 
@@ -1814,7 +2035,7 @@ LOCAL void search_stop( BTC *c )
 	}
 	if ( c->scanning ) {
 		c->scanning = FALSE;
-		tm_printf((UB *)"bt: search stopped for a connection, %d found\n", c->nfound);
+		DLOG(BT, (UB *)"bt: search stopped for a connection, %d found\n", c->nfound);
 	}
 }
 
@@ -1832,11 +2053,11 @@ LOCAL void pair_start( BTC *c, CONST UB *addr, BOOL bredr, BOOL audio, CONST UB 
 	UB	r[13];
 
 	if ( p == NULL ) {
-		tm_printf((UB *)"bt: no room for another device\n");
+		DLOG(BT, (UB *)"bt: no room for another device\n");
 		return;
 	}
 	if ( p->up ) {
-		tm_printf((UB *)"bt: \"%s\" is connected already\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\" is connected already\n", p->name);
 		return;
 	}
 	if ( k >= 0 ) {
@@ -1863,7 +2084,7 @@ LOCAL void pair_start( BTC *c, CONST UB *addr, BOOL bredr, BOOL audio, CONST UB 
 		UB	nm[BT_NAME_MAX + 1];
 
 		knl_memcpy(nm, p->name, sizeof(nm));
-		tm_printf((UB *)"bt: \"%s\": LE Audio, which this controller cannot carry; paired on BR/EDR as %02x:%02x:%02x:%02x:%02x:%02x\n",
+		DLOG(BT, (UB *)"bt: \"%s\": LE Audio, which this controller cannot carry; paired on BR/EDR as %02x:%02x:%02x:%02x:%02x:%02x\n",
 			  p->name, c->found[tw]->f.addr[5], c->found[tw]->f.addr[4], c->found[tw]->f.addr[3],
 			  c->found[tw]->f.addr[2], c->found[tw]->f.addr[1], c->found[tw]->f.addr[0]);
 		if ( k >= 0 ) c->found[k]->note = BT_NOTE_BREDR;
@@ -1879,6 +2100,10 @@ LOCAL void pair_start( BTC *c, CONST UB *addr, BOOL bredr, BOOL audio, CONST UB 
 	}
 	if ( COD_MAJOR(p->cod) == COD_MAJOR_AUDIO || ( p->hint & ( FH_LEAUDIO | FH_AUDIO ) ) != 0 ) p->audio = TRUE;
 	search_stop(c);
+	/* this device, and no other, may pair for a while (E_IOCAP_REQ, E_PIN_REQ, E_LK_NOTE) */
+	c->pair_on = TRUE;
+	knl_memcpy(c->pair_ok, addr, 6);
+	c->pair_until = knl_btx_now() + PAIR_WINDOW_MS;
 	knl_memcpy(r, addr, 6);
 	r[6] = 0x18;			/* the packets DM1, DH1 ... */
 	r[7] = 0xcc;
@@ -1887,7 +2112,7 @@ LOCAL void pair_start( BTC *c, CONST UB *addr, BOOL bredr, BOOL audio, CONST UB 
 	r[10] = ( k >= 0 ) ? (UB)c->found[k]->clk : 0;
 	r[11] = ( k >= 0 ) ? (UB)( c->found[k]->clk >> 8 ) : 0;
 	r[12] = 1;			/* a role change allowed */
-	tm_printf((UB *)"bt: \"%s\": connecting on BR/EDR%s\n", p->name, p->audio ? ", for sound" : "");
+	DLOG(BT, (UB *)"bt: \"%s\": connecting on BR/EDR%s\n", p->name, p->audio ? ", for sound" : "");
 	knl_btx_cmd(c, C_CREATE_CONN, r, 13);
 	if ( p->name[0] == 0 ) {
 		knl_memcpy(r, addr, 6);
@@ -1965,10 +2190,10 @@ EXPORT void knl_btx_le_unused( BTC *c, PEER *p, BOOL lea )
 		c->fb_handle = p->handle;
 		knl_memcpy(c->fb_addr, to, 6);
 		knl_memcpy(c->fb_name, p->name, sizeof(c->fb_name));
-		tm_printf((UB *)"bt: \"%s\": not kept on LE; its BR/EDR side %02x:%02x:%02x:%02x:%02x:%02x is paired once the link is gone\n",
+		DLOG(BT, (UB *)"bt: \"%s\": not kept on LE; its BR/EDR side %02x:%02x:%02x:%02x:%02x:%02x is paired once the link is gone\n",
 			  p->name, to[5], to[4], to[3], to[2], to[1], to[0]);
 	} else {
-		tm_printf((UB *)"bt: \"%s\": not kept, and not connected to again%s\n", p->name,
+		DLOG(BT, (UB *)"bt: \"%s\": not kept, and not connected to again%s\n", p->name,
 			  lea ? ": its BR/EDR side is not known (search again with the earphones ready to pair)" : "");
 	}
 }
@@ -2016,6 +2241,83 @@ LOCAL INT ev_min( UB code )
 	}
 }
 
+/* Whether addr is the device a person chose to pair, and the time for it has not run out */
+LOCAL BOOL pair_allowed( BTC *c, CONST UB *addr )
+{
+	return (BOOL)( c->pair_on && same_addr(c->pair_ok, addr) && (W)( knl_btx_now() - c->pair_until ) < 0 );
+}
+
+/* A device's link dropped (a disconnection, reason an error code); E_DISCONN then lets it go */
+LOCAL void link_drop( BTC *c, PEER *p, UB reason )
+{
+	UB	r[3];
+
+	r[0] = (UB)p->handle;
+	r[1] = (UB)( p->handle >> 8 );
+	r[2] = reason;
+	knl_btx_cmd(c, C_DISCONNECT, r, 3);
+}
+
+/*
+ * A BR/EDR link authenticated and encrypted with a key long enough:
+ * the channels the device asked for meanwhile taken or refused, in the
+ * order asked, then this end's own work on it (its service records, or
+ * the HID channels when they are known from before).
+ */
+LOCAL void link_secure( BTC *c, PEER *p, INT size )
+{
+	L2HELD	*h = p->held;
+	INT	n = p->nheld, i;
+
+	p->secure = TRUE;
+	p->held = NULL;
+	p->nheld = p->held_cap = 0;
+	DLOG(BT, (UB *)"bt: \"%s\": the link is secure, a key of %d bytes; %d channel(s) asked for meanwhile\n", p->name, size, n);
+	for ( i = 0; i < n && p->up; i++ ) conn_req(c, p, h[i].ident, h[i].psm, h[i].scid);
+	if ( h != NULL ) Kfree(h);
+	if ( p->audio ) sdp_start(c, p);
+	else if ( p->sdp == SDP_NONE ) sdp_start(c, p);
+	else if ( p->sdp == SDP_DONE && p->rcid_ctrl == 0 ) knl_btx_l2_open(c, p, PSM_HID_CTRL, CID_CTRL);
+}
+
+/*
+ * The size of a link's encryption key, as Read Encryption Key Size
+ * answered (handle 0xffff when the answer did not say whose: the first
+ * link waiting for it). A controller that does not know the command
+ * (one before Core 5.1's erratum) is taken to have a key of the full 16
+ * bytes, as such a controller gives no shorter one; any other failure, and a key shorter than
+ * bt_min_key, drop the link.
+ */
+LOCAL void key_size_in( BTC *c, UB st, UH h, INT size )
+{
+	PEER	*p = ( h != 0xffff ) ? peer_of_handle(c, h) : NULL;
+	INT	i;
+
+	for ( i = 0; ( p == NULL || !p->ks_wait ) && i < c->npeer; i++ ) {
+		p = c->peer[i];
+		if ( !( p->used && p->up && p->ks_wait ) ) p = NULL;
+	}
+	if ( p == NULL || !p->ks_wait ) return;
+	p->ks_wait = FALSE;
+	if ( st == HE_UNKNOWN_CMD ) {
+		size = ENC_KEY_FULL;
+	} else if ( st != 0 ) {
+		DLOG(BT, (UB *)"bt: \"%s\": the size of its encryption key not had (%02x): the link dropped\n", p->name, st);
+		knl_btx_note(SN_ERROR, "bt.encrypt", p, "Bluetoothの機器に接続できません", "の暗号化を確かめられないため、接続を切りました。",
+			     "システム環境設定の〈Bluetooth〉で、機器を登録し直してください。");
+		link_drop(c, p, HE_AUTH_FAILURE);
+		return;
+	}
+	if ( size < bt_min_key ) {
+		DLOG(BT, (UB *)"bt: \"%s\": an encryption key of %d bytes, shorter than %d: the link dropped\n", p->name, size, bt_min_key);
+		knl_btx_note(SN_ERROR, "bt.keysize", p, "Bluetoothの機器に接続できません", "の暗号化の鍵が短く安全でないため、接続を切りました。",
+			     "機器のソフトウェアを更新してから、システム環境設定の〈Bluetooth〉で登録し直してください。");
+		link_drop(c, p, HE_AUTH_FAILURE);
+		return;
+	}
+	link_secure(c, p, size);
+}
+
 LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 {
 	UB	code;
@@ -2031,7 +2333,7 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 	d = e + 2;
 	if ( len + 2 > n ) return;
 	if ( len < ev_min(code) ) {
-		tm_printf((UB *)"bt: an event %02x of %d bytes, too short, passed over\n", code, len);
+		DLOG(BT, (UB *)"bt: an event %02x of %d bytes, too short, passed over\n", code, len);
 		return;
 	}
 	switch ( code ) {
@@ -2040,18 +2342,18 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		UB	st = ( len >= 4 ) ? d[3] : 0;
 		INT	ret = len - 3;		/* the return parameters, from the status */
 
-		if ( st != 0 ) tm_printf((UB *)"bt: command %04x answered with status %02x\n", op, st);
+		if ( st != 0 ) DLOG(BT, (UB *)"bt: command %04x answered with status %02x\n", op, st);
 		if ( op == C_READ_ADDR && st == 0 && ret >= 7 ) knl_memcpy(c->addr, d + 4, 6);
 		if ( op == C_READ_ADDR ) c->addr_status = st;
 		if ( op == C_READ_VER && st == 0 && ret >= 9 ) {
-			tm_printf((UB *)"bt: HCI version %d, revision %04x, LMP %d.%04x, maker %04x\n",
+			DLOG(BT, (UB *)"bt: HCI version %d, revision %04x, LMP %d.%04x, maker %04x\n",
 				  d[4], d[5] | ( d[6] << 8 ), d[7], d[10] | ( d[11] << 8 ), d[8] | ( d[9] << 8 ));
 		}
 		if ( op == C_READ_FEATURES && st == 0 && ret >= 9 ) {
 			knl_memcpy(c->lmp, d + 4, 8);
 			c->has_le = (BOOL)( ( d[8] >> 6 ) & 1 );
 			/* byte 4 bit 6 LE, byte 6 bit 3 Secure Simple Pairing: what the controller can be asked for */
-			tm_printf((UB *)"bt: features %02x %02x %02x %02x %02x %02x %02x %02x: LE %d, simple pairing %d\n",
+			DLOG(BT, (UB *)"bt: features %02x %02x %02x %02x %02x %02x %02x %02x: LE %d, simple pairing %d\n",
 				  d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], ( d[8] >> 6 ) & 1, ( d[10] >> 3 ) & 1);
 		}
 		if ( op == C_READ_BUF && st == 0 && ret >= 8 ) {
@@ -2059,13 +2361,16 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 			c->acl_room = d[7] | ( d[8] << 8 );
 			c->sco_mtu = d[6];
 			c->sco_num = (UH)( d[9] | ( d[10] << 8 ) );
-			tm_printf((UB *)"bt: ACL packets of %d bytes, %d at a time; SCO packets of %d bytes, %d at a time\n",
+			DLOG(BT, (UB *)"bt: ACL packets of %d bytes, %d at a time; SCO packets of %d bytes, %d at a time\n",
 				  c->acl_len, c->acl_room, c->sco_mtu, c->sco_num);
 		}
 		if ( op == C_LE_READ_BUF && st == 0 && ret >= 4 ) {
 			c->le_len = (UH)( d[4] | ( d[5] << 8 ) );
 			c->le_room = d[6];
-			tm_printf((UB *)"bt: LE packets of %d bytes, %d at a time\n", c->le_len, c->le_room);
+			DLOG(BT, (UB *)"bt: LE packets of %d bytes, %d at a time\n", c->le_len, c->le_room);
+		}
+		if ( op == C_READ_KEY_SIZE ) {
+			key_size_in(c, st, ( ret >= 3 ) ? (UH)( d[4] | ( d[5] << 8 ) ) : 0xffff, ( ret >= 4 ) ? d[6] : 0);
 		}
 		knl_btiso_cmd_done(c, op, st, d + 4, ( ret > 1 ) ? ret - 1 : 0);
 		if ( st == 0 && ( op == C_READ_BUF || op == C_LE_READ_BUF || op == C_LE_READ_BUF_V2 ) ) rx_size(c);
@@ -2076,13 +2381,14 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		break;
 	}
 	case E_CMD_STATUS:
-		if ( d[0] != 0 ) tm_printf((UB *)"bt: command %04x not started, status %02x\n", d[2] | ( d[3] << 8 ), d[0]);
+		if ( d[0] != 0 ) DLOG(BT, (UB *)"bt: command %04x not started, status %02x\n", d[2] | ( d[3] << 8 ), d[0]);
 		if ( d[0] != 0 && (UH)( d[2] | ( d[3] << 8 ) ) == C_INQUIRY ) {
 			c->inq_on = FALSE;
 			c->scanning = FALSE;
 			knl_btl_scan_end(c);
 		}
 		if ( d[0] != 0 && (UH)( d[2] | ( d[3] << 8 ) ) == C_NAME_REQ && c->naming ) name_next(c);
+		if ( d[0] != 0 && (UH)( d[2] | ( d[3] << 8 ) ) == C_READ_KEY_SIZE ) key_size_in(c, d[0], 0xffff, 0);
 		knl_btiso_cmd_status(c, (UH)( d[2] | ( d[3] << 8 ) ), d[0]);
 		knl_bta_event(c, code, d, len);
 		cmd_answered(c);
@@ -2090,7 +2396,7 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 	case E_INQ_RESULT:
 		/* the addresses, then the page scan repetition modes, two reserved bytes, the classes and the clock offsets */
 		if ( 1 + 14 * d[0] > len ) {
-			tm_printf((UB *)"bt: an inquiry result of %d devices in %d bytes, cut short, passed over\n", d[0], len);
+			DLOG(BT, (UB *)"bt: an inquiry result of %d devices in %d bytes, cut short, passed over\n", d[0], len);
 			break;
 		}
 		for ( i = 0; i < d[0]; i++ ) {
@@ -2142,7 +2448,7 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 	case E_INQ_DONE:
 		knl_btl_scan_end(c);
 		/* the status: 0 when the inquiry ran its length, an error code when the controller ended it */
-		tm_printf((UB *)"bt: scan over, %d found (status %02x, after %d ms)\n",
+		DLOG(BT, (UB *)"bt: scan over, %d found (status %02x, after %d ms)\n",
 			  c->nfound, ( len > 0 ) ? d[0] : 0xff, (INT)( knl_btx_now() - c->scan_at ));
 		/* the names the devices did not tell, unless a pairing stopped the search */
 		if ( c->inq_on ) {
@@ -2161,7 +2467,7 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 			r[6] = 1;		/* it takes the central's role, as a keyboard reconnecting wants */
 			knl_btx_cmd(c, C_ACCEPT, r, 7);
 		} else {
-			tm_printf((UB *)"bt: a connection from a device not paired, left\n");
+			DLOG(BT, (UB *)"bt: a connection from a device not paired, left\n");
 		}
 		break;
 	}
@@ -2169,7 +2475,7 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		UH	h = (UH)( d[1] | ( d[2] << 8 ) );
 
 		p = peer_of_addr(c, d + 3);
-		tm_printf((UB *)"bt: connection %d to %02x:..:%02x: status %02x\n", h, d[8], d[3], d[0]);
+		DLOG(BT, (UB *)"bt: connection %d to %02x:..:%02x: status %02x\n", h, d[8], d[3], d[0]);
 		if ( p == NULL ) break;
 		if ( d[0] != 0 ) {
 			p->up = FALSE;
@@ -2188,6 +2494,8 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		p->hd = p->hd2 = 0;
 		p->hid_on = FALSE;
 		p->sdp = ( p->rdlen > 0 ) ? SDP_DONE : SDP_NONE;
+		p->secure = p->ks_wait = FALSE;
+		held_free(p);
 		r[0] = (UB)h;
 		r[1] = (UB)( h >> 8 );
 		knl_btx_cmd(c, C_AUTH, r, 2);
@@ -2197,8 +2505,22 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		UH	h = (UH)( d[1] | ( d[2] << 8 ) );
 
 		p = peer_of_handle(c, h);
-		tm_printf((UB *)"bt: authenticated %d: status %02x\n", h, d[0]);
-		if ( p == NULL || d[0] != 0 ) break;
+		DLOG(BT, (UB *)"bt: authenticated %d: status %02x\n", h, d[0]);
+		if ( p == NULL || p->le ) break;
+		if ( d[0] != 0 ) {
+			/*
+			 * Not authenticated: the link goes. A device the person is
+			 * pairing that no longer has the key kept here pairs anew
+			 * when it is chosen again; the key is not used for it again
+			 */
+			if ( d[0] == HE_KEY_MISSING && pair_allowed(c, p->addr) ) p->have_key = FALSE;
+			if ( d[0] == HE_KEY_MISSING && !pair_allowed(c, p->addr) ) {	/* the device lost the key of the pairing */
+				knl_btx_note(SN_ERROR, "bt.repair", p, "Bluetoothの機器に接続できません", "が、登録したときの鍵を持っていません。",
+					     "システム環境設定の〈Bluetooth〉で、機器を登録し直してください。");
+			}
+			link_drop(c, p, HE_AUTH_FAILURE);
+			break;
+		}
 		r[0] = (UB)h;
 		r[1] = (UB)( h >> 8 );
 		r[2] = 1;
@@ -2209,13 +2531,19 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		UH	h = (UH)( d[1] | ( d[2] << 8 ) );
 
 		p = peer_of_handle(c, h);
-		tm_printf((UB *)"bt: encryption on %d: status %02x, %d\n", h, d[0], d[3]);
+		DLOG(BT, (UB *)"bt: encryption on %d: status %02x, %d\n", h, d[0], d[3]);
 		if ( p != NULL && p->le ) {
 			knl_btl_enc_change(c, p, d[0], d[3]);
-		} else if ( p != NULL && d[0] == 0 && d[3] != 0 ) {
-			if ( p->audio ) sdp_start(c, p);
-			else if ( p->sdp == SDP_NONE ) sdp_start(c, p);
-			else if ( p->sdp == SDP_DONE && p->rcid_ctrl == 0 ) knl_btx_l2_open(c, p, PSM_HID_CTRL, CID_CTRL);
+		} else if ( p != NULL && ( d[0] != 0 || d[3] == 0 ) ) {
+			/* encryption that failed, or was turned off: nothing of the link can be trusted */
+			p->secure = FALSE;
+			link_drop(c, p, HE_AUTH_FAILURE);
+		} else if ( p != NULL && !p->secure && !p->ks_wait ) {
+			/* encrypted: the key's size decides (KNOB, CVE-2019-9506) */
+			p->ks_wait = TRUE;
+			r[0] = (UB)h;
+			r[1] = (UB)( h >> 8 );
+			knl_btx_cmd(c, C_READ_KEY_SIZE, r, 2);
 		}
 		break;
 	}
@@ -2230,26 +2558,50 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		}
 		break;
 	case E_LK_NOTE:
+		/*
+		 * A link key is taken only of the pairing a person began, and
+		 * never a debug key (anyone knows its private key); any other
+		 * is not kept, and the link it came on dropped
+		 */
 		p = peer_of_addr(c, d);
-		if ( p != NULL ) {
+		if ( p != NULL && pair_allowed(c, d) && d[22] != LK_DEBUG ) {
 			ER	er;
 
 			knl_memcpy(p->key, d + 6, 16);
 			p->have_key = TRUE;
+			c->pair_on = FALSE;
 			er = knl_btx_keep(p);
-			tm_printf((UB *)"bt: link key of %02x:..:%02x given, kind %d; kept (%d)\n", d[5], d[0], d[22], (INT)er);
+			DLOG(BT, (UB *)"bt: link key of %02x:..:%02x given, kind %d; kept (%d)\n", d[5], d[0], d[22], (INT)er);
+			if ( er < E_OK ) {
+				knl_btx_note(SN_WARN, "bt.keep", p, "Bluetoothの機器の登録を保存できません", "の登録を保存できませんでした。再起動すると、登録し直す必要があります。",
+					     "システムのディスクの空きを確かめてください。");
+			}
+		} else {
+			DLOG(BT, (UB *)"bt: a link key of %02x:..:%02x (kind %d) from a pairing not asked for: not kept\n", d[5], d[0], d[22]);
+			if ( p != NULL && p->up && !p->le ) link_drop(c, p, HE_AUTH_FAILURE);
 		}
 		break;
 	case E_PIN_REQ:
 		knl_memcpy(r, d, 6);
+		if ( !pair_allowed(c, d) ) {
+			DLOG(BT, (UB *)"bt: a PIN asked by %02x:..:%02x, not being paired: refused\n", d[5], d[0]);
+			knl_btx_cmd(c, C_PIN_NEG, r, 6);
+			break;
+		}
 		r[6] = 4;
 		knl_memset(r + 7, 0, 16);
 		knl_memcpy(r + 7, "0000", 4);
-		tm_printf((UB *)"bt: the older pairing: PIN 0000 offered\n");
+		DLOG(BT, (UB *)"bt: the older pairing: PIN 0000 offered\n");
 		knl_btx_cmd(c, C_PIN_REPLY, r, 23);
 		break;
 	case E_IOCAP_REQ:
 		knl_memcpy(r, d, 6);
+		if ( !pair_allowed(c, d) ) {
+			DLOG(BT, (UB *)"bt: a pairing asked by %02x:..:%02x, not chosen: refused\n", d[5], d[0]);
+			r[6] = HE_NOT_ALLOWED;
+			knl_btx_cmd(c, C_IOCAP_NEG, r, 7);
+			break;
+		}
 		r[6] = 3;			/* neither a display nor a keyboard */
 		r[7] = 0;			/* no data out of band */
 		r[8] = 4;			/* general bonding, no protection from a man in the middle */
@@ -2257,7 +2609,12 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		break;
 	case E_CONFIRM_REQ:
 		knl_memcpy(r, d, 6);
-		knl_btx_cmd(c, C_CONFIRM_REPLY, r, 6);
+		knl_btx_cmd(c, pair_allowed(c, d) ? C_CONFIRM_REPLY : C_CONFIRM_NEG, r, 6);
+		break;
+	case E_PASSKEY_REQ:
+		/* this end has no keyboard: a passkey asked of it is never given */
+		knl_memcpy(r, d, 6);
+		knl_btx_cmd(c, C_PASSKEY_NEG, r, 6);
 		break;
 	case E_NAME_DONE: {
 		INT	nl;
@@ -2273,7 +2630,7 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		if ( d[0] == 0 && nl > 0 && found_of(c, d + 1) >= 0 ) {
 			(void)knl_btx_found_add(c, d + 1, 0, d + 7, nl);
 		} else if ( d[0] != 0 ) {
-			tm_printf((UB *)"bt: the name of %02x:%02x:%02x:%02x:%02x:%02x not had, status %02x\n",
+			DLOG(BT, (UB *)"bt: the name of %02x:%02x:%02x:%02x:%02x:%02x not had, status %02x\n",
 				  d[6], d[5], d[4], d[3], d[2], d[1], d[0]);
 		}
 		if ( c->naming && same_addr(c->name_addr, d + 1) ) name_next(c);
@@ -2283,13 +2640,15 @@ LOCAL void ev_in( BTC *c, CONST UB *e, INT n )
 		UH	h = (UH)( d[1] | ( d[2] << 8 ) );
 
 		p = peer_of_handle(c, h);
-		tm_printf((UB *)"bt: connection %d gone, reason %02x\n", h, d[3]);
+		DLOG(BT, (UB *)"bt: connection %d gone, reason %02x\n", h, d[3]);
 		if ( knl_btiso_disconn(c, h, d[3]) ) break;
 		if ( p == NULL ) knl_bta_event(c, code, d, len);	/* a voice link's, perhaps */
 		if ( p != NULL ) {
 			if ( p->le ) knl_btl_down(c, p);
 			if ( p->audio ) knl_bta_down(c, p);
 			p->up = FALSE;
+			p->secure = p->ks_wait = FALSE;
+			held_free(p);
 			if ( p->hid_on ) {
 				knl_usb_lock();
 				hid_let_go(p);
@@ -2517,7 +2876,7 @@ LOCAL void bt_forget( BTC *c )
 		knl_btx_cmd(c, C_DISCONNECT, r, 3);
 	}
 	bt_unkeep(p->addr, -1);
-	tm_printf((UB *)"bt: forgot %02x:..:%02x\n", p->addr[5], p->addr[0]);
+	DLOG(BT, (UB *)"bt: forgot %02x:..:%02x\n", p->addr[5], p->addr[0]);
 	p->have_key = FALSE;
 	p->keep_wait = FALSE;
 	if ( !p->up ) p->used = FALSE;
@@ -2563,7 +2922,7 @@ LOCAL void acl_piece( BTC *c, CONST UB *b, INT n )
 			nb = (UB *)Kmalloc((SZ)cap);
 			if ( nb == NULL ) {
 				/* its bytes passed over as they come, so that the next packet is in step */
-				tm_printf((UB *)"bt: an ACL packet of %d bytes let go: no room for it\n", want);
+				DLOG(BT, (UB *)"bt: an ACL packet of %d bytes let go: no room for it\n", want);
 				c->acl_cap = 0;
 				if ( c->acl != NULL ) Kfree(c->acl);
 				c->acl = NULL;
@@ -2605,7 +2964,7 @@ LOCAL void requests( BTC *c )
 			ER	er = knl_obdev_add((CONST UB *)"Bluetooth", &u, &bo_ops, c, NULL);
 
 			if ( er != E_PAR ) c->obj_up = TRUE;
-			if ( er < E_OK && er != E_PAR ) tm_printf((UB *)"bt: no device object (%d)\n", (INT)er);
+			if ( er < E_OK && er != E_PAR ) DLOG(BT, (UB *)"bt: no device object (%d)\n", (INT)er);
 		}
 	}
 	/* the devices kept are on a volume, which may come later than the controller too */
@@ -2651,7 +3010,7 @@ LOCAL void sdp_overdue( BTC *c )
 		PEER	*p = c->peer[i];
 
 		if ( p->used && p->up && p->sdp == SDP_RUN && (W)( t.lo - p->sdp_due ) >= 0 ) {
-			tm_printf((UB *)"bt: \"%s\": the service records did not answer\n", p->name);
+			DLOG(BT, (UB *)"bt: \"%s\": the service records did not answer\n", p->name);
 			sdp_end(c, p);
 		}
 	}
@@ -2683,15 +3042,16 @@ LOCAL void bt_task( INT stacd, void *exinf )
 		if ( c->cmd_busy && (W)( knl_btx_now() - c->cmd_ms ) >= CMD_TMO_MS ) {
 			UH	op = c->cmd_op;
 
-			tm_printf((UB *)"bt: command %04x not answered in %d ms\n", op, CMD_TMO_MS);
+			DLOG(BT, (UB *)"bt: command %04x not answered in %d ms\n", op, CMD_TMO_MS);
 			cmd_answered(c);
+			if ( op == C_READ_KEY_SIZE ) key_size_in(c, 0xff, 0xffff, 0);	/* the link is dropped */
 			/* a vendor's command is only a question; without the others the adapter cannot run */
 			if ( !c->ready && ( op >> 10 ) != 0x3f ) start_stuck(c, op, 0xffff);
 			if ( !c->ready ) start_next(c);
 		}
 		if ( c->naming && (W)( knl_btx_now() - c->name_due ) >= 0 ) {
 			/* a name the controller has not answered for: given up, and on to the next */
-			tm_printf((UB *)"bt: the name of %02x:..:%02x not answered in %d ms\n", c->name_addr[5], c->name_addr[0], NAME_TMO_MS);
+			DLOG(BT, (UB *)"bt: the name of %02x:..:%02x not answered in %d ms\n", c->name_addr[5], c->name_addr[0], NAME_TMO_MS);
 			knl_btx_cmd(c, C_NAME_CANCEL, c->name_addr, 6);
 			name_next(c);
 		}
@@ -2800,7 +3160,7 @@ EXPORT ER knl_bt_attach( USBDEV *dev )
 	ER	er;
 
 	if ( bt_c != NULL ) {
-		USB_LOG("bt: a second controller left alone\n");
+		DLOG(BT, (UB *)"bt: a second controller left alone\n");
 		return E_LIMIT;
 	}
 	for ( p = dev->cfg; p != NULL; p = knl_usb_next_desc(p, end) ) {
@@ -2813,7 +3173,7 @@ EXPORT ER knl_bt_attach( USBDEV *dev )
 		if ( ( p[3] & 3 ) == USB_EP_BULK && ( p[2] & 0x80 ) == 0 ) out_d = p;
 	}
 	if ( ev_d == NULL || in_d == NULL || out_d == NULL ) {
-		USB_LOG("bt: an interface without its endpoints\n");
+		DLOG(BT, (UB *)"bt: an interface without its endpoints\n");
 		return E_NOEXS;
 	}
 	c = (BTC *)Kcalloc(1, sizeof(BTC));
@@ -2854,7 +3214,7 @@ EXPORT ER knl_bt_attach( USBDEV *dev )
 		er = dev->hc->ops->stream_open(dev->hc, dev, &ep, ( ep.size > ACL_IN_XFER ) ? ep.size : ACL_IN_XFER, acl_xfer, c, &c->acl_pipe);
 	}
 	if ( er < E_OK ) {
-		USB_LOG("bt: its streams not opened (%d)\n", (INT)er);
+		DLOG(BT, (UB *)"bt: its streams not opened (%d)\n", (INT)er);
 		if ( c->ev_pipe != NULL ) dev->hc->ops->stream_close(dev->hc, c->ev_pipe);
 		tk_del_sem(c->sem);
 		Kfree(c->rb);
@@ -2870,7 +3230,7 @@ EXPORT ER knl_bt_attach( USBDEV *dev )
 	c->tsk = tk_cre_tsk(&ct);
 	if ( c->tsk > 0 ) (void)tk_sta_tsk(c->tsk, 0);
 	bt_c = c;
-	USB_LOG("bt: controller %04x:%04x%s\n", GET16(dev->ddesc + 8), GET16(dev->ddesc + 10), c->intel ? " (Intel)" : "");
+	DLOG(BT, (UB *)"bt: controller %04x:%04x%s\n", GET16(dev->ddesc + 8), GET16(dev->ddesc + 10), c->intel ? " (Intel)" : "");
 	return E_OK;
 }
 
@@ -2891,7 +3251,7 @@ EXPORT void knl_bt_detach( USBDEV *dev )
 	knl_btlea_gone(c);
 	(void)tk_sig_sem(c->sem, 1);
 	bt_c = NULL;
-	USB_LOG("bt: controller gone\n");
+	DLOG(BT, (UB *)"bt: controller gone\n");
 	/* the task and the room are left: the task may be in a call that holds a pointer to them */
 }
 
@@ -2909,9 +3269,22 @@ EXPORT BTC *knl_btx_open( CONST BTTRANS *tr, void *ctx )
 
 	c = (BTC *)Kcalloc(1, sizeof(BTC));
 	if ( c == NULL ) return NULL;
+	{
+		UB	v[8];
+		INT	k;
+
+		if ( knl_bootarg(knl_bootargs, "bt.min_enc_key_size", v, sizeof(v)) ) {
+			k = bt_num(v);
+			if ( k >= 7 && k <= ENC_KEY_FULL ) bt_min_key = k;
+		}
+		if ( knl_bootarg(knl_bootargs, "bt.max_held_conn", v, sizeof(v)) ) {
+			k = bt_num(v);
+			if ( k >= 1 ) bt_held_max = k;
+		}
+	}
 	if ( !knl_btx_ring_make(c) ) {
 		Kfree(c);
-		tm_printf((UB *)"bt: no room for the controller's ring\n");
+		DLOG(BT, (UB *)"bt: no room for the controller's ring\n");
 		return NULL;
 	}
 	c->tr = tr;
@@ -2932,7 +3305,7 @@ EXPORT BTC *knl_btx_open( CONST BTTRANS *tr, void *ctx )
 	knl_usb_lock();			/* as against a USB controller coming at the same time */
 	if ( bt_c != NULL || c->tsk <= 0 ) {
 		knl_usb_unlock();
-		tm_printf((UB *)"bt: %s\n", ( bt_c != NULL ) ? "a second controller left alone" : "no task for the controller");
+		DLOG(BT, (UB *)"bt: %s\n", ( bt_c != NULL ) ? "a second controller left alone" : "no task for the controller");
 		if ( c->tsk > 0 ) tk_del_tsk(c->tsk);
 		if ( c->sem > 0 ) tk_del_sem(c->sem);
 		Kfree(c->rb);

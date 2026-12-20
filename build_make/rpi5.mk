@@ -19,7 +19,7 @@ ifeq ($(DISP_SWAP_RB),1)
 CFLAGS_TARGET += -DCNF_DISP_SWAP_RB=1
 endif
 
-# 画面の2面の切り替え(docs/tessronos/10-display.md 10.2.1)。表示の装置(HVS)の
+# 画面の2面の切り替え(docs/design/10-display.md 10.2.1)。表示の装置(HVS)の
 # 表示リストの画素の場所を書き換えて切り替える。make DISP_FLIP=0 でファームウェアが
 # 用意した1面のまま使う
 ifeq ($(DISP_FLIP),0)
@@ -87,6 +87,7 @@ SRCS += kernel/sysdepend/rpi5/hw_setting.c \
 	kernel/sysdepend/rpi5/sndtest.c \
 	kernel/sysdepend/rpi5/hevctest.c \
 	kernel/sysdepend/rpi5/fan.c \
+	kernel/sysdepend/rpi5/pwrbtn.c \
 	kernel/sysdepend/rpi/rtc.c \
 	kernel/sysdepend/rpi/rng_hw.c \
 	kernel/sysdepend/rpi/wdog.c \

@@ -9,7 +9,7 @@
 
 /*
  *	dispout.c
- *	The outputs (docs/tessronos 10.4.9): each display the drivers drive,
+ *	The outputs (docs/design 10.4.9): each display the drivers drive,
  *	shown on a screen or off, with what its EDID says and the modes it
  *	offers, and the state they are all set to, checked as a whole before
  *	anything is touched and committed together, put back as it was when
@@ -32,6 +32,9 @@
 #include <ts/dispout.h>
 #include "disp_hw.h"
 #include "edid.h"
+#include <ts/dlog.h>
+#include <ts/ob.h>
+#include <ts/sysnote.h>
 
 #define DOUT_FIRST	4		/* outputs the table is first taken for; it doubles when full */
 #define EDID_FIRST	512		/* bytes an EDID is first read into: the base block and three extensions */
@@ -210,7 +213,7 @@ LOCAL ER dout_read( DOUT *o )
 		}
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"disp: outputs: no room for the EDID and modes of %s (%d)\n",
+		DLOG(DISP, (UB *)"disp: outputs: no room for the EDID and modes of %s (%d)\n",
 			  ( p->name != NULL ) ? p->name : "?", (INT)er);
 	}
 	return er;
@@ -294,7 +297,7 @@ LOCAL ER dout_scan( void )
 		if ( k == dout_n ) {
 			er = dout_room();
 			if ( er < E_OK ) {
-				tm_printf((UB *)"disp: outputs: no room to list %s (%d)\n",
+				DLOG(DISP, (UB *)"disp: outputs: no room to list %s (%d)\n",
 					  ( ops->name != NULL ) ? ops->name : "?", (INT)er);
 				ret = er;
 				continue;
@@ -730,7 +733,10 @@ EXPORT ER ts_disp_commit( CONST T_DISPSTATE *st )
 	if ( er >= E_OK ) {
 		er = apply_locked(st, FALSE);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"disp: outputs: the new state did not take (%d): put back as it was\n", (INT)er);
+			DLOG(DISP, (UB *)"disp: outputs: the new state did not take (%d): put back as it was\n", (INT)er);
+			knl_sys_note(SN_ERROR, "disp.output", NULL, &ob_uuid_display, "外部ディスプレイを使えません",
+				     "外部ディスプレイに表示できませんでした。\n"
+				     "ケーブルを挿し直すか、システム環境設定の〈画面サイズ／色数〉で解像度を下げてください。");
 			(void)apply_locked(&was, FALSE);
 		}
 		ts_disp_state_free(&was);
@@ -759,7 +765,7 @@ EXPORT void knl_disp_out_main_changed( void )
 		ts_disp_state_free(&st);
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"disp: outputs: mirroring not made again for the main screen's new size (%d)\n", (INT)er);
+		DLOG(DISP, (UB *)"disp: outputs: mirroring not made again for the main screen's new size (%d)\n", (INT)er);
 	}
 	dout_unlock();
 }

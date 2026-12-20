@@ -1,4 +1,4 @@
-# 歯車 (docs/tessronos/13-gpu.md 13.6), for tools/ui_run.py on a build with make GL=1:
+# 歯車 (docs/design/13-gpu.md 13.6), for tools/ui_run.py on a build with make GL=1:
 # the program object opened, the gears drawn by softpipe in a window of their
 # own, two pictures some seconds apart (the gears turned between them), the
 # frames counted on the console; then the window made larger by its corner,

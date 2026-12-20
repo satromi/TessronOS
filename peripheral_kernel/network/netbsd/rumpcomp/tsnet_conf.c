@@ -31,6 +31,7 @@
 #include <sys/file.h>
 #include <sys/filedesc.h>
 #include <sys/kernel.h>
+#include <sys/kmem.h>
 #include <sys/mbuf.h>
 #include <sys/pserialize.h>
 #include <sys/socket.h>
@@ -635,6 +636,82 @@ rump_tsnet_fionread(int fd, int *avail)
 	fd_putfile(fd);
 	*avail = cnt;
 out:
+	rump_unschedule();
+	return error;
+}
+
+/*
+ * A function of the TessronOS side told of every change of a socket:
+ * data come in, room to send, a connection made or gone, an error, a
+ * connection waiting to be accepted. It is the socket's upcall
+ * (so_upcall with SB_UPCALL on both buffers), which sowakeup calls
+ * after it has woken the socket's own waiters, with the socket's lock
+ * held: fn must neither wait nor take the lock again. fn NULL takes it
+ * off; once that returns, fn is not called any more for the socket, as
+ * the upcall is only called under the same lock.
+ */
+struct tsnet_up {
+	void	(*fn)(void *);
+	void	*arg;
+};
+
+static void
+tsnet_upcall(struct socket *so, void *arg, int band, int waitflag)
+{
+	struct tsnet_up	*u = arg;
+
+	(*u->fn)(u->arg);
+}
+
+int	rump_tsnet_upcall(int, void (*)(void *), void *);
+
+int
+rump_tsnet_upcall(int fd, void (*fn)(void *), void *arg)
+{
+	file_t		*fp;
+	struct socket	*so;
+	struct tsnet_up	*u = NULL, *old = NULL;
+	int		error = 0;
+
+	rump_schedule();
+	if (fn != NULL) {
+		u = kmem_alloc(sizeof(*u), KM_SLEEP);
+		u->fn = fn;
+		u->arg = arg;
+	}
+	fp = fd_getfile(fd);
+	if (fp == NULL) {
+		error = EBADF;
+		goto out;
+	}
+	if (fp->f_type != DTYPE_SOCKET) {
+		fd_putfile(fd);
+		error = ENOTSOCK;
+		goto out;
+	}
+	so = fp->f_socket;
+	solock(so);
+	if (so->so_upcall == tsnet_upcall)
+		old = so->so_upcallarg;
+	if (u != NULL) {
+		so->so_upcallarg = u;
+		so->so_upcall = tsnet_upcall;
+		so->so_rcv.sb_flags |= SB_UPCALL;
+		so->so_snd.sb_flags |= SB_UPCALL;
+		u = NULL;
+	} else if (old != NULL) {
+		so->so_rcv.sb_flags &= ~SB_UPCALL;
+		so->so_snd.sb_flags &= ~SB_UPCALL;
+		so->so_upcall = NULL;
+		so->so_upcallarg = NULL;
+	}
+	sounlock(so);
+	fd_putfile(fd);
+out:
+	if (u != NULL)
+		kmem_free(u, sizeof(*u));
+	if (old != NULL)
+		kmem_free(old, sizeof(*old));
 	rump_unschedule();
 	return error;
 }

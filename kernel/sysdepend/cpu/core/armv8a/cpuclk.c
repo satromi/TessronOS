@@ -32,6 +32,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_ARMV8A
 
@@ -156,7 +157,7 @@ EXPORT void knl_cpu_start( void )
 	}
 	SpinUnlock(&clk_lock);
 	(void)knl_cpu_hw_now(&now);
-	tm_printf((UB *)"TessronOS: processors at %d MHz (were %d, the firmware allows %d to %d, limit %d until the settings are read)\n",
+	DLOG(SYS, (UB *)"TessronOS: processors at %d MHz (were %d, the firmware allows %d to %d, limit %d until the settings are read)\n",
 		  (INT)( now / MHZ ), (INT)( was / MHZ ), (INT)( clk.min_hz / MHZ ),
 		  (INT)( clk.max_hz / MHZ ), CPU_MHZ_DEFAULT);
 }
@@ -180,12 +181,12 @@ EXPORT ER knl_cpu_limit( UW mhz )
 		return E_OK;
 	}
 	if ( !fw ) {
-		tm_printf((UB *)"cpu: limit %d MHz%s (no firmware to set the clock)\n",
+		DLOG(SYS, (UB *)"cpu: limit %d MHz%s (no firmware to set the clock)\n",
 			  (INT)mhz, ( mhz == 0 ) ? " (the most)" : "");
 		return E_OK;
 	}
 	(void)knl_cpu_hw_now(&now);
-	tm_printf((UB *)"cpu: limit %d MHz%s; processors at %d MHz (the firmware allows %d to %d)\n",
+	DLOG(SYS, (UB *)"cpu: limit %d MHz%s; processors at %d MHz (the firmware allows %d to %d)\n",
 		  (INT)mhz, ( mhz == 0 ) ? " (the most)" : "", (INT)( now / MHZ ),
 		  (INT)( clk.min_hz / MHZ ), (INT)( clk.max_hz / MHZ ));
 	return E_OK;

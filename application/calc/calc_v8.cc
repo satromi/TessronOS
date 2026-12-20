@@ -17,7 +17,10 @@
  *	call of calc_eng.h is a call of a method of the object "calc" the
  *	last of them made. The engine runs in the program's own thread, with
  *	its compilers to machine code; nothing it does reaches outside the
- *	context.
+ *	context. The work of opening a sheet (calc_obj.c load_into) calls it
+ *	from a thread of its own while the program's thread does not, so
+ *	every call takes the isolate's v8::Locker, which also gives V8 the
+ *	bounds of the stack of the thread it is called on.
  *
  *	Built by tools/browser/build.sh v8app of the engine's tree, which
  *	gives this file the compiler's flags of V8's own and links V8 in.
@@ -41,8 +44,12 @@
 #include "include/v8-message.h"
 #include "include/v8-persistent-handle.h"
 #include "include/v8-script.h"
+#include "include/v8-locker.h"
 
 #include "calc_eng.h"
+#define DLOG_PRINTF	printf
+/* built by the browser's build.sh, whose include paths do not hold include/ts */
+#include "../../include/ts/dlog.h"
 
 extern "C" {
 extern const char calc_js_jstat[], calc_js_jstat_end[];
@@ -62,7 +69,7 @@ static void said( v8::Local<v8::Context> ctx, v8::TryCatch &tc, const char *what
 {
 	v8::String::Utf8Value	why(iso, tc.Exception());
 
-	printf("calc: %s: %s (line %d)\n", what, *why ? *why : "?",
+	DLOG(APP, "calc: %s: %s (line %d)\n", what, *why ? *why : "?",
 	       tc.Message().IsEmpty() ? 0 : tc.Message()->GetLineNumber(ctx).FromMaybe(0));
 }
 
@@ -98,6 +105,7 @@ int ce_start( void )
 	allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
 	params.array_buffer_allocator = allocator;
 	iso = v8::Isolate::New(params);
+	v8::Locker		lk(iso);
 	v8::Isolate::Scope	is(iso);
 	v8::HandleScope		hs(iso);
 	v8::Local<v8::Context>	ctx = v8::Context::New(iso);
@@ -112,7 +120,7 @@ int ce_start( void )
 	v8::Local<v8::String>	name = v8::String::NewFromUtf8Literal(iso, "calc");
 
 	if ( !ctx->Global()->Get(ctx, name).ToLocal(&v) || !v->IsObject() ) {
-		printf("calc: the engine's object is not there\n");
+		DLOG(APP, "calc: the engine's object is not there\n");
 		return -1;
 	}
 	g_ctx.Reset(iso, ctx);
@@ -123,8 +131,12 @@ int ce_start( void )
 void ce_end( void )
 {
 	if ( iso == nullptr ) return;
-	g_calc.Reset();
-	g_ctx.Reset();
+	{
+		v8::Locker	lk(iso);
+
+		g_calc.Reset();
+		g_ctx.Reset();
+	}
 	iso->Dispose();
 	iso = nullptr;
 	delete allocator;
@@ -160,6 +172,7 @@ static v8::MaybeLocal<v8::Value> call( v8::Local<v8::Context> ctx, const char *m
 
 #define ENTER()							\
 	if ( iso == nullptr ) return -1;			\
+	v8::Locker		lk(iso);			\
 	v8::Isolate::Scope	is(iso);			\
 	v8::HandleScope		hs(iso);			\
 	v8::Local<v8::Context>	ctx = g_ctx.Get(iso);		\
@@ -202,6 +215,31 @@ int ce_reset( void )
 {
 	ENTER();
 	return call(ctx, "reset", 0, nullptr).IsEmpty() ? -1 : 0;
+}
+
+/*
+ * Taking the isolate's Locker at each call costs more than the call when
+ * a sheet is read (a call for every cell): the reading thread keeps one
+ * Locker over them all, and the Locker of each call under it is only
+ * counted
+ */
+static v8::Locker	*held;
+
+void ce_hold( int on )
+{
+	if ( iso == nullptr ) return;
+	if ( on && held == nullptr ) {
+		held = new v8::Locker(iso);
+	} else if ( !on && held != nullptr ) {
+		delete held;
+		held = nullptr;
+	}
+}
+
+void ce_poll( CE_POLL fn, void *arg )
+{
+	(void)fn;
+	(void)arg;
 }
 
 int ce_bulk( int on )

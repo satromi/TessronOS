@@ -58,6 +58,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -211,7 +212,7 @@ LOCAL CTRL *ctrl_of( CONST char *path )
 			c = ( table_room((void ***)&ctrls, nctrl, &ctrl_cap, CTRL_FIRST) >= E_OK )
 				? (CTRL *)Kmalloc(sizeof(CTRL)) : NULL;
 			if ( c == NULL ) {
-				tm_printf((UB *)"gpio: %s: no memory for the controller\n", path);
+				DLOG(SYS, (UB *)"gpio: %s: no memory for the controller\n", path);
 				return NULL;
 			}
 			knl_memset(c, 0, sizeof(*c));
@@ -222,13 +223,13 @@ LOCAL CTRL *ctrl_of( CONST char *path )
 				unsigned long long	b = 0, len = 0;
 
 				if ( knl_acpica_mem(h, k, &b, &len) != 0 || len < 0x1000 ) {
-					tm_printf((UB *)"gpio: %s (%s): no memory for community %d\n", path, c->lay->name, k);
+					DLOG(SYS, (UB *)"gpio: %s (%s): no memory for community %d\n", path, c->lay->name, k);
 					Kfree(c);
 					return NULL;
 				}
 				c->base[k] = (UBINT)DEV_BASE(b);
 				c->padbar[k] = in_w(c->base[k] + PADBAR);
-				tm_printf((UB *)"gpio: %s %s (%s) community %d at %lx, first pad %d, PADBAR %x\n", path, c->lay->hid,
+				DLOG(SYS, (UB *)"gpio: %s %s (%s) community %d at %lx, first pad %d, PADBAR %x\n", path, c->lay->hid,
 					  c->lay->name, k, (UD)b, c->lay->first[k], c->padbar[k]);
 			}
 			if ( !gp_lock_made ) {
@@ -241,7 +242,7 @@ LOCAL CTRL *ctrl_of( CONST char *path )
 			return c;
 		}
 	}
-	tm_printf((UB *)"gpio: %s is not a GPIO controller this knows\n", path);
+	DLOG(SYS, (UB *)"gpio: %s is not a GPIO controller this knows\n", path);
 	return NULL;
 }
 
@@ -304,11 +305,11 @@ EXPORT void knl_pchgpio_say( CONST char *ctrl, UINT pin, CONST char *what )
 	PADREF		r;
 
 	if ( c == NULL || !pad_of(c, pin, &r) ) {
-		tm_printf((UB *)"gpio: %s: pin %d of %s: no such pad\n", what, pin, ctrl);
+		DLOG(SYS, (UB *)"gpio: %s: pin %d of %s: no such pad\n", what, pin, ctrl);
 		return;
 	}
 	pad_read(c, &r, &p);
-	tm_printf((UB *)"gpio: %s: pin %d (community %d pad %d): DW0 %08x DW1 %08x, mode %d, output %s at %d, "
+	DLOG(SYS, (UB *)"gpio: %s: pin %d (community %d pad %d): DW0 %08x DW1 %08x, mode %d, output %s at %d, "
 		  "input %d, owner %s, %s, lock %d/%d\n",
 		  what, pin, r.comm, r.pad, p.dw0, p.dw1, DW0_PMODE(p.dw0), ( p.dw0 & DW0_TXDIS ) ? "off" : "on",
 		  ( p.dw0 & DW0_TXSTATE ) ? 1 : 0, ( p.dw0 & DW0_RXSTATE ) ? 1 : 0, ( p.own == 0 ) ? "host" : "ME",
@@ -327,12 +328,12 @@ EXPORT ER knl_pchgpio_out( CONST char *ctrl, UINT pin, BOOL high )
 	if ( c == NULL || !pad_of(c, pin, &r) ) return E_NOEXS;
 	pad_read(c, &r, &p);
 	if ( DW0_PMODE(p.dw0) != 0 || p.own != 0 ) {
-		tm_printf((UB *)"gpio: pin %d of %s is not a GPIO of the host's (DW0 %08x, owner %d)\n",
+		DLOG(SYS, (UB *)"gpio: pin %d of %s is not a GPIO of the host's (DW0 %08x, owner %d)\n",
 			  pin, ctrl, p.dw0, p.own);
 		return E_OBJ;
 	}
 	if ( p.locktx ) {
-		tm_printf((UB *)"gpio: pin %d of %s: its output is locked by the firmware; written all the same\n", pin, ctrl);
+		DLOG(SYS, (UB *)"gpio: pin %d of %s: its output is locked by the firmware; written all the same\n", pin, ctrl);
 	}
 	a = c->base[r.comm] + c->padbar[r.comm] + r.pad * c->lay->padsize;
 	ISpinLock(&gp_lock, &im);
@@ -386,7 +387,7 @@ LOCAL void pads_inthdr( UINT intno )
 				}
 			}
 			if ( st != 0 ) {
-				tm_printf((UB *)"gpio: community %d group %d: interrupts of pads nobody took (%x), masked\n",
+				DLOG(SYS, (UB *)"gpio: community %d group %d: interrupts of pads nobody took (%x), masked\n",
 					  g->comm, g->bank, st);
 			}
 		}
@@ -405,12 +406,12 @@ EXPORT void *knl_pchgpio_int_take( CONST char *ctrl, UINT pin, UINT mode, void (
 	UINT		im;
 
 	if ( c == NULL || !c->lay->has_int || !pad_of(c, pin, &r) ) {
-		tm_printf((UB *)"gpio: pin %d of %s: no interrupt on this controller or no such pad\n", pin, ctrl);
+		DLOG(SYS, (UB *)"gpio: pin %d of %s: no interrupt on this controller or no such pad\n", pin, ctrl);
 		return NULL;
 	}
 	pad_read(c, &r, &p);
 	if ( DW0_PMODE(p.dw0) != 0 || p.own != 0 || !p.hostsw ) {
-		tm_printf((UB *)"gpio: pin %d of %s is not an input for the GPIO driver (DW0 %08x, owner %d, HOSTSW %d)\n",
+		DLOG(SYS, (UB *)"gpio: pin %d of %s is not an input for the GPIO driver (DW0 %08x, owner %d, HOSTSW %d)\n",
 			  pin, ctrl, p.dw0, p.own, p.hostsw);
 		return NULL;
 	}
@@ -430,14 +431,14 @@ EXPORT void *knl_pchgpio_int_take( CONST char *ctrl, UINT pin, UINT mode, void (
 		int	gsi = -1, gmode = 0;
 
 		if ( knl_acpica_irq(knl_acpica_handle(ctrl), &gsi, &gmode) != 0 || gsi < 0 || gsi >= INTVEC_GSI_NUM ) {
-			tm_printf((UB *)"gpio: %s: no interrupt line it can use (%d)\n", ctrl, gsi);
+			DLOG(SYS, (UB *)"gpio: %s: no interrupt line it can use (%d)\n", ctrl, gsi);
 			return NULL;
 		}
 		c->gsi = gsi;
 		knl_define_inthdr((INT)INTVEC_GSI(gsi), TA_HLNG, (FP)pads_inthdr);
 		SetIntMode(INTVEC_GSI(gsi), (UINT)gmode);
 		EnableInt(INTVEC_GSI(gsi), INTPRI_DEVICE);
-		tm_printf((UB *)"gpio: %s: the pads' interrupts on line %d, mode %d\n", ctrl, gsi, gmode);
+		DLOG(SYS, (UB *)"gpio: %s: the pads' interrupts on line %d, mode %d\n", ctrl, gsi, gmode);
 	}
 
 	ISpinLock(&gp_lock, &im);
@@ -448,14 +449,14 @@ EXPORT void *knl_pchgpio_int_take( CONST char *ctrl, UINT pin, UINT mode, void (
 	}
 	ISpinUnlock(&gp_lock, &im);
 	if ( ( v & keep ) != want ) {
-		tm_printf((UB *)"gpio: pin %d of %s: the pad did not take the setting (DW0 %08x, lock %d)\n", pin, ctrl, v, p.lock);
+		DLOG(SYS, (UB *)"gpio: pin %d of %s: the pad did not take the setting (DW0 %08x, lock %d)\n", pin, ctrl, v, p.lock);
 		return NULL;
 	}
 
 	h = ( table_room((void ***)&padints, npadint, &padint_cap, PADINT_FIRST) >= E_OK )
 		? (PADINT *)Kmalloc(sizeof(PADINT)) : NULL;
 	if ( h == NULL ) {
-		tm_printf((UB *)"gpio: pin %d of %s: no memory for its interrupt\n", pin, ctrl);
+		DLOG(SYS, (UB *)"gpio: pin %d of %s: no memory for its interrupt\n", pin, ctrl);
 		return NULL;
 	}
 	knl_memset(h, 0, sizeof(*h));
@@ -468,7 +469,7 @@ EXPORT void *knl_pchgpio_int_take( CONST char *ctrl, UINT pin, UINT mode, void (
 	padints[npadint] = h;
 	DeviceBarrier();
 	npadint++;
-	tm_printf((UB *)"gpio: pin %d of %s: community %d group %d bit %d, %s, DW0 %08x, input %d\n", pin, ctrl, r.comm,
+	DLOG(SYS, (UB *)"gpio: pin %d of %s: community %d group %d bit %d, %s, DW0 %08x, input %d\n", pin, ctrl, r.comm,
 		  r.g->bank, r.bit, h->level ? "level" : "edge", v, ( v & DW0_RXSTATE ) ? 1 : 0);
 	return h;
 }

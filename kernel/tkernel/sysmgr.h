@@ -31,17 +31,18 @@
  */
 
 /*
- * Lock for device management exclusive control
+ * Locks for device management and for device registration: mutexes
+ * with priority inheritance (TA_INHERIT). A mutex wait is not one a
+ * process's end cuts, the core gives the mutex back when its holder
+ * stops, and a task holding one is seen (knl_tsk_holds_mtx).
  */
-IMPORT FastMLock	knl_DevMgrLock;
-#define LockDM()	MLock(&knl_DevMgrLock, 0)
-#define UnlockDM()	MUnlock(&knl_DevMgrLock, 0)
-
-/*
- * Lock for device registration exclusive control
- */
-#define LockREG()	MLock(&knl_DevMgrLock, 1)
-#define UnlockREG()	MUnlock(&knl_DevMgrLock, 1)
+IMPORT ID	knl_DevMgrMtx;
+IMPORT ID	knl_DevRegMtx;
+IMPORT void	knl_dm_lock( ID mtx );
+#define LockDM()	knl_dm_lock(knl_DevMgrMtx)
+#define UnlockDM()	tk_unl_mtx(knl_DevMgrMtx)
+#define LockREG()	knl_dm_lock(knl_DevRegMtx)
+#define UnlockREG()	tk_unl_mtx(knl_DevRegMtx)
 
 /*
  * Device registration information
@@ -108,6 +109,8 @@ typedef struct RequestControlBlock {
 	OpnCB		*opncb;		/* Open device */
 	ID		tskid;		/* Processing task */
 	T_DEVREQ	req;		/* Request packet */
+	UD		t0;		/* ns (monotonic) a disk's read or write of data
+					   was asked, 0 for one not counted */
 } ReqCB;
 
 /*
@@ -134,7 +137,6 @@ typedef ER  (*EXCFN)( T_DEVREQ *devreq, TMO tmout, void *exinf );
 #define IMPORT_DEFINE	1
 #if IMPORT_DEFINE
 /* device.c */
-IMPORT	FastMLock	knl_DevMgrLock;
 IMPORT	QUEUE		knl_UsedDevCB;
 IMPORT	DevCB*		knl_searchDevCB( CONST UB *devnm );
 IMPORT	INT			knl_phydevnm( UB *pdevnm, CONST UB *ldevnm );

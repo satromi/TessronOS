@@ -40,6 +40,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/bt.h>
 #include <ts/snd.h>
@@ -397,7 +398,7 @@ LOCAL void answer_in( UB tl, CONST UB *f, INT n )
 			s.mute = m.mute;
 			(void)knl_snd_mix_set(&s, TRUE);
 			avr.vol_sent = vol_abs(s.lv);
-			tm_printf((UB *)"bt: \"%s\": its volume %d, the mixer's whole %d\n", avr.p->name, v, s.lv);
+			DLOG(BT, (UB *)"bt: \"%s\": its volume %d, the mixer's whole %d\n", avr.p->name, v, s.lv);
 		}
 		return;
 	}
@@ -412,7 +413,7 @@ LOCAL void answer_in( UB tl, CONST UB *f, INT n )
 				if ( prm[2 + i] == EV_VOLUME ) avr.absvol = TRUE;
 			}
 		}
-		tm_printf((UB *)"bt: \"%s\": %s\n", avr.p->name,
+		DLOG(BT, (UB *)"bt: \"%s\": %s\n", avr.p->name,
 			  avr.absvol ? "takes an absolute volume" : "keeps its own volume");
 		if ( avr.absvol ) register_volume();
 		break;
@@ -472,7 +473,7 @@ EXPORT void knl_btr_up( BTC *c, PEER *p )
 	knl_usb_lock();
 	if ( avr.hd <= 0 ) avr.hd = knl_hid_ext_attach(FALSE, cc_rd, sizeof(cc_rd), (CONST UB *)"btavrcp");
 	knl_usb_unlock();
-	tm_printf((UB *)"bt: \"%s\": the remote control is up, input slot %d\n", p->name, avr.hd);
+	DLOG(BT, (UB *)"bt: \"%s\": the remote control is up, input slot %d\n", p->name, avr.hd);
 	{
 		UB	prm = CAP_EVENTS;
 
@@ -527,7 +528,7 @@ EXPORT void knl_btr_closed( BTC *c, PEER *p )
 {
 	(void)c;
 	if ( avr.p != p ) return;
-	if ( avr.up ) tm_printf((UB *)"bt: \"%s\": the remote control closed\n", p->name);
+	if ( avr.up ) DLOG(BT, (UB *)"bt: \"%s\": the remote control closed\n", p->name);
 	avr_end();
 }
 

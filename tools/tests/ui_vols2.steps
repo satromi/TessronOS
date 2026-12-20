@@ -13,7 +13,7 @@ wait 1500
 click 250 14
 wait 500
 shot vol_restart
-click 60 205
+click 60 153
 wait 300
 key 4C
 expect disk: detached uda0

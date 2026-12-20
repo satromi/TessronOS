@@ -29,6 +29,8 @@
 
 #include <tk/typedef.h>
 #include <tk/errno.h>
+/* the O_ flags are the C library's (<fcntl.h>); fs_flags turns them into the file layer's */
+#define TS_FS_NO_OFLAGS
 #include <ts/fs.h>
 #include <ts/psx.h>
 
@@ -74,6 +76,7 @@ extern const char *__psx_progname;
 /* stat as the commands see it, from the file layer's */
 struct stat;
 extern void	__psx_stat_of( const T_FSXSTAT *x, struct stat *st );
+extern void	__psx_statx_of( const T_FSSTATX *s, struct stat *st );
 
 /* Signals: the handlers, called on the main task as a call returns (psx_sig.c) */
 extern void	__psx_sig_init( void );

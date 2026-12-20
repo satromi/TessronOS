@@ -211,6 +211,14 @@ IMPORT void cx_chart_del( CXSHEET *s, INT i );
  */
 IMPORT ER   cx_read( CXSHEET *s, CONST UB *x, INT n );
 IMPORT void cx_order( CXSHEET *s );
+/*
+ * The same, told every CX_GO_EVERY cells how far into the record it has
+ * read (done of total bytes): go answering FALSE stops it there, and it
+ * answers E_ABORT, what it has read left in the sheet to be let go
+ */
+#define CX_GO_EVERY	1024
+typedef BOOL (*CX_GO)( INT done, INT total, void *arg );
+IMPORT ER   cx_read_go( CXSHEET *s, CONST UB *x, INT n, CX_GO go, void *arg );
 
 /*
  * The record of a sheet. A chart of a kind known is written by fn (the
@@ -219,6 +227,38 @@ IMPORT void cx_order( CXSHEET *s );
  */
 typedef void (*CX_CHARTFN)( CTBUF *b, CONST CXSHEET *s, INT i, void *arg );
 IMPORT void cx_write( CTBUF *b, CONST CXSHEET *s, CONST UB *name, CX_CHARTFN fn, void *arg );
+
+/*
+ * The same record in pieces, each written by itself: the program keeps
+ * them as the elements of its content object (ts/shc.h, design 10.11.3)
+ * and writes a piece again alone when what it says has changed. With
+ * cols and rows as cx_extent gives them, the pieces in this order are
+ * cx_write's bytes, one for one:
+ *
+ *   cx_w_head		<tad ...> and <document>
+ *   cx_w_sizes		the rows' and columns' sizes not the usual, the joins
+ *   cx_w_row(1)	the first row's paragraph begun
+ *   cx_w_page		the paper and its margins, in the first paragraph
+ *   for each row r, 1..rows:
+ *     cx_w_row(r)	when r > 1: the row before ended, this one begun
+ *     cx_w_cell	for each column 1..cols: the cell there (c NULL when
+ *			there is none), the tab between it and the one before
+ *			its own
+ *   cx_w_row(rows + 1)	the last row ended
+ *   cx_w_chart		for each chart
+ *   cx_w_tail		</document> and </tad>
+ *
+ * cx_w_sizes depends on the grid's maxrow and maxcol too, for the
+ * sizes it writes are those of the rows and columns the grid reaches.
+ */
+IMPORT void cx_extent( CONST CXSHEET *s, INT *p_cols, INT *p_rows );	/* the furthest cells, at least 1, 1 */
+IMPORT void cx_w_head( CTBUF *b, CONST UB *name );
+IMPORT void cx_w_sizes( CTBUF *b, CONST CXSHEET *s );
+IMPORT void cx_w_row( CTBUF *b, INT row, INT rows );
+IMPORT void cx_w_page( CTBUF *b, CONST CXSHEET *s );
+IMPORT void cx_w_cell( CTBUF *b, INT col, INT row, CONST CXCELL *c );
+IMPORT void cx_w_chart( CTBUF *b, CONST CXSHEET *s, INT i, CX_CHARTFN fn, void *arg );
+IMPORT void cx_w_tail( CTBUF *b );
 
 /* A cell's words as the record keeps them: XML-escaped, in its decorations */
 IMPORT void cx_esc( CTBUF *b, CONST UB *s, INT n );

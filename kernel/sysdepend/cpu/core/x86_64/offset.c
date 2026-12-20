@@ -43,6 +43,7 @@ void knl_offset_generator( void )
 	DEFINE(CTXB_ssp,	offsetof(CTXB, ssp));
 	DEFINE(CTXB_ttbr0,	offsetof(CTXB, ttbr0));
 	DEFINE(CTXB_fsbase,	offsetof(CTXB, fsbase));
+	DEFINE(CTXB_lx,		offsetof(CTXB, lx));
 	DEFINE(SSF_SIZE,	sizeof(SStackFrame));
 	DEFINE(FR_rax,		offsetof(T_EXCFRAME, rax));
 	DEFINE(FR_vec,		offsetof(T_EXCFRAME, vec));

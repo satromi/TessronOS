@@ -38,7 +38,7 @@ expect scrprint: saved 画面印刷
 wait 800
 shot sp_saved
 # the figure object opened from its link: the screen as a picture
-dclick 80 203
+dclick 80 153
 wait 2500
 shot sp_figure
 # the window in front, the pointer in it, at PrintScreen, into the tray
@@ -113,31 +113,37 @@ key 19 01
 expect tray: picture
 wait 800
 shot sp_pasted
-# ファイル変換 started, /boot (vblka1) opened and its list moved to the
+# ファイル変換 started, a USB disk (--vols DIR, DIR made by
+# tools/tests/mkvoldisk.py: vold.img, a FAT16 volume on the whole disk, uda,
+# plugged into the hub; listed first) opened and its list moved to the
 # right; the link of the figure object carried onto the list: the panel of
 # 実身からファイルへ (a press long after the last, or it would be a copy).
-# The link stands 186 to 206 in the first window and is chosen: pressed in
-# its middle, since a press on its lower edge resizes it
+# The link stands 145 to 162 in the first window and is chosen: pressed in
+# its middle, since a press on its lower edge resizes it. The first window
+# is brought forward by a press under its links, left of ファイル変換
+hmp drive_add 0 if=none,id=uvd,file=$VOLS/vold.img,format=raw
+hmp device_add usb-storage,drive=uvd,id=uvdd,bus=xhci.0
+wait 3000
 open 01a0d8c4-52b1-7c21-9a31-4f5e6d7c8b91
 expect xfconv: ready
 wait 1000
 wins
 shot sp_xfc
-dclick 182 207
-expect xfconv: window vblka1
+dclick 182 144
+expect xfconv: window uda
 wait 600
 wins
 shot sp_xfc_files
 drag 400 144 800 144
 wait 300
-win vblka1
-click 20 120
+win uda
+click 20 190
 wait 1000
-drag 70 196 900 450
+drag 70 153 900 450
 expect xfconv: asked how to export 1:
 wait 600
 shot sp_xfc_export
-# 画像（PNG）: the figure's picture written as 画面印刷.png in /boot. The
+# 画像（PNG）: the figure's picture written as 画面印刷.png in uda. The
 # panel is in the middle of the screen (420,222 to 860,578), 画像（PNG） the
 # sixth of the ways, at 620,437
 click 620 437

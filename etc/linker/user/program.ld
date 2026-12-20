@@ -27,6 +27,7 @@ PAGE = 0x1000;
 PHDRS
 {
 	text	PT_LOAD FLAGS(5);	/* R + X */
+	note	PT_NOTE FLAGS(4);	/* the brand, .note.tessronos */
 	rodata	PT_LOAD FLAGS(4);	/* R */
 	data	PT_LOAD FLAGS(6);	/* R + W */
 	stack	PT_GNU_STACK FLAGS(6);	/* R + W, never executable */
@@ -35,6 +36,22 @@ PHDRS
 SECTIONS
 {
 	. = PROGRAM_BASE;
+
+	/*
+	 * The brand of a TessronOS program, first in the image: an ELF
+	 * note named "TessronOS", type 1 (NT_TESSRONOS_ABI), whose 4 bytes
+	 * are the version of the system call ABI (1, "tessronos-1"). The
+	 * kernel starts an ELF without it as a Linux program, unless its
+	 * object says otherwise (design 5.10.2).
+	 */
+	.note.tessronos : ALIGN(4) {
+		LONG(10)
+		LONG(4)
+		LONG(1)
+		BYTE(0x54) BYTE(0x65) BYTE(0x73) BYTE(0x73) BYTE(0x72) BYTE(0x6F)
+		BYTE(0x6E) BYTE(0x4F) BYTE(0x53) BYTE(0x00) BYTE(0x00) BYTE(0x00)
+		LONG(1)
+	} :text :note
 
 	.text : {
 		*(.text.startup)

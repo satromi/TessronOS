@@ -22,6 +22,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #if defined(QEMU_VIRT) || defined(X64)
 
@@ -502,7 +503,7 @@ EXPORT INT knl_vnet_init( void )
 		rx_post(i);
 	}
 
-	tm_printf((UB*)"TessronOS: vnet %02x:%02x:%02x:%02x:%02x:%02x\n",
+	DLOG(NET, (UB*)"TessronOS: vnet %02x:%02x:%02x:%02x:%02x:%02x\n",
 		vnet.mac[0], vnet.mac[1], vnet.mac[2],
 		vnet.mac[3], vnet.mac[4], vnet.mac[5]);
 
@@ -551,9 +552,9 @@ LOCAL void vnet_pm_resume( void *arg, INT how )
 		vnet_out(VIRTIO_MMIO_STATUS, status);
 		vnet_out(VIRTIO_MMIO_QUEUE_SEL, 0);
 		for ( i = 0; i < VNET_QSIZE; i++ ) rx_post(i);
-		tm_printf((UB *)"vnet: back from the sleep\n");
+		DLOG(NET, (UB *)"vnet: back from the sleep\n");
 	} else {
-		tm_printf((UB *)"vnet: its queues were not taken after the sleep\n");
+		DLOG(NET, (UB *)"vnet: its queues were not taken after the sleep\n");
 	}
 	tk_unl_mtx(vnet.mtxid);
 }

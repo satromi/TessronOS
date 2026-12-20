@@ -10,7 +10,7 @@
 /*
  *	ktest_devob.c
  *	The resources that were kernel functions, as device objects
- *	(docs/tessronos/08-object.md 8.4): the random source 乱数, the screen
+ *	(docs/design/08-object.md 8.4): the random source 乱数, the screen
  *	画面, the input 入力 and each keyboard and pointer, each device on the
  *	USB buses, the system object's records made from them, and the
  *	state of the hardware.
@@ -764,58 +764,151 @@ LOCAL void test_cpu_limit( void )
 /* ---------------------------------------------------------------- the wallpaper, a link */
 
 /*
- * The wallpaper is a link of 機器の設定's record 0 (relationship
- * CF_ROLE_WALL): a machine whose settings say it only in the WALLPAPER
- * line, as a system before wrote it, has the link made from the line;
- * and the link, once there, is what is laid, whatever the line says.
+ * The colour scheme and the wallpaper are the person's, in the look of
+ * their own object in USERS (usres.conf.look, design 8.7.8), written as
+ * the machine's settings are: the wallpaper a link of record 0
+ * (relationship CF_ROLE_WALL). A look that says it only in the WALLPAPER
+ * line, as a system before wrote the machine's, has the link made from
+ * the line; the link, once there, is what is laid, whatever the line
+ * says; and what the person's look says is drawn, the machine's lines
+ * (the login screen's) left as they are. A look with no SCHEME is the
+ * light scheme.
  */
+LOCAL CONST char	look_plain[] = "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"外観の設定\">\n<document>\n"
+				       "<p>外観の設定</p>\n</document>\n</tad>\n";
+LOCAL CONST char	look_lines[] = "# 外観の設定\n";
+
 LOCAL void test_wall_link( void )
 {
-	static CONST char plain[] = "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"機器の設定\">\n<document>\n"
-				   "<p>機器の設定</p>\n</document>\n</tad>\n";
-	TS_UUID	box, conf, pic[2], got;
-	UB	*rec0;
-	SZ	size = 0;
+	TS_UUID	box, look, pic[2], got;
+	UB	*rec0, *rec1;
+	SZ	size0 = 0, size1 = 0;
 	INT	n = 0, len;
-	char	was[CF_VAL_MAX], line[80], us[40];
-	BOOL	had;
+	char	id[TS_UUID_STRLEN + 1], line[80], us[40], dwas[CF_VAL_MAX], dnow[CF_VAL_MAX];
+	BOOL	dhad;
 
 	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_WALL_BOX, &box), E_OK);
-	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_CONF_DEV, &conf), E_OK);
-	if ( ob_lst_lnk(&box, NULL, pic, 2, &n) < E_OK || n < 2 ) KT_SKIP("fewer than two pictures in 壁紙");
-	rec0 = om_obj_record(&conf, 0, &size);
-	KT_ASSERT(rec0 != NULL);
-	if ( rec0 == NULL ) return;
-	had = wm_dev_conf_get("WALLPAPER", was, sizeof(was));
+	if ( ob_lst_lnk(&box, NULL, pic, 2, &n) < E_OK || n < 1 ) KT_SKIP("no picture in 壁紙");
+	if ( !knl_usres_sys(SYSROLE_CONF_LOOK, &look) ) KT_SKIP("no look of the person at the machine");
+	KT_ASSERT_ER(ts_uuid_to_str(&look, id, sizeof(id)), E_OK);
+	rec0 = om_obj_record(&look, 0, &size0);
+	rec1 = om_obj_record(&look, 1, &size1);
+	KT_ASSERT(rec0 != NULL && rec1 != NULL);
+	if ( rec0 == NULL || rec1 == NULL ) {
+		if ( rec0 != NULL ) Kfree(rec0);
+		if ( rec1 != NULL ) Kfree(rec1);
+		return;
+	}
+	dhad = wm_dev_conf_get("WALLPAPER", dwas, sizeof(dwas));
 
-	/* as a system before left it: the line alone */
-	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, (CONST UB *)plain, (SZ)knl_strlen(plain)), E_OK);
-	KT_ASSERT(!knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_WALL, &got));
+	/* the line alone */
+	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, (CONST UB *)look_plain, (SZ)knl_strlen(look_plain)), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, (CONST UB *)look_lines,
+				       (SZ)knl_strlen(look_lines)), E_OK);
+	KT_ASSERT(!knl_conf_link_get(id, CF_ROLE_WALL, &got));
 	(void)ts_uuid_to_str(&pic[0], us, sizeof(us));
 	tm_sprintf((UB *)line, (UB *)"%s 2", us);
-	KT_ASSERT_ER(wm_dev_conf_put("WALLPAPER", line), E_OK);
-	KT_ASSERT_ER(wm_dev_conf_apply(), E_OK);
-	KT_ASSERT(knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[0]) == 0);
-	len = rec(&conf, OB_OP_R, 0);
+	KT_ASSERT_ER(knl_conf_line_put(id, "WALLPAPER", line), E_OK);
+	KT_ASSERT_ER(knl_conf_line_put(id, "SCHEME", "1"), E_OK);
+	KT_ASSERT_ER(wm_look_apply(), E_OK);
+	KT_ASSERT_EQ(wm_scheme(), 1);
+	KT_ASSERT(knl_conf_link_get(id, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[0]) == 0);
+	len = rec(&look, OB_OP_R, 0);
 	KT_ASSERT(len > 0 && has(txt, len, "relationship=\"" CF_ROLE_WALL "\"") && has(txt, len, us));
 
-	/* the link moved to the other picture: that one is laid, the line saying the first all the while */
-	KT_ASSERT_ER(knl_conf_link_put(SYSDEF_CONF_DEV, CF_ROLE_WALL, &pic[1], "壁紙："), E_OK);
-	KT_ASSERT(knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[1]) == 0);
-	len = rec(&conf, OB_OP_R, 0);
-	KT_ASSERT(len > 0 && !has(txt, len, us));		/* one link with the role, in place of the other */
-	KT_ASSERT_ER(wm_dev_conf_apply(), E_OK);
 	if ( kt_screen() ) {
-		(void)ts_uuid_to_str(&pic[1], us, sizeof(us));
 		len = rec(&ob_uuid_system, OB_OP_R, OB_SYS_WALL);
 		KT_ASSERT(len > 0 && has(txt, len, us));
 	}
 
+	/* the link moved to the other picture: that one is laid, the line saying the first all the while */
+	if ( n >= 2 ) {
+		KT_ASSERT_ER(knl_conf_link_put(id, CF_ROLE_WALL, &pic[1], "壁紙："), E_OK);
+		KT_ASSERT(knl_conf_link_get(id, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[1]) == 0);
+		len = rec(&look, OB_OP_R, 0);
+		KT_ASSERT(len > 0 && !has(txt, len, us));	/* one link with the role, in place of the other */
+		KT_ASSERT_ER(wm_look_apply(), E_OK);
+		if ( kt_screen() ) {
+			(void)ts_uuid_to_str(&pic[1], us, sizeof(us));
+			len = rec(&ob_uuid_system, OB_OP_R, OB_SYS_WALL);
+			KT_ASSERT(len > 0 && has(txt, len, us));
+		}
+	}
+
+	/* no SCHEME: the light one; the machine's line untouched by the person's */
+	KT_ASSERT_ER(knl_conf_line_put(id, "SCHEME", ""), E_OK);
+	KT_ASSERT_ER(wm_look_apply(), E_OK);
+	KT_ASSERT_EQ(wm_scheme(), WM_SCHEME_LIGHT);
+	KT_ASSERT_EQ(wm_dev_conf_get("WALLPAPER", dnow, sizeof(dnow)), dhad);
+	if ( dhad ) KT_ASSERT(knl_strcmp(dnow, dwas) == 0);
+
 	/* as it was */
-	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, rec0, size), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, rec0, size0), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, rec1, size1), E_OK);
 	Kfree(rec0);
-	KT_ASSERT_ER(wm_dev_conf_put("WALLPAPER", had ? was : ""), E_OK);
-	KT_ASSERT_ER(wm_dev_conf_apply(), E_OK);
+	Kfree(rec1);
+	(void)wm_look_apply();
+}
+
+/*
+ * The first start with looks each person's: a look made then takes the
+ * machine's SCHEME and WALLPAPER lines and its wallpaper link
+ * (knl_look_take_machine), the machine's kept
+ */
+LOCAL void test_look_take( void )
+{
+	TS_UUID	box, conf, look, pic[1], got;
+	UB	*rec0, *rec1, *drec0;
+	SZ	size0 = 0, size1 = 0, dsize0 = 0;
+	INT	n = 0, len;
+	char	id[TS_UUID_STRLEN + 1], line[80], us[40], swas[CF_VAL_MAX], wwas[CF_VAL_MAX];
+	BOOL	shad, whad;
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_WALL_BOX, &box), E_OK);
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_CONF_DEV, &conf), E_OK);
+	if ( ob_lst_lnk(&box, NULL, pic, 1, &n) < E_OK || n < 1 ) KT_SKIP("no picture in 壁紙");
+	if ( !knl_usres_sys(SYSROLE_CONF_LOOK, &look) ) KT_SKIP("no look of the person at the machine");
+	KT_ASSERT_ER(ts_uuid_to_str(&look, id, sizeof(id)), E_OK);
+	rec0 = om_obj_record(&look, 0, &size0);
+	rec1 = om_obj_record(&look, 1, &size1);
+	drec0 = om_obj_record(&conf, 0, &dsize0);
+	KT_ASSERT(rec0 != NULL && rec1 != NULL && drec0 != NULL);
+	if ( rec0 == NULL || rec1 == NULL || drec0 == NULL ) {
+		if ( rec0 != NULL ) Kfree(rec0);
+		if ( rec1 != NULL ) Kfree(rec1);
+		if ( drec0 != NULL ) Kfree(drec0);
+		return;
+	}
+	shad = wm_dev_conf_get("SCHEME", swas, sizeof(swas));
+	whad = wm_dev_conf_get("WALLPAPER", wwas, sizeof(wwas));
+
+	/* the machine's as a person set them before, a look as 標準 has it */
+	(void)ts_uuid_to_str(&pic[0], us, sizeof(us));
+	tm_sprintf((UB *)line, (UB *)"%s 1", us);
+	KT_ASSERT_ER(wm_dev_conf_put("SCHEME", "2"), E_OK);
+	KT_ASSERT_ER(wm_dev_conf_put("WALLPAPER", line), E_OK);
+	KT_ASSERT_ER(knl_conf_link_put(SYSDEF_CONF_DEV, CF_ROLE_WALL, &pic[0], "壁紙："), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, (CONST UB *)look_plain, (SZ)knl_strlen(look_plain)), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, (CONST UB *)look_lines,
+				       (SZ)knl_strlen(look_lines)), E_OK);
+
+	KT_ASSERT_ER(knl_look_take_machine(&look), E_OK);
+	len = rec(&look, OB_OP_R, 1);
+	KT_ASSERT(len > 0 && has(txt, len, "SCHEME\t2") && has(txt, len, line));
+	KT_ASSERT(knl_conf_link_get(id, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[0]) == 0);
+	/* the machine's kept, as the login screen's */
+	KT_ASSERT(knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[0]) == 0);
+
+	/* as it was */
+	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, rec0, size0), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, rec1, size1), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, drec0, dsize0), E_OK);
+	KT_ASSERT_ER(wm_dev_conf_put("SCHEME", shad ? swas : ""), E_OK);
+	KT_ASSERT_ER(wm_dev_conf_put("WALLPAPER", whad ? wwas : ""), E_OK);
+	Kfree(rec0);
+	Kfree(rec1);
+	Kfree(drec0);
+	(void)wm_look_apply();
 }
 
 /*
@@ -873,6 +966,70 @@ LOCAL void test_sys_find( void )
 	Kfree(rec0);
 }
 
+/*
+ * A link the root (a figure) lacks, as on a disk from before the role
+ * was there that the system was brought up to: put back whole at the
+ * start (knl_sys_mark), a new element at the figure's top left. The
+ * link to proc is taken out and must come back, pointing at proc.
+ */
+LOCAL BOOL bytes_at( CONST UB *t, CONST char *s, INT n )
+{
+	INT	i;
+
+	for ( i = 0; i < n && t[i] == (UB)s[i]; i++ ) ;
+	return (BOOL)( i == n );
+}
+
+LOCAL void test_sys_put_back( void )
+{
+	TS_UUID	root, got;
+	UB	*rec0, *cut;
+	SZ	size = 0;
+	INT	i, k = 0, a = -1, e = -1, n;
+	static CONST char rel[] = "relationship=\"" SYSROLE_PROCS "\"";
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &root), E_OK);
+	rec0 = om_obj_record(&root, 0, &size);
+	KT_ASSERT(rec0 != NULL);
+	if ( rec0 == NULL ) return;
+
+	/* the element <link .../> that has the relationship, and the line it ends */
+	n = (INT)knl_strlen(rel);
+	for ( i = 0; i + n <= (INT)size && a < 0; i++ ) {
+		if ( bytes_at(rec0 + i, rel, n) ) a = i;
+	}
+	KT_ASSERT(a > 0);
+	if ( a <= 0 ) {
+		Kfree(rec0);
+		return;
+	}
+	while ( a > 0 && !bytes_at(rec0 + a, "<link", 5) ) a--;
+	for ( e = a; e < (INT)size && rec0[e] != '>'; e++ ) ;
+	e++;
+	if ( e < (INT)size && rec0[e] == '\n' ) e++;
+
+	cut = (UB *)Kmalloc(size + 1);
+	KT_ASSERT(cut != NULL);
+	if ( cut == NULL ) {
+		Kfree(rec0);
+		return;
+	}
+	for ( i = 0; i < (INT)size; i++ ) {
+		if ( i < a || i >= e ) cut[k++] = rec0[i];
+	}
+	KT_ASSERT_ER(om_obj_record_put(&root, 0, OB_RT_TAD, 0, cut, (SZ)k), E_OK);
+	KT_ASSERT(!knl_conf_link_get(SYSDEF_SYSTEM_BOX, SYSROLE_PROCS, &got));
+
+	knl_sys_mark();				/* returns: the element counted and written */
+	KT_ASSERT(knl_conf_link_get(SYSDEF_SYSTEM_BOX, SYSROLE_PROCS, &got) && ts_uuid_cmp(&got, &ob_uuid_proc) == 0);
+	KT_ASSERT(knl_sys_find(SYSROLE_PROCS, NULL, &got) && ts_uuid_cmp(&got, &ob_uuid_proc) == 0);
+
+	/* as it was */
+	KT_ASSERT_ER(om_obj_record_put(&root, 0, OB_RT_TAD, 0, rec0, size), E_OK);
+	Kfree(cut);
+	Kfree(rec0);
+}
+
 /* text with every 'cut' taken out, into out: its length */
 LOCAL INT cut_out( CONST UB *in, INT len, CONST char *cut, UB *out )
 {
@@ -898,6 +1055,69 @@ LOCAL INT cut_out( CONST UB *in, INT len, CONST char *cut, UB *out )
  * (no CLEAR_LIST line) is given tmp in it once, and a list without tmp
  * that says it was made is left so.
  */
+/* A storage object on the volume of near, with the protection of near but for its mode */
+LOCAL BOOL box_made( CONST TS_UUID *near, UINT mode, TS_UUID *out )
+{
+	static UD	prt_b[KT_PRT_UD];	/* a protection with room for its entries */
+	T_OBPRT		*prt = (T_OBPRT *)prt_b;
+	CONST char	*json = "{\"name\":\"ktclear\"}";
+	T_OBCRE		c;
+	UB		*rec;
+	SZ		rsz = 0;
+	ER		er;
+
+	if ( ob_get_prt(near, prt, KT_PRT_SIZE, NULL) < E_OK ) return FALSE;
+	prt->mode = mode;
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.near = *near;
+	c.json = (CONST UB *)json;
+	c.jsonsz = (SZ)knl_strlen(json);
+	c.prt = prt;
+	if ( ob_cre_obj(&c, out) < E_OK ) return FALSE;
+	/* a box's record 0 is a figure of links: the one tmp has, empty or not */
+	rec = om_obj_record(near, 0, &rsz);
+	if ( rec == NULL ) return FALSE;
+	er = om_obj_record_put(out, 0, OB_RT_TAD, 0, rec, rsz);
+	Kfree(rec);
+	return er >= E_OK;
+}
+
+/*
+ * The list of what is emptied at each start is a record anyone of the
+ * users' group may write, so that a line in it reaches only what the group
+ * may write: an object open to the group is emptied, one closed to it is not.
+ */
+LOCAL void test_clear_guard( void )
+{
+	TS_UUID	tmp, fonts, open_box, shut_box;
+	char	path[FS_PATH_MAX];
+	INT	n = -1;
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_TMP, &tmp), E_OK);
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_FONT_BOX, &fonts), E_OK);
+	KT_ASSERT_ER(knl_obfile_path_of(&tmp, (UB *)path, sizeof(path)), E_OK);
+	KT_ASSERT(box_made(&tmp, 0777, &open_box));
+	KT_ASSERT(box_made(&tmp, 0700, &shut_box));
+	KT_ASSERT(( knl_ob_permit_on(&open_box, &knl_ob_crd_users) & OB_OP_WRITE ) != 0);
+	KT_ASSERT(( knl_ob_permit_on(&shut_box, &knl_ob_crd_users) & OB_OP_WRITE ) == 0);
+	KT_ASSERT_ER(om_obj_link_add(&open_box, &fonts), E_OK);
+	KT_ASSERT_ER(om_obj_link_add(&shut_box, &fonts), E_OK);
+	KT_ASSERT_ER(knl_conf_link_add(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &open_box, "ktest"), E_OK);
+	KT_ASSERT_ER(knl_conf_link_add(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &shut_box, "ktest"), E_OK);
+	knl_sys_clear_start(path);
+	KT_ASSERT(ob_lst_lnk(&open_box, NULL, NULL, 0, &n) >= E_OK && n == 0);
+	KT_ASSERT(ob_lst_lnk(&shut_box, NULL, NULL, 0, &n) >= E_OK && n == 1);
+
+	/* as it was */
+	KT_ASSERT_ER(knl_conf_link_drop(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &open_box), E_OK);
+	KT_ASSERT_ER(knl_conf_link_drop(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &shut_box), E_OK);
+	KT_ASSERT_ER(om_obj_links_set(&shut_box, NULL, 0), E_OK);
+	(void)ob_del_obj(&open_box);
+	(void)ob_del_obj(&shut_box);
+}
+
 LOCAL void test_clear_start( void )
 {
 	TS_UUID	conf, tmp, fonts, got;
@@ -1573,8 +1793,11 @@ EXPORT void ktest_devob( void )
 	KT_RUN(test_hw_state);
 	KT_RUN(test_cpu_limit);
 	KT_RUN(test_wall_link);
+	KT_RUN(test_look_take);
 	KT_RUN(test_sys_find);
+	KT_RUN(test_sys_put_back);
 	KT_RUN(test_clear_start);
+	KT_RUN(test_clear_guard);
 	KT_RUN(test_text_grow);
 	KT_RUN(test_prcset_text);
 	KT_RUN(test_roles_long);

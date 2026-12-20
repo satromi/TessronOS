@@ -22,8 +22,38 @@
 
 #if USE_DEVICE
 
-/* Lock for device management exclusive control */
-Noinit(EXPORT	FastMLock	knl_DevMgrLock);
+/* Locks for device management and for device registration (sysmgr.h) */
+Noinit(EXPORT	ID	knl_DevMgrMtx);
+Noinit(EXPORT	ID	knl_DevRegMtx);
+
+/*
+ * Take one of them. A wait released from outside (E_RLWAI, E_DISWAI) is
+ * waited again: the callers go on as holding the lock. With dispatching
+ * disabled no wait is possible, and the lock is taken only when free,
+ * as the fast path of the lock before took it.
+ */
+EXPORT void knl_dm_lock( ID mtx )
+{
+	ER	er;
+
+	do {
+		er = tk_loc_mtx(mtx, TMO_FEVR);
+		if ( er == E_CTX ) {
+			(void)tk_loc_mtx(mtx, TMO_POL);
+			return;
+		}
+	} while ( er == E_RLWAI || er == E_DISWAI );
+}
+
+LOCAL ID dm_new_mtx( void )
+{
+	T_CMTX	cm;
+
+	cm.exinf = NULL;
+	cm.mtxatr = TA_INHERIT;
+	cm.ceilpri = 0;
+	return tk_cre_mtx(&cm);
+}
 
 /* Device initial setting information */
 Noinit(EXPORT	T_IDEV		knl_DefaultIDev);
@@ -556,11 +586,19 @@ EXPORT ER knl_initialize_devmgr( void )
 {
 	ER	ercd;
 
-	/* Generate lock for device management exclusive control */
-	ercd = CreateMLock(&knl_DevMgrLock, (UB*)OBJNAME_DMLOCK);
+	/* Generate locks for device management and registration */
+	knl_DevMgrMtx = 0;
+	knl_DevRegMtx = 0;
+	ercd = dm_new_mtx();
 	if ( ercd < E_OK ) {
 		goto err_ret;
 	}
+	knl_DevMgrMtx = ercd;
+	ercd = dm_new_mtx();
+	if ( ercd < E_OK ) {
+		goto err_ret;
+	}
+	knl_DevRegMtx = ercd;
 
 	/* Generate device registration information table */
 	ercd = initDevCB();
@@ -624,8 +662,11 @@ EXPORT ER knl_finish_devmgr( void )
 	/* Finalization sequence of device input/output-related */
 	ercd = knl_finishDevIO();
 
-	/* Delete lock for device management exclusive control */
-	DeleteMLock(&knl_DevMgrLock);
+	/* Delete locks for device management and registration */
+	if ( knl_DevMgrMtx > 0 ) (void)tk_del_mtx(knl_DevMgrMtx);
+	if ( knl_DevRegMtx > 0 ) (void)tk_del_mtx(knl_DevRegMtx);
+	knl_DevMgrMtx = 0;
+	knl_DevRegMtx = 0;
 
 	return ercd;
 }

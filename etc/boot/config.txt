@@ -1,4 +1,4 @@
-# TessronOS (Raspberry Pi 5, Compute Module 5) — docs/tessronos/03-platform.md 3.2・3.5
+# TessronOS (Raspberry Pi 5, Compute Module 5) — docs/design/03-platform.md 3.2・3.5
 kernel=tessronos.img
 kernel_address=0x200000
 enable_uart=1
@@ -12,6 +12,9 @@ framebuffer_ignore_alpha=1
 # 表示の大きさより高く取れるようにする。4K の画面の2面まで
 max_framebuffer_width=3840
 max_framebuffer_height=4320
+# 2つ目の HDMI の画面(設計書 16.5.1): ファームウェアに画面のバッファを2つまで持たせる。
+# 既定は1つ。バッファはディスプレイが挿さっている出力にだけ作られる
+max_framebuffers=2
 
 # Compute Module 5(CM5IO): eMMC 付きの版のデバイスツリー。IO ボードには
 # デバッグ用 UART の口が無いので、コンソールを 40 ピンヘッダの 8 番・10 番

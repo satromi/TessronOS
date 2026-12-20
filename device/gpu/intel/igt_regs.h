@@ -12,8 +12,7 @@
  *	The registers and commands of the render and copy engines of
  *	Intel's integrated graphics of the 9th generation (Skylake, Kaby
  *	Lake, Amber Lake), as the driver (igt.c) uses them. The display
- *	engine's registers are not here: they belong to the display side
- *	(docs/private/x64_surface_go2_study.md 5.13, 5.14).
+ *	engine's registers are not here: they belong to the display side.
  *
  *	Offsets are from the start of the first BAR (GTTMMADR). A "masked"
  *	register takes in its upper half which of the lower bits a write

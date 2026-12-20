@@ -1,0 +1,83 @@
+# コンソール (design 16.5.19, 8.12) with a line, words and a way down longer than
+# the console held before: a line of 709 bytes (the line stopped taking letters at
+# 511), a program run with 40 words (the words after the 32nd were left out), and
+# a path of 40 links down from bin, every one bin itself by its UUID (the way stopped
+# at 32 deep: "深すぎます"), 42 deep with "/" and bin. A line of steps is at most
+# 255 bytes, so the long lines are typed in pieces. For tools/ui_run.py; the window
+# is at 100,80 to 760,500.
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+# 半角
+key 35
+# a line of 709 bytes: echo, 7 pieces of 100, and its end
+text echo
+key 2C
+text p0abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text p1abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text p2abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text p3abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text p4abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text p5abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text p6abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefgh
+wait 1000
+text ZEND
+key 28
+expect ghp6abcdefghij
+expect abcdefghZEND
+# hello with 40 words after its name: it says them back (up to 255 bytes)
+text hello
+key 2C
+text 7 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40
+key 28
+expect w38 w39 w40
+expect hello: 終了コード 7
+# 40 links down, each bin by its UUID, typed 5 at a time, a wait after each: the window's queue of keys holds only so many while the console draws a long line
+text cd
+key 2C
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/
+wait 3000
+text 01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460/01a0d8c4-5460-7a71-8c82-9fab0c1d5460
+wait 3000
+key 28
+text pwd
+key 28
+expectin 120 /bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin
+# one up: 41 deep
+logmark
+text cd
+key 2C
+text ..
+key 28
+text pwd
+key 28
+expectsincein 60 /bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin/bin
+wait 300
+shot con_deep
+text cd
+key 28
+absent 深すぎます
+absent メモリが足りません
+key 08 01
+wait 300
+absent !OACV!

@@ -95,22 +95,23 @@ move 470 430
 wait 150
 click 470 430
 expect worddic: closed
-# a text's selection to 単語登録 (編集 > 単語登録): the word box holds it
+# a text's selection to 単語登録 (編集 > 単語登録): the word box holds it. The text is
+# 操作説明, which the desktop opens by itself at 142,135; its first paragraph begins with TessronOS
 click 600 650
 wait 300
-drag 153 577 244 577
+drag 153 290 222 290
 wait 300
 click 400 640 1
 wait 600
-move 410 546
+move 410 526
 wait 150
-move 490 546
+move 490 526
 wait 300
 move 500 785
 wait 150
 shot wd_doc_menu
 click 500 785
-expect worddic: handed TADjs Desktop
+expect worddic: handed TessronOS
 wait 800
 win 単語登録
 click 407 132
@@ -118,7 +119,7 @@ key 88
 text tesuto
 key 28
 click 605 201
-expect worddic: put てすと TADjs Desktop 名詞
+expect worddic: put てすと TessronOS 名詞
 wait 300
 shot wd_from_doc
 # the word converted to in the text at once, 単語登録 still open beside it

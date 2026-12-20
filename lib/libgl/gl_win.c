@@ -10,7 +10,7 @@
 /*
  *	gl_win.c
  *	The windows and the GPU as the EGL platform tessronos sees them
- *	(tools/mesa/shim/ts_glport.h, docs/tessronos/13-gpu.md 13.6.3): the
+ *	(tools/mesa/shim/ts_glport.h, docs/design/13-gpu.md 13.6.3): the
  *	surface of a window's work area, the rectangles of it shown, and
  *	what drives the GPU.
  */
@@ -24,6 +24,8 @@
 #include <ts/glapp.h>
 #include <ts/gpuapp.h>
 #include "ts_glport.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 int ts_gl_win_surf( const void *native_window, struct ts_gl_wsurf *s )
 {
@@ -164,5 +166,5 @@ int ts_gl_gpu_kind( void )
 
 void ts_gl_log( const char *s )
 {
-	(void)tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }

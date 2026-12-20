@@ -37,6 +37,7 @@
 #include <ts/obatr.h>
 #include <ts/txc.h>
 #include <ts/tvvop.h>
+#include <ts/tvwork.h>
 #include "../dtask.h"
 
 /* The words of the next request and the last answer, as long as they are (dtask.h) */
@@ -51,7 +52,7 @@ static UB *rec_read( ID k, INT recno, UD size, INT *p_len )
 	SZ	asz = 0;
 
 	*p_len = 0;
-	if ( size > 64 * 1024 * 1024 ) return NULL;
+	if ( size >= 0x7FFFFFF0 ) return NULL;		/* its length is an INT */
 	buf = malloc((size_t)size + 1);
 	while ( buf != NULL && (UD)at < size ) {
 		SZ	n = ( size - at > CHUNK ) ? CHUNK : (SZ)( size - at );
@@ -90,7 +91,7 @@ static ER rec_write( ID k, INT recno, CONST UB *data, INT len )
 /* Whether a record is one of マイクロカード実身's, and which: its subtype, 0 not */
 static INT mc_sub( CONST T_OBREC *r )
 {
-	if ( r->sub < MC_SUB_FORMAT || r->sub > MC_SUB_VOBJ ) return 0;
+	if ( r->sub < MC_SUB_FORMAT || r->sub >= MC_SUBS ) return 0;
 	if ( r->rt == MC_RT || r->rt == OB_RT_SYSDATA ) return (INT)r->sub;
 	return 0;
 }
@@ -294,38 +295,21 @@ static void wrecs_free( WRECS *w )
 
 static ER wrecs_make( WRECS *w, CONST UB *name, BOOL found_only )
 {
-	INT	max = 256 * 1024, sub;
+	INT	sub;
+	CTBUF	b;
 
+	/* each record in memory made larger as it is written */
 	memset(w, 0, sizeof(*w));
-	for ( ;; ) {
-		CTBUF	b;
-
-		free(w->x);
-		w->x = malloc((size_t)max);
-		if ( w->x == NULL ) return E_NOMEM;
-		ct_buf(&b, w->x, max);
-		mc_write_x(&b, &g_db, name, found_only);
-		if ( !b.fail ) {
-			w->xn = b.n;
-			break;
-		}
-		if ( max >= 64 * 1024 * 1024 ) return E_LIMIT;
-		max *= 4;
-	}
-	for ( sub = MC_SUB_FORMAT; sub <= MC_SUB_VOBJ; sub++ ) {
-		max = 64 * 1024;
-		for ( ;; ) {
-			CTBUF	b;
-
-			free(w->bin[sub]);
-			w->bin[sub] = malloc((size_t)max);
-			if ( w->bin[sub] == NULL ) return E_NOMEM;
-			ct_buf(&b, w->bin[sub], max);
-			w->n[sub] = mc_write_bin(&b, &g_db, sub, found_only);
-			if ( !b.fail ) break;
-			if ( max >= 64 * 1024 * 1024 ) return E_LIMIT;
-			max *= 4;
-		}
+	out_open(&b, 256 * 1024);
+	mc_write_x(&b, &g_db, name, found_only);
+	w->x = b.p;
+	w->xn = b.n;
+	if ( b.fail ) return E_NOMEM;
+	for ( sub = MC_SUB_FORMAT; sub < MC_SUBS; sub++ ) {
+		out_open(&b, 64 * 1024);
+		w->n[sub] = mc_write_bin(&b, &g_db, sub, found_only);
+		w->bin[sub] = b.p;
+		if ( b.fail ) return E_NOMEM;
 	}
 	return E_OK;
 }
@@ -366,7 +350,7 @@ ER save( void )
 		s.xrec = r;
 	}
 	if ( er >= E_OK ) er = rec_write(k, s.xrec, w.x, w.xn);
-	for ( sub = MC_SUB_FORMAT; sub <= MC_SUB_VOBJ && er >= E_OK; sub++ ) {
+	for ( sub = MC_SUB_FORMAT; sub < MC_SUBS && er >= E_OK; sub++ ) {
 		if ( w.n[sub] == 0 ) {
 			if ( s.recno[sub] >= 0 ) del[nd++] = s.recno[sub];
 			continue;
@@ -538,6 +522,118 @@ static void vop_changed( void )
 	g_changed = TRUE;
 }
 
+/* ---------------------------------------------------------------- what the desktop tells of the links */
+
+static TS_UUID	g_lch;			/* where the desktop says what was done to a link of the cards */
+static ID	g_lport;
+
+/* The record's object and that channel (DT_F_LINK): FALSE while there is none */
+static BOOL vop_named( TS_UUID *p_parent, TS_UUID *p_chan )
+{
+	if ( g_lport <= 0 ) return FALSE;
+	*p_parent = g_obj;
+	*p_chan = g_lch;
+	return TRUE;
+}
+
+/*
+ * What the desktop told of link vobjid of the cards (DT_HOW_LINK_VIEW,
+ * DT_HOW_LINK_KEEP): set in the field of whichever card holds it; a
+ * link to a copy (DT_HOW_LINK_ADD) has no field to go in, and is not put
+ */
+static void link_told( CONST T_DTANS *an )
+{
+	CTVIEW	v;
+	CTSET	set[CT_VIEW_SET];
+	TS_UUID	obj, vid, u;
+	UB	vs[TS_UUID_STRLEN + 1];
+	INT	n = ct_link_told(an, &obj, &vid, &v, set), i, f, len, max, k;
+	CTBUF	b;
+	UB	*tmp;
+	char	s[96];
+
+	if ( n <= 0 || memcmp(&obj, &g_obj, sizeof(obj)) != 0 ) return;
+	for ( i = 0; i < g_db.n; i++ ) {
+		for ( f = 0; f < g_db.nf; f++ ) {
+			CONST UB	*el;
+
+			if ( g_db.f[f].type != MC_T_LINK || ( el = mc_get(g_db.c[i], f) ) == NULL ) continue;
+			len = (INT)strlen((CONST char *)el);
+			if ( ct_attr_text(el, len, "vobjid", vs, (INT)sizeof(vs)) != TS_UUID_STRLEN
+			  || !ct_uuid_parse(vs, &u) || memcmp(&u, &vid, sizeof(u)) != 0 ) continue;
+			max = len + 512;
+			for ( k = 0; k < n; k++ ) {
+				if ( set[k].value != NULL ) max += 6 * (INT)strlen((CONST char *)set[k].value);
+			}
+			tmp = malloc((size_t)max);
+			if ( tmp == NULL ) {
+				note("link told: no memory");
+				return;
+			}
+			ct_buf(&b, tmp, max);
+			ct_link_edit(&b, el, len, set, n);
+			if ( !b.fail && mc_set(&g_db, g_db.c[i], f, b.p, b.n) >= E_OK ) {
+				g_changed = TRUE;
+				g_cw.dirty = TRUE;
+			}
+			free(tmp);
+			if ( an->how == DT_HOW_LINK_KEEP ) {
+				snprintf(s, sizeof(s), "link applist told: %s", ( set[0].value != NULL ) ? "kept as said" : "none");
+			} else {
+				snprintf(s, sizeof(s), "link view written back: %s,%s", v.sx, v.sy);
+			}
+			note(s);
+			return;
+		}
+	}
+}
+
+BOOL links_event( CONST T_OBNTM *m )
+{
+	static UB	*buf = NULL;
+	static SZ	cap = 0;
+	SZ		n;
+
+	if ( g_lport <= 0 || memcmp(&m->uuid, &g_lch, sizeof(TS_UUID)) != 0 ) return FALSE;
+	/* each notice whole, its tail after it */
+	while ( ( n = dq_read(g_lport, &buf, &cap, TMO_POL) ) >= (SZ)sizeof(T_DTANS) ) {
+		T_DTANS	*an = (T_DTANS *)buf;
+
+		if ( n < (SZ)sizeof(T_DTANS) + (SZ)an->tailsz ) an->tailsz = 0;	/* not one: shorter than it says */
+		link_told(an);
+	}
+	return TRUE;
+}
+
+void links_channel( void )
+{
+	T_OBCRE	c;
+	T_OBNTF	req;
+
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &g_lch) < E_OK ) return;
+	g_lport = ob_opn_obj(&g_lch, OB_OP_READ | OB_OP_ATRRD | OB_O_NOWAIT);
+	if ( g_lport <= 0 ) {
+		g_lport = 0;
+		(void)ob_del_obj(&g_lch);
+		return;
+	}
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE;
+	req.id = 4;
+	(void)ob_ntf_evt(g_lport, OB_REC_ANY, &req, g_port);
+}
+
+void links_channel_close( void )
+{
+	if ( g_lport > 0 ) {
+		ob_cls_obj(g_lport);
+		(void)ob_del_obj(&g_lch);
+		g_lport = 0;
+	}
+}
+
 static CONST T_TVVOP *vop( void )
 {
 	static T_TVVOP	h;
@@ -550,6 +646,7 @@ static CONST T_TVVOP *vop( void )
 		h.put = vop_put;
 		h.put_copy = vop_put_copy;
 		h.changed = vop_changed;
+		h.named = vop_named;
 	}
 	return &h;
 }
@@ -750,30 +847,35 @@ static ER obj_make( CONST char *name, CONST char *app, CONST char *appname, CONS
 /* A link to an object put in the tray, as a figure of it */
 static ER tray_link( CONST TS_UUID *u, CONST UB *name )
 {
-	UB	el[1024], fr[2048];
+	UB	el[1024];
 	CTLNK	l;
 	CTBUF	b;
 	T_TRREC	r;
 	INT	n = link_new_el(u, el, sizeof(el));
+	ER	er;
 
 	if ( n <= 0 ) return E_NOMEM;
 	l.el = el;
 	l.len = n;
 	l.name = name;
-	ct_buf(&b, fr, sizeof(fr));
+	out_open(&b, 4096);			/* the name whole */
 	(void)ct_frag(&b, &l, 1);
-	if ( b.fail ) return E_LIMIT;
+	if ( b.fail ) {
+		free(b.p);
+		return E_NOMEM;
+	}
 	memset(&r, 0, sizeof(r));
 	r.kind = TR_TAD;
 	r.data = b.p;
 	r.size = b.n;
-	return tr_psh_dat(&r, 1, name);
+	er = tr_psh_dat(&r, 1, name);
+	free(b.p);
+	return er;
 }
 
 void carry_rows_out( INT from, INT to )
 {
 	CTBUF	b, d;
-	UB	*t = malloc(OUT_MAX / 4);
 	TS_UUID	u;
 	T_DTREQ	rq;
 	T_DTANS	an;
@@ -781,17 +883,19 @@ void carry_rows_out( INT from, INT to )
 	ER	er;
 	UINT	seq;
 
-	if ( t == NULL ) return;
-	ct_buf(&b, t, OUT_MAX / 4);
+	out_open(&b, 64 * 1024);
 	mc_out_rows(&b, &g_db, from, to, TRUE, 0);
-	ct_buf(&d, g_out, OUT_MAX);
+	out_open(&d, b.n * 2 + 1024);
 	name = name_with(g_name, "のカード");
-	mc_text_doc(&d, b.p, b.n, (CONST UB *)( ( name != NULL ) ? name : "" ));
-	free(t);
+	if ( !b.fail ) mc_text_doc(&d, b.p, b.n, (CONST UB *)( ( name != NULL ) ? name : "" ));
 	if ( name == NULL || b.fail || d.fail ) {
+		free(b.p);
+		free(d.p);
 		free(name);
+		warn("カードを運べません。", "メモリが足りません。");
 		return;
 	}
+	free(b.p);
 	/* the rows go as a text of their own, whose link is put where the hand lets go */
 	memset(&rq, 0, sizeof(rq));
 	rq.req = DT_RQ_CARRY;
@@ -801,12 +905,14 @@ void carry_rows_out( INT from, INT to )
 	rq.look.frcol = rq.look.chcol = rq.look.tbcol = rq.look.bgcol = 0xFFFFFFFFU;
 	er = ask_desktop(&rq, &an, 30 * 60 * 1000);
 	if ( er < E_OK ) {
+		free(d.p);
 		free(name);
 		redraw_all();
 		return;
 	}
 	seq = rq.seq;
 	er = obj_make(name, "basic-text-editor", "基本文章編集", d.p, d.n, &u);
+	free(d.p);
 	free(name);
 	if ( er < E_OK ) return;
 	memset(&rq, 0, sizeof(rq));
@@ -899,14 +1005,34 @@ INT import_obj( CONST TS_UUID *u, INT at )
 	return r;
 }
 
+/*
+ * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
+ * said it takes, again while a set put in meanwhile makes it more
+ */
+static T_TRSTSV *tray_stsv( void )
+{
+	T_TRSTSV	*s;
+	ER		n = tr_get_stsv(NULL, 0), got;
+
+	while ( n > 0 ) {
+		s = malloc((size_t)n);
+		if ( s == NULL ) return NULL;
+		got = tr_get_stsv(s, n);
+		if ( got >= E_OK && got <= n ) return s;
+		free(s);
+		n = got;
+	}
+	return NULL;
+}
+
 /* ---------------------------------------------------------------- the tray */
 
 static BOOL hand_kinds( UINT *p_kinds )
 {
-	T_TRSTS	*s = malloc(sizeof(T_TRSTS));
+	T_TRSTSV *s = tray_stsv();
 	BOOL	yes = FALSE;
 
-	if ( s != NULL && tr_get_sts(s) >= E_OK && s->hand > 0 && s->hand <= TR_LEVELS ) {
+	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) {
 		*p_kinds = s->set[s->hand].kinds;
 		yes = TRUE;
 	}
@@ -923,17 +1049,24 @@ BOOL tray_has( void )
 
 void tray_menu( ID mid )
 {
-	static UB	rws[TR_LEVELS][WM_LABEL_MAX];
 	TS_UUID		td;
-	T_TRSTS		*s = malloc(sizeof(T_TRSTS));
-	INT		i;
+	T_TRSTSV	*s = tray_stsv();
+	UB		*rows;
+	INT		i, at = 0, room = 0;
 
 	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK && tr_get_sts(s) >= E_OK ) {
-		for ( i = 1; i <= s->nlevel && i <= TR_LEVELS; i++ ) {
-			snprintf((char *)rws[i - 1], WM_LABEL_MAX, "%d %s", i, (char *)s->set[i].name);
+	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
+		/* the rows one after another, each with its terminator: the list whole (stride 0) */
+		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
+		rows = malloc((size_t)room + 1);
+		if ( rows != NULL ) {
+			for ( i = 1; i <= s->nlevel; i++ ) {
+				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
+					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
+			}
+			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
+			free(rows);
 		}
-		(void)mn_set_lst(mid, &td, "tray.level", (CONST UB *)rws, WM_LABEL_MAX, s->nlevel);
 		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
 		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
 	}
@@ -949,11 +1082,10 @@ static UB *tray_frag( INT *p_len )
 	INT	i;
 
 	*p_len = 0;
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
+	for ( i = 0; ; i++ ) {	/* to the last record of the set: tr_ref_rec ends it */
 		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) return NULL;
-		if ( inf.kind == TR_TAD && inf.size > 0 && inf.size < 16 * 1024 * 1024 ) break;
+		if ( inf.kind == TR_TAD && inf.size > 0 && inf.size < 0x7FFFFFF0 ) break;
 	}
-	if ( i == TR_REC_MAX ) return NULL;
 	buf = malloc((size_t)inf.size + 1);
 	if ( buf == NULL ) return NULL;
 	if ( tr_rea_rec(TR_HAND, i, buf, inf.size, &asz) < E_OK || asz != inf.size ) {
@@ -969,15 +1101,21 @@ static ER push_text( CONST UB *t, INT n, CONST char *name )
 {
 	CTBUF	b;
 	T_TRREC	r;
+	ER	er;
 
-	ct_buf(&b, g_out, OUT_MAX);
+	out_open(&b, n * 2 + 256);
 	mc_text_doc(&b, t, n, NULL);
-	if ( b.fail ) return E_LIMIT;
+	if ( b.fail ) {
+		free(b.p);
+		return E_NOMEM;
+	}
 	memset(&r, 0, sizeof(r));
 	r.kind = TR_TAD;
 	r.data = b.p;
 	r.size = b.n;
-	return tr_psh_dat(&r, 1, (CONST UB *)name);
+	er = tr_psh_dat(&r, 1, (CONST UB *)name);
+	free(b.p);
+	return er;
 }
 
 void tray_copy_field( BOOL cut )
@@ -1000,18 +1138,18 @@ void tray_copy_field( BOOL cut )
 		l.el = mc_get(c, f);
 		l.len = (INT)strlen((CONST char *)l.el);
 		l.name = (CONST UB *)"";
-		ct_buf(&b, g_out, OUT_MAX);
+		out_open(&b, l.len + 1024);
 		(void)ct_frag(&b, &l, 1);
 		memset(&r, 0, sizeof(r));
 		r.kind = TR_TAD;
 		r.data = b.p;
 		r.size = b.n;
-		er = tr_psh_dat(&r, 1, (CONST UB *)"仮身1個");
+		er = b.fail ? E_NOMEM : tr_psh_dat(&r, 1, (CONST UB *)"仮身1個");
+		free(b.p);
 	} else {
-		UB	v[MC_VALUE_MAX + 8];
-		INT	n = mc_shown(&g_db, c, f, v, sizeof(v));
+		CONST UB	*v = mc_get(c, f);	/* a text or a number: what it holds, whole */
 
-		er = push_text(v, n, (CONST char *)v);
+		er = push_text(v, (INT)strlen((CONST char *)v), (CONST char *)v);
 	}
 	if ( er < E_OK ) {
 		say("トレーに入れられませんでした");
@@ -1104,18 +1242,17 @@ void tray_paste_field( BOOL take )
 
 void tray_copy_rows( INT from, INT to )
 {
-	UB	*t = malloc(OUT_MAX / 4);
 	CTBUF	b;
 	char	s[80];
 	INT	n = ( from < 0 ) ? mc_count(&g_db) : to - from + 1;
 
-	if ( t == NULL ) return;
-	ct_buf(&b, t, OUT_MAX / 4);
+	out_open(&b, 64 * 1024);
 	mc_out_rows(&b, &g_db, from, to, TRUE, 0);
 	snprintf(s, sizeof(s), "カード%d枚", n);
-	if ( b.fail || push_text(b.p, b.n, s) < E_OK ) say("トレーに入れられませんでした");
+	if ( b.fail ) say("メモリが足りないため、トレーに入れられませんでした");
+	else if ( push_text(b.p, b.n, s) < E_OK ) say("トレーに入れられませんでした");
 	else say("トレーへ複写しました");
-	free(t);
+	free(b.p);
 	snprintf(s, sizeof(s), "rows copied %d", n);
 	note(s);
 }
@@ -1131,8 +1268,9 @@ void tray_paste_rows( BOOL take )
 		say("トレーに複写できるものがありません");
 		return;
 	}
-	el = malloc(sizeof(CTEL) * 64);
-	k = ( el != NULL ) ? ct_links(x, len, el, 64) : 0;
+	k = ct_links(x, len, NULL, 0);		/* the links, as many as there are */
+	el = malloc(sizeof(CTEL) * (size_t)( k + 1 ));
+	k = ( el != NULL ) ? ct_links(x, len, el, k) : 0;
 	if ( k > 0 ) {
 		/* links: the objects they point at read in as cards */
 		INT	i;
@@ -1183,7 +1321,7 @@ ER export_obj( INT form, CONST UB *name )
 	ER	er;
 	char	s[160];
 
-	ct_buf(&b, g_out, OUT_MAX);
+	out_open(&b, 64 * 1024);
 	switch ( form ) {
 	case EX_MCARD:
 		{
@@ -1194,7 +1332,7 @@ ER export_obj( INT form, CONST UB *name )
 			er = wrecs_make(&w, name, TRUE);
 			if ( er >= E_OK ) er = obj_make((CONST char *)name, "tessronos-microcard", "マイクロカード", w.x, w.xn, &u);
 			if ( er >= E_OK && ( k = ob_opn_obj(&u, OB_OP_R | OB_OP_W | OB_O_EXCL) ) > 0 ) {
-				for ( sub = MC_SUB_FORMAT; sub <= MC_SUB_VOBJ && er >= E_OK; sub++ ) {
+				for ( sub = MC_SUB_FORMAT; sub < MC_SUBS && er >= E_OK; sub++ ) {
 					INT	r = -1;
 
 					if ( w.n[sub] == 0 ) continue;
@@ -1218,35 +1356,38 @@ ER export_obj( INT form, CONST UB *name )
 	case EX_AT:
 	case EX_CSV:
 		{
-			UB	*t = malloc(OUT_MAX / 2);
 			CTBUF	tb;
 
-			if ( t == NULL ) return E_NOMEM;
-			ct_buf(&tb, t, OUT_MAX / 2);
+			out_open(&tb, 64 * 1024);
 			if ( form == EX_AT ) mc_out_at(&tb, &g_db, TRUE);
 			else mc_out_rows(&tb, &g_db, -1, -1, TRUE, MC_OUT_HEAD | MC_OUT_CSV | MC_OUT_QUOTE);
-			mc_text_doc(&b, tb.p, tb.n, name);
-			free(t);
-			er = ( tb.fail || b.fail ) ? E_LIMIT : obj_make((CONST char *)name, "basic-text-editor", "基本文章編集", b.p, b.n, &u);
+			if ( !tb.fail ) mc_text_doc(&b, tb.p, tb.n, name);
+			er = ( tb.fail || b.fail ) ? E_NOMEM : obj_make((CONST char *)name, "basic-text-editor", "基本文章編集", b.p, b.n, &u);
+			free(tb.p);
 		}
 		break;
 	case EX_SHEET:
 		{
 			CXSHEET	*sh = malloc(sizeof(CXSHEET));
 
-			if ( sh == NULL ) return E_NOMEM;
+			if ( sh == NULL ) {
+				free(b.p);
+				return E_NOMEM;
+			}
 			cx_init(sh);
 			mc_out_sheet(sh, &g_db, TRUE);
 			cx_order(sh);
 			cx_write(&b, sh, name, NULL, NULL);
 			cx_free_all(sh);
 			free(sh);
-			er = b.fail ? E_LIMIT : obj_make((CONST char *)name, "basic-calc-editor", "基本表計算", b.p, b.n, &u);
+			er = b.fail ? E_NOMEM : obj_make((CONST char *)name, "basic-calc-editor", "基本表計算", b.p, b.n, &u);
 		}
 		break;
 	default:
+		free(b.p);
 		return E_PAR;
 	}
+	free(b.p);
 	if ( er < E_OK ) return er;
 	(void)tray_link(&u, name);
 	snprintf(s, sizeof(s), "exported %d %s", form, (char *)name);
@@ -1258,25 +1399,66 @@ ER export_obj( INT form, CONST UB *name )
 
 /* ---------------------------------------------------------------- 差し込み */
 
-/* The layouts: the objects of the layout cabinet's links */
-INT layout_names( UB (*names)[MC_LAYOUT_NAME], TS_UUID *objs, INT max )
+/*
+ * The layouts: the objects of the layout cabinet's links, as many as it
+ * has, with room for 'before' more ahead of them. The names (each as
+ * long as it is) and objects are in memory of their own (layout_names_free
+ * and free); -1, and NULL both, without it.
+ */
+INT layout_names( UB ***p_names, TS_UUID **p_objs, INT before )
 {
-	TS_UUID	cab;
+	TS_UUID	cab, *objs;
 	RECS	s;
-	CTEL	el[32];
-	INT	n = 0, k, i;
+	CTEL	*el = NULL;
+	UB	**names;
+	INT	n = 0, k = 0, i;
+	BOOL	have = FALSE;
 
-	if ( g_db.layout == NULL || !link_target(g_db.layout, &cab) ) return 0;
-	if ( recs_read(&cab, &s) < E_OK ) return 0;
-	k = ( s.rs.x != NULL ) ? ct_links(s.rs.x, s.rs.xn, el, 32) : 0;
-	for ( i = 0; i < k && n < max; i++ ) {
-		if ( !ct_target(s.rs.x + el[i].at, el[i].len, &objs[n]) ) continue;
-		/* MC_LAYOUT_NAME is the card file's room for a layout's name: what fits, at a whole letter */
-		if ( ob_ref_nam(&objs[n], names[n], MC_LAYOUT_NAME, NULL) < E_OK || names[n][0] == 0 ) continue;
+	*p_names = NULL;
+	*p_objs = NULL;
+	if ( g_db.layout != NULL && link_target(g_db.layout, &cab) && recs_read(&cab, &s) >= E_OK ) {
+		have = TRUE;
+		k = ( s.rs.x != NULL ) ? ct_links(s.rs.x, s.rs.xn, NULL, 0) : 0;
+	}
+	names = calloc((size_t)( before + k + 1 ), sizeof(UB *));
+	objs = malloc(sizeof(TS_UUID) * (size_t)( before + k + 1 ));
+	if ( k > 0 ) el = malloc(sizeof(CTEL) * (size_t)k);
+	if ( names == NULL || objs == NULL || ( k > 0 && el == NULL ) ) {
+		free(names);
+		free(objs);
+		free(el);
+		if ( have ) recs_free(&s);
+		return -1;
+	}
+	if ( k > 0 ) k = ct_links(s.rs.x, s.rs.xn, el, k);
+	for ( i = 0; i < k; i++ ) {
+		UB	*nm;
+
+		if ( !ct_target(s.rs.x + el[i].at, el[i].len, &objs[before + n]) ) continue;
+		nm = ui_obj_name(&objs[before + n]);		/* whole */
+		if ( nm == NULL ) continue;
+		if ( nm[0] == 0 ) {
+			free(nm);
+			continue;
+		}
+		names[before + n] = nm;
 		n++;
 	}
-	recs_free(&s);
+	free(el);
+	if ( have ) recs_free(&s);
+	*p_names = names;
+	*p_objs = objs;
 	return n;
+}
+
+/* The names layout_names made (n of them after the 'before' ahead) and the table */
+void layout_names_free( UB **names, INT before, INT n )
+{
+	INT	i;
+
+	if ( names == NULL ) return;
+	for ( i = 0; i < n; i++ ) free(names[before + i]);
+	free(names);
 }
 
 /* The pages put in one record: a text's one after another with a break between, a figure's down */
@@ -1349,10 +1531,35 @@ static ER prn_put( void *arg, CONST UB *xml, INT n )
  * of pages that the desktop is asked to print (DT_RQ_PRINT). The
  * desktop's panels say how; the file it writes goes on the desktop.
  */
+/*
+ * 印刷 asked of the desktop and not answered yet (ts/tvwork.h,
+ * TV_PRINTS): the answer comes when 基本印刷 has printed or been put
+ * away, and the window goes on being drawn and worked meanwhile
+ */
+static TV_PRINTS	g_prn;
+
+static void printed( ER er, void *arg )
+{
+	char	s[48];
+
+	snprintf(s, sizeof(s), "print answered %d", (INT)er);
+	note(s);
+}
+
+BOOL print_event( CONST T_OBNTM *m )
+{
+	return tw_print_event(&g_prn, m);
+}
+
+void prints_drop( void )
+{
+	tw_print_drop(&g_prn);
+}
+
 ER merge_print( CONST UB *layout_name, BOOL one )
 {
-	UB		names[16][MC_LAYOUT_NAME];
-	TS_UUID		objs[16];
+	UB		**names = NULL;
+	TS_UUID		*objs = NULL;
 	RECS		s;
 	CONST UB	*x = NULL;
 	INT		xn = 0, nl, k, n, *idx;
@@ -1360,27 +1567,36 @@ ER merge_print( CONST UB *layout_name, BOOL one )
 	MCPRINT		*p = mc_print_of(&g_db, layout_name);
 	MCSINK		sink;
 	MCPSINK		ps;
-	T_UIPRN		up;
+	T_UIPRN		*up = tw_print_room(&g_prn);
 	UB		*work, *page;
 	ER		er;
 	char		line[160];
 	BOOL		fig = FALSE;
 
+	if ( up == NULL ) {
+		say("前の印刷が終わってから印刷してください");
+		return E_ABORT;
+	}
 	memset(&s, 0, sizeof(s));
 	if ( layout_name[0] != 0 ) {
-		nl = layout_names(names, objs, 16);
+		nl = layout_names(&names, &objs, 0);
+		if ( nl < 0 ) return E_NOMEM;
 		for ( k = 0; k < nl && strcmp((char *)names[k], (CONST char *)layout_name) != 0; k++ ) ;
 		if ( k == nl || recs_read(&objs[k], &s) < E_OK || s.rs.x == NULL ) {
+			layout_names_free(names, 0, nl);
+			free(objs);
 			recs_free(&s);
 			return E_NOEXS;
 		}
+		layout_names_free(names, 0, nl);
+		free(objs);
 		x = s.rs.x;
 		xn = s.rs.xn;
 		fig = (BOOL)( strstr((CONST char *)x, "<figure") != NULL );
 	}
 	idx = malloc(sizeof(INT) * (size_t)( g_db.n + 1 ));
-	work = malloc(4 * 1024 * 1024);
-	page = malloc(4 * 1024 * 1024 + 4096);
+	work = malloc(256 * 1024);		/* the first room for a page: a longer one is made larger */
+	page = malloc(256 * 1024 + 4096);
 	if ( idx == NULL || work == NULL || page == NULL ) {
 		free(idx);
 		free(work);
@@ -1388,35 +1604,38 @@ ER merge_print( CONST UB *layout_name, BOOL one )
 		recs_free(&s);
 		return E_NOMEM;
 	}
-	er = ui_prn_open(&up, &g_obj);
+	er = ui_prn_open(up, &g_obj);
 	if ( er >= E_OK ) {
 		n = mc_targets(&g_db, one, g_cur, idx, g_db.n);
 		memset(&mi, 0, sizeof(mi));
 		mi.name = ui_obj_name(&g_obj);		/* whole; NULL: %N puts nothing */
 		today(&mi.y, &mi.m, &mi.d);
 		mi.pages = mc_pages(&g_db, p, fig, (BOOL)( x == NULL ), n);
-		mc_prn_sink(&sink, &ps, p, page, 4 * 1024 * 1024 + 4096, prn_put, &up);
-		er = mc_merge(&g_db, p, x, xn, idx, n, &mi, &sink, work, 4 * 1024 * 1024);
+		mc_prn_sink(&sink, &ps, p, page, 256 * 1024 + 4096, prn_put, up);
+		er = mc_merge(&g_db, p, x, xn, idx, n, &mi, &sink, work, 256 * 1024);
 		free(mi.name);
 		if ( er >= E_OK && ps.er < E_OK ) er = ps.er;
-		if ( er >= E_OK ) er = ui_prn_ready(&up);
+		if ( er >= E_OK ) er = ui_prn_ready(up);
 		snprintf(line, sizeof(line), "print %s cards %d pages %d (%d)",
 			 layout_name[0] ? (CONST char *)layout_name : "list", n, ps.pages, (INT)er);
 		note(line);
 		if ( er >= E_OK ) {
 			T_DTREQ	rq;
-			T_DTANS	an;
 
 			memset(&rq, 0, sizeof(rq));
 			rq.req = DT_RQ_PRINT;
-			rq.target = up.obj;
+			rq.target = up->obj;
 			(void)dq_part(&g_dq, DT_TAIL_NAME, g_name, -1);
-			/* the person works the desktop's panels: as long as that takes */
-			er = ask_desktop(&rq, &an, 60 * 60 * 1000);
-			snprintf(line, sizeof(line), "print answered %d", (INT)er);
-			note(line);
+			/* the person works the desktop's panels: answered whenever that ends */
+			er = dq_print(&g_dq, &g_prn, up, &rq, &g_cw.win, g_port, printed, NULL);
+			if ( er >= E_OK ) note("print asked");
+			else {
+				snprintf(line, sizeof(line), "print answered %d", (INT)er);
+				note(line);
+			}
+		} else {
+			ui_prn_close(up);
 		}
-		ui_prn_close(&up);
 	}
 	free(idx);
 	free(work);
@@ -1427,8 +1646,8 @@ ER merge_print( CONST UB *layout_name, BOOL one )
 
 ER merge_obj( CONST UB *layout_name, BOOL one )
 {
-	UB		names[16][MC_LAYOUT_NAME];
-	TS_UUID		objs[16], u;
+	UB		**names = NULL;
+	TS_UUID		*objs = NULL, u;
 	RECS		s;
 	CONST UB	*x = NULL;
 	INT		xn = 0, nl, k, n, *idx;
@@ -1444,18 +1663,23 @@ ER merge_obj( CONST UB *layout_name, BOOL one )
 
 	memset(&s, 0, sizeof(s));
 	if ( layout_name[0] != 0 ) {
-		nl = layout_names(names, objs, 16);
+		nl = layout_names(&names, &objs, 0);
+		if ( nl < 0 ) return E_NOMEM;
 		for ( k = 0; k < nl && strcmp((char *)names[k], (CONST char *)layout_name) != 0; k++ ) ;
 		if ( k == nl || recs_read(&objs[k], &s) < E_OK || s.rs.x == NULL ) {
+			layout_names_free(names, 0, nl);
+			free(objs);
 			recs_free(&s);
 			return E_NOEXS;
 		}
+		layout_names_free(names, 0, nl);
+		free(objs);
 		x = s.rs.x;
 		xn = s.rs.xn;
 		fig = (BOOL)( strstr((CONST char *)x, "<figure") != NULL );
 	}
 	idx = malloc(sizeof(INT) * (size_t)( g_db.n + 1 ));
-	work = malloc(4 * 1024 * 1024);
+	work = malloc(256 * 1024);		/* the first room for a page: a longer one is made larger */
 	if ( idx == NULL || work == NULL ) {
 		free(idx);
 		free(work);
@@ -1467,24 +1691,25 @@ ER merge_obj( CONST UB *layout_name, BOOL one )
 	mi.name = ui_obj_name(&g_obj);			/* whole; NULL: %N puts nothing */
 	today(&mi.y, &mi.m, &mi.d);
 	mi.pages = mc_pages(&g_db, p, fig, (BOOL)( x == NULL ), n);
-	ct_buf(&b, g_out, OUT_MAX);
+	out_open(&b, 256 * 1024);		/* the merged object, made larger as it is written */
 	o.b = &b;
 	sink.arg = &o;
 	sink.start = os_start;
 	sink.page = os_page;
 	sink.end = os_end;
-	er = mc_merge(&g_db, p, x, xn, idx, n, &mi, &sink, work, 4 * 1024 * 1024);
+	er = mc_merge(&g_db, p, x, xn, idx, n, &mi, &sink, work, 256 * 1024);
 	free(mi.name);
 	free(idx);
 	free(work);
 	recs_free(&s);
-	if ( er >= E_OK && b.fail ) er = E_LIMIT;
+	if ( er >= E_OK && b.fail ) er = E_NOMEM;
 	name = name_with(g_name, "の差し込み");
 	if ( er >= E_OK && name == NULL ) er = E_NOMEM;
 	if ( er >= E_OK ) {
 		er = fig ? obj_make(name, "basic-figure-editor", "基本図形編集", b.p, b.n, &u)
 			 : obj_make(name, "basic-text-editor", "基本文章編集", b.p, b.n, &u);
 	}
+	free(b.p);
 	snprintf(line, sizeof(line), "merged %s cards %d pages %d (%d)", layout_name[0] ? (CONST char *)layout_name : "list", n,
 		 mi.pages, (INT)er);
 	note(line);

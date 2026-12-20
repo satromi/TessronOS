@@ -19,6 +19,8 @@
 #include "kernel.h"
 #include "sysmgr.h"
 #include "device.h"
+#include <ts/time.h>
+#include <ts/blk.h>
 
 #if USE_DEVICE
 
@@ -160,10 +162,141 @@ EXPORT void knl_delOpnCB( OpnCB *opncb, BOOL free )
 }
 
 /*
+ * What each unit of a disk has done, as Linux's diskstats tells it: the
+ * reads and writes of data that ended -- how many, their bytes and the
+ * time each took from the request to its end --, the requests under way,
+ * the time any was under way, and the time of every request added up.
+ * Kept by device and unit (devid), made by the unit's first request and
+ * kept while the system runs; read with knl_dev_io_get. Under LockDM.
+ */
+typedef struct devio {
+	struct devio	*next;
+	ID		devid;
+	UD		n[2], bytes[2], ns[2];	/* [0] reads, [1] writes */
+	INT		busy;			/* requests under way */
+	UD		busy_at;		/* when the first of them was asked */
+	UD		busy_ns, wait_ns;
+} DEVIO;
+
+#define DEVIO_HASH	64
+
+LOCAL DEVIO	*devio_tab[DEVIO_HASH];
+
+LOCAL UD devio_now( void )
+{
+	UD	ns = 0;
+
+	(void)ts_get_mono(&ns);
+	return ( ns != 0 ) ? ns : 1;		/* 0 is "not counted" */
+}
+
+LOCAL DEVIO *devio_of( ID devid, BOOL make )
+{
+	DEVIO	**h = &devio_tab[(UINT)devid % DEVIO_HASH], *d;
+
+	for ( d = *h; d != NULL; d = d->next ) {
+		if ( d->devid == devid ) return d;
+	}
+	if ( !make ) return NULL;
+	d = (DEVIO *)Kmalloc(sizeof(DEVIO));
+	if ( d == NULL ) return NULL;
+	knl_memset(d, 0, sizeof(*d));
+	d->devid = devid;
+	d->next = *h;
+	*h = d;
+	return d;
+}
+
+/* A request begun: counted when it reads or writes a disk's data */
+LOCAL void devio_begin( ReqCB *reqcb, DevCB *devcb, D start, INT cmd )
+{
+	DEVIO	*d;
+
+	reqcb->t0 = 0;
+	if ( ( devcb->ddev.devatr & TD_DEVTYPE ) != TDK_DISK
+	  || !( start >= 0 || ( cmd == TDC_WRITE && start == TDN_FUAWRITE ) ) ) {
+		return;
+	}
+	d = devio_of(reqcb->req.devid, TRUE);
+	if ( d == NULL ) return;
+	reqcb->t0 = devio_now();
+	if ( d->busy++ == 0 ) d->busy_at = reqcb->t0;
+}
+
+/* A request let go (ended, failed or taken back): no longer under way; ok: it ended well, counted */
+LOCAL void devio_end( ReqCB *reqcb, BOOL ok )
+{
+	DEVIO	*d;
+	UD	now, took, bytes;
+	INT	w;
+
+	if ( reqcb->t0 == 0 ) return;
+	d = devio_of(reqcb->req.devid, FALSE);
+	if ( d != NULL ) {
+		now = devio_now();
+		took = ( now > reqcb->t0 ) ? now - reqcb->t0 : 0;
+		d->wait_ns += took;
+		if ( --d->busy <= 0 ) {
+			d->busy = 0;
+			d->busy_ns += ( now > d->busy_at ) ? now - d->busy_at : 0;
+		}
+		if ( ok && reqcb->opncb != NULL ) {
+			w = ( reqcb->req.cmd == TDC_WRITE ) ? 1 : 0;
+			if ( reqcb->req.start == TDN_FUAWRITE ) {
+				bytes = (UD)( (CONST T_DEVFUA *)reqcb->req.buf )->size;
+			} else {
+				bytes = (UD)reqcb->req.asize;		/* the disks' drivers count in bytes, whole blocks */
+			}
+			d->n[w]++;
+			d->bytes[w] += bytes;
+			d->ns[w] += took;
+		}
+	}
+	reqcb->t0 = 0;
+}
+
+/*
+ * What a disk's unit has done (devio): with all, of every unit of the
+ * device added up, as Linux counts a disk's partitions in the disk.
+ * out: reads, bytes read, ms reading, writes, bytes written, ms writing,
+ * requests under way, ms with any under way, ms of all requests. FALSE
+ * when nothing of it has been asked yet.
+ */
+EXPORT BOOL knl_dev_io_get( ID devid, BOOL all, UD out[9] )
+{
+	DEVIO	*d;
+	UD	now = devio_now();
+	INT	i;
+	BOOL	any = FALSE;
+
+	knl_memset(out, 0, sizeof(UD) * 9);
+	LockDM();
+	for ( i = 0; i < DEVIO_HASH; i++ ) {
+		for ( d = devio_tab[i]; d != NULL; d = d->next ) {
+			if ( !( d->devid == devid || ( all && ( d->devid >> 8 ) == ( devid >> 8 ) ) ) ) continue;
+			any = TRUE;
+			out[0] += d->n[0];
+			out[1] += d->bytes[0];
+			out[2] += d->ns[0] / 1000000ULL;
+			out[3] += d->n[1];
+			out[4] += d->bytes[1];
+			out[5] += d->ns[1] / 1000000ULL;
+			out[6] += (UD)d->busy;
+			out[7] += ( d->busy_ns + ( ( d->busy > 0 && now > d->busy_at ) ? now - d->busy_at : 0 ) )
+				  / 1000000ULL;
+			out[8] += d->wait_ns / 1000000ULL;
+		}
+	}
+	UnlockDM();
+	return any;
+}
+
+/*
  * Free request management block
  */
 EXPORT void knl_delReqCB( ReqCB *reqcb )
 {
+	devio_end(reqcb, FALSE);
 	QueRemove(&reqcb->q);
 
 	QueInsert(&reqcb->q, &knl_FreeReqCB);
@@ -625,6 +758,7 @@ EXPORT ID knl_request( ID dd, D start, void *buf, SZ size, TMO tmout, INT cmd )
 	reqcb->req.buf    = buf;
 	reqcb->req.asize  = 0;
 	reqcb->req.error  = 0;
+	devio_begin(reqcb, devcb, start, cmd);
 
 	/* Indicate that it is during processing */
 	reqcb->tskid = tk_get_tid();
@@ -701,14 +835,23 @@ err_ret:
 	return ercd;
 }
 
-/* A time out in microseconds as the drivers take it, in milliseconds, not shorter */
-LOCAL TMO tmo_ms( TMO_U tmout_u )
+/*
+ * A time out in microseconds as the drivers take it: in milliseconds, not
+ * shorter. TMO_FEVR stays without a limit. Any other negative value, and
+ * a time longer than a TMO holds in milliseconds (about 24.8 days), is
+ * E_PAR: a finite time is never taken for one without a limit.
+ */
+LOCAL ER tmo_ms( TMO_U tmout_u, TMO *tmout )
 {
-	if ( tmout_u < 0 ) {
-		return TMO_FEVR;
+	if ( tmout_u == TMO_FEVR ) {
+		*tmout = TMO_FEVR;
+		return E_OK;
 	}
-	tmout_u = ( tmout_u + 999 ) / 1000;
-	return ( tmout_u > 0x7FFFFFFF ) ? TMO_FEVR : (TMO)tmout_u;
+	if ( tmout_u < 0 || tmout_u > (TMO_U)0x7FFFFFFF * 1000 ) {
+		return E_PAR;
+	}
+	*tmout = (TMO)( ( tmout_u + 999 ) / 1000 );
+	return E_OK;
 }
 
 /*
@@ -716,7 +859,27 @@ LOCAL TMO tmo_ms( TMO_U tmout_u )
  */
 SYSCALL ID tk_rea_dev_du( ID dd, D start_d, void *buf, SZ size, TMO_U tmout_u )
 {
-	return knl_request(dd, start_d, buf, size, tmo_ms(tmout_u), TDC_READ);
+	TMO	tmout;
+	ER	ercd = tmo_ms(tmout_u, &tmout);
+
+	if ( ercd < E_OK ) {
+		return ercd;
+	}
+	return knl_request(dd, start_d, buf, size, tmout, TDC_READ);
+}
+
+/*
+ * The synchronous reads of devices' data (the start not negative) since
+ * the system started, of every device and task: how many, and the bytes
+ * read. What a program costs as it starts is measured by them
+ * (knl_dev_rd_get, read before and after).
+ */
+LOCAL UD	dev_rd_n, dev_rd_bytes;
+
+EXPORT void knl_dev_rd_get( UD out[2] )
+{
+	out[0] = __atomic_load_n(&dev_rd_n, __ATOMIC_RELAXED);
+	out[1] = __atomic_load_n(&dev_rd_bytes, __ATOMIC_RELAXED);
 }
 
 /*
@@ -731,6 +894,10 @@ SYSCALL ER tk_srea_dev_d( ID dd, D start_d, void *buf, SZ size, SZ *asize )
 		return ercd;
 	}
 	ercd = tk_wai_dev(dd, ercd, asize, &ioercd, TMO_FEVR);
+	if ( ercd >= E_OK && ioercd >= E_OK && start_d >= 0 ) {
+		__atomic_add_fetch(&dev_rd_n, 1, __ATOMIC_RELAXED);
+		__atomic_add_fetch(&dev_rd_bytes, (UD)*asize, __ATOMIC_RELAXED);
+	}
 	return ( ercd < E_OK ) ? ercd : ioercd;
 }
 
@@ -739,7 +906,13 @@ SYSCALL ER tk_srea_dev_d( ID dd, D start_d, void *buf, SZ size, SZ *asize )
  */
 SYSCALL ID tk_wri_dev_du( ID dd, D start_d, CONST void *buf, SZ size, TMO_U tmout_u )
 {
-	return knl_request(dd, start_d, (void *)buf, size, tmo_ms(tmout_u), TDC_WRITE);
+	TMO	tmout;
+	ER	ercd = tmo_ms(tmout_u, &tmout);
+
+	if ( ercd < E_OK ) {
+		return ercd;
+	}
+	return knl_request(dd, start_d, (void *)buf, size, tmout, TDC_WRITE);
 }
 
 /*
@@ -935,7 +1108,8 @@ SYSCALL ID tk_wai_dev( ID dd, ID reqid, SZ *asize, ER *ioer, TMO tmout )
 		goto err_ret2;
 	}
 
-	/* Unregister completed request */
+	/* Unregister completed request, counted as it ended */
+	devio_end(REQCB(reqid), (BOOL)( REQCB(reqid)->req.error >= E_OK ));
 	knl_delReqCB(REQCB(reqid));
 
 	UnlockDM();

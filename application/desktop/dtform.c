@@ -27,8 +27,10 @@
 #include <ts/tad.h>
 #include <ts/tadview.h>
 #include <ts/uuid.h>
+#include <ts/sysdef.h>
 #include <ts/fn.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define KEY_ENTER	0x28
 
@@ -45,11 +47,15 @@ EXPORT void dt_pn_text( UB *to, INT max, CONST char *s )
  * eight wide and four in, and what is inside keeps clear of it.
  */
 
-EXPORT T_WMPANEL *dt_pn_new( INT w, INT h )
+EXPORT T_WMPANEL *dt_pn_new( INT kind, INT w, INT h )
 {
 	T_WMPANEL	*p = wm_panel_new(0);
 
 	if ( p != NULL ) {
+		/* the kind under the desktop's definitions, which a script names it by */
+		if ( kind != DT_PNL_NONE && ts_str_to_uuid(SYSDEF_PANEL_DESKTOP, &p->box) >= E_OK ) {
+			p->defnum = kind;
+		}
 		p->num = 2;
 		p->kind = WM_PNL_PLAIN;
 		p->r.right = w + 2 * DT_PN_IN;
@@ -128,7 +134,7 @@ EXPORT UINT dt_pn_run( DTWIN *d, T_WMPANEL *def, INT *p_pid )
 	T_WMWIN	w;
 	T_WMEV	ev;
 	INT	pid, cx, cy, pw, ph;
-	UINT	ans = WM_ANS_NONE;
+	UINT	ans = WM_ANS_NONE, taken;
 
 	*p_pid = -1;
 	if ( wm_ref(d->wid, &w) < E_OK ) {
@@ -156,11 +162,18 @@ EXPORT UINT dt_pn_run( DTWIN *d, T_WMPANEL *def, INT *p_pid )
 	wm_panel_draw(pid);
 	wm_update();
 
+	/* every input seen here while it is up; the programs' frames are still worked */
+	taken = wm_input_grab(WM_GRAB_SEE | WM_GRAB_KEYS);
+#ifdef USE_UITEST
+	/* from here what is typed is the panel's: a test types into it once it sees this */
+	DLOG(APP, (UB *)"TessronOS desktop: panel up\n");
+#endif
 	while ( ans == WM_ANS_NONE ) {
 		if ( dt_stopping() ) {
 			ans = WM_ANS_CANCEL;	/* dt_quit ends the session: nobody is left to answer */
 			break;
 		}
+		dt_requests_short();	/* what programs ask that needs no answer of the person's */
 		if ( wm_read_event(&ev, 2000) < E_OK ) {
 			continue;
 		}
@@ -172,7 +185,8 @@ EXPORT UINT dt_pn_run( DTWIN *d, T_WMPANEL *def, INT *p_pid )
 		if ( ( ev.type == HID_EV_KEY_DOWN || ev.type == HID_EV_KEY_UP ) && ev.wid != d->wid ) {
 			continue;
 		}
-		if ( ev.type == HID_EV_KEY_DOWN && ev.code == KEY_ENTER ) {
+		/* Enter agrees, unless a box is converting: then it commits what is being converted */
+		if ( ev.type == HID_EV_KEY_DOWN && ev.code == KEY_ENTER && !wm_panel_composing(pid) ) {
 			ans = WM_ANS_OK;
 			break;
 		}
@@ -195,11 +209,13 @@ EXPORT UINT dt_pn_run( DTWIN *d, T_WMPANEL *def, INT *p_pid )
 		}
 		wm_update();
 	}
+	(void)wm_input_grab(taken);
 
 	return ans;
 }
 
 LOCAL INT pn_fit_width( CONST char *l1, CONST char *l2, INT least );
+LOCAL INT pn_button_width( CONST char *label );
 
 /*
  * A question that answers itself if it is not answered: Enter or the
@@ -216,14 +232,16 @@ EXPORT BOOL dt_confirm_timed( DTWIN *d, CONST char *CONST *lines, INT nline,
 	T_WMEV		ev;
 	UD		now = 0, end;
 	INT		pid, i, pw = 480, ph = 24 * nline + 56;
-	UINT		ans = WM_ANS_NONE;
+	INT		bn = pn_button_width(no), by = pn_button_width(yes);
+	UINT		ans = WM_ANS_NONE, taken;
 
 	for ( i = 0; i < nline; i++ ) {
 		INT	t = pn_fit_width(lines[i], NULL, 480);
 
 		if ( t > pw ) pw = t;
 	}
-	def = dt_pn_new(pw, ph);
+	if ( pw < bn + by + 38 ) pw = bn + by + 38;
+	def = dt_pn_new(DT_PNL_TIMED, pw, ph);
 	if ( def == NULL || wm_ref(d->wid, &w) < E_OK ) {
 		wm_panel_free(def);
 		return FALSE;
@@ -232,9 +250,9 @@ EXPORT BOOL dt_confirm_timed( DTWIN *d, CONST char *CONST *lines, INT nline,
 	for ( i = 0; i < nline; i++ ) {
 		dt_pn_add(def, WM_PT_LABEL, 0, 14, 10 + i * 24, pw - 28, 22, lines[i]);
 	}
-	pt = dt_pn_add(def, WM_PT_BUTTON, DT_PN_CANCEL, pw - 212, ph - 36, 94, 26, no);
+	pt = dt_pn_add(def, WM_PT_BUTTON, DT_PN_CANCEL, pw - 24 - by - bn, ph - 36, bn, 26, no);
 	if ( pt != NULL ) pt->answer = WM_ANS_CANCEL;
-	pt = dt_pn_add(def, WM_PT_BUTTON | P_EMPHAS, DT_PN_OK, pw - 108, ph - 36, 94, 26, yes);
+	pt = dt_pn_add(def, WM_PT_BUTTON | P_EMPHAS, DT_PN_OK, pw - 14 - by, ph - 36, by, 26, yes);
 	if ( pt != NULL ) pt->answer = WM_ANS_OK;
 	pid = wm_panel_open_centre(d->wid, def);
 	wm_panel_free(def);
@@ -246,12 +264,14 @@ EXPORT BOOL dt_confirm_timed( DTWIN *d, CONST char *CONST *lines, INT nline,
 	wm_update();
 	(void)ts_get_mono(&now);
 	end = now + (UD)ms * 1000000ULL;
+	taken = wm_input_grab(WM_GRAB_SEE | WM_GRAB_KEYS);
 	while ( ans == WM_ANS_NONE ) {
 		(void)ts_get_mono(&now);
 		if ( now >= end ) {
 			ans = WM_ANS_CANCEL;
 			break;
 		}
+		dt_requests_short();	/* what programs ask that needs no answer of the person's */
 		if ( wm_read_event(&ev, 500) < E_OK ) {
 			continue;
 		}
@@ -261,10 +281,16 @@ EXPORT BOOL dt_confirm_timed( DTWIN *d, CONST char *CONST *lines, INT nline,
 		 * window's: the panel is answered only by what is typed to it
 		 */
 		if ( ( ev.type == HID_EV_KEY_DOWN || ev.type == HID_EV_KEY_UP ) && ev.wid != d->wid ) {
+			if ( ev.type == HID_EV_KEY_DOWN ) {
+				DLOG(APP, (UB *)"TessronOS desktop: confirm: key 0x%x went to window %d, not %d: not the panel's\n",
+					  (INT)ev.code, (INT)ev.wid, (INT)d->wid);
+			}
 			continue;
 		}
 		if ( ev.type == HID_EV_KEY_DOWN ) {
 			ans = ( ev.code == KEY_ENTER ) ? WM_ANS_OK : WM_ANS_CANCEL;
+			DLOG(APP, (UB *)"TessronOS desktop: confirm: key 0x%x answers %s\n", (INT)ev.code,
+				  ( ans == WM_ANS_OK ) ? "yes" : "no");
 			break;
 		}
 		if ( wm_panel_event(pid, &ev, &ans) < E_OK ) {
@@ -272,6 +298,7 @@ EXPORT BOOL dt_confirm_timed( DTWIN *d, CONST char *CONST *lines, INT nline,
 		}
 		wm_update();
 	}
+	(void)wm_input_grab(taken);
 	dt_pn_done(d, pid);
 	return (BOOL)( ans == WM_ANS_OK );
 }
@@ -291,7 +318,7 @@ EXPORT void dt_identify( DTWIN *d, INT ms )
 	for ( i = 0; i < n; i++ ) {
 		pid[i] = -1;
 		if ( ts_disp_screen(i, &x, &y, &w, &h) < E_OK ) continue;
-		def = dt_pn_new(200, 64);
+		def = dt_pn_new(DT_PNL_SCREEN, 200, 64);
 		if ( def == NULL ) continue;
 		tm_sprintf((UB *)t, (UB *)"画面 %d", i + 1);
 		(void)dt_pn_add(def, WM_PT_LABEL, 0, 14, 20, 172, 24, t);
@@ -300,7 +327,7 @@ EXPORT void dt_identify( DTWIN *d, INT ms )
 		if ( pid[i] >= 0 ) wm_panel_draw(pid[i]);
 	}
 	wm_update();
-	tm_printf((UB *)"TessronOS desktop: the screens' numbers shown, %d\n", n);
+	DLOG(APP, (UB *)"TessronOS desktop: the screens' numbers shown, %d\n", n);
 	tk_dly_tsk((RELTIM)ms);
 	for ( i = 0; i < n; i++ ) {
 		if ( pid[i] >= 0 ) wm_panel_close(pid[i]);
@@ -359,7 +386,7 @@ EXPORT UB *dt_cat( CONST char *s, ... )
 	va_end(ap);
 	out = (UB *)Kmalloc((size_t)n + 1);
 	if ( out == NULL ) {
-		tm_printf((UB *)"desktop: no memory for a message of %d bytes\n", (INT)n);
+		DLOG(APP, (UB *)"desktop: no memory for a message of %d bytes\n", (INT)n);
 		return NULL;
 	}
 	n = 0;
@@ -393,7 +420,7 @@ EXPORT UB *dt_vol_label( CONST char *path )
 		size = asz;
 		lab = (UB *)Kmalloc((size_t)size);
 		if ( lab == NULL ) {
-			tm_printf((UB *)"desktop: no memory for a volume label of %d bytes\n", (INT)size);
+			DLOG(APP, (UB *)"desktop: no memory for a volume label of %d bytes\n", (INT)size);
 			return NULL;
 		}
 	}
@@ -416,7 +443,7 @@ LOCAL BOOL ask_text( DTWIN *d, CONST char *p1, CONST char *p2,
 	INT		w = ( p2 != NULL ) ? 620 : 460;
 	UINT		ans;
 
-	def = dt_pn_new(w, ( p2 != NULL ) ? 134 : 112);
+	def = dt_pn_new(DT_PNL_LINE, w, ( p2 != NULL ) ? 134 : 112);
 	if ( def == NULL ) {
 		return FALSE;
 	}
@@ -426,7 +453,8 @@ LOCAL BOOL ask_text( DTWIN *d, CONST char *p1, CONST char *p2,
 		dt_pn_add(def, WM_PT_LABEL, 0, 14, top, w - 28, 22, p2);
 		top += 24;
 	}
-	pt = dt_pn_add(def, WM_PT_BOX, 1, 14, top + 2, w - 28, 26, NULL);
+	/* names and words: typed in Japanese through かな漢字変換 as well */
+	pt = dt_pn_add(def, WM_PT_BOX | P_JP, 1, 14, top + 2, w - 28, 26, NULL);
 	if ( pt != NULL && start != NULL && wm_part_set_text(pt, start, -1) < E_OK ) {
 		def->lost = TRUE;		/* not opened rather than shown with the name cut */
 	}
@@ -486,22 +514,89 @@ EXPORT UB *dt_copy_name( CONST UB *name )
 
 /*
  * How wide a panel of one or two lines must be for them to fit, at the
- * size panels are written at, and never narrower than 'least'.
+ * size panels are written at, and never narrower than 'least'. A label
+ * put 14 in from each side draws its words 4 in from its own left, so a
+ * line of width t needs a panel t + 32 wide.
  */
 LOCAL INT pn_fit_width( CONST char *l1, CONST char *l2, INT least )
 {
-	ID	fid = fn_system();
-	INT	w = least, t;
+	ID		fid;
+	T_FNSTATE	st;
+	INT		w = least, t;
 
-	if ( fid <= 0 ) {
-		return w;
+	fn_hold();
+	fid = fn_system();
+	if ( fid > 0 ) {
+		(void)fn_state_get(fid, &st);
+		(void)fn_set_size(fid, DT_PN_FH);
+		t = ( l1 != NULL ) ? fn_width(fid, (CONST UB *)l1) + 32 : 0;
+		if ( t > w ) w = t;
+		t = ( l2 != NULL ) ? fn_width(fid, (CONST UB *)l2) + 32 : 0;
+		if ( t > w ) w = t;
+		(void)fn_state_set(fid, &st);
 	}
-	fn_set_size(fid, 16);
-	t = ( l1 != NULL ) ? fn_width(fid, (CONST UB *)l1) + 32 : 0;
-	if ( t > w ) w = t;
-	t = ( l2 != NULL ) ? fn_width(fid, (CONST UB *)l2) + 32 : 0;
-	if ( t > w ) w = t;
+	fn_release();
 
+	return w;
+}
+
+EXPORT INT dt_pn_fit_width( CONST char *l1, CONST char *l2, INT least )
+{
+	return pn_fit_width(l1, l2, least);
+}
+
+/*
+ * The width of a button at the foot of a question: 94, or wider when its
+ * words need it (the words are drawn centred, 12 clear of each edge)
+ */
+LOCAL INT pn_button_width( CONST char *label )
+{
+	INT	w = pn_fit_width(label, NULL, 0) - 32 + 24;
+
+	return ( w > 94 ) ? w : 94;
+}
+
+/*
+ * s copied into to (max bytes with its nought), cut at a letter's edge
+ * and ended with "…" when it is wider than 'width' at the size panels
+ * are written at: a name that is not the panel's to choose kept on its
+ * line rather than cut at the panel's edge. How wide it is.
+ */
+EXPORT INT dt_pn_fit_name( UB *to, INT max, CONST UB *s, INT width )
+{
+	CONST UB	*dots = (CONST UB *)"…";
+	ID		fid;
+	T_FNSTATE	st;
+	INT		n = 0, dn = 3, w = 0;
+
+	if ( to == NULL || max < 1 ) {
+		return 0;
+	}
+	to[0] = 0;
+	if ( s == NULL ) {
+		return 0;
+	}
+	fn_hold();
+	fid = fn_system();
+	if ( fid <= 0 ) {
+		fn_release();
+		return dt_fit(to, max, s) * DT_PN_FH;
+	}
+	(void)fn_state_get(fid, &st);
+	(void)fn_set_size(fid, DT_PN_FH);
+	if ( fn_width(fid, s) > width && max > dn ) {
+		n = fn_fit(fid, s, width - fn_width(fid, dots));
+		if ( n < 0 ) n = 0;
+		n = (INT)knl_utf8_fit(s, (SZ)n, (SZ)( max - 1 - dn ));
+		knl_memcpy(to, s, (SZ)n);
+		knl_memcpy(to + n, dots, (SZ)dn);
+		to[n + dn] = 0;
+	} else {
+		(void)dt_fit(to, max, s);
+	}
+	w = fn_width(fid, to);
+	(void)fn_state_set(fid, &st);
+	fn_release();
 	return w;
 }
 
@@ -518,9 +613,13 @@ EXPORT BOOL dt_confirm( DTWIN *d, CONST char *l1, CONST char *l2,
 	T_WMPART	*pt;
 	INT		pid, w = pn_fit_width(l1, l2, 480);
 	INT		h = ( l2 != NULL ) ? 100 : 76;
+	INT		bn = pn_button_width(no), by = pn_button_width(yes);
 	UINT		ans;
 
-	def = dt_pn_new(w, h);
+	if ( w < bn + by + 38 ) {
+		w = bn + by + 38;
+	}
+	def = dt_pn_new(DT_PNL_CONFIRM, w, h);
 	if ( def == NULL ) {
 		return FALSE;
 	}
@@ -529,11 +628,11 @@ EXPORT BOOL dt_confirm( DTWIN *d, CONST char *l1, CONST char *l2,
 	if ( l2 != NULL ) {
 		dt_pn_add(def, WM_PT_LABEL, 0, 14, 34, w - 28, 22, l2);
 	}
-	pt = dt_pn_add(def, WM_PT_BUTTON, DT_PN_CANCEL, w - 212, h - 36, 94, 26, no);
+	pt = dt_pn_add(def, WM_PT_BUTTON, DT_PN_CANCEL, w - 24 - by - bn, h - 36, bn, 26, no);
 	if ( pt != NULL ) {
 		pt->answer = WM_ANS_CANCEL;
 	}
-	pt = dt_pn_add(def, WM_PT_BUTTON | P_EMPHAS, DT_PN_OK, w - 108, h - 36, 94,
+	pt = dt_pn_add(def, WM_PT_BUTTON | P_EMPHAS, DT_PN_OK, w - 14 - by, h - 36, by,
 		    26, yes);
 	if ( pt != NULL ) {
 		pt->answer = WM_ANS_OK;
@@ -544,6 +643,62 @@ EXPORT BOOL dt_confirm( DTWIN *d, CONST char *l1, CONST char *l2,
 	return (BOOL)( ans == WM_ANS_OK );
 }
 
+/*
+ * One of n buttons, in a warning panel: one or two lines, the buttons in
+ * a row at the foot, numbered 1 up in the order given, and 〈取消〉
+ * (DT_PN_CANCEL) last. Button dflt stands out and is Enter's; Escape and
+ * 〈取消〉 answer -1.
+ */
+EXPORT INT dt_choose( DTWIN *d, INT kind, CONST char *l1, CONST char *l2,
+		      CONST char *CONST *btn, INT n, INT dflt )
+{
+	T_WMPANEL	*def;
+	T_WMPART	*pt;
+	INT		pid, i, x, row, w = pn_fit_width(l1, l2, 480);
+	INT		h = ( l2 != NULL ) ? 100 : 76, bc = pn_button_width("取消");
+	UINT		ans;
+
+	row = bc;
+	for ( i = 0; i < n; i++ ) {
+		row += pn_button_width(btn[i]) + 10;
+	}
+	if ( w < row + 28 ) {
+		w = row + 28;
+	}
+	def = dt_pn_new(kind, w, h);
+	if ( def == NULL ) {
+		return -1;
+	}
+	def->kind = WM_PNL_WARN;
+	dt_pn_add(def, WM_PT_LABEL, 0, 14, 10, w - 28, 22, l1);
+	if ( l2 != NULL ) {
+		dt_pn_add(def, WM_PT_LABEL, 0, 14, 34, w - 28, 22, l2);
+	}
+	x = w - 14 - row;
+	for ( i = 0; i < n; i++ ) {
+		INT	bw = pn_button_width(btn[i]);
+
+		pt = dt_pn_add(def, WM_PT_BUTTON | ( ( i == dflt ) ? P_EMPHAS : 0 ), i + 1, x, h - 36, bw, 26, btn[i]);
+		if ( pt != NULL ) {
+			pt->answer = ( i == dflt ) ? WM_ANS_OK : WM_ANS_ACT + (UINT)i;
+		}
+		x += bw + 10;
+	}
+	pt = dt_pn_add(def, WM_PT_BUTTON, DT_PN_CANCEL, x, h - 36, bc, 26, "取消");
+	if ( pt != NULL ) {
+		pt->answer = WM_ANS_CANCEL;
+	}
+	ans = dt_pn_run(d, def, &pid);
+	dt_pn_done(d, pid);
+	if ( ans == WM_ANS_OK ) {
+		return ( dflt >= 0 && dflt < n ) ? dflt : -1;
+	}
+	if ( ans >= WM_ANS_ACT && ans < WM_ANS_ACT + (UINT)n ) {
+		return (INT)( ans - WM_ANS_ACT );
+	}
+	return -1;
+}
+
 /* Something told, in a panel of one or two lines and 了解 */
 EXPORT void dt_tell( DTWIN *d, CONST char *l1, CONST char *l2 )
 {
@@ -552,7 +707,7 @@ EXPORT void dt_tell( DTWIN *d, CONST char *l1, CONST char *l2 )
 	INT		pid, w = pn_fit_width(l1, l2, 480);
 	INT		h = ( l2 != NULL ) ? 100 : 76;
 
-	def = dt_pn_new(w, h);
+	def = dt_pn_new(DT_PNL_TELL, w, h);
 	if ( def == NULL ) {
 		return;
 	}
@@ -589,7 +744,7 @@ EXPORT BOOL dt_align_form( DTWIN *d, INT *p_h, INT *p_v )
 	INT		pid, i;
 	UINT		ans;
 
-	def = dt_pn_new(420, 118);
+	def = dt_pn_new(DT_PNL_ALIGN, 420, 118);
 	if ( def == NULL ) {
 		return FALSE;
 	}
@@ -634,7 +789,7 @@ EXPORT INT dt_list_form( DTWIN *d, CONST char *title,
 	INT		pid, i, cnt = 0, v = 0;
 	UINT		ans;
 
-	def = dt_pn_new(380, 290);
+	def = dt_pn_new(DT_PNL_LIST, 380, 290);
 	if ( def == NULL ) {
 		return -1;
 	}

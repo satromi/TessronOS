@@ -19,7 +19,7 @@
       "id": "tessronos-userenv",
       "kind": "accessory",
       "name": "ユーザ環境設定",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": true,
       "builtin": false,
       "openArg": "link",

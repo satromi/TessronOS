@@ -2,5 +2,6 @@
 <document>
 <p>トレー</p>
 <p>トレーの中のすべての段を見る小物。段ごとの見出しに番号と種別(文章、図形、仮身、付せん、画像、その他)を示し、選んだ段の内容と種別とサイズを表示する。一覧表示では各段の最初の部分を1行ずつ並べる。付せん表示で文章の付せんを表示するかどうかを選べる。ほかのウィンドウでトレーを操作すると、その結果がすぐに表示に反映される。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="01a0d8c4-5430-70bf-add0-e6bb8963974e" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -2,5 +2,6 @@
 <document>
 <p>画面印刷</p>
 <p>画面全体、最前面のウィンドウ、画面の上でドラッグして選んだ範囲を取り込み、図形実身として保存するか、トレーへ複写するか、印刷する小物。指定した時間の後に取り込むか、PrintScreenキーで取り込む。ポインタを写すかどうかを選べる。プロセスとして動く(screen-print)。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-53d0-7635-992d-72b4336d7534" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

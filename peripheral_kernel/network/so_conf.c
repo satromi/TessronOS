@@ -26,6 +26,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/so.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
@@ -58,7 +59,7 @@ LOCAL void say_ip( CONST char *what, UW a )
 	char	s[16];
 
 	cf_ipstr(a, s);
-	tm_printf((UB *)" %s %s", what, s);
+	DLOG(NET, (UB *)" %s %s", what, s);
 }
 
 LOCAL void say_ip6( CONST char *what, CONST UB *a )
@@ -66,7 +67,7 @@ LOCAL void say_ip6( CONST char *what, CONST UB *a )
 	char	s[CF_IP6_STRLEN];
 
 	cf_ip6str(a, s);
-	tm_printf((UB *)" %s %s", what, s);
+	DLOG(NET, (UB *)" %s %s", what, s);
 }
 
 /*
@@ -92,20 +93,20 @@ LOCAL ER conf_apply6( CONST UB *text, INT len )
 		return er;			/* a stack without IPv6 */
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"net: IPv6 settings not taken (%d)\n", er);
+		DLOG(NET, (UB *)"net: IPv6 settings not taken (%d)\n", er);
 		return er;
 	}
-	tm_printf((UB *)"net: IPv6 settings taken: %s",
+	DLOG(NET, (UB *)"net: IPv6 settings taken: %s",
 		  ( mode == SO_IP6_OFF ) ? "off" : ( mode == SO_IP6_FIXED ) ? "fixed"
 		  : ( mode == SO_IP6_LINK ) ? "link-local only" : n6.temp ? "auto, temporary addresses" : "auto");
 	if ( mode == SO_IP6_FIXED ) {
 		say_ip6("address", n6.addr);
-		tm_printf((UB *)"/%d", n6.plen);
+		DLOG(NET, (UB *)"/%d", n6.plen);
 		if ( !cf_ip6zero(n6.gw) ) say_ip6("router", n6.gw);
 	}
 	if ( n6.on && !cf_ip6zero(n6.dns[0]) ) say_ip6("dns", n6.dns[0]);
 	if ( n6.on && !cf_ip6zero(n6.dns[1]) ) say_ip6("dns", n6.dns[1]);
-	tm_printf((UB *)"\n");
+	DLOG(NET, (UB *)"\n");
 	return E_OK;
 }
 
@@ -122,7 +123,7 @@ LOCAL ER conf_apply( void )
 	}
 	len = conf_text(&text);
 	if ( len < 0 ) {
-		tm_printf((UB *)"net: the settings could not be read (%d)\n", len);
+		DLOG(NET, (UB *)"net: the settings could not be read (%d)\n", len);
 		Kfree(net);
 		return (ER)len;
 	}
@@ -134,6 +135,7 @@ LOCAL ER conf_apply( void )
 	} else {
 		(void)so_sethostname("tessronos", 9);
 	}
+	knl_so_etc_kick();		/* /etc/hostname says the name */
 	(void)so_setdomain(net->domain);
 	(void)so_setdns(0, net->dns[0]);
 	(void)so_setdns(1, net->dns[1]);
@@ -144,7 +146,7 @@ LOCAL ER conf_apply( void )
 	}
 	(void)so_sntp_server(net->ntp);
 
-	tm_printf((UB *)"net: settings taken: %s", ( net->addr != 0 ) ? "fixed" : "DHCP");
+	DLOG(NET, (UB *)"net: settings taken: %s", ( net->addr != 0 ) ? "fixed" : "DHCP");
 	if ( net->addr != 0 ) {
 		say_ip("address", net->addr);
 		say_ip("mask", net->mask);
@@ -152,7 +154,7 @@ LOCAL ER conf_apply( void )
 	}
 	if ( net->dns[0] != 0 ) say_ip("dns", net->dns[0]);
 	if ( net->dns[1] != 0 ) say_ip("dns", net->dns[1]);
-	tm_printf((UB *)" ntp %s\n", ( net->ntp[0] != '\0' ) ? net->ntp : "(none)");
+	DLOG(NET, (UB *)" ntp %s\n", ( net->ntp[0] != '\0' ) ? net->ntp : "(none)");
 
 	er6 = conf_apply6(text, len);
 	if ( er >= E_OK && er6 < E_OK && er6 != E_NOSPT ) {

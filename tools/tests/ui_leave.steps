@@ -1,0 +1,42 @@
+# The first window closed (design 8.7.8, 11-desktop.md), for tools/ui_run.py: the desktop asks
+# what the person leaves for in a panel of its own (DT_PNL_LEAVE) with 〈ロック〉〈ログアウト〉
+# 〈OS終了（電源断）〉〈取消〉. Escape is 〈取消〉: nothing happens and the first window stays;
+# Enter is 〈ロック〉, which locks the session as the lock of before did: the screen of the lock
+# comes up and the person's password lets them back in. Ctrl+E closes the window that has the
+# keys: the first window is given them by a click on its work area first.
+firstobj
+want ok user up
+wins
+# the first window (BTRON, at the top left) given the keys by a click on its work area
+click 100 160
+wait 300
+# 取消: nothing done
+logmark
+key 08 01
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+shot leave_panel
+key 29
+expectsincein 20 TessronOS desktop: the first window closed: -1 chosen
+wait 500
+firstobj
+want ok user up
+# ロック (Enter): the screen of the lock, and back in
+logmark
+key 08 01
+expectsincein 20 TessronOS desktop: panel up
+key 28
+expectsincein 20 TessronOS desktop: the first window closed: 0 chosen
+expectsincein 30 TessronOS desktop: login screen up (lock)
+wait 500
+shot leave_locked
+login ktest ktest-login
+want ok
+expectsincein 30 TessronOS desktop: logged in
+wait 1000
+firstobj
+want ok user up
+absent programs asked to end
+absent !OACV!
+absent !EXCEPTION!
+absent !STACK!

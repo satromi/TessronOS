@@ -10,7 +10,7 @@
 /*
  *	dtscr.c
  *	画面印刷 as the desktop serves it: the screen taken as pixels and
- *	kept, put in the tray or printed (docs/tessronos/11-desktop.md 11.24)
+ *	kept, put in the tray or printed (docs/design/11-desktop.md 11.24)
  *
  *	The accessory is a process (application/scrprint). Chosen from 小物,
  *	it shows the panel 画面印刷／画面保存: where the picture goes
@@ -72,6 +72,7 @@
 #include <ts/proc.h>
 #include <ts/dtreq.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define KEY_PRTSC	0x46
 #define KEY_ESC		0x29
@@ -91,7 +92,6 @@
 #define SC_SEC_DFLT	5
 #define SC_BEEPS	3		/* short sounds before the long one */
 
-#define SC_GROUP_MAX	16		/* windows of the group in front */
 #define SC_DRAG_LEAST	4		/* a rectangle dragged out is at least this wide and high */
 #define SC_WHITE	0x00FFFFFFU
 #define SC_VOL_PATH	FS_PATH_MAX	/* bytes of a volume's path: as long as a volume keeps one */
@@ -267,11 +267,74 @@ LOCAL BOOL inside( CONST T_DPRECT *r, INT x, INT y )
  * screen. E_NOEXS when there is no window in front, E_PAR when the
  * range is off the screen.
  */
+/*
+ * The window in front with every window of its group (a panel in front
+ * of every window alone): their frames, in a table of their own (*p_out,
+ * Kfree it), and the rectangle about them all in *p_r. How many; 0 none,
+ * E_NOMEM no memory for the table.
+ */
+LOCAL INT front_frames( T_DPRECT **p_out, T_DPRECT *p_r )
+{
+	INT		*wids, n, all, i, front;
+	T_DPRECT	*outer;
+
+	*p_out = NULL;
+	front = wm_panel_front();
+	n = ( front > 0 ) ? 1 : wm_front_group(NULL, 0);
+	if ( n <= 0 ) {
+		return 0;
+	}
+	/* asked how many, then given room for them: asked again if one came meanwhile */
+	for ( ;; ) {
+		wids = (INT *)Kmalloc(sizeof(INT) * (SZ)n);
+		if ( wids == NULL ) {
+			return E_NOMEM;
+		}
+		if ( front > 0 ) {
+			wids[0] = front;
+			all = 1;
+		} else {
+			all = wm_front_group(wids, n);
+		}
+		if ( all <= n ) {
+			n = all;
+			break;
+		}
+		Kfree(wids);
+		n = all;
+	}
+	outer = ( n > 0 ) ? (T_DPRECT *)Kmalloc(sizeof(T_DPRECT) * (SZ)n) : NULL;
+	if ( n > 0 && outer == NULL ) {
+		Kfree(wids);
+		return E_NOMEM;
+	}
+	for ( i = 0; i < n; i++ ) {
+		T_WMWIN	ww;
+
+		if ( wm_ref(wids[i], &ww) < E_OK ) {
+			outer[i].left = outer[i].top = outer[i].right = outer[i].bottom = 0;
+			continue;
+		}
+		outer[i] = ww.outer;
+		if ( i == 0 ) {
+			*p_r = ww.outer;
+		} else {
+			if ( ww.outer.left < p_r->left ) p_r->left = ww.outer.left;
+			if ( ww.outer.top < p_r->top ) p_r->top = ww.outer.top;
+			if ( ww.outer.right > p_r->right ) p_r->right = ww.outer.right;
+			if ( ww.outer.bottom > p_r->bottom ) p_r->bottom = ww.outer.bottom;
+		}
+	}
+	Kfree(wids);
+	*p_out = outer;
+	return n;
+}
+
 EXPORT ER dt_scr_grab( UINT area, BOOL pointer, CONST T_DPRECT *range, UW **p_px,
 		       T_DPRECT *p_at )
 {
-	T_DPRECT	r, outer[SC_GROUP_MAX];
-	INT		wids[SC_GROUP_MAX], n = 0, sw = 0, sh = 0, w, h, x, y, i, front;
+	T_DPRECT	r, *outer = NULL;
+	INT		n = 0, sw = 0, sh = 0, w, h, x, y, i;
 	UW		*px;
 	ER		er;
 
@@ -297,33 +360,10 @@ EXPORT ER dt_scr_grab( UINT area, BOOL pointer, CONST T_DPRECT *range, UW **p_px
 		if ( r.right > sw ) r.right = sw;
 		if ( r.bottom > sh ) r.bottom = sh;
 	} else if ( area == DT_SCR_FRONT ) {
-		/* a panel in front of every window alone, else the window in front and its own */
-		front = wm_panel_front();
-		if ( front > 0 ) {
-			wids[0] = front;
-			n = 1;
-		} else {
-			n = wm_front_group(wids, SC_GROUP_MAX);
-		}
-		for ( i = 0; i < n; i++ ) {
-			T_WMWIN	ww;
-
-			if ( wm_ref(wids[i], &ww) < E_OK ) {
-				outer[i].left = outer[i].top = outer[i].right = outer[i].bottom = 0;
-				continue;
-			}
-			outer[i] = ww.outer;
-			if ( i == 0 ) {
-				r = ww.outer;
-			} else {
-				if ( ww.outer.left < r.left ) r.left = ww.outer.left;
-				if ( ww.outer.top < r.top ) r.top = ww.outer.top;
-				if ( ww.outer.right > r.right ) r.right = ww.outer.right;
-				if ( ww.outer.bottom > r.bottom ) r.bottom = ww.outer.bottom;
-			}
-		}
+		/* a panel in front of every window alone, else the window in front and all of its own */
+		n = front_frames(&outer, &r);
 		if ( n <= 0 ) {
-			return E_NOEXS;
+			return ( n < 0 ) ? (ER)n : E_NOEXS;
 		}
 		if ( r.left < 0 ) r.left = 0;
 		if ( r.top < 0 ) r.top = 0;
@@ -331,16 +371,19 @@ EXPORT ER dt_scr_grab( UINT area, BOOL pointer, CONST T_DPRECT *range, UW **p_px
 		if ( r.bottom > sh ) r.bottom = sh;
 	}
 	if ( r.left >= r.right || r.top >= r.bottom ) {
+		if ( outer != NULL ) Kfree(outer);
 		return E_PAR;
 	}
 	w = r.right - r.left;
 	h = r.bottom - r.top;
 	px = (UW *)Kmalloc(sizeof(UW) * (SZ)w * h);
 	if ( px == NULL ) {
+		if ( outer != NULL ) Kfree(outer);
 		return E_NOMEM;
 	}
 	er = wm_grab_screen(px, w, &r, pointer);
 	if ( er < E_OK ) {
+		if ( outer != NULL ) Kfree(outer);
 		Kfree(px);
 		return er;
 	}
@@ -358,6 +401,7 @@ EXPORT ER dt_scr_grab( UINT area, BOOL pointer, CONST T_DPRECT *range, UW **p_px
 			}
 		}
 	}
+	if ( outer != NULL ) Kfree(outer);
 	*p_px = px;
 	*p_at = r;
 
@@ -570,7 +614,7 @@ LOCAL void take( void )
 	(void)wm_flush();
 	er = dt_scr_grab((UINT)sc.area, sc.pointer, &sc_range, &px, &at);
 	if ( er < E_OK || px == NULL ) {
-		tm_printf((UB *)"scrprint: not taken (%d)\n", (INT)er);
+		DLOG(APP, (UB *)"scrprint: not taken (%d)\n", (INT)er);
 		(void)wm_msg_put(( er == E_NOEXS ) ? "画面印刷: 最前面のウィンドウがありません"
 						   : "画面印刷: 画面を取り込めませんでした");
 		return;
@@ -578,7 +622,7 @@ LOCAL void take( void )
 	w = at.right - at.left;
 	h = at.bottom - at.top;
 	sc_taken++;
-	tm_printf((UB *)"scrprint: taken %d %d %d %d %d\n", told(SN_TAKEN), at.left, at.top, at.right, at.bottom);
+	DLOG(APP, (UB *)"scrprint: taken %d %d %d %d %d\n", told(SN_TAKEN), at.left, at.top, at.right, at.bottom);
 	switch ( sc.to ) {
 	case SC_TO_FIG:
 		num[0] = 0;
@@ -595,12 +639,12 @@ LOCAL void take( void )
 			/* on a disk of its own, in that disk's top object; else in the first window */
 			if ( sc_vol[0] != 0 && dt_disk_top((CONST char *)sc_vol, &top)
 			  && dt_place_in(&top, &u, name) >= E_OK ) {
-				tm_printf((UB *)"scrprint: placed in the top of %s\n", (CONST char *)sc_vol);
+				DLOG(APP, (UB *)"scrprint: placed in the top of %s\n", (CONST char *)sc_vol);
 			} else {
 				dt_place_on_desktop(&u, name);
 			}
 			say("画面印刷: 「", name, "」に保存しました");
-			tm_printf((UB *)"scrprint: saved %s\n", name);
+			DLOG(APP, (UB *)"scrprint: saved %s\n", name);
 		} else {
 			(void)wm_msg_put("画面印刷: 図形実身を作れませんでした");
 		}
@@ -610,7 +654,7 @@ LOCAL void take( void )
 		er = dt_scr_tray(px, w, h);
 		(void)wm_msg_put(( er >= E_OK ) ? "画面印刷: トレーに複写しました"
 						: "画面印刷: トレーに複写できませんでした");
-		if ( er >= E_OK ) tm_printf((UB *)"scrprint: tray %d\n", told(SN_TRAY));
+		if ( er >= E_OK ) DLOG(APP, (UB *)"scrprint: tray %d\n", told(SN_TRAY));
 		break;
 	default: {
 		T_PRNJOB	job;
@@ -622,7 +666,7 @@ LOCAL void take( void )
 		pic.h = h;
 		dt_scr_job(&job, &pic, (CONST UB *)"画面印刷");
 		er = ( host != NULL ) ? dt_print_out(host, &job, &sc_prn) : E_NOEXS;
-		if ( er >= E_OK ) tm_printf((UB *)"scrprint: printed %d\n", told(SN_PRINTED));
+		if ( er >= E_OK ) DLOG(APP, (UB *)"scrprint: printed %d\n", told(SN_PRINTED));
 		break;
 	}
 	}
@@ -648,7 +692,7 @@ LOCAL void arm( void )
 		(void)wm_msg_put(( sc.by == SC_BY_KEYS ) ? "画面印刷: PrintScreenキーを押すたびに取り込みます"
 							 : "画面印刷: PrintScreenキーで取り込みます");
 	}
-	tm_printf((UB *)"scrprint: armed %d: %d %d %d %d %d\n", told(SN_ARMED), sc.to, sc.pointer ? 1 : 0, sc.area,
+	DLOG(APP, (UB *)"scrprint: armed %d: %d %d %d %d %d\n", told(SN_ARMED), sc.to, sc.pointer ? 1 : 0, sc.area,
 		  sc.by, sc.secs);
 	wm_update();
 }
@@ -754,7 +798,7 @@ LOCAL void loupe_show( INT x, INT y )
 	}
 	if ( wm_set_loupe(sc_loupe, DT_SCR_LOUPE_SIDE, DT_SCR_LOUPE_SIDE, at.left, at.top) >= E_OK && !sc_loupe_on ) {
 		sc_loupe_on = TRUE;
-		tm_printf((UB *)"scrprint: loupe on\n");
+		DLOG(APP, (UB *)"scrprint: loupe on\n");
 	}
 }
 
@@ -763,7 +807,7 @@ LOCAL void loupe_hide( void )
 	(void)wm_set_loupe(NULL, 0, 0, 0, 0);
 	if ( sc_loupe_on ) {
 		sc_loupe_on = FALSE;
-		tm_printf((UB *)"scrprint: loupe off\n");
+		DLOG(APP, (UB *)"scrprint: loupe off\n");
 	}
 	if ( sc_loupe != NULL ) {
 		Kfree(sc_loupe);
@@ -823,7 +867,7 @@ LOCAL void go( void )
 	wm_obj_quiet(TRUE);
 	(void)wm_set_pointer(WM_PT_PICK);
 	(void)wm_msg_put("画面印刷: 取り込む範囲をドラッグしてください (Escで取り消し)");
-	tm_printf((UB *)"scrprint: pick %d\n", told(SN_PICK));
+	DLOG(APP, (UB *)"scrprint: pick %d\n", told(SN_PICK));
 	/* the loupe at once where the pointer is, before it moves */
 	if ( ts_hid_pointer(&x, &y, &btn) >= E_OK ) loupe_show(x, y);
 	wm_update();
@@ -846,7 +890,7 @@ LOCAL void print_set( void *arg, ER er, CONST T_PRNSET *set )
 		return;				/* the panel came up again meanwhile */
 	}
 	if ( er < E_OK || set == NULL ) {
-		tm_printf((UB *)"scrprint: cancelled %d\n", told(SN_CANCELLED));
+		DLOG(APP, (UB *)"scrprint: cancelled %d\n", told(SN_CANCELLED));
 		return;
 	}
 	sc_prn = *set;
@@ -1003,7 +1047,7 @@ EXPORT ER dt_scr_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 			settings_save();
 		}
 		stop();
-		tm_printf((UB *)"scrprint: cancelled %d\n", told(SN_CANCELLED));
+		DLOG(APP, (UB *)"scrprint: cancelled %d\n", told(SN_CANCELLED));
 		if ( sc_was ) (void)wm_msg_put("画面印刷を取り消しました");
 		sc_was = FALSE;
 		wm_update();
@@ -1048,6 +1092,16 @@ LOCAL void drag_rect( INT x, INT y, T_DPRECT *r )
 	r->bottom++;
 }
 
+/*
+ * What of the programs' windows' input is read here as well: PrintScreen
+ * is waited for over whichever window has the keys, and the rectangle is
+ * dragged out over every window.
+ */
+EXPORT UINT dt_scr_takes( void )
+{
+	return ( sc_state == SC_PICK ) ? WM_GRAB_ALL : ( sc_state == SC_KEYING ) ? WM_GRAB_KEYS : 0;
+}
+
 EXPORT BOOL dt_scr_event( CONST T_WMEV *ev )
 {
 	T_DPRECT	r;
@@ -1072,7 +1126,7 @@ EXPORT BOOL dt_scr_event( CONST T_WMEV *ev )
 	if ( ev->type == HID_EV_KEY_DOWN && ev->code == KEY_ESC ) {
 		stop();
 		(void)wm_msg_put("画面印刷を取り消しました");
-		tm_printf((UB *)"scrprint: cancelled %d\n", told(SN_CANCELLED));
+		DLOG(APP, (UB *)"scrprint: cancelled %d\n", told(SN_CANCELLED));
 		wm_update();
 		return TRUE;
 	}
@@ -1119,7 +1173,7 @@ EXPORT BOOL dt_scr_event( CONST T_WMEV *ev )
 		}
 		sc_range = r;
 		pick_end();
-		tm_printf((UB *)"scrprint: range %d %d %d %d %d\n", told(SN_RANGE), r.left, r.top, r.right, r.bottom);
+		DLOG(APP, (UB *)"scrprint: range %d %d %d %d %d\n", told(SN_RANGE), r.left, r.top, r.right, r.bottom);
 		arm();
 	}
 	return TRUE;

@@ -10,7 +10,7 @@
 /*
  *	v3d_cp_split.h
  *	Where each stage of a window is drawn, and by which shader
- *	(docs/tessronos/13-gpu.md 13.10.5).
+ *	(docs/design/13-gpu.md 13.10.5).
  *
  *	A fragment shader's cost is paid for every pixel of the rectangle
  *	it is drawn over, so the rectangles are cut to where the work is:

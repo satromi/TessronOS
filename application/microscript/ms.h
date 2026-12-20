@@ -24,6 +24,7 @@
 
 #include <tk/typedef.h>
 #include <ts/uapp.h>
+#include <ts/tacl.h>
 #include <stddef.h>
 
 /* ---------------------------------------------------------------- memory and text */
@@ -153,11 +154,19 @@ void	ms_fig_order( MSFIG *f );
 
 /* Virtual objects opened, closed and waited for */
 INT	ms_pid_of( const TS_UUID *proc );
-ER	ms_vopen_obj( const TS_UUID *target, INT *p_pid );
+ER	ms_vopen_obj( const TS_UUID *target, BOOL unseen, INT *p_pid );	/* unseen: kept off the screen */
 ER	ms_vopen_tool( const char *name, INT *p_pid );
-void	ms_vclose( const TS_UUID *targets, INT nt, const char (*names)[64], INT nn );
-BOOL	ms_vopen_any( const TS_UUID *targets, INT nt, const char (*names)[64], INT nn );
+ER	ms_vclose( const TS_UUID *targets, INT nt, const char *const *names, INT nn );	/* E_NOMEM: none closed */
+BOOL	ms_vopen_any( const TS_UUID *targets, INT nt, const char *const *names, INT nn );
 void	ms_vobj_end( void );
+INT	ms_objs_all( UINT type, UINT sub, TS_UUID **p_ids );		/* every object of a kind (free it) */
+INT	ms_windows_showing( const TS_UUID *target, TS_UUID **p_list );	/* the windows that show it (free it) */
+
+/* Other programs' windows and their parts (ms_win.c) */
+BOOL	ms_win_notice( const T_OBNTM *m );	/* a notice of a part watched or a function called: TRUE when it was one */
+void	ms_win_end( void );			/* the items of 〈機能〉 taken off too */
+ID	ms_win_port( void );			/* the window's channel, where the notices come */
+TL	*ms_tl( void );				/* lib/libtacl's, on that channel; NULL no memory */
 
 /* What every script on the machine shares: $GV and the global names */
 INT	ms_gv_get( INT i );
@@ -213,7 +222,11 @@ enum {
 	S_RSGETC, S_RSCNTL,
 	/* TADjs's: the console and the network (ms_net.c) */
 	S_CONSOLE, S_SPRINTF, S_HTTPREQ, S_HTTPHDR, S_JSONGET, S_JSONLEN,
-	S_TCPOPEN, S_TCPSEND, S_TCPWAIT, S_TCPRECV, S_TCPCLOSE
+	S_TCPOPEN, S_TCPSEND, S_TCPWAIT, S_TCPRECV, S_TCPCLOSE,
+	/* other programs' windows and their parts (ms_win.c) */
+	S_WFIND, S_PARTFIND, S_PARTGET, S_PARTPUSH, S_PARTCHOOSE, S_PARTTEXT, S_PARTWAIT,
+	/* items of other programs' windows' 〈機能〉 (ms_win.c) */
+	S_FUNCADD, S_FUNCDEL, S_FUNCWAIT, S_FUNCTEXT, S_FUNCEND
 };
 
 /* Flags */
@@ -466,6 +479,8 @@ typedef struct {
 	ID	kfig;		/* its key */
 	INT	wid;
 	UD	start_ms;
+	BOOL	isstuck;	/* stuck on a window (スクリプトの付箋) */
+	TS_UUID	stuck;		/* that window */
 } MSWIN;
 
 extern MSWIN	ms_win;
@@ -475,7 +490,7 @@ extern MSPROG	ms_prog;
 /* Links of the figure by name, for FOPEN and VOPEN */
 #define MS_NAME		256		/* bytes of an object's name */
 BOOL	ms_link_by_name( const char *name, TS_UUID *u );
-INT	ms_links_of( const TS_UUID *u, TS_UUID *out, char (*names)[MS_NAME], INT max );
+INT	ms_links_of( const TS_UUID *u, TS_UUID **p_ids, char (**p_names)[MS_NAME] );
 BOOL	ms_path_resolve( const char *path, TS_UUID *out );
 
 #endif /* __MS_H__ */

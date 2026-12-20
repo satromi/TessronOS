@@ -1,5 +1,5 @@
 #!/bin/bash
-# The lock of the TessronOS tree's build (docs/tessronos/12-development.md 12.2.1).
+# The lock of the TessronOS tree's build (docs/design/12-development.md 12.2.1).
 #
 #   tools/mklock.sh build CMD...   run a build (make ...): with the lock shared, so that
 #                                  builds of other BUILD_IDs run at the same time.

@@ -3,13 +3,17 @@
 #
 
 TOP     := ..
-# 出力の置き場(docs/tessronos/12-development.md 12.2.1)。中間の生成物(オブジェクト、システムの
+# 出力の置き場(docs/design/12-development.md 12.2.1)。中間の生成物(オブジェクト、システムの
 # ボリューム、利用者のプログラムとレコード)は、/mnt/c より読み書きの速い WSL の ext4 の OBJ_ROOT に、
 # ビルドごと(TARGET と BUILD_ID)に分けて置く。Windows から使うもの(カードとディスクのイメージ、
 # システムとアプリのパッケージ、x64 の ESP、試験用のディスク)は OUTDIR(build_make/obj/<マシン><BUILD_ID>/)
-# に置く。OBJ_ROOT はソースツリーごとに分ける(/mnt/c/home/TessronOS なら ~/tessronos-obj-ts/home_TessronOS)。
+# に置く。OBJ_ROOT はソースツリーごとに分ける。名前はツリーのパスの / を _ にしたもので、WSL から見た
+# Windows のドライブ(/mnt/<ドライブ>/)は除く(/mnt/c/home/TessronOS なら ~/tessronos-obj-ts/home_TessronOS)。
+# TessronOS の上では HOME が本人の実身なので、その下に置かれる(/USERS/<名前>/src/TessronOS なら
+# /USERS/<名前>/tessronos-obj-ts/USERS_<名前>_src_TessronOS、設計書 12.2.3)。
 # OBJ_ROOT=obj では、中間の生成物も build_make/obj の下の前と同じ場所に置く
-OBJ_ROOT ?= $(HOME)/tessronos-obj-ts/$(subst /,_,$(patsubst mnt/c/%,%,$(patsubst /%,%,$(abspath $(TOP)))))
+OBJ_TREE := $(shell printf '%s' '$(abspath $(TOP))' | sed -e 's,^/,,' -e 's,^mnt/[a-zA-Z]/,,' -e 's,/,_,g')
+OBJ_ROOT ?= $(HOME)/tessronos-obj-ts/$(OBJ_TREE)
 OBJNAME  := $(TARGET)$(if $(filter 1,$(KTEST)),_ktest)$(BUILD_ID)
 OUTDIR   := obj/$(OBJNAME)
 OBJDIR   := $(OBJ_ROOT)/$(OBJNAME)
@@ -26,7 +30,7 @@ INCPATH := -I$(TOP)/include -I$(TOP)/config -I$(TOP)/kernel/knlinc \
 
 # 命令セットの基準(ARCH=aarch64)。Raspberry Pi 4 系の Cortex-A72 は ARMv8.0-A で、CRC32 の命令はあるが、
 # LSE のアトミック命令(ldadd、cas など)も暗号拡張(AES、SHA)も持たない。そのターゲットだけ
-# ARMv8.0-A に CRC32 を足したもので作り、ほかは ARMv8.2-A のまま(docs/tessronos/03-platform.md 3.6)
+# ARMv8.0-A に CRC32 を足したもので作り、ほかは ARMv8.2-A のまま(docs/design/03-platform.md 3.6)
 # アトミック操作は、ARMv8.0-A では関数(libgcc の __aarch64_cas4_acq_rel など)を呼ぶ形が
 # 既定になる。ライブラリを結ばない小物もあるので、排他ロードとストアの命令で直に作らせる
 ifeq ($(ARCH),aarch64)
@@ -45,7 +49,6 @@ endif
 # x86_64: 命令セットの基準は x86-64-v2(SSE4.2、POPCNT。AVX2 は実行時に選ぶ)。カーネルは
 # 最上位の 2GB に置き(-mcmodel=kernel)、割込みが利用者のでないスタックの赤い領域を
 # 壊さないよう -mno-red-zone、浮動小数点・SIMD のレジスタは使わない(-mgeneral-regs-only)
-# (docs/private/x64_surface_go2_study.md 2.11)
 ifeq ($(ARCH),x86_64)
 ARCH_MARCH := x86-64-v2
 ARCHFLAGS := -march=$(ARCH_MARCH)
@@ -150,7 +153,7 @@ ifeq ($(KLOCKSTAT),1)
   CFLAGS_COMMON += -DCNF_KLOCK_STAT=1
 endif
 
-# make KLOCK=<0〜3> で、カーネルの排他の方式を替える(docs/tessronos/04-kernel.md 4.3.3)。
+# make KLOCK=<0〜3> で、カーネルの排他の方式を替える(docs/design/04-kernel.md 4.3.3)。
 # 0 は大きなカーネルロック(Arm の既定)、3 はスケジューラのロックと物ごとのロック(x64 の既定)、
 # 1 と 2 はその間の区切り。make KLOCKCHECK=1 で、ロックの順番の検査を試験のビルドでなくても入れる
 ifneq ($(KLOCK),)
@@ -196,6 +199,34 @@ endif
 # UITEST=1 では常に出す
 ifeq ($(OACVLOG),1)
   CFLAGS_COMMON += -DOB_DENY_LOG=1
+endif
+
+# make DLOG=net,bt(分野をカンマで区切る)または DLOG=all で、調査用のコンソールの出力
+# (include/ts/dlog.h の DLOG)を組み込む。普段のビルドでは組み込まず、コンソールには
+# カーネルの異常だけを出す。試験は待つ行があるので、KTEST=1 と UITEST=1 では all にする
+# (設計書 12.2.2)。遠隔操作の試験用のイメージ(TESTAGENT=1)も、試験が行を待つので all にする
+ifneq ($(filter 1,$(KTEST) $(UITEST) $(TESTAGENT)),)
+  DLOG ?= all
+endif
+dlog_comma := ,
+ifneq ($(DLOG),)
+  ifeq ($(DLOG),all)
+    DLOG_CFLAGS := -DDLOG_ALL=1
+  else
+    DLOG_CFLAGS := $(foreach a,$(subst $(dlog_comma), ,$(DLOG)),-DDLOG_ON_$(shell echo $(a) | tr a-z A-Z)=1)
+  endif
+  # カーネルは CFLAGS_COMMON で、プロセスのアプリとライブラリ(APP_CFLAGS、MS_CFLAGS、
+  # PSX_CFLAGS、TLS_CFLAGS など)は ARCHFLAGS から組み立てるので、両方に足す。
+  # CFLAGS_COMMON はここより前に := で展開済みなので、二重にはならない
+  CFLAGS_COMMON += $(DLOG_CFLAGS)
+  ARCHFLAGS += $(DLOG_CFLAGS)
+endif
+
+# make LXTRACE=git,grep で、プログラムの名前(最後の名前)がそのどれかの Linux のプロセスの
+# 呼出しを、引数と答えとともにコンソールに出す(strace の代わり。lx_main.c の knl_lx_traced)。
+# 例外で止まったときのシグナルと場所も出す。調べるときだけ使う(設計書 12.2.2)
+ifneq ($(LXTRACE),)
+  CFLAGS_COMMON += -DLX_TRACE='"$(LXTRACE)"'
 endif
 
 # make PGCHECK=1 で、返したページに模様を書き、もう一度渡すときに確かめる。返した後に

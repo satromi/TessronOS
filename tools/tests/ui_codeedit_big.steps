@@ -1,0 +1,52 @@
+# コード編集の大きいファイル (design 11.36.8), for tools/ui_run.py: started on nothing, it works
+# in the root, and the terminal's shell writes /tmp/cebig.txt, 32768 lines of 2MB (a line
+# doubled by cat, which writes in large pieces).
+# tmp opened in the tree and cebig.txt in a tag: read by the work's task with its panel of
+# how far, every line there (and the empty one after the last end of line); Ctrl+G goes to
+# the last. Nothing is saved.
+runarg 01a0d8c4-5620-7a01-8b12-3c4d5e6f5620 x
+expect codeedit: told on (0)
+expect codeedit: opened 01a0d8c4-5470-7a81-8c92-9fab0c1d5470
+expect codeedit: shell tsh started
+wait 1000
+click 450 600
+wait 300
+# the system starts in full-width input: 半角 first
+key 35
+# the shell takes a line of so many letters: a few commands at a time
+text echo 0123456789012345678901234567890123456789012345678901234567890123 > /tmp/a; cat /tmp/a /tmp/a > /tmp/b; cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/b
+key 28
+wait 2000
+text cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/b; cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/b
+key 28
+wait 2000
+text cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/b; cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/b
+key 28
+wait 2000
+text cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/b; cat /tmp/b /tmp/b > /tmp/a; cat /tmp/a /tmp/a > /tmp/cebig.txt
+key 28
+wait 2000
+text rm /tmp/a /tmp/b
+key 28
+wait 2000
+wait 8000
+dclick 120 153
+expect codeedit: box opened
+wait 300
+logmark
+dclick 120 177
+wait 400
+shot cebig_loading
+expectsince codeedit: file opened cebig.txt lines 32769 bytes 2129920
+wait 300
+shot cebig_open
+logmark
+key 0A 01
+expectsince codeedit: goto panel
+wait 800
+text 32769
+key 28
+expectsince codeedit: went to 32769
+wait 300
+shot cebig_end
+absent !OACV!

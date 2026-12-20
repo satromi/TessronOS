@@ -1,0 +1,7 @@
+<tad version="1.0" encoding="UTF-8" filename="文字種の変換">
+<document>
+<p>文字種の変換</p>
+<p>ほかのプログラムのウインドウのメニューの〈機能〉に「全角英数を半角に」と「文字数を数える」を出すプログラム。全角英数を半角には、基本文章編集の文書で選んだ文字の全角の英字と数字を半角にし、〈取消〉で戻せる。文字数を数えるは、文章、図形、表の中身の文字数をパネルで知らせる。項目を選ぶたびにプロセスとして起動する。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-5b60-724d-ab2d-8a707a9c5d1c" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
+</document>
+</tad>

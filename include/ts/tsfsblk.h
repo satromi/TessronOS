@@ -32,6 +32,8 @@ extern "C" {
 #define TSFSBLK_MAGIC		"TFSVOL02"	/* eight bytes, no NUL */
 #define TSFSBLK_VERSION		4
 #define TSFSBLK_VERSION5	5	/* the superblock's version of a volume with TSFSBLK_INCOMPAT_FMT5 */
+#define TSFSBLK_VERSION6	6	/* the superblock's version of a volume with TSFSBLK_INCOMPAT_FMT6 */
+#define TSFSBLK_VERSION_CUR	TSFSBLK_VERSION6	/* the newest this code makes and converts to */
 #define TSFSBLK_BLOCK_SIZE	4096
 #define TSFSBLK_SECT_PER_BLK	(TSFSBLK_BLOCK_SIZE / 512)
 #define TSFSBLK_LABEL_MAX	64
@@ -78,7 +80,7 @@ extern "C" {
 IMPORT ER ts_blk_xt2( ID vol );
 
 /*
- * FMT5: a volume of the format's version 5 (docs/tessronos 7.3): tables
+ * FMT5: a volume of the format's version 5 (docs/design 7.3): tables
  * of any number of entries, management parts in run trees, extensions
  * in a string area of the resource table, the spare place of an object
  * block, a journal whose transactions take any number of descriptor and
@@ -93,6 +95,37 @@ IMPORT ER ts_blk_xt2( ID vol );
  */
 #define TSFSBLK_INCOMPAT_FMT5		0x0004ULL
 #define TSFSBLK_COMPAT_CONVREQ		0x0002ULL
+
+/*
+ * FMT6: a volume of the format's version 6 (docs/design 7.3): an object
+ * block with TSFSO_F_FMT6 holds the table of times (OB_TIMES, seconds
+ * since 1985 signed and nanoseconds, with the time of the last change
+ * of the attributes), the object's generation and the fields kept for
+ * later features (+416 to +511 of tsfsfmt.h); one without it is read
+ * as version 5 wrote it and written as version 6 the next time it is
+ * written. The superblock keeps FMT5 too and its version is
+ * TSFSBLK_VERSION6. mktsfs and the conversion set it, and nothing takes
+ * it off. CONVREQ asks for the conversion to the newest version, from
+ * 4 or 5.
+ */
+#define TSFSBLK_INCOMPAT_FMT6		0x0008ULL
+
+/*
+ * Read-only compatible features (ro_compat): a kernel that does not
+ * know one of them opens the volume read only, and its check does not
+ * repair it. A feature that keeps something the writes of a kernel not
+ * knowing it would leave out of date (checksums of the data, counts of
+ * use) is added as one of these. None is defined yet.
+ *
+ * Fields of the superblock kept for such features (version 6), each 0
+ * while its feature is not set: the root of a tree of the checksums of
+ * the data and its nodes, the root of a tree of the counts of blocks
+ * shared and its nodes, the root of a tree from an object to the boxes
+ * that list it and its nodes, the object that records each owner's
+ * use, and the blocks kept back for the system. The block layer keeps
+ * them as it read them; ts_blk_inspect counts those that are not 0.
+ */
+IMPORT INT ts_blk_fmt( ID vol );	/* the volume's version: 4, 5 or 6; an error when not open */
 
 /*
  * The limits of one volume, which its version decides. 0 is no limit.
@@ -128,17 +161,19 @@ IMPORT ER ts_blk_lim_test( ID vol, CONST T_TSFSLIM *lim );
 
 /*
  * The conversion made final (steps 4 to 6 of the conversion, 7.3): the
- * ring emptied, the superblock written with FMT5, without CONVREQ and
- * with version 5 (first one copy, which is the moment the conversion is
- * made, then the other and the spares), then the journal's head of
- * version 5. The volume is one opened for the conversion alone, checked
- * whole before. E_OK on a volume of version 5 already, which is left as
- * it is; E_RONLY on one that does not write; E_OBJ on one with an error
- * recorded or an incompatible feature other than XT2; E_BUSY while a
- * transaction runs.
+ * ring emptied, the superblock written with FMT6 (and FMT5 from version
+ * 4), without CONVREQ and with version 6 (first one copy, which is the
+ * moment the conversion is made, then the other and the spares), then,
+ * from version 4 only, the journal's head of version 5. The volume is
+ * one opened for the conversion alone, checked whole before. E_OK on a
+ * volume of version 6 already, which is left as it is; E_RONLY on one
+ * that does not write; E_OBJ on one with an error recorded or an
+ * incompatible feature other than XT2 and FMT5; E_BUSY while a
+ * transaction runs. No object block is written: each is written as
+ * version 6 the next time it changes.
  *
  * ts_blk_convreq sets CONVREQ (on) or takes it off, and writes the
- * superblock. E_OBJ to set it on a volume of version 5.
+ * superblock. E_OBJ to set it on a volume of version 6.
  */
 IMPORT ER ts_blk_convert( ID vol );
 IMPORT ER ts_blk_convreq( ID vol, BOOL on );
@@ -195,17 +230,24 @@ typedef struct {
 	UD	mount_count;
 	UD	mount_time, fsck_time, mkfs_time;
 	UD	grow_to;		/* blocks a grow cut short is going to, 0 when none */
+	/* version 6: kept for later features (FMT6 above), 0 while each is not set */
+	UD	csum_root, csum_nodes;	/* a tree of the checksums of the data */
+	UD	refc_root, refc_nodes;	/* a tree of the counts of blocks shared */
+	UD	back_root, back_nodes;	/* a tree from an object to the boxes that list it */
+	TS_UUID	usage_uuid;		/* the object that records each owner's use */
+	UD	resv_blocks;		/* blocks kept back for the system */
 } T_TSFSBLK_SB;
 
 /*
  * Make a volume on a block device. Everything on it is lost. The volume
- * is of version 5 (TSFSBLK_INCOMPAT_FMT5).
+ * is of version 6 (TSFSBLK_INCOMPAT_FMT6 with FMT5).
  */
 IMPORT ER ts_format_blk( CONST char *devnm, CONST char *label );
 
 /*
- * The same, as `opt` says: the version (TSFSBLK_VERSION for a volume of
- * the format before, for a test; TSFSBLK_VERSION5; 0 is 5) and the
+ * The same, as `opt` says: the version (TSFSBLK_VERSION and
+ * TSFSBLK_VERSION5 for a volume of a format before, for a test;
+ * TSFSBLK_VERSION6; 0 is 6) and the
  * blocks of the journal area (0: a 256th of the volume, as
  * ts_format_blk; no fewer than TSFSJ_AREA_BLOCKS, and room left for the
  * groups). NULL is ts_format_blk.
@@ -233,6 +275,22 @@ IMPORT ID ts_opn_vol_blk( CONST char *devnm );
 IMPORT ER ts_cls_vol_blk( ID vol );
 IMPORT ER ts_finish_vol_blk( ID vol );	/* the machine going off: marked clean and read only from here on */
 IMPORT ER ts_ref_vol_blk( ID vol, T_TSFSBLK_SB *pk_sb );
+
+/*
+ * The free blocks of the volume and those of them kept back for the
+ * system and the administrators (design 7.3): a record grows into
+ * these only for them.
+ */
+IMPORT ER ts_resv_blk( ID vol, UD *p_free, UD *p_resv );
+
+/*
+ * The free runs of the volume of at least minblk blocks told to the
+ * device as unused (TDN_DISCARD, design 7.3): of the groups where a
+ * block was freed since the last time, or of all of them with all TRUE.
+ * The blocks told of in *p_blks (NULL: not wanted). E_NOSPT when the
+ * device cannot be told.
+ */
+IMPORT ER ts_trim_vol( ID vol, UD minblk, BOOL all, UD *p_blks );
 
 /*
  * The volume opened on a device, by the device's name: E_NOEXS when no
@@ -288,14 +346,15 @@ IMPORT INT knl_tsfsblk_slots( INT *p_used, UD *p_cached );
 
 /*
  * A run of up to `want` blocks. Fewer come back when the volume is
- * broken up, so the caller has to look at *p_count.
+ * broken up, so the caller has to look at *p_count. E_LIMIT when no
+ * block is free (the volume is full), apart from E_NOMEM for memory.
  */
 IMPORT ER ts_alloc_ext( ID vol, UD want, UD *p_start, UD *p_count );
 IMPORT ER ts_free_ext( ID vol, UD start, UD count );
 
 /*
  * Up to `want` blocks starting exactly at `blk`, to make a run longer in
- * place: E_NOMEM when that block is taken or not a data block.
+ * place: E_LIMIT when that block is taken or not a data block.
  */
 IMPORT ER ts_alloc_ext_at( ID vol, UD blk, UD want, UD *p_count );
 
@@ -364,6 +423,7 @@ typedef struct {
 	UD	reads;			/* requests to the device: reads */
 	UD	writes;			/* writes */
 	UD	flushes;		/* its cache emptied */
+	UD	shrunk;			/* blocks given back because the kernel heap was short */
 } T_TSFSBLK_CACHE;
 
 IMPORT ER ts_cache_blk( ID vol, T_TSFSBLK_CACHE *pk_cache );
@@ -485,6 +545,7 @@ typedef struct {
 	UD	count_first;		/* the group's number */
 	BOOL	error;			/* an error is recorded, or was found in this run */
 	BOOL	rdonly;			/* the volume does not write */
+	UD	rsv_bad;		/* fields of the superblock kept for later (version 6) not 0 */
 } T_TSFSBLKINSP;
 
 IMPORT ER ts_blk_inspect( ID vol, T_TSFSBLKINSP *pk );

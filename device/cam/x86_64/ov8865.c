@@ -30,7 +30,7 @@
  *
  *	The rest of the set-up (the analogue part, the black level correction,
  *	the lanes) is the sensor's reference settings. What each step reads
- *	back is said on the console: this can be checked only on the machine.
+ *	back is said in the log (DLOG CAM): this can be checked only on the machine.
  */
 
 #include <sys/machine.h>
@@ -40,6 +40,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "camx.h"
 
 #define R_STREAM		0x0100
@@ -193,7 +194,7 @@ LOCAL ER probe( T_OV5693 *s )
 	tk_dly_tsk(2);
 	(void)wr(s, R_STREAM, 0, 1);
 	id = rd(s, R_CHIP_ID, 3);
-	tm_printf((UB *)"ov8865: on %s at %02x: chip ID %06x (an OV8865 says %06x)\n", s->bus->name, s->addr,
+	DLOG(CAM, (UB *)"ov8865: on %s at %02x: chip ID %06x (an OV8865 says %06x)\n", s->bus->name, s->addr,
 		  id < 0 ? 0xffffff : id, OV8865_CHIP_ID);
 	if ( id < 0 ) return E_IO;
 	s->chip = (UW)id;
@@ -271,7 +272,7 @@ LOCAL ER setup( T_OV5693 *s )
 
 	er = exposure(s, s->vts / 4, GAIN_MIN);
 	(void)wr(s, R_TEST_PATTERN, s->bars ? TEST_BARS : 0, 1);
-	if ( bad > 0 ) tm_printf((UB *)"ov8865: %d of the set-up's writes not answered\n", bad);
+	if ( bad > 0 ) DLOG(CAM, (UB *)"ov8865: %d of the set-up's writes not answered\n", bad);
 	return ( bad > 0 ) ? E_IO : er;
 }
 
@@ -282,7 +283,7 @@ LOCAL ER stream( T_OV5693 *s, BOOL on )
 
 LOCAL void say( T_OV5693 *s, CONST char *when )
 {
-	tm_printf((UB *)"ov8865: %s: stream %x, PLL1 %02x %02x%02x %02x %02x, MIPI %02x, out %dx%d, HTS %d VTS %d, "
+	DLOG(CAM, (UB *)"ov8865: %s: stream %x, PLL1 %02x %02x%02x %02x %02x, MIPI %02x, out %dx%d, HTS %d VTS %d, "
 		  "inc %02x %02x %02x %02x, format %02x %02x, exposure %06x gain %04x, test %02x\n",
 		  when, rd(s, R_STREAM, 1), rd(s, 0x0300, 1), rd(s, 0x0301, 1), rd(s, 0x0302, 1), rd(s, 0x0303, 1),
 		  rd(s, 0x0304, 1), rd(s, R_MIPI_CTRL, 1), rd(s, R_X_OUT, 2), rd(s, R_Y_OUT, 2), rd(s, R_HTS, 2),

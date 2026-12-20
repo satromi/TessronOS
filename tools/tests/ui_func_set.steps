@@ -1,0 +1,99 @@
+# 機能の設定 (docs/design/10-display.md 10.11.4, 11-desktop.md 11.34.3), for tools/ui_run.py
+# on a kernel built with DESKTOP=1 UITEST=1 and the disk of a KTEST build (文字種の変換 on it).
+# On a document of 基本文章編集 (100,100 to 700,500), 〈機能〉 has 文字種の変換's two functions
+# (全角英数を半角に grey, as nothing is selected), a line and 機能の設定...; 〈機能〉 is the menu's
+# row at y 400 and its list opens beside it, 機能の設定... at y 460. A menu opened again opens with
+# the row chosen last (機能) under the pointer, at y 211: 機能の設定... at y 251 with one function.
+# 機能の設定... puts up the desktop's panel (panel 1 of SYSDEF_BOX_FUNCSET) over the middle of
+# the window: its list at 112,195 to 512,439 (rows 16 apart from y 208), メニューに出す at
+# 602,208, メニューに出さない 602,242, 一つ上へ 602,292, 一つ下へ 602,326, 閉じる 602,426.
+# メニューに出さない takes 全角英数を半角に out of the menu, and メニューに出す puts it back;
+# each is written to 機能の設定 at once. 一つ上へ on the only program offering functions moves
+# nothing. The order of two programs is looked at in the kernel test (funcdt: test_conf).
+# The desktop says what it filled ("desktop: func item N WORDS", * before a grey one) and
+# what the panel holds ("desktop: funcset N ID CODE show|hide").
+waitwin 原紙箱
+click 1000 48
+wait 300
+mkbig doc 1
+xml <tad version="1.0" encoding="UTF-8"><document>
+xml <p>ＡＢＣ１２３ｘｙｚ</p>
+xml </document></tad>
+xmlbig
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 1
+wait 800
+# 〈機能〉 as it is
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 *全角英数を半角に
+expectsince desktop: func item 1 文字数を数える
+expectsince desktop: func item 3 機能の設定...
+wait 800
+move 330 400
+wait 300
+move 420 400
+wait 600
+shot fs_menu
+logmark
+click 440 460
+expectsince desktop: funcset 2 of 2 shown, chosen 1
+expectsince desktop: funcset part 15
+wait 800
+shot fs_panel
+# 全角英数を半角に (row 1, chosen as the panel opens): メニューに出さない
+logmark
+click 200 208
+wait 300
+click 602 242
+expectsince desktop: funcset 1 tessronos-fnconv zen2han hide
+expectsince desktop: funcset 1 of 2 shown
+wait 500
+shot fs_hidden
+# 一つ上へ: the only program stays as it is
+logmark
+click 602 292
+wait 800
+absent !OACV!
+logmark
+click 602 426
+expectsince desktop: funcset closed
+wait 800
+# 〈機能〉 without it
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 文字数を数える
+expectsince desktop: func item 2 機能の設定...
+wait 800
+move 330 211
+wait 300
+move 420 211
+wait 600
+shot fs_menu_hidden
+# 機能の設定... again: メニューに出す puts it back
+logmark
+click 440 251
+expectsince desktop: funcset 1 of 2 shown, chosen 1
+wait 800
+logmark
+click 200 208
+wait 300
+click 602 208
+expectsince desktop: funcset 1 tessronos-fnconv zen2han show
+expectsince desktop: funcset 2 of 2 shown
+wait 300
+logmark
+click 602 426
+expectsince desktop: funcset closed
+wait 800
+logmark
+click 300 200 1
+expectsince desktop: func item 0 *全角英数を半角に
+expectsince desktop: func item 3 機能の設定...
+wait 600
+key 29
+wait 600
+absent !OACV!

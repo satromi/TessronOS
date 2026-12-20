@@ -34,6 +34,7 @@
 #include <ts/uuid.h>
 #include <ts/docedit.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 
 EXPORT T_TAD *dt_frag_new( CONST char *body )
@@ -77,16 +78,13 @@ LOCAL UB *hand_bytes( SZ *p_size )
 	SZ	asz = 0;
 	INT	i;
 
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
+	for ( i = 0; ; i++ ) {	/* to the last record of the set: tr_ref_rec ends it */
 		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) {
 			return NULL;
 		}
 		if ( inf.kind == TR_TAD && inf.size > 0 ) {
 			break;
 		}
-	}
-	if ( i == TR_REC_MAX ) {
-		return NULL;
 	}
 	buf = (UB *)Kmalloc(inf.size + 1);
 	if ( buf != NULL && tr_rea_rec(TR_HAND, i, buf, inf.size, &asz) < E_OK ) {
@@ -226,7 +224,7 @@ EXPORT INT dt_tray_pictures( CONST TS_UUID *id, CONST T_TAD *rec, T_TAD *frag )
 			name[k] = 0;
 			if ( om_obj_res_put(id, name + TS_UUID_STRLEN, png, asz) >= E_OK
 			  && tad_set_attr(frag, n, "href", name) >= E_OK ) {
-				tm_printf((UB *)"tray: picture %s\n", name);
+				DLOG(APP, (UB *)"tray: picture %s\n", name);
 				done++;
 			}
 		}

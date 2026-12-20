@@ -89,6 +89,12 @@ typedef struct {
 #define RK_ACL			1
 #define RK_SCO			2
 
+/* A channel a device asked for before its link was secure, answered pending (bt.c) */
+typedef struct {
+	UB	ident;
+	UH	psm, scid;
+} L2HELD;
+
 /* A device that was paired, or is being; its object keeps it across a restart */
 typedef struct {
 	BOOL	used;
@@ -147,6 +153,11 @@ typedef struct {
 	UB	cfgx_in, cfgx_out;	/* a bit for each: config answered that way */
 	UB	x_on;			/* and told up */
 	void	*bap;			/* its LE Audio services (bt_bap.c), NULL none yet */
+	/* BR/EDR: the link's security */
+	BOOL	secure;			/* authenticated, encrypted, the key long enough: channels taken */
+	BOOL	ks_wait;		/* the size of its encryption key asked */
+	L2HELD	*held;			/* channels asked for meanwhile, nheld of them, room for held_cap */
+	INT	nheld, held_cap;
 } PEER;
 
 /*
@@ -270,6 +281,10 @@ typedef struct bt_ctl {
 	volatile INT	req_scan_s;
 	volatile BOOL	req_pair, req_forget;
 	UB		pair_addr[6], forget_addr[6];
+	/* the one device that may pair now: the one a person chose, until pair_until (ms) */
+	BOOL		pair_on;
+	UB		pair_ok[6];
+	UW		pair_until;
 	BOOL		obj_up;
 	BOOL		recalled;	/* the devices kept have been read */
 	BOOL		scanning;	/* a search: the inquiry, then the names it did not tell */
@@ -332,6 +347,8 @@ IMPORT void knl_btx_sig_send( BTC *c, PEER *p, UB code, UB ident, CONST UB *d, I
 IMPORT void knl_btx_l2_open( BTC *c, PEER *p, UH psm, UH scid );
 IMPORT PEER *knl_btx_peer_new( BTC *c, CONST UB *a );
 IMPORT ER   knl_btx_keep( PEER *p );
+IMPORT void knl_btx_note( INT level, CONST char *key, CONST PEER *p, CONST char *title,
+			  CONST char *what, CONST char *todo );	/* a notice to the persons (knl_sys_note) */
 IMPORT void knl_btx_rd_layout( CONST UB *rd, INT n, KBDLAY *l );
 IMPORT void knl_btx_report_in( PEER *p, CONST UB *r, INT m );
 IMPORT BTFOUND *knl_btx_found_add( BTC *c, CONST UB *addr, UW cod, CONST UB *name, INT nlen );	/* NULL only with no memory for it */

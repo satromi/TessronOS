@@ -10,7 +10,7 @@
 /*
  *	si_core.h
  *	システム登録: the system the PC was started from (a USB memory or
- *	a microSD card) put on an internal disk (docs/tessronos/03-platform.md
+ *	a microSD card) put on an internal disk (docs/design/03-platform.md
  *	3.10.6). Kernel side, x64 only.
  *
  *	Three ways:

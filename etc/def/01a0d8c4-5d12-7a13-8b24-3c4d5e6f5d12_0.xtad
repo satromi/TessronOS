@@ -1,0 +1,47 @@
+<tad version="1.0" encoding="UTF-8" filename="イメージ書込みのデータボックス">
+<document>
+<p>イメージ書込みのデータボックス</p>
+<p>イメージ書込みのウインドウのパネル(イメージの名前と大きさ、書き込み先の媒体の一覧、選んだ媒体の区画の一覧、媒体の一覧の更新と書き込む、進み具合と結果の行、中止と終了)と、書き込む前に尋ねる警告のパネル(〈書き込む〉)の定義。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,620,514" title="イメージ書込み" kind="bare">
+<text x="14" y="24">イメージ</text>
+<text num="2" x="30" y="48"> </text>
+<text x="14" y="80">書き込み先の媒体</text>
+<list num="1" rect="14,88,606,178"/>
+<text x="14" y="200">選んだ媒体の区画</text>
+<list num="3" rect="14,208,606,282"/>
+<button num="31" rect="14,292,174,318">媒体の一覧を更新</button>
+<button num="30" rect="486,292,606,318">書き込む</button>
+<line rect="14,328,606,329"/>
+<text num="41" x="14" y="354"> </text>
+<text num="42" x="14" y="376"> </text>
+<text num="43" x="14" y="398"> </text>
+<text num="44" x="14" y="420"> </text>
+<text num="45" x="14" y="442"> </text>
+<text num="46" x="14" y="464"> </text>
+<button num="32" rect="14,478,134,504">中止</button>
+<button num="34" rect="506,478,606,504">終了</button>
+</panel>
+<panel num="10" rect="0,0,600,412" title="イメージ書込み" kind="warn">
+<text num="1" x="14" y="28"> </text>
+<text num="2" x="14" y="50"> </text>
+<text num="3" x="14" y="72"> </text>
+<text num="4" x="14" y="94"> </text>
+<text num="5" x="14" y="116"> </text>
+<text num="6" x="14" y="138"> </text>
+<text num="7" x="14" y="160"> </text>
+<text num="8" x="14" y="182"> </text>
+<text num="9" x="14" y="204"> </text>
+<text num="10" x="14" y="226"> </text>
+<text num="11" x="14" y="248"> </text>
+<text num="12" x="14" y="270"> </text>
+<text num="13" x="14" y="292"> </text>
+<text num="14" x="14" y="314"> </text>
+<text num="15" x="14" y="336"> </text>
+<text num="16" x="14" y="358"> </text>
+<button num="102" rect="368,376,462,402" answer="cancel">取消</button>
+<button num="101" rect="472,376,586,402" answer="ok" emph="true">書き込む</button>
+</panel>
+</databox>
+</tad>

@@ -20,13 +20,13 @@ in rid order, an xmlTAD record of type 1 and a byte record of type 15.
 
 Read out (ts_obj_get_meta), the structural keys go in first: refCount,
 recordCount, then the three dates as ISO 8601 UTC to the second, each
-only when its time is not zero.
+only when its time is not zero (0 seconds and 0 nanoseconds: no time).
 """
 
 import calendar
+import datetime
 import json
 import re
-import time
 import uuid
 
 from .layout import TRON_EPOCH
@@ -50,8 +50,10 @@ _ISO = re.compile(r"^\s*(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})"
                   r"(?:\.(\d{1,9}))?)?\s*(Z|[+-]\d{2}:?\d{2})?\s*$")
 
 
-def parse_date(text):
-    """Nanoseconds since 1985-01-01 UTC from ISO 8601, or None."""
+def parse_date(text, v6=False):
+    """Nanoseconds since 1985-01-01 UTC from ISO 8601, or None. A time
+    before 1985 is 0 for a volume of version 4 or 5, which cannot hold
+    it; with v6 (a volume of version 6) it is below 0."""
     if not isinstance(text, str):
         return None
     m = _ISO.match(text)
@@ -70,15 +72,22 @@ def parse_date(text):
         hh, mm = int(tz[1:3]), int(tz[-2:])
         t -= sign * (hh * 3600 + mm * 60)
     t -= TRON_EPOCH
-    if t < 0:
+    if t < 0 and not v6:
         return 0
     return t * NS + int((frac + "000000000")[:9])
 
 
+_TRON0 = datetime.datetime(1985, 1, 1)
+
+
 def format_date(ns):
-    """ISO 8601 UTC to the second: "YYYY-MM-DDTHH:MM:SSZ"."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                         time.gmtime(ns // NS + TRON_EPOCH))
+    """ISO 8601 UTC to the second: "YYYY-MM-DDTHH:MM:SSZ". `ns` is
+    nanoseconds since 1985 (below 0 before it), or (seconds,
+    nanoseconds); the part of a second is left out."""
+    sec = ns[0] if isinstance(ns, tuple) else ns // NS
+    d = _TRON0 + datetime.timedelta(seconds=sec)
+    return "%04d-%02d-%02dT%02d:%02d:%02dZ" % (d.year, d.month, d.day,
+                                               d.hour, d.minute, d.second)
 
 
 # ---------------------------------------------------------------- JSON
@@ -300,8 +309,9 @@ def stored_text(raw, records):
 
 
 def date_text(ns):
-    """A time of the object block as quoted ISO 8601, or b"" for none."""
-    if ns == 0:
+    """A time of the object block (nanoseconds, or (seconds,
+    nanoseconds)) as quoted ISO 8601, or b"" for none (0)."""
+    if ns == 0 or ns == (0, 0):
         return b""
     try:
         return ('"%s"' % format_date(ns)).encode("ascii")
@@ -552,6 +562,92 @@ def scan_links(data, rid, out, limit=None):
             if vo == NIL or all(e[0] != vo for e in out):
                 out.append((vo, target, rid))
         i = j + 1
+    return True
+
+
+RID_META = 0            # the rid the links of the metadata's applist are kept under
+
+
+def _apl_datas(applist):
+    """The strings of "data" of the entries of an applist, in order."""
+    out = []
+    if isinstance(applist, dict):
+        for e in applist.values():
+            if isinstance(e, dict) and isinstance(e.get("data"), str):
+                out.append(e["data"])
+    return out
+
+
+def _xml_unescape(s):
+    def ent(m):
+        w = m.group(1)
+        named = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}
+        if w in named:
+            return named[w]
+        try:
+            v = int(w[2:], 16) if w[:2] in ("#x", "#X") else int(w[1:])
+        except ValueError:
+            return m.group(0)
+        return chr(v) if 0 < v <= 0x7F else "?"
+    return re.sub(r"&(lt|gt|amp|quot|apos|#[xX][0-9a-fA-F]+|#[0-9]+);", ent, s)
+
+
+def apl_data_texts(text, form):
+    """The data of the applist entries of a text, as the kernel's
+    js_apl_links finds them (design 11.35.3): form "meta", the metadata's
+    "applist"; "xtad", the applist attribute of each <link> of an xmlTAD
+    record, its JSON with '<' and '"' written as references. What is not
+    well formed has none."""
+    t = bytes(text)
+    out = []
+    if form == "meta":
+        try:
+            d = json.loads(t.decode("utf-8", "replace"))
+        except ValueError:
+            return out
+        if isinstance(d, dict):
+            out += _apl_datas(d.get("applist"))
+        return out
+    i = 0
+    n = len(t)
+    while i + 5 < n:
+        if t[i:i + 5] != b"<link" or not _is_blank(t[i + 5]):
+            i += 1
+            continue
+        # the tag, to its '>' outside the attributes' quotes
+        j = i + 5
+        quote = False
+        a = -1
+        while j < n:
+            c = t[j]
+            if c == 0x22:
+                quote = not quote
+            elif not quote and c == 0x3E:
+                break
+            elif not quote and _is_blank(t[j - 1]) and t[j:j + 9] == b'applist="':
+                a = j + 9
+                j += 7
+            j += 1
+        if j >= n:
+            break
+        if a >= 0:
+            b = t.find(b'"', a, j)
+            b = j if b < 0 else b
+            try:
+                al = json.loads(_xml_unescape(t[a:b].decode("utf-8", "replace")))
+            except ValueError:
+                al = None
+            out += _apl_datas(al)
+        i = j + 1
+    return out
+
+
+def scan_apl_links(text, form, rid, out, limit=None):
+    """The links the applists of a text keep in their data, added to `out`
+    as scan_links adds those of a record. False past `limit`."""
+    for s in apl_data_texts(text, form):
+        if not scan_links(s.encode("utf-8"), rid, out, limit):
+            return False
     return True
 
 

@@ -12,7 +12,6 @@ SRCS_TKERNEL := \
 	kernel/tkernel/int.c \
 	kernel/tkernel/inttarget.c \
 	kernel/tkernel/klk.c \
-	kernel/tkernel/klock.c \
 	kernel/tkernel/mailbox.c \
 	kernel/tkernel/memory.c \
 	kernel/tkernel/mempfix.c \
@@ -42,7 +41,11 @@ SRCS_SYSMAN := \
 	peripheral_kernel/sysman/gpt.c \
 	peripheral_kernel/fs/fs.c \
 	peripheral_kernel/fs/pipefs.c \
+	peripheral_kernel/fs/fslock.c \
+	peripheral_kernel/fs/objalias.c \
+	peripheral_kernel/fs/fswait.c \
 	peripheral_kernel/fs/devfs.c \
+	peripheral_kernel/fs/blkfile.c \
 	peripheral_kernel/fs/objfs.c \
 	peripheral_kernel/fs/fatfs.c \
 	peripheral_kernel/fs/exfatfs.c 	peripheral_kernel/fs/ntfsfs.c \
@@ -59,6 +62,11 @@ SRCS_SYSMAN := \
 	peripheral_kernel/obj/objson.c \
 	peripheral_kernel/obj/obprot.c \
 	peripheral_kernel/obj/obhash.c \
+	peripheral_kernel/obj/obpwh.c \
+	lib/yescrypt/yescrypt-opt.c \
+	lib/yescrypt/yescrypt-common.c \
+	lib/yescrypt/sha256.c \
+	lib/yescrypt/insecure_memzero.c \
 	peripheral_kernel/obj/obname.c \
 	peripheral_kernel/obj/obfile.c \
 	peripheral_kernel/obj/obfsck.c \
@@ -66,17 +74,23 @@ SRCS_SYSMAN := \
 	peripheral_kernel/obj/obmem.c \
 	peripheral_kernel/obj/obdev.c \
 	peripheral_kernel/obj/obsys.c \
+	peripheral_kernel/obj/obnote.c \
 	peripheral_kernel/obj/obrand.c \
 	peripheral_kernel/obj/obdisp.c \
 	peripheral_kernel/obj/obinput.c \
 	peripheral_kernel/obj/obusb.c \
 	peripheral_kernel/obj/obgpio.c \
 	peripheral_kernel/obj/obprc.c \
+	peripheral_kernel/obj/obsess.c \
 	peripheral_kernel/obj/obchan.c \
 	peripheral_kernel/obj/obsock.c \
 	peripheral_kernel/obj/obstrm.c \
 	peripheral_kernel/obj/obpoll.c \
 	peripheral_kernel/obj/obuser.c \
+	peripheral_kernel/obj/obusres.c \
+	peripheral_kernel/obj/obpasswd.c \
+	peripheral_kernel/obj/obclaude.c \
+	peripheral_kernel/obj/obclaude_data.S \
 	peripheral_kernel/obj/obsvc.c \
 	peripheral_kernel/sysman/proc.c \
 	peripheral_kernel/sysman/umem.c \
@@ -88,6 +102,22 @@ SRCS_SYSMAN := \
 	peripheral_kernel/sysman/svc_gate.c \
 	peripheral_kernel/sysman/svc_tk.c
 
+SRCS_LX := \
+	peripheral_kernel/lx/lx_main.c \
+	peripheral_kernel/lx/lx_load.c \
+	peripheral_kernel/lx/lx_fd.c \
+	peripheral_kernel/lx/lx_sys.c \
+	peripheral_kernel/lx/lx_name.c \
+	peripheral_kernel/lx/lx_proc.c \
+	peripheral_kernel/lx/lx_sig.c \
+	peripheral_kernel/lx/lx_thr.c \
+	peripheral_kernel/lx/lx_ev.c \
+	peripheral_kernel/lx/lx_sock.c \
+	peripheral_kernel/lx/lx_net.c \
+	peripheral_kernel/lx/lx_ino.c \
+	peripheral_kernel/lx/lx_shm.c \
+	peripheral_kernel/lx/sysdepend/$(ARCH_CORE)/lx_sysent.c
+
 SRCS_SYSINIT := \
 	kernel/sysinit/sysinit.c \
 	kernel/inittask/inittask.c \
@@ -98,9 +128,7 @@ SRCS_SYSINIT := \
 
 SRCS_LIBTK := \
 	lib/libtk/kmalloc.c \
-	lib/libtk/pool.c \
-	lib/libtk/fastlock.c \
-	lib/libtk/fastmlock.c
+	lib/libtk/pool.c
 
 SRCS_LIBTM := \
 	lib/libtm/libtm.c \
@@ -168,7 +196,7 @@ SRCS_LIBC := peripheral_kernel/libc/libc.c peripheral_kernel/libc/setjmp.S
 
 SRCS_FONT := $(SRCS_FT) \
 	outer_kernel/font/port/ftsystem.c \
-	outer_kernel/font/fn.c $(SRCS_LIBC)
+	outer_kernel/font/fn.c outer_kernel/font/fn_colr.c $(SRCS_LIBC)
 
 # GPU の共通の層、プロセスからの SVC(gp_)と V3D のアドレス空間(第13章)。機械に依らない
 # ので両方の機械で建て、QEMU では試験(ktest_gpu.c、ktest_gl.c)が使う。V3D そのものを
@@ -211,7 +239,9 @@ SRCS_GUI := \
 	outer_kernel/wm/uconf.c \
 	outer_kernel/wm/beep.c \
 	outer_kernel/wm/wmobj.c \
+	outer_kernel/wm/wminput.c \
 	outer_kernel/wm/mn.c \
+	outer_kernel/wm/wmfunc.c \
 	outer_kernel/wm/fquit.c \
 	outer_kernel/print/pdf.c \
 	outer_kernel/print/pdf_font.c \
@@ -235,6 +265,10 @@ SRCS_DESKTOP := \
 	application/desktop/dtcolour.c \
 	application/desktop/dtprint.c \
 	application/desktop/dtvmn.c \
+	application/desktop/dtfunc.c \
+	application/desktop/dtfuncset.c \
+	application/desktop/dtlogin.c \
+	application/desktop/dtstick.c \
 	application/desktop/dtinfo.c \
 	application/desktop/dtfault.c \
 	application/desktop/dtpkg.c \
@@ -250,6 +284,7 @@ SRCS_DESKTOP := \
 	application/desktop/dtnotify.c \
 	application/sysinst/sysinst.c \
 	application/sysinst/si_core.c \
+	application/mediawr/mediawr.c \
 	application/desktop/dtdisk.c \
 	application/desktop/dttype.c \
 	application/desktop/dtadmin.c \
@@ -260,6 +295,12 @@ SRCS_DESKTOP := \
 	lib/librtad/rt_num.c \
 	lib/librtad/rt_prog.c \
 	lib/librtad/rt_run.c \
+	lib/libshc/shc_rt.c \
+	lib/libshc/shc_wr.c \
+	lib/libshc/shc_rd.c \
+	lib/libshc/shc_req.c \
+	lib/libtv/tv_shc.c \
+	lib/libtv/tv_func.c \
 	application/fig/figview.c
 
 # lwIP と、その TessronOS 側の受け(設計書 12.6)。
@@ -276,6 +317,7 @@ SRCS_LWIP := $(patsubst $(TOP)/%,%,\
 SRCS_NET := \
 	peripheral_kernel/network/so_prc.c \
 	peripheral_kernel/network/so_sntp.c \
+	peripheral_kernel/network/so_etc.c \
 	peripheral_kernel/network/so_conf.c
 ifeq ($(NETSTACK),lwip)
 SRCS_NET += $(SRCS_LWIP) \
@@ -288,6 +330,8 @@ SRCS_NET += \
 	peripheral_kernel/network/netbsd/rumpuser.c \
 	peripheral_kernel/network/netbsd/neta_user.c \
 	peripheral_kernel/network/netbsd/so_api.c \
+	peripheral_kernel/network/netbsd/so_info.c \
+	peripheral_kernel/network/netbsd/so_ifset.c \
 	peripheral_kernel/network/netbsd/so_wg.c \
 	peripheral_kernel/network/netbsd/so_dhcp.c \
 	peripheral_kernel/network/netbsd/so_slaac.c \
@@ -330,6 +374,7 @@ SRCS_APP += \
 	tests/ktest/ktest_klk.c \
 	tests/ktest/ktest_lockup.c \
 	tests/ktest/ktest_blk.c \
+	tests/ktest/ktest_discard.c \
 	tests/ktest/ktest_sd.c \
 	tests/ktest/ktest_board.c \
 	tests/ktest/ktest_ser.c \
@@ -338,6 +383,7 @@ SRCS_APP += \
 	tests/ktest/ktest_tsfscut.c \
 	tests/ktest/ktest_proc.c \
 	tests/ktest/ktest_prcobj.c \
+	tests/ktest/ktest_sysnote.c \
 	tests/ktest/ktest_pan.c \
 	tests/ktest/ktest_stkg.c \
 	tests/ktest/ktest_cred.c \
@@ -364,8 +410,12 @@ SRCS_APP += \
 	tests/ktest/ktest_tpanel.c \
 	tests/ktest/ktest_devob.c \
 	tests/ktest/ktest_snd.c \
+	tests/ktest/ktest_tts.c \
+	tests/ktest/ktest_srdr.c \
+	application/scrreader/sr_say.c \
 	tests/ktest/ktest_cam.c \
 	tests/ktest/ktest_store.c \
+	tests/ktest/ktest_aplink.c \
 	tests/ktest/ktest_sysup.c \
 	tests/ktest/ktest_unp.c \
 	lib/libbpk/bpk_lh5.c \
@@ -413,6 +463,8 @@ SRCS_APP += \
 	tests/ktest/ktest_svcio.c \
 	tests/ktest/ktest_wg.c \
 	tests/ktest/ktest_psx.c \
+	tests/ktest/ktest_fsimp.c \
+	tests/ktest/ktest_lx.c \
 	tests/ktest/ktest_disp.c \
 	tests/ktest/ktest_dp.c \
 	tests/ktest/ktest_wm.c \
@@ -424,8 +476,24 @@ SRCS_APP += \
 	tests/ktest/ktest_part.c \
 	tests/ktest/ktest_mn.c \
 	tests/ktest/ktest_ms.c \
+	tests/ktest/ktest_lterm.c \
 	tests/ktest/ktest_xfc.c \
 	tests/ktest/ktest_drop.c \
+	tests/ktest/ktest_peek.c \
+	tests/ktest/ktest_func.c \
+	tests/ktest/ktest_funcdt.c \
+	tests/ktest/ktest_shc.c \
+	tests/ktest/ktest_shcfig.c \
+	tests/ktest/ktest_shcdoc.c \
+	tests/ktest/ktest_shcreq.c \
+	tests/ktest/ktest_fnconv.c \
+	application/fnconv/fc_conv.c \
+	tests/ktest/ktest_stick.c \
+	tests/ktest/ktest_tacl.c \
+	tests/ktest/ktest_taclv8.c \
+	tests/ktest/ktest_taclseal.c \
+	tests/ktest/ktest_route.c \
+	lib/libtacl/tacl.c \
 	tests/ktest/ktest_dtwin.c \
 	tests/ktest/ktest_fault.c \
 	tests/ktest/ktest_fq.c \
@@ -442,6 +510,7 @@ SRCS_APP += \
 	tests/ktest/ktest_btuart.c \
 	tests/ktest/ktest_emu.c \
 	tests/ktest/ktest_kana.c \
+	tests/ktest/ktest_applim.c \
 	application/kanatype/kp_eng.c \
 	lib/libkbmap/kbmap.c \
 	lib/libkbmap/kbmap_tab.c \
@@ -521,7 +590,7 @@ SRCS_CORE_x86_64 := \
 
 SRCS_CORE := $(SRCS_CORE_$(ARCH_CORE))
 
-SRCS := $(SRCS_TKERNEL) $(SRCS_SYSMAN) $(SRCS_SYSINIT) \
+SRCS := $(SRCS_TKERNEL) $(SRCS_SYSMAN) $(SRCS_LX) $(SRCS_SYSINIT) \
 	$(SRCS_LIBTK) $(SRCS_LIBTM) $(SRCS_LIBTAD) $(SRCS_LIBOM) $(SRCS_LIBIMG) $(SRCS_TRAY) $(SRCS_LIBJSON) $(SRCS_LIBCONF) \
 	$(SRCS_DEVICE) $(SRCS_GUI) $(SRCS_DESKTOP) $(SRCS_NET) \
 	$(SRCS_APP) $(SRCS_CORE)

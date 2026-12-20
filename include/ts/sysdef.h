@@ -40,9 +40,51 @@
 #define SYSROLE_CONF_DEV	"system.conf.dev"	/* SYSDEF_CONF_DEV */
 #define SYSROLE_CONF_USER	"system.conf.user"	/* SYSDEF_CONF_USER */
 #define SYSROLE_CONF_ACC	"system.conf.accessories"	/* SYSDEF_CONF_ACC */
+#define SYSROLE_CONF_FUNC	"system.conf.functions"	/* SYSDEF_CONF_FUNC */
+#define SYSROLE_CONF_LOOK	"system.conf.look"	/* the person's 外観の設定 (USRES_K_CONF_LOOK) alone: no link of システム */
 #define SYSROLE_SOUNDS		"system.sounds"		/* SYSDEF_SND_BOX */
 #define SYSROLE_CERTS		"system.certs"		/* SYSDEF_CA_CERTS */
 #define SYSROLE_ROOT		"system.root"		/* SYSDEF_ROOT */
+#define SYSROLE_PROCS		"system.processes"	/* SYSDEF_PROC */
+#define SYSROLE_DEVS		"system.devices"	/* SYSDEF_DEVLIST */
+#define SYSROLE_USRES		"system.usres"		/* SYSDEF_USRES */
+#define SYSROLE_SESSION		"system.session"	/* the asker's own session (knl_ses_sys), no link of システム */
+#define SYSROLE_MS_SHARED	"system.microscript.shared"	/* what the asker's session's scripts share (knl_ses_sys), no link of システム */
+
+/*
+ * USRES (design 8.7.7): the one object the users' own objects are kept
+ * under. It links to 標準, the default each person's own object is made
+ * from (USRES_ROLE_DEFAULT), and to each person's own object
+ * (USRES_ROLE_PERSON: owned by the person, closed to everyone else,
+ * "tessronos.usres.user" in its metadata the person's UUID). A person's
+ * object, and 標準, link to the objects of the person's with the
+ * relationship of their kind (USRES_K_*, also "tessronos.usres.kind" in
+ * the object's metadata). An object of 標準 that links to others with
+ * USRES_K_SAMPLE (the first window, to the samples) is copied with
+ * copies of those; its other links point at what they pointed at.
+ */
+#define SYSDEF_USRES		"01a0d8c4-5700-7a00-8b00-0000a2b35700"	/* USRES */
+#define SYSDEF_USRES_DEFAULT	"01a0d8c4-5702-7a00-8b00-0000a2b35702"	/* 標準 */
+#define USRES_ROLE_DEFAULT	"tessronos.usres.default"
+#define USRES_ROLE_PERSON	"tessronos.usres.person"
+#define USRES_K_USERDIC		"usres.userdic"		/* ユーザ辞書(個人): words and かな漢字変換の設定 */
+#define USRES_K_LEARN		"usres.learning"		/* かな漢字変換の学習: mozc's profile */
+#define USRES_K_CONF_USER	"usres.conf.user"	/* ユーザ情報 */
+#define USRES_K_CONF_ACC	"usres.conf.accessories"	/* 小物の設定 */
+#define USRES_K_CONF_FUNC	"usres.conf.functions"	/* 機能の設定 */
+#define USRES_K_CONF_LOOK	"usres.conf.look"	/* 外観の設定: the colour scheme and the wallpaper */
+#define USRES_K_VPN_KEY		"usres.vpn.key"		/* ＶＰＮの鍵 */
+#define USRES_K_VPN_CONF	"usres.vpn.conf"		/* ＶＰＮの設定 */
+#define USRES_K_SSH_KEY		"usres.ssh.key"		/* ＳＳＨの鍵 */
+#define USRES_K_SSH_SECRET	"usres.ssh.secret"	/* ＳＳＨの秘密鍵 */
+#define USRES_K_XFCONV		"usres.xfconv.connections"	/* ファイル変換の接続 */
+#define USRES_K_ROUTES		"usres.tacl.routes"	/* お回しの一覧 */
+#define USRES_K_TACL_LOG	"usres.tacl.log"		/* TACLの実行記録 */
+#define USRES_K_BR_KEY		"usres.browser.key"	/* ブラウザの鍵 */
+#define USRES_K_BR_DATA		"usres.browser.data"	/* ブラウザの利用者データ */
+#define USRES_K_BR_WV		"usres.browser.widevine"	/* Widevine CDM */
+#define USRES_K_CABINET	"usres.cabinet"		/* the first window, the person's cabinet */
+#define USRES_K_SAMPLE		"usres.sample"
 
 /*
  * The system's 原紙箱: the one an installed program's templates are
@@ -53,6 +95,17 @@
 
 /* The cabinet the desktop opens with (「BTRON」): what the user has starts there */
 #define SYSDEF_CABINET		"0199ce83-6e83-7d42-8962-d2ad8c721654"
+
+/*
+ * 操作説明: the table of contents of the help texts, which the accessory
+ * 操作説明 (SYSDEF_PROG_HELP) opens. A program object links to the text
+ * of its own with a link of record 0 given the relationship SYSROLE_HELP,
+ * to one of the texts this one links to: the package of a system update
+ * gathers the texts by these links (tools/mktpk.py), and the links keep
+ * the texts referred to while the programs are there.
+ */
+#define SYSDEF_HELP		"019a6c96-e262-7dfd-a3bc-1e85d495d60d"
+#define SYSROLE_HELP		"tessronos.help"
 
 /* 定義箱: the boxes of definitions */
 #define SYSDEF_BOX		"01a0d889-460b-7872-859f-505e29b0e9ce"
@@ -89,6 +142,21 @@
 #define SYSDEF_HOME		"01a0d8c4-5472-7a83-8c94-9fab0c1d5472"	/* home */
 #define SYSDEF_TMP		"01a0d8c4-5473-7a84-8c95-9fab0c1d5473"	/* tmp */
 
+/*
+ * shm, linked from dev with the devices (/dev/shm): a plain object the
+ * POSIX shared memory and named semaphores are made in (shm_open,
+ * sem_open), emptied at each start
+ */
+#define SYSDEF_DEVSHM		"01a0d8c4-547b-7a8c-8c9d-9fab0c1d547b"	/* shm */
+
+/*
+ * The objects the managers keep in memory and "/" or システム links to:
+ * proc, the list of the processes (ob_uuid_proc), and the list of the
+ * devices (ob_uuid_devlist)
+ */
+#define SYSDEF_PROC		"01a0d680-3aae-72c4-9b13-5f6e882da17c"	/* proc */
+#define SYSDEF_DEVLIST		"01a0d680-3aa5-7b41-8c5e-2d619f0743a8"
+
 /* かな漢字変換の辞書: mozc's data set in record 1 (RT 12) */
 #define SYSDEF_DICT_MOZC	"01a0d8c4-5216-7f4a-8c27-1d5b3e9a6c02"
 
@@ -98,10 +166,14 @@
 /* 文字検索の辞書: readings, elements, codes and names of the characters, in record 1 (tools/gen_chardic.py) */
 #define SYSDEF_DICT_CHAR	"01a0d8c4-5354-7d94-8a05-cd2e3f405454"
 
+/* 音声合成の辞書: Open JTalk's dictionary and the HTS voice, in record 1 (ts/tts.h, tools/tts/mkrec.py) */
+#define SYSDEF_DICT_TTS		"01a0d8c4-5356-7fb6-9c27-ef4051626656"
+
 /* The clock: a program object whose record 1 is its executable */
 #define SYSDEF_PROG_CLOCK	"01a0d8c4-5212-7a19-8d63-e04b5c9f2a71"
 #define SYSDEF_PROG_CONSOLE	"01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11"	/* コンソール */
 #define SYSDEF_PROG_SERIAL	"01a0d8c4-521a-7d52-9b17-4e8c2a6f0d23"	/* シリアル通信 */
+#define SYSDEF_PROG_CODEEDIT	"01a0d8c4-5620-7a01-8b12-3c4d5e6f5620"	/* コード編集 */
 #define SYSDEF_PROG_MICROSCRIPT	"01a0d8c4-521b-7e63-8c28-5f9d3b7a1e34"	/* マイクロスクリプト */
 #define SYSDEF_PROG_XFCONV	"01a0d8c4-52b1-7c21-9a31-4f5e6d7c8b91"	/* ファイル変換 */
 #define SYSDEF_XFCONV_BOX	"01a0d8c4-52b2-7d32-8b42-5a6f7e8d9ca2"	/* ファイル変換の箱: 取り込んだ箱の置き場 */
@@ -145,8 +217,11 @@
 #define SYSDEF_PROG_MCARD	"01a0d8c4-5330-7a51-8c62-7d8e9fab3030"	/* マイクロカード */
 #define SYSDEF_PROG_CHARSRCH	"01a0d8c4-5350-7a61-8d72-9fab0c1d5050"	/* 文字検索 */
 #define SYSDEF_PROG_ARCHIVE	"01a0d8c4-5370-7a71-8e82-9fab0c1d7070"	/* 書庫管理 */
+#define SYSDEF_PROG_SCRREADER	"01a0d8c4-5360-7a70-8d81-9fab0c1d6060"	/* 画面読み上げ */
 #define SYSDEF_PROG_FQUIT	"01a0d8c4-5420-7a10-8b21-6c3d4e5f5420"	/* 強制終了 */
+#define SYSDEF_PROG_HELP	"01a0d8c4-5c31-7a31-8b31-3c4d5e6f5c31"	/* 操作説明: the accessory that opens SYSDEF_HELP */
 #define SYSDEF_PROG_SYSINST	"01a0d8c4-54c0-7a11-8c22-4d5e6f7054c0"	/* システム登録 (x64) */
+#define SYSDEF_PROG_MEDIAWR	"01a0d8c4-5d10-7a11-8b22-3c4d5e6f5d10"	/* イメージ書込み */
 #define SYSDEF_TMPL_ARCHIVE	"01a0d8c4-5372-7c93-8aa4-bc1d2e3f7272"	/* 書庫管理の原紙「空書庫」 */
 #define SYSDEF_PROG_TECHO	"01a0d8c4-53c0-7a11-8b22-3c4d5e6f53c0"	/* 電子手帳 */
 #define SYSDEF_TMPL_TECHO	"01a0d8c4-53c4-7e55-8f66-7a8b9cad53c4"	/* 電子手帳の原紙「手帳用紙」 */
@@ -162,6 +237,7 @@
 #define SYSDEF_CONF_DEV		"01a0d8c4-52c1-7b21-9c32-6f7a8b9cad12"	/* 機器の設定 */
 #define SYSDEF_CONF_USER	"01a0d8c4-52c2-7c32-8d43-7a8b9cadbe23"	/* ユーザ情報 */
 #define SYSDEF_CONF_ACC		"01a0d8c4-52cc-7c55-8d65-ae1f2a3b4c56"	/* 小物の設定 */
+#define SYSDEF_CONF_FUNC	"01a0d8c4-52ce-7e77-9f87-c03b4c5d6e78"	/* 機能の設定: what 〈機能〉 shows, in which order (design 10.11.4) */
 
 /*
  * The Wi-Fi of the x64 PC (design 9.6): its networks and their passwords,
@@ -262,6 +338,7 @@
 #define SYSDEF_MENU_EXEC	"01a0d889-45eb-7624-bbda-d9863883da4b"	/* 実行 */
 #define SYSDEF_MENU_TRAY	"01a0d889-460c-7eda-8b47-5745d175681c"	/* トレーの履歴 */
 #define SYSDEF_MENU_DISK	"01a0d889-46c0-7d2a-8c3b-4e5f6a7b8c91"	/* ディスク操作 */
+#define SYSDEF_MENU_LOGIN	"01a0d889-4841-7a12-8b23-3c4d5e6f4841"	/* ログインの画面: ソフトウェアキーボード */
 
 /* 暦: the system's time zone, kept in its metadata (tessronos.calendar.tz, design 12.3.1) */
 #define SYSDEF_CALENDAR		"01a0d8c4-52b3-7e43-9c53-6b7f8e9dab13"
@@ -278,6 +355,9 @@
 #define SYSDEF_MENU_NETWORK	"01a0d889-460a-7456-bd41-4034928caffb"	/* 仮身ネットワーク */
 #define SYSDEF_MENU_CONSOLE	"01a0d889-460d-7a3b-8c52-1e9f4d7b2a60"	/* コンソール */
 #define SYSDEF_MENU_SERIAL	"01a0d889-460e-7b41-9d63-2fa05e8c3b71"	/* シリアル通信 */
+#define SYSDEF_MENU_CODEEDIT	"01a0d889-5621-7b12-8c23-4d5e6f705621"	/* コード編集 */
+#define SYSDEF_MENU_CE_VIEW	"01a0d889-5622-7c23-8d34-5e6f70815622"	/* コード編集の表示 */
+#define SYSDEF_MENU_CE_EDIT	"01a0d889-5640-7a01-8b12-3c4d5e6f5640"	/* コード編集の編集 */
 #define SYSDEF_MENU_SER_PORT	"01a0d889-460f-7c52-8e74-3ab16f9d4c82"	/* ポート */
 #define SYSDEF_MENU_SER_SPEED	"01a0d889-4610-7d63-9f85-4bc27a0e5d93"	/* 通信速度 */
 #define SYSDEF_MENU_SER_NL	"01a0d889-4611-7e74-8a96-5cd38b1f6ea4"	/* 送信する改行 */
@@ -297,6 +377,7 @@
 #define SYSDEF_MENU_INFO	"01a0d889-46b8-7a47-8d58-9eaf0b1c2d34"	/* 管理情報 */
 #define SYSDEF_MENU_WINLIST	"01a0d889-46ba-7c69-8f7a-b0c1d2e3f456"	/* ウインドウ */
 #define SYSDEF_MENU_TAIL	"01a0d889-46bd-7f9c-8bad-e3f4a5b6c789"	/* ウインドウ、小物、実行 */
+#define SYSDEF_MENU_FUNC	"01a0d889-46f8-7a81-8c92-3d4e5f6a46f8"	/* 機能: filled as the menu opens (func.item) */
 #define SYSDEF_MENU_CLOCK	"01a0d889-46be-7a0d-9bbe-f4a5b6c7d89a"	/* 時計のメニュー */
 #define SYSDEF_MENU_BASECOL	"01a0d8c4-5b93-7c54-8d65-9fab0c1d5b93"	/* 原紙集めのメニュー */
 #define SYSDEF_MENU_FQUIT	"01a0d889-5423-7d43-8e54-9f6071b2c423"	/* 強制終了 */
@@ -320,6 +401,8 @@
 #define SYSDEF_MENU_BESFC	"01a0d889-5501-7a01-8b12-3c4d5e6f7b62"	/* BeSFC */
 #define SYSDEF_MENU_WORDDIC	"01a0d889-4710-7a01-8b12-3c4d5e6f7c10"	/* 単語登録 */
 #define SYSDEF_MENU_CALCU	"01a0d889-4720-7a01-8b12-3c4d5e6f7d20"	/* 電卓 */
+#define SYSDEF_MENU_PLAIN	"01a0d889-4830-7a01-8b12-3c4d5e6f4830"	/* ウインドウの既定のメニュー: 閉じると末尾の共通メニュー */
+#define SYSDEF_MENU_GEARS	"01a0d889-4831-7a12-8b23-3c4d5e6f4831"	/* 歯車 */
 #define SYSDEF_MENU_KEYMAP	"01a0d889-4740-7a01-8b12-3c4d5e6f7e40"	/* キー配列 */
 #define SYSDEF_MENU_KM_LATIN	"01a0d889-4741-7a12-8b23-3c4d5e6f7e41"	/* キー配列の英字配列 */
 #define SYSDEF_MENU_KM_KANA	"01a0d889-4742-7a23-8b34-3c4d5e6f7e42"	/* キー配列のかな配列 */
@@ -330,6 +413,7 @@
 #define SYSDEF_MENU_DISKFIX	"01a0d889-47e0-7a01-8b12-3c4d5e6f47e0"	/* ディスク修復 */
 #define SYSDEF_MENU_DFIX_INFO	"01a0d889-47e1-7a12-8b23-3c4d5e6f47e1"	/* ディスク修復の障害情報 */
 #define SYSDEF_MENU_SYSINST	"01a0d889-4810-7a11-8b22-3c4d5e6f4810"	/* システム登録 */
+#define SYSDEF_MENU_MEDIAWR	"01a0d889-4850-7a51-8b62-3c4d5e6f4850"	/* イメージ書込み */
 #define SYSDEF_MENU_TRAYV	"01a0d889-47f0-7a01-8b12-3c4d5e6f47f0"	/* トレー */
 #define SYSDEF_MENU_TRAYV_VIEW	"01a0d889-47f1-7a12-8b23-3c4d5e6f47f1"	/* トレーの表示 */
 #define SYSDEF_MENU_NOTE	"01a0d889-47f2-7a23-8b34-3c4d5e6f47f2"	/* 通知 */
@@ -354,17 +438,20 @@
 #define SYSDEF_BOX_SLIDE	"01a0d8c4-52db-7d64-8e75-9f8091a2b3db"	/* スライド: ジャンプと背景色変更の一覧のパネル */
 #define SYSDEF_BOX_RTPLAY	"01a0d8c4-52dc-7e75-8f86-a0b1c2d3e4dc"	/* 実時間制御TADの再生: プレイリストと背景色変更の一覧のパネル */
 #define SYSDEF_BOX_SYSINST	"01a0d8c4-54c2-7a13-8c24-4d5e6f7054c2"	/* システム登録: 窓のパネルと登録の前に尋ねるパネル */
+#define SYSDEF_BOX_MEDIAWR	"01a0d8c4-5d12-7a13-8b24-3c4d5e6f5d12"	/* イメージ書込み: ウインドウのパネルと書き込む前に尋ねるパネル */
 #define SYSDEF_BOX_CALC		"01a0d8c4-52e7-7a08-8b19-2c3d4e5f6a73"	/* 基本表計算: 検索/置換、用紙設定、保存の確認 */
 #define SYSDEF_BOX_KANATYPE	"01a0d8c4-52f2-7c23-8d34-5e6f7a8b9c12"	/* かな入力練習: 結果、先読みキー数 */
 #define SYSDEF_BOX_WORDDIC	"01a0d8c4-5314-7e45-8f56-7b8c9daebf14"	/* 単語登録: 窓のパネルと尋ねるパネル */
 #define SYSDEF_BOX_CALCU	"01a0d8c4-5322-7c63-8d74-8e9fabc21022"	/* 電卓: 標準と関数電卓のパネル */
 #define SYSDEF_BOX_MCARD	"01a0d8c4-5332-7c73-8e84-9fabc4d53232"	/* マイクロカード: 表示設定、並べ替え、印刷などのパネル */
+#define SYSDEF_BOX_CODEEDIT	"01a0d8c4-5623-7d34-8e45-6f7081925623"	/* コード編集: 開いているファイルのタブの帯 */
 #define SYSDEF_BOX_KEYMAP	"01a0d8c4-52ea-7d3b-8e4c-5f6a7b8c9d96"	/* キー配列: ウインドウの上の帯と下の一覧 */
 #define SYSDEF_BOX_FIG		"01a0d8c4-52ec-7f5d-9a6e-7b8c9daebf08"	/* 基本図形編集: 道具パネルのボタンの絵 */
 #define SYSDEF_BOX_DOC		"01a0d8c4-5448-7d61-8e72-9f8091a25448"	/* 基本文章編集: 知らせ、検索/置換、仮身化などのパネル */
 #define SYSDEF_BOX_CAB		"01a0d8c4-5450-7c84-8d95-a6b7c8d95450"	/* 仮身一覧: 整頓のパネル */
 #define SYSDEF_BOX_CHARSRCH	"01a0d8c4-5352-7c83-8f94-bc1d2e3f5252"	/* 文字検索: 窓のパネルと尋ねるパネル */
 #define SYSDEF_BOX_ARCHIVE	"01a0d8c4-5376-7d95-8ea6-bc1d2e3f7676"	/* 書庫管理: 書籍の作成、書籍情報、実身名一覧のパネル */
+#define SYSDEF_BOX_SCRREADER	"01a0d8c4-5362-7c92-8fa3-bc1d2e3f6262"	/* 画面読み上げ: 窓のパネル(読み上げの設定) */
 #define SYSDEF_BOX_MICROSCRIPT	"01a0d8c4-521c-7f74-8d39-6fae4c8b2f45"	/* マイクロスクリプト: 接続の許可を尋ねるパネル */
 #define SYSDEF_BOX_BACKUP	"01a0d8c4-52b4-7f54-8d64-7c8f9fa0beb4"	/* バックアップ: 窓のパネル(保存と復帰のタブ)と次の媒体を尋ねるパネル */
 #define SYSDEF_BOX_FQUIT	"01a0d8c4-5422-7c32-9d43-8e5f6071a422"	/* 強制終了: 窓のパネルと立ち上げ直しを尋ねるパネル */
@@ -377,5 +464,8 @@
 #define SYSDEF_BOX_TRAYV	"01a0d8c4-5431-7b42-8c53-6d7e8f905431"	/* トレー: 段のタグと紙のパネル */
 #define SYSDEF_BOX_INFO	"01a0d8c4-5433-7d64-8e75-8f90a1b25433"	/* 管理情報: 三つのタグのパネル、一覧から選ぶパネル、知らせ */
 #define SYSDEF_BOX_SYSTOOL	"01a0d8c4-5b94-7c55-8d66-9fab0c1d5b94"	/* システムの道具: 知らせ、確かめ、検索の条件のパネル */
+#define SYSDEF_BOX_FUNCSET	"01a0d8c4-52d1-7a12-8b23-c03b4c5d52d1"	/* 機能の設定: デスクトップが〈機能の設定...〉で出すパネル */
+#define SYSDEF_BOX_LOGIN	"01a0d8c4-5841-7c12-8d23-4e5f60715841"	/* ログインの画面: ログインとロック、最初の利用者の作成、電源のパネル */
+#define SYSDEF_PANEL_DESKTOP	"01a0d8c4-5c41-7a52-8b63-9c0d1e2f5c41"	/* デスクトップが組み立てるパネルの定義: パネルの番号の一覧(desktop.h の DT_PNL_*) */
 
 #endif /* __TS_SYSDEF_H__ */

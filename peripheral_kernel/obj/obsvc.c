@@ -42,12 +42,14 @@
 #include <ts/om.h>
 #include <ts/tsfsck.h>
 #include <ts/sbx.h>
+#include <ts/wm.h>
+#include <ts/uuid.h>
+#include <ts/xf.h>
 #include "obj.h"
 
 #define F(fn)		((FP)(fn))
 
 #define PAGE_BYTES	4096		/* a user string is asked about a page at a time */
-#define PWD_MAX		256		/* bytes of a password, the terminator included */
 #define ARG_MAX		4096		/* bytes of a process's start-up argument */
 
 LOCAL BOOL user_ok( CONST void *p, SZ len, BOOL write )
@@ -276,6 +278,41 @@ LOCAL UINT sbx_kind( UINT type, UINT sub )
 	}
 }
 
+/*
+ * The groups an object opened or made by its UUID is of, for a
+ * restricted process: its kind's, and the objects as a whole, which the
+ * gateway lets by for a process holding a call of 〈機能〉 so that it is
+ * asked here, of the object itself (knl_sbx_granted). An object a call
+ * the process took grants it is of none.
+ */
+LOCAL UINT sbx_groups( UINT kind, CONST TS_UUID *granted_if )
+{
+	UINT	groups = kind | TS_SBX_OBJ;
+
+	if ( ( knl_prc_sbx() & groups & TS_SBX_ALL ) != 0 && granted_if != NULL && knl_sbx_granted(granted_if) ) {
+		return 0;
+	}
+	return groups;
+}
+
+/*
+ * Random bytes are no device's to keep from a restricted process: 乱数
+ * opened to be read is of no group but the objects as a whole, as
+ * getrandom is had in any sandbox. A child born restricted (a program a
+ * script starts) has had no time to open it before, and its TLS and
+ * its keys need it. Stirring the generator (writing) stays a device's.
+ */
+LOCAL UINT sbx_open_kind( CONST T_OBMGR *m, CONST TS_UUID *u, UINT ops )
+{
+	if ( m == NULL ) {
+		return 0;
+	}
+	if ( ts_uuid_cmp(u, &ob_uuid_random) == 0 && ( ops & OB_OP_ALL & ~(UINT)OB_OP_R ) == 0 ) {
+		return 0;
+	}
+	return sbx_kind(m->type, m->sub);
+}
+
 LOCAL ID svc_opn_obj( CONST TS_UUID *uuid, UINT ops )
 {
 	CONST TS_UUID	*u;
@@ -283,13 +320,28 @@ LOCAL ID svc_opn_obj( CONST TS_UUID *uuid, UINT ops )
 	ER		er = uuid_in(uuid, &k, &u);
 
 	if ( er >= E_OK ) {
-		CONST T_OBMGR	*m = knl_ob_mgr_of(u);
-
-		if ( m != NULL ) {
-			er = knl_sbx_may(sbx_kind(m->type, m->sub), TSN_OB_OPN_OBJ);
-		}
+		er = knl_sbx_may(sbx_groups(sbx_open_kind(knl_ob_mgr_of(u), u, ops), u), TSN_OB_OPN_OBJ);
 	}
-	return ( er < E_OK ) ? er : ob_opn_obj(u, ops);
+	/* a writer kept open is the POSIX layer's (objfs.c), not a process's to ask for */
+	return ( er < E_OK ) ? er : ob_opn_obj(u, ops & ~(UINT)OB_O_KEPT);
+}
+
+/*
+ * The window a window or a panel is made under ("sub" of its metadata,
+ * as wo_create reads it): FALSE none said
+ */
+LOCAL BOOL cre_parent( CONST T_OBCRE *c, TS_UUID *parent )
+{
+	UB	sh[40];
+	INT	root, v;
+
+	if ( c->type != OB_T_WINDOW || c->json == NULL || c->jsonsz <= 0 || c->jsonsz > 0x7FFFFFFF ) {
+		return FALSE;
+	}
+	root = knl_oj_root(c->json, (INT)c->jsonsz);
+	v = ( root >= 0 ) ? knl_oj_member(c->json, (INT)c->jsonsz, root, "sub") : -1;
+	return (BOOL)( v >= 0 && knl_oj_str(c->json, (INT)c->jsonsz, v, sh, sizeof(sh)) > 0
+		    && ts_str_to_uuid((CONST char *)sh, parent) >= E_OK );
 }
 
 LOCAL ER svc_cre_obj( CONST T_OBCRE *pk_cre, TS_UUID *p_uuid )
@@ -300,7 +352,20 @@ LOCAL ER svc_cre_obj( CONST T_OBCRE *pk_cre, TS_UUID *p_uuid )
 	if ( !out_ok(p_uuid, sizeof(*p_uuid)) ) return E_MACV;
 	er = cre_in(pk_cre, &k);
 	if ( er < E_OK ) return er;
-	if ( k != NULL && ( er = knl_sbx_may(sbx_kind(k->c.type, k->c.sub), TSN_OB_CRE_OBJ) ) < E_OK ) {
+	if ( k != NULL ) {
+		TS_UUID	parent;
+		UINT	groups = sbx_kind(k->c.type, k->c.sub) | TS_SBX_OBJ;
+
+		/* a window of its own under the window a call of 〈機能〉 it took lends it */
+		if ( ( knl_prc_sbx() & groups & TS_SBX_ALL ) != 0 && cre_parent(&k->c, &parent)
+		  && knl_wmfunc_granted(&parent, WM_FN_GRANT_SUB) ) {
+			groups = 0;
+		}
+		er = knl_sbx_may(groups, TSN_OB_CRE_OBJ);
+	} else {
+		er = knl_sbx_may(TS_SBX_OBJ, TSN_OB_CRE_OBJ);
+	}
+	if ( er < E_OK ) {
 		cre_free(k);
 		return er;
 	}
@@ -476,6 +541,33 @@ LOCAL ER svc_ref_vid( CONST TS_UUID *uuid, TS_UUID *p_vol, TS_UUID *p_mach )
 	return UACCESS(ob_ref_vid(u, p_vol, p_mach));
 }
 
+LOCAL ER svc_ref_tim( CONST TS_UUID *uuid, T_OBTIM *pk )
+{
+	CONST TS_UUID	*u;
+	TS_UUID		k;
+	T_OBTIM		t;
+	ER		er = uuid_in(uuid, &k, &u);
+
+	if ( er < E_OK ) return er;
+	if ( pk == NULL || !out_ok(pk, sizeof(*pk)) ) return E_MACV;
+	er = ob_ref_tim(u, &t);
+	if ( er >= E_OK ) knl_ua_put(pk, &t, sizeof(t));
+	return er;
+}
+
+LOCAL ER svc_set_tim( CONST TS_UUID *uuid, UINT mask, CONST T_OBTIM *pk )
+{
+	CONST TS_UUID	*u;
+	TS_UUID		k;
+	T_OBTIM		t;
+	ER		er = uuid_in(uuid, &k, &u);
+
+	if ( er < E_OK ) return er;
+	if ( !in_ok(pk, sizeof(*pk)) ) return E_MACV;
+	if ( pk != NULL ) knl_ua_get(&t, pk, sizeof(t));
+	return ob_set_tim(u, mask, ( pk != NULL ) ? &t : NULL);
+}
+
 LOCAL ER svc_wip_vol( CONST TS_UUID *uuid )
 {
 	CONST TS_UUID	*u;
@@ -552,10 +644,29 @@ LOCAL ER svc_dup_obj( CONST TS_UUID *uuid, CONST UB *name, TS_UUID *p_uuid )
 
 /* ---------------------------------------------------------------- records */
 
+/*
+ * Another program's window's content object (OB_WR_CONTENT, design
+ * 10.11.3) is read only by a program allowed to look at other programs'
+ * windows: asked before the key's object is held, as peek_ok asks
+ */
+LOCAL ER content_ok( ID key, INT recno )
+{
+	TS_UUID		u;
+
+	if ( ( recno != OB_WR_CONTENT && recno != OB_WR_FUNC && recno != OB_WR_FCALL )
+	  || knl_ob_key_type(key, &u) != OB_T_WINDOW ) {
+		return E_OK;
+	}
+	return knl_wmobj_peek(&u, recno);
+}
+
 LOCAL ER svc_rea_rec( ID key, INT recno, D off, void *buf, SZ size, SZ *p_asize )
 {
+	ER	er;
+
 	if ( size < 0 ) return E_PAR;
 	if ( !out_ok(buf, size) || !out_ok(p_asize, sizeof(*p_asize)) ) return E_MACV;
+	if ( ( er = content_ok(key, recno) ) < E_OK ) return er;
 	return UACCESS(ob_rea_rec(key, recno, off, buf, size, p_asize));
 }
 
@@ -566,17 +677,42 @@ LOCAL ER svc_rea_tmo( ID key, INT recno, D off, void *buf, SZ size, SZ *p_asize,
 	return UACCESS(ob_rea_tmo(key, recno, off, buf, size, p_asize, tmo));
 }
 
+/*
+ * A record of another program's window object that only a program
+ * allowed to may write (ts/wm.h, knl_wmobj_peek): asked here, before
+ * the key's object is held, since asking the person waits for the answer
+ */
+LOCAL ER peek_ok( ID key, INT recno )
+{
+	TS_UUID		u;
+
+	if ( recno != OB_WR_OPE && recno != OB_WR_PLACE && recno != OB_WR_STATE && recno != OB_WR_KIND
+	  && recno != OB_WR_FUNC ) {
+		return E_OK;
+	}
+	if ( knl_ob_key_type(key, &u) != OB_T_WINDOW ) {
+		return E_OK;			/* not a window's, or no key: the write says so itself */
+	}
+	return knl_wmobj_peek(&u, recno);
+}
+
 LOCAL ER svc_wri_rec( ID key, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize )
 {
+	ER	er;
+
 	if ( size < 0 ) return E_PAR;
 	if ( !in_ok(buf, size) || !out_ok(p_asize, sizeof(*p_asize)) ) return E_MACV;
+	if ( ( er = peek_ok(key, recno) ) < E_OK ) return er;
 	return UACCESS(ob_wri_rec(key, recno, off, buf, size, p_asize));
 }
 
 LOCAL ER svc_rpl_rec( ID key, INT recno, CONST void *buf, SZ size )
 {
+	ER	er;
+
 	if ( size < 0 ) return E_PAR;
 	if ( !in_ok(buf, size) ) return E_MACV;
+	if ( ( er = peek_ok(key, recno) ) < E_OK ) return er;
 	return UACCESS(ob_rpl_rec(key, recno, buf, size));
 }
 
@@ -864,6 +1000,25 @@ LOCAL ER svc_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, I
 	return er;
 }
 
+LOCAL ER svc_sch_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt )
+{
+	CONST TS_UUID	*b;
+	UB		*nm;
+	TS_UUID		kb;
+	ER		er = lnk_in(box, name, &kb, &b, &nm);
+
+	if ( er >= E_OK && n < 0 ) {
+		er = E_PAR;
+	} else if ( er >= E_OK
+		 && ( !out_ok(buf, (SZ)n * (SZ)sizeof(TS_UUID)) || !out_ok(p_cnt, sizeof(*p_cnt)) ) ) {
+		er = E_MACV;
+	} else if ( er >= E_OK ) {
+		er = UACCESS(ob_sch_lnk(b, nm, buf, n, p_cnt));
+	}
+	buf_free(nm);
+	return er;
+}
+
 LOCAL ER svc_fnd_sys( CONST char *role, CONST char *dflt, TS_UUID *p_uuid )
 {
 	UB	*kr = NULL, kd[TS_UUID_STRLEN + 1];
@@ -880,28 +1035,76 @@ LOCAL ER svc_fnd_sys( CONST char *role, CONST char *dflt, TS_UUID *p_uuid )
 	return er;
 }
 
+/*
+ * The caller's own objects in USERS (design 8.7.7): the kind copied in
+ * (NULL for the own object itself), the answer copied out
+ */
+LOCAL ER svc_fnd_usr( CONST char *kind, UINT mode, TS_UUID *p_uuid )
+{
+	UB	kk[72];
+	TS_UUID	u;
+	ER	er = E_OK;
+
+	if ( p_uuid == NULL ) return E_PAR;
+	if ( kind != NULL ) er = str_in((CONST UB *)kind, kk, sizeof(kk), FALSE);
+	if ( er >= E_OK && !out_ok(p_uuid, sizeof(*p_uuid)) ) er = E_MACV;
+	if ( er >= E_OK ) er = ob_fnd_usr(( kind != NULL ) ? (CONST char *)kk : NULL, mode, &u);
+	if ( er >= E_OK ) knl_ua_put(p_uuid, &u, sizeof(u));
+	return er;
+}
+
+LOCAL ER svc_put_usr( CONST char *kind, CONST TS_UUID *uuid )
+{
+	UB		kk[72];
+	CONST TS_UUID	*u;
+	TS_UUID		k;
+	ER		er;
+
+	if ( kind == NULL || uuid == NULL ) return E_PAR;
+	er = str_in((CONST UB *)kind, kk, sizeof(kk), FALSE);
+	if ( er >= E_OK ) er = uuid_in(uuid, &k, &u);
+	if ( er >= E_OK ) er = ob_put_usr((CONST char *)kk, u);
+	return er;
+}
+
 LOCAL ER svc_get_crd( T_OBCRD *pk_crd )
 {
 	if ( !out_ok(pk_crd, sizeof(*pk_crd)) ) return E_MACV;
 	return UACCESS(ob_get_crd(pk_crd));
 }
 
+/*
+ * A password copied whole, however long: its hash takes it as it is long
+ * (knl_ob_pwh_make), and the user's object keeps the salt and the hash.
+ * Wiped before it is let go.
+ */
+LOCAL void pw_drop( UB *pw, SZ len )
+{
+	volatile UB	*v = pw;
+	SZ		i;
+
+	if ( pw == NULL ) return;
+	for ( i = 0; i < len; i++ ) v[i] = 0;
+	Kfree(pw);
+}
+
 LOCAL ER svc_login( CONST TS_UUID *user, CONST UB *password )
 {
 	CONST TS_UUID	*u;
 	TS_UUID		k;
-	UB		pw[PWD_MAX];
+	UB		*pw = NULL;
+	SZ		len = 0;
 	ER		er = uuid_in(user, &k, &u);
 
 	if ( er < E_OK ) return er;
 	if ( password == NULL ) {
 		return ob_login(u, NULL);
 	}
-	er = str_in(password, pw, sizeof(pw), FALSE);
+	er = str_dup_in(password, &pw, &len);
 	if ( er >= E_OK ) {
 		er = ob_login(u, pw);
 	}
-	knl_memset(pw, 0, sizeof(pw));
+	pw_drop(pw, len);
 	return er;
 }
 
@@ -909,18 +1112,119 @@ LOCAL ER svc_set_pwd( CONST TS_UUID *user, CONST UB *password )
 {
 	CONST TS_UUID	*u;
 	TS_UUID		k;
-	UB		pw[PWD_MAX];
+	UB		*pw = NULL;
+	SZ		len = 0;
 	ER		er = uuid_in(user, &k, &u);
 
 	if ( er < E_OK ) return er;
 	if ( password == NULL ) {
 		return ob_set_pwd(u, NULL);
 	}
-	er = str_in(password, pw, sizeof(pw), FALSE);
+	er = str_dup_in(password, &pw, &len);
 	if ( er >= E_OK ) {
 		er = ob_set_pwd(u, pw);
 	}
-	knl_memset(pw, 0, sizeof(pw));
+	pw_drop(pw, len);
+	return er;
+}
+
+/* A seal of the process's data, with the calling user's key (design 8.7.5) */
+LOCAL ER svc_seal( CONST void *data, SZ len, UB *seal )
+{
+	UB	s[OB_SEAL_LEN];
+	void	*k;
+	ER	er;
+
+	if ( seal == NULL || len > OB_SEAL_MAX ) return E_PAR;
+	if ( !out_ok(seal, OB_SEAL_LEN) ) return E_MACV;
+	er = buf_in(data, len, OB_SEAL_MAX, &k);
+	if ( er < E_OK ) return er;
+	er = ob_seal(( k != NULL ) ? k : (CONST void *)"", ( k != NULL ) ? len : 0, s);
+	buf_free(k);
+	if ( er >= E_OK ) knl_ua_put(seal, s, OB_SEAL_LEN);
+	knl_memset(s, 0, sizeof(s));
+	return er;
+}
+
+LOCAL ER svc_unseal( CONST void *data, SZ len, CONST UB *seal )
+{
+	UB	s[OB_SEAL_LEN];
+	void	*k;
+	ER	er;
+
+	if ( seal == NULL || len > OB_SEAL_MAX ) return E_PAR;
+	if ( !user_ok(seal, OB_SEAL_LEN, FALSE) ) return E_MACV;
+	knl_ua_get(s, seal, OB_SEAL_LEN);
+	er = buf_in(data, len, OB_SEAL_MAX, &k);
+	if ( er < E_OK ) return er;
+	er = ob_unseal(( k != NULL ) ? k : (CONST void *)"", ( k != NULL ) ? len : 0, s);
+	buf_free(k);
+	return er;
+}
+
+LOCAL ER svc_seal_reset( CONST TS_UUID *user )
+{
+	CONST TS_UUID	*u;
+	TS_UUID		k;
+	ER		er = uuid_in(user, &k, &u);
+
+	if ( er < E_OK ) return er;
+	return ob_seal_reset(u);
+}
+
+/*
+ * A file object's record 0 and metadata made again after a process wrote
+ * its record 1 (ts_xf_refresh). The object is first opened for writing as
+ * the caller and let go at once, so that a process that may not write it
+ * is answered E_OACV and nothing is made again; xf_refresh then opens it
+ * for itself, as the caller still.
+ */
+LOCAL ER svc_xf_refresh( CONST TS_UUID *uuid )
+{
+	CONST TS_UUID	*u;
+	TS_UUID		k;
+	ID		key;
+	ER		er = uuid_in(uuid, &k, &u);
+
+	if ( er < E_OK ) return er;
+	if ( u == NULL ) return E_PAR;
+	key = ob_opn_obj(u, OB_OP_R | OB_OP_W);
+	if ( key <= 0 ) return ( key < E_OK ) ? (ER)key : E_SYS;
+	ob_cls_obj(key);
+	return xf_refresh(u);
+}
+
+/*
+ * An empty file object made in a box and linked there (ts_xf_create).
+ * The box is first opened for writing as the caller and let go at once,
+ * so that a process that may not change the box is answered E_OACV and
+ * nothing is made; xf_create then makes the object and links it, as the
+ * caller still.
+ */
+LOCAL ER svc_xf_create( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
+{
+	CONST TS_UUID	*b;
+	TS_UUID		k, u;
+	UB		*name = NULL;
+	ID		key;
+	ER		er = uuid_in(box, &k, &b);
+
+	if ( er < E_OK ) return er;
+	if ( b == NULL || filename == NULL || p_uuid == NULL ) return E_PAR;
+	if ( !out_ok(p_uuid, sizeof(*p_uuid)) ) return E_MACV;
+	er = str_dup_in(filename, &name, NULL);
+	if ( er < E_OK ) return er;
+	key = ob_opn_obj(b, OB_OP_R | OB_OP_WRITE);	/* the right to change its record, where the link goes */
+	if ( key <= 0 ) {
+		Kfree(name);
+		return ( key < E_OK ) ? (ER)key : E_SYS;
+	}
+	ob_cls_obj(key);
+	er = xf_create(name, b, &u);
+	Kfree(name);
+	if ( er >= E_OK ) {
+		knl_ua_put(p_uuid, &u, sizeof(u));
+	}
 	return er;
 }
 
@@ -1232,6 +1536,22 @@ LOCAL ID svc_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 	}
 	if ( !user_ok(pk_ntf, sizeof(*pk_ntf), FALSE) ) return E_MACV;
 	knl_ua_get(&n, pk_ntf, sizeof(n));
+	/*
+	 * A window a call of 〈機能〉 lends the caller is watched for its end,
+	 * its close and its calls (10.11.4): the rest of what happens in it
+	 * asks the leave to watch others' windows itself, as an operation does
+	 */
+	{
+		TS_UUID	u;
+		UINT	lent = OB_E_DELETE | OB_E_CLOSE | OB_E_FUNC | ( ( recno == OB_WR_FCALL ) ? OB_E_CHANGE : 0 );
+		ER	er;
+
+		if ( ( n.events & ~lent & OB_E_ALL ) != 0 && knl_ob_key_type(key, &u) == OB_T_WINDOW
+		  && knl_wmfunc_granted(&u, WM_FN_GRANT_WIN)
+		  && ( er = knl_wmobj_peek(&u, OB_WR_OPE) ) < E_OK ) {
+			return er;
+		}
+	}
 	return ob_ntf_evt(key, recno, &n, port);
 }
 
@@ -1492,4 +1812,15 @@ EXPORT const FP knl_ob_svc_tbl[TSN_OB_MAX + 1] = {
 	[TSN_NUMBER(TSN_OB_REF_OBJ2)]	= F(svc_ref_obj2),
 	[TSN_NUMBER(TSN_OB_CNV_VOL)]	= F(svc_cnv_vol),
 	[TSN_NUMBER(TSN_OB_CNV_BOOT)]	= F(svc_cnv_boot),
+	[TSN_NUMBER(TSN_OB_SEAL)]	= F(svc_seal),
+	[TSN_NUMBER(TSN_OB_UNSEAL)]	= F(svc_unseal),
+	[TSN_NUMBER(TSN_OB_SEAL_RESET)]	= F(svc_seal_reset),
+	[TSN_NUMBER(TSN_OB_XF_REFRESH)]	= F(svc_xf_refresh),
+	[TSN_NUMBER(TSN_OB_XF_CREATE)]	= F(svc_xf_create),
+	[TSN_NUMBER(TSN_OB_FND_USR)]	= F(svc_fnd_usr),
+	[TSN_NUMBER(TSN_OB_PUT_USR)]	= F(svc_put_usr),
+	[TSN_NUMBER(TSN_OB_SCH_LNK)]	= F(svc_sch_lnk),
+	[TSN_NUMBER(TSN_OB_SYN_ETC)]	= F(ob_syn_etc),
+	[TSN_NUMBER(TSN_OB_REF_TIM)]	= F(svc_ref_tim),
+	[TSN_NUMBER(TSN_OB_SET_TIM)]	= F(svc_set_tim),
 };

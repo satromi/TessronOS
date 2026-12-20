@@ -13,6 +13,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -80,7 +81,7 @@ EXPORT INT knl_pcie_init( void )
 		}
 	}
 	if ( knl_pcie_ecam_pa == 0 ) {
-		tm_printf((UB *)"TessronOS x64: no MCFG: no PCI Express\n");
+		DLOG(KNL, (UB *)"TessronOS x64: no MCFG: no PCI Express\n");
 		return 0;
 	}
 	return knl_pcie_scan(0, 0);
@@ -156,7 +157,7 @@ EXPORT ER knl_start_device( void )
 	knl_wm_init();	/* and windows (design 16.5.5) */
 	knl_fbcon_stage("windows: done");
 	knl_fbcon_stage("GPU");
-	(void)knl_igt_init();	/* Intel's render and copy engines (docs/tessronos/13-gpu.md 13.11) */
+	(void)knl_igt_init();	/* Intel's render and copy engines (docs/design/13-gpu.md 13.11) */
 	knl_fbcon_stage("keyboard, sound, camera");
 	knl_hid_init();	/* keyboard and pointer (design 10.4) */
 	knl_snd_init();	/* the sound device (design 10.15) */
@@ -242,14 +243,14 @@ LOCAL void pci_wake_off( void )
 		if ( ts_pcie_get(i, &d) < E_OK || ( pm = ts_pcie_cap_find(&d, PCI_CAP_PM) ) == 0 ) continue;
 		v = ts_pcie_cfg_read(d.bus, d.dev, d.fn, pm + 4, 2);
 		if ( ( v & ( PMCSR_PME_EN | PMCSR_PME_STS ) ) == 0 ) continue;
-		tm_printf((UB *)"pci: %02x:%02x.%x %04x:%04x: PMCSR %04x (%s%s), wake turned off\n",
+		DLOG(SYS, (UB *)"pci: %02x:%02x.%x %04x:%04x: PMCSR %04x (%s%s), wake turned off\n",
 			  d.bus, d.dev, d.fn, d.vendor, d.device, v,
 			  ( v & PMCSR_PME_EN ) ? "PME enabled" : "",
 			  ( v & PMCSR_PME_STS ) ? ( ( v & PMCSR_PME_EN ) ? ", PME pending" : "PME pending" ) : "");
 		ts_pcie_cfg_write(d.bus, d.dev, d.fn, pm + 4, ( v & ~PMCSR_PME_EN ) | PMCSR_PME_STS, 2);
 		armed++;
 	}
-	tm_printf((UB *)"pci: %d of %d functions had their wake on\n", armed, n);
+	DLOG(SYS, (UB *)"pci: %d of %d functions had their wake on\n", armed, n);
 }
 
 /*

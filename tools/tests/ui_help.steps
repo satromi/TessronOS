@@ -1,0 +1,91 @@
+# 操作説明 (design 11.2.8), for tools/ui_run.py: the table of contents 操作説明 opened by
+# itself at the start (its window at 142,135, 基本文章編集's, a process). No window's menu
+# has 〈操作説明〉 at its end any more: the accessory 操作説明 (help-contents, carried in the
+# desktop) opens the table of contents, from 小物 of any window's menu or from the 小物箱.
+# - the menu of 操作説明 opened at 600,300: 閉じる under the pointer, 小物 its last row but
+#   one at 600,620 (実行 the last, at 640); 小物 lists 操作説明 at 730,765. Chosen while the
+#   table of contents is open, its window comes to the front and stays the only one;
+# - the table of contents closed (Ctrl+E), the 原紙箱's menu opened at 1000,300
+#   has 小物 at 1040,540, which lists 操作説明 at 1125,765: the table of contents opens;
+# - closed again, the 小物箱 (scrolled to its end: 操作説明 in its row at y 690, x 210) opens it
+#   too, on a double press.
+waitwin 操作説明
+wait 1000
+win 操作説明
+click 600 400
+wait 300
+logmark
+click 600 300 1
+expectsince document: menu
+wait 500
+shot help_menu
+move 640 620
+wait 150
+move 645 620
+wait 600
+move 730 620
+wait 150
+move 730 765
+wait 300
+shot help_acc
+logmark
+click 730 765
+expectsince desktop: help: open
+wait 1000
+nwin 操作説明
+want ok 1
+front hf 操作説明
+want ok hf: in front
+# closed, then opened from the 原紙箱's menu
+click 600 400
+wait 300
+key 08 01
+wait 1500
+hidden h1 操作説明
+want ok h1: hidden
+click 980 48
+wait 500
+logmark
+click 1000 300 1
+wait 800
+move 1040 540
+wait 150
+move 1045 540
+wait 600
+move 1125 540
+wait 150
+move 1125 765
+wait 300
+shot help_basebox_acc
+click 1125 765
+expectsince desktop: help: open
+waitwin 操作説明 30
+wait 1000
+nwin 操作説明
+want ok 1
+shot help_basebox
+# closed, then opened from the 小物箱
+win 操作説明
+click 600 400
+wait 300
+key 08 01
+wait 1500
+hidden h2 操作説明
+want ok h2: hidden
+open 01a0d6d1-08d0-7fbe-b385-b6d0c36f2308
+waitwin 小物箱 60
+wait 1500
+accpos help-contents
+want ok 24 27 +
+move 500 500
+wheel -10
+wait 800
+logmark
+dclick 210 690
+expectsince desktop: help: open
+waitwin 操作説明 30
+wait 1000
+nwin 操作説明
+want ok 1
+shot help_accbox
+absent !OACV!

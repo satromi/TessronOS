@@ -2,18 +2,26 @@
 # 実身操作 and 実行 of a link in the text, done by the shared part of lib/libtv (tv_vop.c).
 # A copy of 基本文章編集 (mkbig doc) holds a text of two paragraphs, the first with a link
 # to 実身/仮身 of the 原紙箱; it is opened with the process (pdoc). The menu is opened on the
-# link (閉じる under the pointer at 230,135, its rows 20 apart: 仮身操作 200 below, 実身操作
-# 220, 実行 320), and its 仮身操作, 実身操作 and 実行 shown; then once away from the link.
+# link (閉じる under the pointer at 230,135, its rows 20 apart: 仮身操作 220 below, 実身操作
+# 240, 実行 340), and its 仮身操作, 実身操作 and 実行 shown; then once away from the link.
 # The pictures of 実行 on the link and of the link carried out are the ones recorded before
 # the text was moved to the shared part (dc_main.c called ta_exec_menu itself then). Those of
 # 仮身操作 and 実身操作 are not: the text did none of their items then and left them all as
 # the menu's definition has them, and now the shared part sets them for the link (閉じる
-# grey, its object not open; 接続 and 起動アプリを最新にする hidden, the link reaching its
-# object and keeping to no program). Then, in a new text, the items are done on the link
+# grey, its object not open; 接続 hidden, the link reaching its
+# object). Then, in a new text, the items are done on the link
 # picked: 属性変更, 続柄設定, 実身複製 and 新版作成 (the copies' links put right after the
-# link), 起動アプリの固定 (the menu then offers 起動アプリを最新にする), and 実行's list.
+# link), 実身操作 shown (no item of 起動固定, which 管理情報 sets), and 実行's list.
 # The message line (the bottom band) is left out: the shared part says what was done there.
+# The pictures with the menu open were recorded again in R1.600, the menu holding 〈機能〉
+# above 仮身操作 (docs/design 10.11.4), and those with the 原紙箱 in them again once it held
+# TACL台本 and お回し; 実行's list underlines the program a double click opens with.
+# Each menu is waited for (menu TAG open), and the row whose list is shown is clicked:
+# its list opens at once and is held, however slow the machine is.
 # Keys: Esc 29, Enter 28, Ctrl+S 16 01, Ctrl+E 08 01.
+# The pictures that take in the 原紙箱, the first window BTRON or the text 操作説明 were
+# recorded again when the 原紙箱 came to hold MPEG Player and PCM Player, BTRON's links to
+# stand 27 apart and 操作説明 to hold more.
 waitwin 原紙箱
 click 1000 48
 wait 300
@@ -32,14 +40,14 @@ logmark
 click 230 135 1
 expectsince document: exec menu on
 expectsince document: menu
-wait 1000
-move 240 335
+menu m1 open
+move 240 355
 wait 150
-move 300 335
+click 300 355
 wait 800
 shot dv_vobj
 shotsum dv_vobj 0 0 1280 780
-want ok 4844429079828876
+want ok fd4810e11999e80d
 key 29
 wait 200
 key 29
@@ -48,14 +56,14 @@ wait 500
 logmark
 click 230 135 1
 expectsince document: menu
-wait 1000
-move 240 355
+menu m2 open
+move 240 375
 wait 150
-move 300 355
+click 300 375
 wait 800
 shot dv_real
 shotsum dv_real 0 0 1280 780
-want ok ee1e143fa5786bb5
+want ok 0ff94ba43f490206
 key 29
 wait 200
 key 29
@@ -64,14 +72,14 @@ wait 500
 logmark
 click 230 135 1
 expectsince document: menu
-wait 1000
-move 240 455
+menu m3 open
+move 240 475
 wait 150
-move 300 455
+click 300 475
 wait 800
 shot dv_exec
 shotsum dv_exec 0 0 1280 780
-want ok ad0dbfb02bb84c12
+want ok 5dae6153b94ea89e
 key 29
 wait 200
 key 29
@@ -81,9 +89,9 @@ logmark
 click 400 400 1
 expectsince document: exec menu grey
 wait 1000
-move 410 600
+move 410 620
 wait 150
-move 470 600
+move 470 620
 wait 800
 shot dv_none
 key 29
@@ -101,13 +109,13 @@ move 690 490
 wait 300
 shot dv_out
 shotsum dv_out 0 0 1280 780
-want ok 8b4d48d18738c406
+want ok 33ff61c0106f5831
 key 08 01
 expect document: closed
 wait 500
 #
 # The items done, in a new text of the same words, on the link picked: the menu is opened
-# away from it, at 400,400 (閉じる there the first time, 仮身操作 200 below; then the item
+# away from it, at 400,400 (閉じる there the first time, 仮身操作 220 below; then the item
 # chosen last under the pointer, the rows of its menu from there down).
 mkbig doc 1
 xml <tad version="1.0" encoding="UTF-8"><document>
@@ -126,16 +134,16 @@ logmark
 click 400 400 1
 expectsince document: exec menu on
 expectsince document: menu
-wait 1000
-move 410 600
+menu m4 open
+move 410 620
 wait 150
-move 470 600
+click 470 620
 wait 800
-move 540 660
+move 540 680
 wait 300
-click 540 660
+click 540 680
 expectsince document: chosen vobj.attr
-wait 1500
+expectsince TessronOS desktop: panel up
 key 28
 expectsince document: attr 実身/仮身
 wait 1500
@@ -144,16 +152,16 @@ shot dv_attr
 logmark
 click 400 400 1
 expectsince document: menu
-wait 1000
+menu m5 open
 move 410 400
 wait 150
-move 470 400
+click 470 400
 wait 800
 move 540 480
 wait 300
 click 540 480
 expectsince document: chosen vobj.relation
-wait 1500
+expectsince TessronOS desktop: panel up
 text abc
 wait 300
 key 28
@@ -164,17 +172,17 @@ shot dv_rel
 logmark
 click 400 400 1
 expectsince document: menu
-wait 1000
+menu m6 open
 move 410 420
 wait 150
-move 470 420
+click 470 420
 wait 800
 shot dv_real2
 move 540 440
 wait 300
 click 540 440
 expectsince document: chosen real.duplicate
-wait 1500
+expectsince TessronOS desktop: panel up
 key 28
 expectsince document: duplicated 実身/仮身
 expectsince document: linked a copy after the link (0), 2 links
@@ -184,10 +192,10 @@ shot dv_dup
 logmark
 click 400 400 1
 expectsince document: menu
-wait 1000
+menu m7 open
 move 410 400
 wait 150
-move 470 400
+click 470 400
 wait 800
 move 540 440
 wait 300
@@ -198,42 +206,28 @@ expectsince document: linked a copy after the link (0), 3 links
 wait 1500
 shot dv_newver
 shotsum dv_newver 0 0 1280 780
-want ok 544263acbde7de55
-# 実身操作 > 起動アプリを固定する (60 below), and the menu then offers 起動アプリを最新にする
-logmark
-click 400 400 1
-expectsince document: menu
-wait 1000
-move 410 400
-wait 150
-move 470 400
-wait 800
-move 540 460
-wait 300
-click 540 460
-expectsince document: chosen real.lock
-expectsince document: kept
-wait 1000
+want ok fac233a53ed88b9d
+# 実身操作: no item of 起動固定, which is set in 管理情報 alone
 logmark
 click 400 400 1
 expectsince document: exec menu on
 expectsince document: menu
-wait 1000
+menu m8 open
 move 410 400
 wait 150
-move 470 400
+click 470 400
 wait 800
-shot dv_kept
-shotsum dv_kept 0 0 1280 780
-want ok 7e8262cd307e81c0
+shot dv_real3
+shotsum dv_real3 0 0 1280 780
+want ok 8cd8ce9fdf770264
 # 実行, 100 below 実身操作
 move 420 500
 wait 150
-move 480 500
+click 480 500
 wait 800
 shot dv_exec2
 shotsum dv_exec2 0 0 1280 780
-want ok b4acce2b039e7e57
+want ok 799c13e5a9426dd7
 key 29
 wait 200
 key 29

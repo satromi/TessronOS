@@ -19,7 +19,7 @@
       "id": "disk-operation",
       "kind": "utility",
       "name": "ディスク操作",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": false,
       "builtin": false,
       "base": []

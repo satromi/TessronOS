@@ -10,7 +10,7 @@
 /*
  *	board.c (ARMv8-A / AArch64)
  *	Which board this is, and what the drivers have to know of it
- *	(include/ts/board.h, docs/tessronos/03-platform.md 3.5).
+ *	(include/ts/board.h, docs/design/03-platform.md 3.5).
  *
  *	The device tree read at boot names the board in its root node; on a
  *	Raspberry Pi the firmware's board revision, asked for later

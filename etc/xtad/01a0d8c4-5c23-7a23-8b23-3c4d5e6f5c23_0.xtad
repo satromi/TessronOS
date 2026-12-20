@@ -1,0 +1,15 @@
+<tad version="1.0" encoding="UTF-8" filename="日報の原紙">
+<document>
+<p><bold>日報 {日付}({曜日})</bold></p>
+<p>作成: {時刻}　氏名:</p>
+<p></p>
+<p>■ 今日したこと</p>
+<p>・</p>
+<p></p>
+<p>■ 明日すること</p>
+<p>・</p>
+<p></p>
+<p>■ 連絡・相談</p>
+<p>・</p>
+</document>
+</tad>

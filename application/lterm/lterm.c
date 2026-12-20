@@ -13,10 +13,89 @@
  */
 
 #include "lterm.h"
+#include <ts/fn.h>
 
 #define INK		0x00000000U
 #define GROUND		0x00FFFFFFU
 #define CARET		0x00303030U
+
+/* ---------------------------------------------------------------- the face */
+
+/*
+ * The face the window's letters are drawn in: one whose letters are all
+ * of one width (monospace), looked for once. In a face of letters of
+ * different widths the columns a program lays out with spaces do not
+ * line up, and a letter in a cell of the terminal stands at its left
+ * with a gap after a narrow one and a wide one running into the next.
+ * fn_find_style answers the system's face when there is no such face;
+ * -1 when it answers nothing at all, the letters then going through
+ * dp_text.
+ */
+LOCAL ID	lt_fid = 0;
+
+EXPORT ID lt_face( void )
+{
+	if ( lt_fid == 0 ) {
+		lt_fid = fn_find_style((CONST UB *)"monospace", 0, NULL);
+		if ( lt_fid <= 0 ) lt_fid = -1;
+	}
+	return lt_fid;
+}
+
+/*
+ * Zero-width spaces, joiners and marks (U+200B..200F) at s[i]: the faces
+ * of text have no glyph for them, and drawn they would show as boxes. A
+ * zero width joiner after an emoji (a letter of four bytes, or U+FE0F) is
+ * kept: the face of the emoji joins the sequence into one. Variation
+ * selectors the faces pass over themselves.
+ */
+LOCAL BOOL unseen_at( CONST UB *s, INT i )
+{
+	if ( !( s[i] == 0xE2 && s[i + 1] == 0x80 && s[i + 2] >= 0x8B && s[i + 2] <= 0x8F ) ) return FALSE;
+	if ( s[i + 2] != 0x8D ) return TRUE;
+	if ( i >= 4 && s[i - 4] == 0xF0 ) return FALSE;
+	if ( i >= 3 && s[i - 3] == 0xEF && s[i - 2] == 0xB8 && s[i - 1] == 0x8F ) return FALSE;
+	return TRUE;
+}
+
+EXPORT INT lt_letters( INT gid, INT x, INT y, CONST UB *s, UW ink, INT xpx )
+{
+	static UB seen[LT_COLS * 4 + 1];	/* kept off the stack: a program's is small */
+	T_FNTXT	k;
+	INT	r, i, m;
+
+	for ( i = 0; s[i] != 0 && !unseen_at(s, i); i++ ) ;
+	if ( s[i] != 0 ) {
+		/* the text without those, cut at the buffer's end */
+		for ( i = 0, m = 0; s[i] != 0 && m < (INT)sizeof(seen) - 1; ) {
+			if ( unseen_at(s, i) ) i += 3;
+			else seen[m++] = s[i++];
+		}
+		seen[m] = 0;
+		s = seen;
+	}
+	if ( lt_face() <= 0 ) {
+		return ( gid >= 0 ) ? dp_text(gid, x, y, s, ink, LT_PX) : dp_text_width(s, LT_PX);
+	}
+	memset(&k, 0, sizeof(k));
+	k.op = ( gid >= 0 ) ? FN_OP_DRAW : FN_OP_WIDTH;
+	k.gid = gid;
+	k.fid = lt_fid;
+	k.x = x;
+	k.y = y;
+	k.text = s;
+	k.len = (INT)strlen((CONST char *)s);
+	k.colour = ink;
+	k.st.px = LT_PX;
+	k.st.xpx = xpx;
+	r = fn_dra_txt(&k);
+	if ( r == E_ID ) {
+		/* the face was closed: the system's from now on */
+		lt_fid = -1;
+		r = ( gid >= 0 ) ? dp_text(gid, x, y, s, ink, LT_PX) : dp_text_width(s, LT_PX);
+	}
+	return r;
+}
 
 LOCAL UB *cur_line( LTERM *t )
 {
@@ -36,6 +115,14 @@ LOCAL void newline( LTERM *t )
 		t->n++;
 	} else {
 		t->first = ( t->first + 1 ) % LT_LINES;	/* the oldest goes */
+		if ( t->sel ) {
+			/* the stretch's lines are counted from the oldest: one less, and gone with it */
+			if ( --t->sa_l < 0 ) t->sa_b = 0;
+			if ( --t->sb_l < 0 ) t->sb_b = 0;
+			if ( t->sa_l < 0 ) t->sa_l = 0;
+			if ( t->sb_l < 0 ) t->sb_l = 0;
+			if ( t->sa_l == t->sb_l && t->sa_b == t->sb_b ) t->sel = FALSE;
+		}
 	}
 	*cur_len(t) = 0;
 	if ( t->back > 0 ) {
@@ -55,6 +142,25 @@ EXPORT void lt_clear( LTERM *t )
 	t->wrap_w = 0;
 	t->total = t->shown = 0;
 	t->grab = -1;
+	t->sel = t->held = t->moved = FALSE;
+	t->view_first = 0;
+}
+
+/*
+ * The length of the line the next byte c goes to. A line is LT_COLS bytes;
+ * when a new letter would not fit with the room its longest form needs, the
+ * text goes on in a new line, so that a long line is shown whole and not cut.
+ * The bytes after the first of a letter stay with it.
+ */
+LOCAL INT *put_room( LTERM *t, UB c )
+{
+	INT	*len = cur_len(t);
+
+	if ( ( c & 0xC0 ) != 0x80 && *len >= LT_COLS - 4 ) {
+		newline(t);
+		len = cur_len(t);
+	}
+	return len;
 }
 
 /*
@@ -102,16 +208,16 @@ EXPORT void lt_put( LTERM *t, CONST UB *s, INT n )
 		}
 		if ( c == '\t' ) {
 			do {
-				if ( *len < LT_COLS - 1 ) cur_line(t)[(*len)++] = ' ';
-			} while ( ( *len % 8 ) != 0 && *len < LT_COLS - 1 );
+				len = put_room(t, ' ');
+				cur_line(t)[(*len)++] = ' ';
+			} while ( ( *len % 8 ) != 0 );
 			continue;
 		}
 		if ( c < 0x20 ) {
 			continue;
 		}
-		if ( *len < LT_COLS - 1 ) {
-			cur_line(t)[(*len)++] = c;
-		}
+		len = put_room(t, c);
+		cur_line(t)[(*len)++] = c;
 	}
 }
 
@@ -218,25 +324,32 @@ LOCAL INT width_of( CONST UB *s, INT n )
 
 	for ( i = 0; i < n && i < LT_COLS; i++ ) buf[i] = s[i];
 	buf[i] = 0;
-	return ( i > 0 ) ? dp_text_width(buf, LT_PX) : 0;
+	return ( i > 0 ) ? lt_letters(-1, 0, 0, buf, 0, 0) : 0;
 }
 
 /*
  * Where the row that starts at `from` ends: as many whole letters as fit
  * in the width, and at least one, so that a letter wider than the window
- * still goes somewhere.
+ * still goes somewhere. A row is never longer than the LT_COLS bytes
+ * width_of measures, so only that much of the text after `from` is looked
+ * at: the tail a program draws (the line being typed) may be any length.
  */
 LOCAL INT row_end( CONST UB *s, INT from, INT len, INT width )
 {
 	static INT cut[LT_COLS + 1];	/* kept off the stack: a program's is small */
-	INT	n = 0, i, lo, hi, mid;
+	INT	n = 0, i, lo, hi, mid, end = len;
 
-	if ( width_of(s + from, len - from) <= width ) {
+	if ( len - from > LT_COLS ) {
+		end = from + LT_COLS;
+	} else if ( width_of(s + from, len - from) <= width ) {
 		return len;
 	}
-	/* where each letter after the first ends: the places a row may end */
-	for ( i = from + 1; i <= len; i++ ) {
+	/* where each letter after the first ends, within end: the places a row may end */
+	for ( i = from + 1; i <= end && n < LT_COLS; i++ ) {
 		if ( i == len || ( s[i] & 0xC0 ) != 0x80 ) cut[n++] = i;
+	}
+	if ( n == 0 ) {
+		return end;			/* not a letter's start in it: the bytes as they come */
 	}
 	/* the first letter is taken whatever its width; then the most that fit */
 	lo = 0;
@@ -262,16 +375,40 @@ LOCAL INT rows_of( CONST UB *s, INT len, INT width )
 	return n;
 }
 
+/* The bytes of line li in the stretch: [*p_a, *p_b), FALSE when none of it is */
+LOCAL BOOL sel_part( LTERM *t, INT li, INT len, INT *p_a, INT *p_b )
+{
+	INT	l0, b0, l1, b1;
+
+	if ( !t->sel || li < 0 ) return FALSE;
+	if ( t->sa_l < t->sb_l || ( t->sa_l == t->sb_l && t->sa_b <= t->sb_b ) ) {
+		l0 = t->sa_l;  b0 = t->sa_b;  l1 = t->sb_l;  b1 = t->sb_b;
+	} else {
+		l0 = t->sb_l;  b0 = t->sb_b;  l1 = t->sa_l;  b1 = t->sa_b;
+	}
+	if ( li < l0 || li > l1 ) return FALSE;
+	*p_a = ( li == l0 ) ? b0 : 0;
+	*p_b = ( li == l1 ) ? b1 : len;
+	if ( *p_a > len ) *p_a = len;
+	if ( *p_b > len ) *p_b = len;
+	return (BOOL)( *p_b > *p_a );
+}
+
 /*
  * Draw the rows of some text that fall between the rows first..last of
  * the view, the text's own first row being number `row`. Answers where
- * its last letter ended, for the caret, and how many rows it took.
+ * its last letter ended, for the caret, and how many rows it took. The
+ * part of the stretch in it (line li of the lines; -1 the tail, which
+ * has none) is turned over as a text's selection is shown: the ground of
+ * white drawn over it in XOR.
  */
-LOCAL INT draw_rows( LTWIN *w, CONST UB *s, INT len, INT width, INT row, INT first, INT last,
+LOCAL INT draw_rows( LTERM *t, LTWIN *w, INT li, CONST UB *s, INT len, INT width, INT row, INT first, INT last,
 		     INT *p_x, INT *p_y )
 {
 	static UB buf[LT_COLS + 1];
-	INT	at = 0, e, n = 0, i, y;
+	INT	at = 0, e, n = 0, i, y, sa = 0, sb = 0;
+	BOOL	some = sel_part(t, li, len, &sa, &sb);
+	T_DPRECT r;
 
 	do {
 		e = ( len > 0 ) ? row_end(s, at, len, width) : 0;
@@ -281,7 +418,18 @@ LOCAL INT draw_rows( LTWIN *w, CONST UB *s, INT len, INT width, INT row, INT fir
 		if ( row + n >= first && row + n <= last && e > at ) {
 			for ( i = 0; i < e - at; i++ ) buf[i] = s[at + i];
 			buf[i] = 0;
-			*p_x += dp_text(w->gid, LT_PAD, y + LT_PX, buf, INK, LT_PX);
+			*p_x += lt_letters(w->gid, LT_PAD, y + LT_PX, buf, INK, 0);
+			if ( some && sb > at && sa < e ) {
+				INT	a = ( sa > at ) ? sa : at, b = ( sb < e ) ? sb : e;
+
+				r.left = LT_PAD + width_of(s + at, a - at);
+				r.right = LT_PAD + width_of(s + at, b - at);
+				r.top = y;
+				r.bottom = y + LT_LH;
+				(void)dp_set_mode(w->gid, DP_MODE_XOR);
+				(void)dp_fill_rect(w->gid, &r, 0x00FFFFFFU);
+				(void)dp_set_mode(w->gid, DP_MODE_COPY);
+			}
 		}
 		at = e;
 		n++;
@@ -333,17 +481,18 @@ EXPORT void lt_draw( LTERM *t, LTWIN *w, CONST UB *tail, BOOL caret )
 		first = 0;
 		last = rows - 1;
 	}
+	t->view_first = first;
 	for ( row = 0, i = 0; i < nl && row <= last; i++ ) {
 		k = ( t->first + i ) % LT_LINES;
 		if ( row + t->rows[k] - 1 < first ) {
 			row += t->rows[k];		/* above the view: nothing to draw */
 			continue;
 		}
-		row += draw_rows(w, t->line[k], t->len[k], width, row, first, last, &cx, &cy);
+		row += draw_rows(t, w, i, t->line[k], t->len[k], width, row, first, last, &cx, &cy);
 	}
 	t->tail_x = t->tail_y = -1;
 	if ( tail != NULL && row <= last ) {
-		(void)draw_rows(w, tail, tlen, width, row, first, last, &cx, &cy);
+		(void)draw_rows(t, w, -1, tail, tlen, width, row, first, last, &cx, &cy);
 		t->tail_x = cx;
 		t->tail_y = cy;
 		if ( caret ) {
@@ -382,6 +531,97 @@ EXPORT BOOL lt_pointer( LTERM *t, CONST T_OBNTM *m )
 		return TRUE;
 	}
 	return FALSE;
+}
+
+/* ---------------------------------------------------------------- the stretch taken */
+
+EXPORT CONST UB *lt_line_of( LTERM *t, INT line, INT *p_len )
+{
+	INT	k;
+
+	if ( line < 0 || line >= t->n ) return NULL;
+	k = ( t->first + line ) % LT_LINES;
+	*p_len = t->len[k];
+	return t->line[k];
+}
+
+EXPORT BOOL lt_hit( LTERM *t, INT x, INT y, INT *p_line, INT *p_byte )
+{
+	INT	want, row = 0, i, k, at, e, j, prev, wp, wj, width = t->wrap_w;
+	CONST UB *s;
+
+	if ( t->n <= 0 || width <= 0 ) return FALSE;
+	want = t->view_first + ( ( y < LT_PAD ) ? 0 : ( y - LT_PAD ) / LT_LH );
+	x -= LT_PAD;
+	for ( i = 0; i < t->n; i++ ) {
+		k = ( t->first + i ) % LT_LINES;
+		if ( t->rows[k] == 0 ) t->rows[k] = rows_of(t->line[k], t->len[k], width);
+		if ( want < row + t->rows[k] ) break;
+		row += t->rows[k];
+	}
+	if ( i >= t->n ) {
+		/* below the lines: the end of the last */
+		*p_line = t->n - 1;
+		*p_byte = t->len[( t->first + t->n - 1 ) % LT_LINES];
+		return TRUE;
+	}
+	s = t->line[k];
+	*p_line = i;
+	/* the row of the line, and the letter in it nearest x */
+	at = 0;
+	e = ( t->len[k] > 0 ) ? row_end(s, 0, t->len[k], width) : 0;
+	while ( row < want && e < t->len[k] ) {
+		at = e;
+		e = row_end(s, at, t->len[k], width);
+		row++;
+	}
+	prev = at;
+	wp = 0;
+	for ( j = at + 1; j <= e; j++ ) {
+		if ( j < e && ( s[j] & 0xC0 ) == 0x80 ) continue;
+		wj = width_of(s + at, j - at);
+		if ( x < ( wp + wj ) / 2 ) break;
+		prev = j;
+		wp = wj;
+	}
+	*p_byte = prev;
+	return TRUE;
+}
+
+EXPORT void lt_sel_set( LTERM *t, INT al, INT ab, INT bl, INT bb )
+{
+	t->sa_l = al;
+	t->sa_b = ab;
+	t->sb_l = bl;
+	t->sb_b = bb;
+	t->sel = (BOOL)!( al == bl && ab == bb );
+}
+
+EXPORT void lt_sel_clear( LTERM *t )
+{
+	t->sel = FALSE;
+}
+
+EXPORT INT lt_sel_text( LTERM *t, UB *out, INT max )
+{
+	INT	l0, l1, li, a, b, len, n = 0, i, need = 0;
+	CONST UB *s;
+
+	if ( !t->sel ) return 0;
+	l0 = ( t->sa_l < t->sb_l ) ? t->sa_l : t->sb_l;
+	l1 = ( t->sa_l < t->sb_l ) ? t->sb_l : t->sa_l;
+	for ( li = l0; li <= l1; li++ ) {
+		s = lt_line_of(t, li, &len);
+		if ( s == NULL ) break;
+		if ( !sel_part(t, li, len, &a, &b) ) a = b = 0;
+		if ( out == NULL ) {
+			need += b - a + 1;
+			continue;
+		}
+		for ( i = a; i < b && n < max; i++ ) out[n++] = s[i];
+		if ( li < l1 && n < max ) out[n++] = '\n';
+	}
+	return ( out == NULL ) ? need : n;
 }
 
 /* ---------------------------------------------------------------- the window */

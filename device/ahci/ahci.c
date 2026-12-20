@@ -39,6 +39,8 @@
 #include <ts/pcie.h>
 #include <ts/pm.h>
 #include "sysman/pfalloc.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
 #ifdef X64
 
@@ -80,6 +82,10 @@
 #define ATA_WRITE_EXT	0x35
 #define ATA_WRITE_FUA	0x3d		/* WRITE DMA FUA EXT */
 #define ATA_FLUSH_EXT	0xea
+#define ATA_DSM		0x06		/* DATA SET MANAGEMENT */
+#define ATA_DSM_TRIM	0x01		/* its feature: TRIM */
+#define AH_TRIM_RANGES	64		/* ranges of one 512 byte block of TRIM payload */
+#define AH_TRIM_RANGE	0xffff		/* sectors of one range at most */
 
 #define AH_BUF_PAGES	32			/* the driver's buffer: 128KB */
 #define AH_MAX_SECT	( AH_BUF_PAGES * PAGE_SIZE / BLK_SECTOR_SIZE )
@@ -100,6 +106,9 @@ typedef struct {
 	UB		model[41];
 	BOOL		s64;			/* the controller reaches memory past 4GB */
 	BOOL		fua;			/* the disk takes WRITE DMA FUA EXT */
+	BOOL		trim;			/* the disk takes DATA SET MANAGEMENT TRIM */
+	UD		trim_max;		/* sectors one TRIM request covers */
+	UW		trim_gran;		/* sectors of a physical sector */
 } AH_DEV;
 
 /*
@@ -186,7 +195,12 @@ typedef struct {
 	INT	n;
 } AH_PRDS;
 
-LOCAL ER ah_cmdp( AH_DEV *d, UB cmd, UD lba, UW count, CONST AH_PRDS *pr, BOOL wr );
+LOCAL ER ah_cmdf( AH_DEV *d, UB cmd, UH feat, UD lba, UW count, CONST AH_PRDS *pr, BOOL wr );
+
+LOCAL ER ah_cmdp( AH_DEV *d, UB cmd, UD lba, UW count, CONST AH_PRDS *pr, BOOL wr )
+{
+	return ah_cmdf(d, cmd, 0, lba, count, pr, wr);
+}
 
 /*
  * One command in slot 0: its register FIS, bytes of data in or out of
@@ -256,7 +270,8 @@ LOCAL UD ah_map( AH_DEV *d, UB *buf, UD bytes, AH_PRDS *pr )
 	return at;
 }
 
-LOCAL ER ah_cmdp( AH_DEV *d, UB cmd, UD lba, UW count, CONST AH_PRDS *pr, BOOL wr )
+/* A command with its feature register, which the others leave 0 */
+LOCAL ER ah_cmdf( AH_DEV *d, UB cmd, UH feat, UD lba, UW count, CONST AH_PRDS *pr, BOOL wr )
 {
 	UW	*hdr = (UW *)d->mem;			/* the command list: slot 0 */
 	UB	*tbl = d->mem + 1024 + 256;		/* the command table, 128 byte aligned */
@@ -269,6 +284,7 @@ LOCAL ER ah_cmdp( AH_DEV *d, UB cmd, UD lba, UW count, CONST AH_PRDS *pr, BOOL w
 	fis[0] = 0x27;				/* host to device */
 	fis[1] = 0x80;				/* a command */
 	fis[2] = cmd;
+	fis[3] = (UB)feat;
 	fis[4] = (UB)lba;
 	fis[5] = (UB)( lba >> 8 );
 	fis[6] = (UB)( lba >> 16 );
@@ -276,6 +292,7 @@ LOCAL ER ah_cmdp( AH_DEV *d, UB cmd, UD lba, UW count, CONST AH_PRDS *pr, BOOL w
 	fis[8] = (UB)( lba >> 24 );
 	fis[9] = (UB)( lba >> 32 );
 	fis[10] = (UB)( lba >> 40 );
+	fis[11] = (UB)( feat >> 8 );
 	fis[12] = (UB)count;
 	fis[13] = (UB)( count >> 8 );
 	hdr[0] = 5 | ( wr ? 0x40 : 0 ) | ( (UW)pr->n << 16 );
@@ -297,8 +314,12 @@ LOCAL ER ah_cmdp( AH_DEV *d, UB cmd, UD lba, UW count, CONST AH_PRDS *pr, BOOL w
 		if ( t < 200 ) WaitUsec(50); else tk_dly_tsk(1);
 	}
 	if ( ( ar(d, P_IS) & IS_TFES ) || ( ar(d, P_TFD) & TFD_ERR ) ) {
-		tm_printf((UB *)"ahci: %s command %02x at %d failed: task file %04x, error %08x\n",
+		DLOG(FS, (UB *)"ahci: %s command %02x at %d failed: task file %04x, error %08x\n",
 			  d->devnm, cmd, (UW)lba, ar(d, P_TFD), ar(d, P_SERR));
+		knl_sys_note(SN_ERROR, "disk.io", NULL, NULL, "ディスクの読み書きに失敗しました",
+			     "SATAのディスクが、読み書きの命令を失敗として返しました。\n"
+			     "保存した内容が書き込まれていない恐れがあります。\n"
+			     "大切なファイルは、ほかのディスクに控えを取ってください。");
 		aw(d, P_SERR, ~0U);
 		/* the port started again, to take the next command */
 		aw(d, P_CMD, ar(d, P_CMD) & ~CMD_ST);
@@ -346,6 +367,45 @@ LOCAL ER ah_rw( AH_DEV *d, BOOL wr, UD sector, UB *buf, UD nsect, BOOL fua )
 LOCAL ER ah_readfn( void *exinf, UD start, UD nsect, void *buf )
 {
 	return ah_rw((AH_DEV *)exinf, FALSE, start, (UB *)buf, nsect, FALSE);
+}
+
+/*
+ * Sectors trimmed: DATA SET MANAGEMENT with TRIM, its payload one block
+ * of 64 ranges of 8 bytes (the first sector in bits 47:0, the count in
+ * bits 63:48, at most 65535), a request of at most trim_max sectors
+ */
+LOCAL ER ah_trim( AH_DEV *d, UD sector, UD nsect )
+{
+	ER	er = E_OK;
+
+	tk_loc_mtx(d->mtxid, TMO_FEVR);
+	while ( nsect > 0 && er == E_OK ) {
+		UD	left = ( nsect < d->trim_max ) ? nsect : d->trim_max;
+		UB	*p = d->buf;
+		INT	i;
+
+		knl_memset(p, 0, BLK_SECTOR_SIZE);
+		for ( i = 0; i < AH_TRIM_RANGES && left > 0; i++, p += 8 ) {
+			UD	n = ( left < AH_TRIM_RANGE ) ? left : AH_TRIM_RANGE;
+			UD	e = sector | ( n << 48 );
+			INT	b;
+
+			for ( b = 0; b < 8; b++ ) p[b] = (UB)( e >> ( 8 * b ) );
+			sector += n;
+			nsect -= n;
+			left -= n;
+		}
+		{
+			AH_PRDS	pr;
+
+			pr.pa[0] = d->buf_pa;
+			pr.len[0] = BLK_SECTOR_SIZE;
+			pr.n = 1;
+			er = ah_cmdf(d, ATA_DSM, ATA_DSM_TRIM, 0, 1, &pr, TRUE);
+		}
+	}
+	tk_unl_mtx(d->mtxid);
+	return er;
 }
 
 LOCAL ER ah_flush( AH_DEV *d )
@@ -415,6 +475,52 @@ LOCAL ER ah_attr( AH_DEV *d, INT unitno, T_DEVREQ *req )
 	return E_OK;
 }
 
+/*
+ * TDN_DISCARD: read, how much one request takes and the physical sector
+ * the disk forgets as one; written, the sectors of the unit to trim. A
+ * disk without TRIM answers E_PAR to both.
+ */
+LOCAL ER ah_dscreq( AH_DEV *d, INT unitno, T_DEVREQ *req )
+{
+	UD	start, nsect;
+	ER	er;
+
+	if ( !d->trim ) {
+		return E_PAR;
+	}
+	if ( req->cmd == TDC_READ ) {
+		T_DEVDSCINFO	*di = (T_DEVDSCINFO *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSCINFO) ) {
+			return E_PAR;
+		}
+		di->maxblk = d->trim_max;
+		di->gran   = d->trim_gran;
+		di->resv   = 0;
+		req->asize = sizeof(T_DEVDSCINFO);
+		return E_OK;
+	}
+	{
+		CONST T_DEVDSC	*ds = (CONST T_DEVDSC *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSC) || ds->start < 0 || ds->count <= 0 ) {
+			return E_PAR;
+		}
+		er = ah_unit_range(d, unitno, &start, &nsect);
+		if ( er < E_OK ) {
+			return er;
+		}
+		if ( (UD)ds->start >= nsect || (UD)ds->count > nsect - (UD)ds->start ) {
+			return E_PAR;
+		}
+		er = ah_trim(d, start + (UD)ds->start, (UD)ds->count);
+		if ( er == E_OK ) {
+			req->asize = req->size;
+		}
+		return er;
+	}
+}
+
 LOCAL ER ah_define( AH_DEV *d );
 
 LOCAL ER ah_exec( T_DEVREQ *req, TMO tmout, void *exinf )
@@ -434,6 +540,10 @@ LOCAL ER ah_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 		INT	n = ( unitno != 0 ) ? E_PAR : knl_part_rescan(ah_readfn, d, d->capacity, &d->tbl);
 
 		req->error = ( n < E_OK ) ? n : ah_define(d);
+		return E_OK;
+	}
+	if ( req->start == TDN_DISCARD ) {
+		req->error = ah_dscreq(d, unitno, req);
 		return E_OK;
 	}
 	if ( req->start == TDN_FUAWRITE && req->cmd == TDC_WRITE ) {
@@ -539,6 +649,72 @@ LOCAL ER ah_port_start( AH_DEV *d )
 	return E_OK;
 }
 
+/*
+ * Whether a model string matches a pattern of literal characters, '*'
+ * for any run and "[...]" for one of the characters listed
+ */
+LOCAL BOOL ah_match( CONST UB *s, CONST char *p )
+{
+	while ( *p != '\0' ) {
+		if ( *p == '*' ) {
+			for ( p++; ; s++ ) {
+				if ( ah_match(s, p) ) return TRUE;
+				if ( *s == '\0' ) return FALSE;
+			}
+		}
+		if ( *s == '\0' ) return FALSE;
+		if ( *p == '[' ) {
+			BOOL	hit = FALSE;
+
+			for ( p++; *p != '\0' && *p != ']'; p++ ) {
+				if ( (UB)*p == *s ) hit = TRUE;
+			}
+			if ( !hit || *p != ']' ) return FALSE;
+			p++;
+			s++;
+			continue;
+		}
+		if ( (UB)*p != *s ) return FALSE;
+		p++;
+		s++;
+	}
+	return ( *s == '\0' );
+}
+
+/*
+ * Disks whose TRIM is known to be broken, and disks that lock up on a
+ * TRIM of more than 128MB at once
+ */
+LOCAL CONST char * CONST ah_notrim[] = { "SuperSSpeed S238*", "M88V29*" };
+LOCAL CONST char * CONST ah_trim128m[] = { "SanDisk SD[789]*" };
+
+/*
+ * TRIM, from IDENTIFY DEVICE: word 169 bit 0 says the disk takes DATA
+ * SET MANAGEMENT TRIM. Its payload is one block, 64 ranges of 65535
+ * sectors at most; the larger payloads word 105 allows are not used, as
+ * some disks that say they take them do not. Word 106 gives the
+ * physical sector, which is the run the disk forgets as one.
+ */
+LOCAL void ah_trim_setup( AH_DEV *d, CONST UH *h )
+{
+	UINT	i;
+
+	d->trim = ( h[169] & 1 ) != 0;
+	for ( i = 0; i < sizeof(ah_notrim) / sizeof(ah_notrim[0]); i++ ) {
+		if ( ah_match(d->model, ah_notrim[i]) ) d->trim = FALSE;
+	}
+	d->trim_max = (UD)AH_TRIM_RANGES * AH_TRIM_RANGE;
+	for ( i = 0; i < sizeof(ah_trim128m) / sizeof(ah_trim128m[0]); i++ ) {
+		if ( ah_match(d->model, ah_trim128m[i]) ) d->trim_max = ( 128ULL << 20 ) / BLK_SECTOR_SIZE;
+	}
+	d->trim_gran = 1;
+	if ( ( h[106] & 0xc000 ) == 0x4000 && ( h[106] & 0x2000 ) != 0 ) {
+		d->trim_gran = 1U << ( h[106] & 0xf );
+	}
+	DLOG(FS, (UB *)"ahci: port %d \"%s\": %s, %u sectors a request, %u sectors as one\n", d->port,
+		  d->model, d->trim ? "TRIM" : "no TRIM", (UW)d->trim_max, d->trim_gran);
+}
+
 LOCAL ER ah_port( AH_DEV *d )
 {
 	UW	*w;
@@ -562,7 +738,7 @@ LOCAL ER ah_port( AH_DEV *d )
 		UH	*h = (UH *)d->buf;
 
 		if ( ( h[83] & ( 1U << 10 ) ) == 0 ) {
-			tm_printf((UB *)"ahci: port %d: no 48 bit addressing; not taken\n", d->port);
+			DLOG(FS, (UB *)"ahci: port %d: no 48 bit addressing; not taken\n", d->port);
 			return E_NOSPT;
 		}
 		d->capacity = (UD)h[100] | ( (UD)h[101] << 16 ) | ( (UD)h[102] << 32 ) | ( (UD)h[103] << 48 );
@@ -577,6 +753,7 @@ LOCAL ER ah_port( AH_DEV *d )
 		}
 		d->model[40] = 0;
 		for ( i = 39; i >= 0 && d->model[i] == ' '; i-- ) d->model[i] = 0;
+		ah_trim_setup(d, h);
 	}
 	(void)w;
 	return E_OK;
@@ -609,7 +786,7 @@ LOCAL void ah_pm_resume( void *arg, INT how )
 
 		out_w(d->abar + GHC, in_w(d->abar + GHC) | GHC_AE);
 		er = ah_port_start(d);
-		tm_printf((UB *)"ahci: port %d: back from the sleep: %d\n", d->port, er);
+		DLOG(FS, (UB *)"ahci: port %d: back from the sleep: %d\n", d->port, er);
 		tk_unl_mtx(d->mtxid);
 	}
 }
@@ -635,14 +812,14 @@ EXPORT INT knl_ahci_init( void )
 		if ( abar == 0 ) continue;
 		out_w(abar + GHC, in_w(abar + GHC) | GHC_AE);
 		pi = in_w(abar + PI);
-		tm_printf((UB *)"TessronOS: ahci %04x:%04x, version %x, %d ports (%08x), ports implemented %08x\n",
+		DLOG(FS, (UB *)"TessronOS: ahci %04x:%04x, version %x, %d ports (%08x), ports implemented %08x\n",
 			  p.vendor, p.device, in_w(abar + VS), ( in_w(abar + CAP) & 0x1f ) + 1, in_w(abar + CAP), pi);
 		for ( port = 0; port < 32; port++ ) {
 			AH_DEV	*d = ah_new();
 			UW	ssts, sig;
 
 			if ( d == NULL ) {
-				tm_printf((UB *)"ahci: no memory for one more disk\n");
+				DLOG(FS, (UB *)"ahci: no memory for one more disk\n");
 				break;
 			}
 			if ( ( pi & ( 1U << port ) ) == 0 ) continue;
@@ -650,7 +827,7 @@ EXPORT INT knl_ahci_init( void )
 			sig = in_w(abar + PX(port) + P_SIG);
 			if ( ( ssts & 0xf ) != 3 ) continue;		/* no device, or no link */
 			if ( sig != SIG_ATA ) {
-				tm_printf((UB *)"ahci: port %d: signature %08x (not a disk), left alone\n", port, sig);
+				DLOG(FS, (UB *)"ahci: port %d: signature %08x (not a disk), left alone\n", port, sig);
 				continue;
 			}
 			knl_memset(d, 0, sizeof(*d));
@@ -660,17 +837,17 @@ EXPORT INT knl_ahci_init( void )
 			ah_name(d->devnm, ah_ndev);
 			er = ah_port(d);
 			if ( er < E_OK ) {
-				tm_printf((UB *)"ahci: port %d not taken (%d)\n", port, er);
+				DLOG(FS, (UB *)"ahci: port %d not taken (%d)\n", port, er);
 				continue;
 			}
 			ah_ndev++;
 			knl_read_parttbl(ah_readfn, d, d->capacity, &d->tbl);
 			if ( ah_define(d) < E_OK ) continue;
-			tm_printf((UB *)"TessronOS: %s (port %d) \"%s\" %ld sectors (%d MB), %d partitions (%s)%s\n",
+			DLOG(FS, (UB *)"TessronOS: %s (port %d) \"%s\" %ld sectors (%d MB), %d partitions (%s)%s\n",
 				  d->devnm, port, d->model, (D)d->capacity, (UW)( d->capacity >> 11 ),
 				  d->tbl.n, d->tbl.gpt ? "GPT" : "MBR", d->fua ? ", FUA" : "");
 			for ( i = 0; i < d->tbl.n; i++ ) {
-				tm_printf((UB *)"TessronOS:   %s%d %d+%d\n", d->devnm, i,
+				DLOG(FS, (UB *)"TessronOS:   %s%d %d+%d\n", d->devnm, i,
 					  (UW)d->tbl.part[i].start, (UW)d->tbl.part[i].nsect);
 			}
 		}

@@ -32,7 +32,8 @@ extern "C" {
  * The slides of a document: what its links point at, in the order they
  * stand, at most max of them; *p_w by *p_h the screen they are made for
  * ("%size:W:H" as the first paragraph, else SL_W by SL_H). Answers how
- * many.
+ * many. With ids NULL it answers how many links there are (a bound of the
+ * pages), so that the caller makes room for all of them.
  */
 IMPORT INT  sl_pages( CONST T_TAD *rec, TS_UUID *ids, INT max, INT *p_w, INT *p_h );
 

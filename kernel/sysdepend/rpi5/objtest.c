@@ -10,7 +10,7 @@
 /*
  *	objtest.c (Raspberry Pi 5)
  *	Checks on the board of the device objects QEMU does not have
- *	(docs/tessronos/08-object.md 8.4): the banks of pins, the activity
+ *	(docs/design/08-object.md 8.4): the banks of pins, the activity
  *	LED set through its bank, the temperature and the clocks the
  *	firmware tells, and the screen the firmware hands over.
  *
@@ -21,10 +21,12 @@
  *	that fails lets the next one run and the system go on starting.
  *	Only inputs are touched on the header: GPIO 26 has its pull turned
  *	up and down to see a change told, and is put back as it was.
- *	make OBJTEST=0 leaves them out.
+ *	Only the desktop's test builds run them; make OBJTEST=0 leaves
+ *	them out there too.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI5
 
@@ -38,8 +40,17 @@
 #include <ts/disp.h>
 #include "sysdepend.h"
 
+/*
+ * Only in the test builds of the desktop (UITEST=1, TESTAGENT=1), where
+ * the board is being checked: the normal build starts without it, and
+ * the in-kernel test build has tests of its own
+ */
 #ifndef CNF_OBJTEST
+#if defined(USE_UITEST) && !defined(USE_KTEST)
 #define CNF_OBJTEST	1
+#else
+#define CNF_OBJTEST	0
+#endif
 #endif
 
 #define TEST_PRI	30
@@ -59,7 +70,7 @@ LOCAL void note( CONST char *name, BOOL ok, CONST char *what )
 {
 	nrun++;
 	if ( ok ) npass++;
-	tm_printf((UB *)"objtest: %s %s%s%s\n", name, ok ? "ok" : "FAIL", ( what != NULL ) ? ": " : "",
+	DLOG(OB, (UB *)"objtest: %s %s%s%s\n", name, ok ? "ok" : "FAIL", ( what != NULL ) ? ": " : "",
 		  ( what != NULL ) ? what : "");
 }
 
@@ -142,7 +153,7 @@ LOCAL void check_banks( void )
 		{
 			UB	*nm = knl_ob_name(&u, NULL, NULL);
 
-			tm_printf((UB *)"objtest:   %s %d pins\n", ( nm != NULL ) ? nm : (UB *)"?", lines);
+			DLOG(OB, (UB *)"objtest:   %s %d pins\n", ( nm != NULL ) ? nm : (UB *)"?", lines);
 			if ( nm != NULL ) Kfree(nm);
 		}
 	}
@@ -335,7 +346,7 @@ LOCAL void test_task( INT stacd, void *exinf )
 	(void)stacd;
 	(void)exinf;
 	tk_dly_tsk(TEST_DELAY_MS);
-	tm_printf((UB *)"objtest: start\n");
+	DLOG(OB, (UB *)"objtest: start\n");
 	check_banks();
 	check_led();
 	check_kernel_pins();
@@ -344,7 +355,7 @@ LOCAL void test_task( INT stacd, void *exinf )
 	check_display();
 	check_usb();
 	check_random();
-	tm_printf((UB *)"objtest: summary %d/%d passed\n", npass, nrun);
+	DLOG(OB, (UB *)"objtest: summary %d/%d passed\n", npass, nrun);
 	tk_ext_tsk();
 }
 
@@ -363,7 +374,7 @@ EXPORT void knl_objtest_start( void )
 	ctsk.stksz = TEST_STKSZ;
 	tid = tk_cre_tsk(&ctsk);
 	if ( tid <= 0 || tk_sta_tsk(tid, 0) < E_OK ) {
-		tm_printf((UB *)"objtest: could not start (%d)\n", (INT)tid);
+		DLOG(OB, (UB *)"objtest: could not start (%d)\n", (INT)tid);
 	}
 }
 

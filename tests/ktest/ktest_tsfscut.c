@@ -122,11 +122,11 @@ EXPORT void ktest_tsfscut( void )
 	}
 	vol = ts_obj_mount(CUTDEV);
 	if ( vol > 0 && ts_blk_lim(vol, &lim) >= E_OK && lim.max_rec == 0 ) {
-		v5 = TRUE;		/* no limit of the format: version 5 */
+		v5 = TRUE;		/* no limit of the format: version 5 or later */
 		(void)ts_jrnl_fault(vol, TSFSJ_FAULT_BUDGET | CUT_BUDGET);
 	}
 	metamax = v5 ? CUT_META5 : CUT_META4;
-	tm_printf((UB *)"PCUT READY v%d\n", v5 ? 5 : 4);
+	tm_printf((UB *)"PCUT READY v%d\n", ( vol > 0 ) ? ts_blk_fmt(vol) : 0);
 	for ( round = 1; vol > 0; round++ ) {
 		switch ( cut_rand() % 9 ) {
 		case 0:			/* a new document */

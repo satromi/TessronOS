@@ -1,0 +1,56 @@
+# コード編集の保存と、プロセスが書くために開いたままのファイル (design 7.3), for
+# tools/ui_run.py: started on nothing, it works in the root, and the terminal's shell opens
+# /tmp/ce0.txt for appending as its descriptor 3 and keeps it open (exec 3>>), so objfs holds
+# the object open (OB_O_KEPT) from the first write until the descriptor is closed. ce0.txt is
+# opened in a tag and edited; saving it writes record 1 and has it made again with
+# ts_xf_refresh, whose key is OB_O_WEXCL: it is not kept out by the shell's open file, and the
+# log says (0 0). After the save the shell writes through the same descriptor again, and the
+# tag reads the line in. The rows of the tree may need setting again when /tmp holds more.
+runarg 01a0d8c4-5620-7a01-8b12-3c4d5e6f5620 x
+expect codeedit: told on (0)
+expect codeedit: opened 01a0d8c4-5470-7a81-8c92-9fab0c1d5470
+expect codeedit: shell tsh started
+wait 1000
+click 450 600
+wait 300
+# the system starts in full-width input: 半角 first
+key 35
+text exec 3>>/tmp/ce0.txt
+key 28
+wait 1000
+text echo one >&3
+key 28
+wait 2000
+text ls -l /tmp
+key 28
+wait 2000
+dclick 120 153
+expect codeedit: box opened
+wait 300
+dclick 120 177
+expect codeedit: file opened ce0.txt lines 2 bytes 4
+wait 300
+shot cekept_open
+# edited and saved while the shell keeps the file open: xf_refresh goes through
+click 336 106
+text x
+wait 300
+logmark
+key 16 01
+expectsince codeedit: saved ce0.txt lines 2 bytes 5 (0 0)
+wait 300
+shot cekept_saved
+# the shell's descriptor still writes once the save's keys are closed
+click 450 600
+logmark
+text echo two >&3
+key 28
+expectsince codeedit: reloaded ce0.txt lines 3 bytes 9
+text exec 3>&-
+key 28
+wait 1000
+text cat /tmp/ce0.txt
+key 28
+wait 2000
+shot cekept_cat
+absent !OACV!

@@ -44,7 +44,6 @@
 #define TITLE_H		34
 #define MIN_W		360
 #define MIN_H		240
-#define OUT_MAX		( 8 * 1024 * 1024 )
 #define CHUNK		( 64 * 1024 )
 #define LINK_W		180			/* a link in a field when it says no size */
 #define LINK_H		VOBJ_CLOSED_H(0, 1, 1)		/* closed, at 14 */
@@ -123,14 +122,17 @@ extern INT	g_screen;		/* SCR_* */
 extern INT	g_cur;			/* the place of the card shown, among those worked on */
 extern INT	g_field;		/* the field in hand, -1 none */
 extern BOOL	g_link_on;		/* the link in the field in hand is taken */
-extern UB	*g_cond[MC_FIELD_MAX];	/* what is written for each field to search with */
-extern UB	g_out[OUT_MAX];
+extern UB	**g_cond;		/* what is written for each field to search with, g_ncond of them */
+extern INT	g_ncond;
+extern BOOL cond_room( INT n );		/* room for the conditions of n fields: FALSE without memory */
+/* A text written into memory made larger as it fills: the caller frees b->p */
+extern void out_open( CTBUF *b, INT first );
 extern char	*g_meta;		/* the metadata meta_of read last ("" when none) */
 extern char	g_meta_none[1];
 
 /* 設計画面: the fields as they are being made */
-extern MCFIELD	g_dsf[MC_FIELD_MAX + 1];
-extern INT	g_dsfrom[MC_FIELD_MAX + 1];	/* the field each came from, -1 new */
+extern MCFIELD	*g_dsf;
+extern INT	*g_dsfrom;			/* the field each came from, -1 new */
 extern INT	g_dsn;				/* rows: the fields, and one empty after them */
 extern UB	*g_dslayout;			/* the 印刷書式 as it is being set */
 extern INT	g_dslayoutlen;
@@ -158,6 +160,7 @@ extern void card_paint( void );
 extern void card_event( CONST T_OBNTM *m );
 extern BOOL card_bar_event( CONST T_OBNTM *m );	/* a notice of the bar along the top: TRUE when it was */
 extern void card_bar_close( void );
+extern void card_bar_place( void );			/* the bar's place and mark follow the card, as each notice is answered */
 extern void card_key( CONST T_OBNTM *m );
 extern BOOL card_box( INT kind, INT k, T_DPRECT *r );	/* where a box is in the window */
 extern void card_commit( INT kind, INT k, CONST UB *s, INT n );
@@ -192,7 +195,7 @@ extern void ed_pick( INT row );		/* a press on the system's list of candidates (
 extern void ed_draw( void );
 extern void ed_insert( CONST UB *s, INT n );		/* letters put in at the caret */
 extern void ed_caret_at( INT x );
-extern INT  ed_text( UB *out, INT max );		/* what is typed now */
+extern UB   *ed_text( INT *p_n );		/* what is typed now, in memory of its own (free it); NULL without */
 
 /* ---------------------------------------------------------------- mc_dlg.c */
 
@@ -225,6 +228,10 @@ extern ER   ask_desktop( T_DTREQ *rq, T_DTANS *an, INT wait_ms );
 extern void link_open_el( CONST UB *el );
 extern void link_op( CONST char *code, INT index );
 extern void link_menu( ID mid, BOOL on );
+/* The channel where the desktop tells what was done to a link of the cards (DT_F_LINK), and its notices */
+extern void links_channel( void );
+extern void links_channel_close( void );
+extern BOOL links_event( CONST T_OBNTM *m );	/* TRUE: it was one */
 extern void tray_menu( ID mid );
 extern BOOL tray_has( void );
 extern void carry_link_out( INT x0, INT y0, BOOL twice );
@@ -237,8 +244,11 @@ extern void tray_copy_rows( INT from, INT to );
 extern void tray_paste_rows( BOOL take );
 extern ER   export_obj( INT form, CONST UB *name );	/* the cards worked on to a new object */
 extern ER   merge_print( CONST UB *layout_name, BOOL one );	/* 印刷: the pages to the desktop to print */
+extern BOOL print_event( CONST T_OBNTM *m );	/* 印刷 answered (m NULL: without its notice) */
+extern void prints_drop( void );		/* closing: the answers not waited for */
 extern ER   merge_obj( CONST UB *layout_name, BOOL one );	/* 差し込み: the pages as a new object */
-extern INT  layout_names( UB (*names)[MC_LAYOUT_NAME], TS_UUID *objs, INT max );
+extern INT  layout_names( UB ***p_names, TS_UUID **p_objs, INT before );
+extern void layout_names_free( UB **names, INT before, INT n );
 extern ER   paper_ask( void );
 extern void new_vobjid( TS_UUID *u );
 

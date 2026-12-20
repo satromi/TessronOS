@@ -81,6 +81,8 @@ typedef struct {
 	UINT	privlen;		/* bytes of TessronOS's own record */
 	INT	nother;			/* records beside 0 and the 実行機能付箋 */
 	INT	rootof;			/* which of the roots it is, -1 none */
+	INT	ntop;			/* links of record 0 itself */
+	INT	nxapl;			/* then those the applists of its links keep in their data */
 } EXTRA;
 
 LOCAL EXTRA	*extra;
@@ -303,6 +305,60 @@ LOCAL ER walk_link( void *arg, CONST BK_TADLINK *lk )
 	return E_OK;
 }
 
+/* The UUID a <link>'s id names, past the volume it may name, as text into out (40 bytes); "" none */
+LOCAL void apl_target( const UB *elem, INT n, UB *out )
+{
+	INT	i, v, e;
+
+	out[0] = 0;
+	for ( i = 6; i + 4 < n; i++ ) {
+		if ( ( elem[i - 1] == ' ' || elem[i - 1] == '\t' || elem[i - 1] == '\n' || elem[i - 1] == '\r' )
+		  && memcmp(elem + i, "id=\"", 4) == 0 ) break;
+	}
+	if ( i + 4 >= n ) return;
+	for ( e = i + 4; e < n && elem[e] != '"'; e++ ) ;
+	v = i + 4 + ts_lnk_split(elem + i + 4, e - i - 4, NULL, NULL);
+	if ( e - v < 36 ) return;
+	memcpy(out, elem + v, 36);
+	out[36] = 0;
+}
+
+/*
+ * A link an applist keeps in the data of an entry (design 11.35.3): a
+ * link of the object, saved as a link record after those of record 0,
+ * its target saved with it
+ */
+LOCAL INT apl_walk( CONST T_JSAPL *l, void *arg )
+{
+	BK_TADLINK	lk;
+
+	memset(&lk, 0, sizeof(lk));
+	apl_target(l->elem, l->elen, lk.target);
+	return walk_link(arg, &lk);
+}
+
+/* The links of the data written by number ("@n"), as those of record 0 are: from `first` on */
+typedef struct {
+	BKJOB	*j;
+	INT	first;
+} APLNUM;
+
+LOCAL BOOL apl_number( void *arg, INT k, const UB *val, INT vlen, char *out, INT max, INT *p_cut )
+{
+	APLNUM	*a = arg;
+	char	us[37];
+	TS_UUID	u;
+	INT	v = ts_lnk_split(val, vlen, NULL, NULL);
+
+	if ( vlen - v < 36 ) return FALSE;
+	memcpy(us, val + v, 36);
+	us[36] = 0;
+	if ( !bk_uuid_parse(us, &u) || excluded(a->j, &u) ) return FALSE;	/* left out: named as it is */
+	snprintf(out, (size_t)max, "@%d", a->first + k);
+	*p_cut = v + 36;				/* the volume it names goes with it */
+	return TRUE;
+}
+
 
 LOCAL ER pic_image( void *arg, CONST UB *href, CONST UINT **p_px, INT *p_w, INT *p_h )
 {
@@ -501,6 +557,15 @@ LOCAL void xml_numbered( BKJOB *j, BPKBUF *b, const UB *xml, UINT len, const cha
 	bpk_buf_putn(b, (const char *)xml + at, (INT)( len - at ));
 	free(t.at);
 
+	/* the links the applists of its links keep in their data: numbered after record 0's */
+	{
+		APLNUM	a;
+
+		a.j = j;
+		a.first = t.n;
+		(void)bk_apl_rewrite(b, JS_APL_XTAD, apl_number, &a);
+	}
+
 	/* the object's own UUID */
 	if ( !b->fail && b->n > 0 ) {
 		INT	k = (INT)strlen(self), i, o = 0;
@@ -560,6 +625,14 @@ LOCAL ER make_private( BKJOB *j, INT i, ID k, BPKBUF *b )
 	if ( asz >= 0 ) meta_filter(&m, meta, (INT)asz, add[0] ? add : NULL);
 	else meta_filter(&m, (const UB *)"{}", 2, add[0] ? add : NULL);
 	free(meta);
+	/* the links its applist keeps in their data: numbered after those of record 0 (design 11.35.3) */
+	{
+		APLNUM	a;
+
+		a.j = j;
+		a.first = extra[i].ntop + extra[i].nxapl;
+		(void)bk_apl_rewrite(&m, JS_APL_META, apl_number, &a);
+	}
 	ico = malloc(OB_ICO_MAX);
 	if ( ico != NULL && ( ob_get_ico(k, ico, OB_ICO_MAX, &icolen) < E_OK || icolen < 0 ) ) icolen = 0;
 	xml = bk_read_rec(k, 0, &xlen);
@@ -754,6 +827,10 @@ EXPORT ER bk_save_walk( BKJOB *j, const BKROOT *roots, INT nroot )
 		if ( xml != NULL ) {
 			wk.pics.key = k;
 			er = bk_tad_from_xml(w, xml, (INT)xlen, NULL, 0, &tlen, &hk, NULL);
+			x = &extra[i];
+			x->ntop = j->obj[i].nlink;
+			/* then the links the applists of its links keep in their data */
+			if ( er >= E_OK && js_apl_links(xml, (INT)xlen, JS_APL_XTAD, apl_walk, &wk) < 0 ) er = E_NOMEM;
 			free(xml);
 			if ( er < E_OK ) {
 				seterr(j, "記録を読めません", er);
@@ -764,6 +841,21 @@ EXPORT ER bk_save_walk( BKJOB *j, const BKROOT *roots, INT nroot )
 			/* a record 0 that says nothing: a text of its name */
 			tlen = 44;
 		}
+		o = &j->obj[i];
+		x = &extra[i];
+		x->nxapl = o->nlink - x->ntop;
+		/* and those the applist of its metadata keeps (design 11.35.3) */
+		asz = ob_atr_read(k, 0, &meta);
+		if ( asz > 0 && js_apl_links(meta, asz, JS_APL_META, apl_walk, &wk) < 0 ) {
+			free(meta);
+			er = E_NOMEM;
+			seterr(j, "作業の場所がありません", er);
+			ob_cls_obj(k);
+			break;
+		}
+		free(meta);
+		o = &j->obj[i];
+		x = &extra[i];
 		o->taglen = (UINT)tlen;
 		if ( x->appl == NULL ) x->appl = &appls[2];		/* 基本文章編集 */
 		for ( l = 0; l < o->nlink; l++ ) {

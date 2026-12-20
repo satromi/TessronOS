@@ -294,8 +294,10 @@ BZLIB="blocksort huffman crctable randtable compress decompress bzlib"
 
 # One library of the shared parts: name, the sources (a grammar marked with @), flags
 build_lib() {
-	local lib=$1 files=$2 flags=$3 f s o y objs=""
+	local lib=$1 files=$2 flags=$3 f s o y objs="" hdr
 	mkdir -p "$OUT/obj/$lib"
+	# the newest of TessronOS's POSIX headers: a library is compiled again after it changes, as a command is
+	hdr=$(find "$TOP/include/posix" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
 	for f in $files; do
 		case $f in
 		@*.y)	# a grammar: made into C by yacc first
@@ -311,7 +313,7 @@ build_lib() {
 		esac
 		o=$OUT/obj/$lib/$(basename "${s%.c}").o
 		objs="$objs $o"
-		if [ ! -f "$o" ] || [ "$s" -nt "$o" ]; then
+		if [ ! -f "$o" ] || [ "$s" -nt "$o" ] || { [ -n "$hdr" ] && [ "$hdr" -nt "$o" ]; }; then
 			echo "CC  $lib/$(basename $s)"
 			$CC $CFLAGS_ALL $INC -I"$NB/$(dirname $f)" -I"$NB/lib/libc/include" $flags \
 			    -MMD -c -o "$o" "$s"

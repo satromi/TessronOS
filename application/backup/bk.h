@@ -25,6 +25,7 @@
 #include <ts/btbk.h>
 #include <ts/bpk.h>
 #include <ts/time.h>
+#include <ts/json.h>
 
 #define BK_PROG_ID	"btron-backup"
 #define BK_NAME_MAX	128		/* bytes of a name, UTF-8 */
@@ -76,6 +77,7 @@ typedef struct {
 	BOOL	mounted;		/* its root opened here (vd), to be let go */
 	INT	vd;			/* the disk's root, from its device object (fs_opn_vol) */
 	BOOL	boot;			/* the disk the machine started from */
+	BOOL	adm;			/* the administrator's rights asked for to use it (the boot disk), given back at close */
 	TS_UUID	into;			/* objects: the cabinet they are linked into, and on
 					   the volume of; 0 the first cabinet */
 } BKMEDIA;
@@ -107,6 +109,18 @@ IMPORT UB  *bk_read_rec( ID key, INT recno, UINT *p_len );
 IMPORT ER   bk_write_all( ID key, INT recno, const void *data, UINT len );
 IMPORT INT  bk_iso_of( UINT stime, char *out );	/* STIME as "2025-10-09T07:30:36Z" */
 IMPORT UINT bk_stime_of( const char *iso );	/* and back, 0 when it is not one */
+
+/*
+ * The links the applists of a text keep in the data of their entries
+ * (form JS_APL_META or JS_APL_XTAD of ts/json.h, design 11.35.3), the
+ * value of each id handed to fn in the order they stand (k from 0, one
+ * for each link, whether its id is written plainly or not): fn writes
+ * into out (max bytes, ended with 0) what stands for the first *p_cut
+ * bytes of the value and answers TRUE, or FALSE to leave it. The text
+ * is made again in b. Answers how many links there are.
+ */
+typedef BOOL (*BK_APLFN)( void *arg, INT k, const UB *val, INT vlen, char *out, INT max, INT *p_cut );
+IMPORT INT  bk_apl_rewrite( BPKBUF *b, INT form, BK_APLFN fn, void *arg );
 
 /* ---------------------------------------------------------------- saving */
 

@@ -89,6 +89,7 @@
 #include "../disp_hw.h"
 #include "disp_pc.h"
 #include <ts/board.h>
+#include <ts/dlog.h>
 
 IMPORT ID	knl_obfile_first_vol( void );
 IMPORT INT	knl_igfx_aux_ch( INT port );			/* disp_igfx_aux.c */
@@ -305,7 +306,7 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 	UW		off, fsize;
 
 	if ( n < 128 || le32(b + 4) * 4 != 128 ) {
-		tm_printf((UB *)"igfx: psr: the DMC's CSS header is not 128 bytes\n");
+		DLOG(DISP, (UB *)"igfx: psr: the DMC's CSS header is not 128 bytes\n");
 		return FALSE;
 	}
 	dmc_ver = le32(b + 0x58);
@@ -316,7 +317,7 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 	max = ( hver == 1 ) ? 20 : ( hver == 2 ) ? 32 : 0;
 	psize = 16 + max * 12;
 	if ( max == 0 || rem < psize || p[0] * 4 != psize ) {
-		tm_printf((UB *)"igfx: psr: the DMC's package header (version %d, %d words) not taken\n", hver, p[0]);
+		DLOG(DISP, (UB *)"igfx: psr: the DMC's package header (version %d, %d words) not taken\n", hver, p[0]);
 		return FALSE;
 	}
 	num = (INT)le32(p + 12);
@@ -331,7 +332,7 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 		}
 	}
 	if ( e == NULL ) {
-		tm_printf((UB *)"igfx: psr: the DMC's package has no program for any stepping (%d entries)\n", num);
+		DLOG(DISP, (UB *)"igfx: psr: the DMC's package has no program for any stepping (%d entries)\n", num);
 		return FALSE;
 	}
 	off = le32(e + 4) * 4;
@@ -339,25 +340,25 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 	h = p + psize + off;
 	rem = n - (INT)( h - b );
 	if ( h[5] != 1 || h[4] != 128 ) {
-		tm_printf((UB *)"igfx: psr: the DMC header of version %d, %d bytes, not taken\n", h[5], h[4]);
+		DLOG(DISP, (UB *)"igfx: psr: the DMC header of version %d, %d bytes, not taken\n", h[5], h[4]);
 		return FALSE;
 	}
 	dmc_mn = (INT)le32(h + 20);
 	if ( dmc_mn > DMC_MAX_MMIO ) {
-		tm_printf((UB *)"igfx: psr: the DMC header has %d register writes\n", dmc_mn);
+		DLOG(DISP, (UB *)"igfx: psr: the DMC header has %d register writes\n", dmc_mn);
 		return FALSE;
 	}
 	for ( i = 0; i < dmc_mn; i++ ) {
 		dmc_ma[i] = le32(h + 24 + 4 * i);
 		dmc_md[i] = le32(h + 56 + 4 * i);
 		if ( dmc_ma[i] < DMC_MMIO_FIRST || dmc_ma[i] > DMC_MMIO_LAST ) {
-			tm_printf((UB *)"igfx: psr: the DMC header writes %x, outside the DMC's range\n", dmc_ma[i]);
+			DLOG(DISP, (UB *)"igfx: psr: the DMC header writes %x, outside the DMC's range\n", dmc_ma[i]);
 			return FALSE;
 		}
 	}
 	fsize = le32(h + 12) * 4;
 	if ( (INT)fsize > rem - 128 || fsize > DMC_MAX_BYTES || fsize == 0 ) {
-		tm_printf((UB *)"igfx: psr: the DMC program of %d bytes not taken\n", (INT)fsize);
+		DLOG(DISP, (UB *)"igfx: psr: the DMC program of %d bytes not taken\n", (INT)fsize);
 		return FALSE;
 	}
 	dmc_pay = (UW *)Kmalloc(fsize);
@@ -385,7 +386,7 @@ LOCAL BOOL dmc_read( void )
 		waited += 500;
 	}
 	if ( key <= 0 ) {
-		tm_printf((UB *)"igfx: psr: no object %s (kbl_dmc_ver1_04.bin): PSR and the DC states not used\n",
+		DLOG(DISP, (UB *)"igfx: psr: no object %s (kbl_dmc_ver1_04.bin): PSR and the DC states not used\n",
 			  SYSDEF_FW_DMC_KBL);
 		return FALSE;
 	}
@@ -395,7 +396,7 @@ LOCAL BOOL dmc_read( void )
 	if ( ok ) ok = dmc_parse(b, (INT)asz);
 	if ( b != NULL ) Kfree(b);
 	if ( !ok ) {
-		tm_printf((UB *)"igfx: psr: kbl_dmc_ver1_04.bin (%d bytes) not taken: PSR and the DC states not used\n",
+		DLOG(DISP, (UB *)"igfx: psr: kbl_dmc_ver1_04.bin (%d bytes) not taken: PSR and the DC states not used\n",
 			  (INT)asz);
 	}
 	return ok;
@@ -415,11 +416,11 @@ LOCAL BOOL dmc_load( CONST char *when )
 	for ( i = 0; i < dmc_mn; i++ ) wr(dmc_ma[i], dmc_md[i]);
 	wr(R_DC_STATE_DEBUG, rd(R_DC_STATE_DEBUG) | DC_DEBUG_MEMORY_UP);
 	if ( !dmc_there() ) {
-		tm_printf((UB *)"igfx: psr: the DMC program %s did not stay (SSP %08x HTP %08x)\n", when,
+		DLOG(DISP, (UB *)"igfx: psr: the DMC program %s did not stay (SSP %08x HTP %08x)\n", when,
 			  rd(R_DMC_SSP_BASE), rd(R_DMC_HTP));
 		return FALSE;
 	}
-	tm_printf((UB *)"igfx: psr: the DMC program %d.%02d loaded %s (%d words, %d register writes)\n",
+	DLOG(DISP, (UB *)"igfx: psr: the DMC program %d.%02d loaded %s (%d words, %d register writes)\n",
 		  (INT)( dmc_ver >> 16 ), (INT)( dmc_ver & 0xffff ), when, dmc_dw, dmc_mn);
 	return TRUE;
 }
@@ -448,7 +449,7 @@ LOCAL void dc_write( UW state )
 		}
 	} while ( rewrites < 100 );
 	if ( v != state ) {
-		tm_printf((UB *)"igfx: psr: DC_STATE_EN %08x not taken after %d writes (reads %08x)\n", state, rewrites, v);
+		DLOG(DISP, (UB *)"igfx: psr: DC_STATE_EN %08x not taken after %d writes (reads %08x)\n", state, rewrites, v);
 	}
 }
 
@@ -457,7 +458,7 @@ LOCAL void dc_set( UW want )
 	UW	v = rd(R_DC_STATE_EN);
 
 	if ( ( v & DC_MASK ) != dc_now ) {
-		tm_printf((UB *)"igfx: psr: DC_STATE_EN %08x, not as set (%x)\n", v, dc_now);
+		DLOG(DISP, (UB *)"igfx: psr: DC_STATE_EN %08x, not as set (%x)\n", v, dc_now);
 	}
 	dc_write(( v & ~DC_MASK ) | want);
 	dc_now = want;
@@ -487,7 +488,7 @@ LOCAL void pw_take_over( void )
 			wr(R_PWR_WELL_BIOS, bios);
 		}
 	}
-	tm_printf((UB *)"igfx: psr: igfx.pwsync=1: the firmware's requests taken over: PWR_WELL_CTL1 %08x -> %08x, "
+	DLOG(DISP, (UB *)"igfx: psr: igfx.pwsync=1: the firmware's requests taken over: PWR_WELL_CTL1 %08x -> %08x, "
 		  "CTL2 %08x -> %08x\n", b0, rd(R_PWR_WELL_BIOS), d0, rd(R_PWR_WELL_DRIVER));
 }
 
@@ -503,7 +504,7 @@ LOCAL void pw2_get( void )
 	if ( ( rd(R_VGACNTRL) & VGA_DISABLE ) == 0 ) wr(R_VGACNTRL, VGA_DISABLE);
 	pw2_let_go = FALSE;
 	if ( ms >= 20 ) {
-		tm_printf((UB *)"igfx: psr: power well 2 not on again (PWR_WELL_CTL2 %08x, FUSE_STATUS %08x)\n",
+		DLOG(DISP, (UB *)"igfx: psr: power well 2 not on again (PWR_WELL_CTL2 %08x, FUSE_STATUS %08x)\n",
 			  rd(R_PWR_WELL_DRIVER), rd(R_FUSE_STATUS));
 	}
 }
@@ -533,7 +534,7 @@ LOCAL BOOL pw2_release( void )
 	pw2_let_go = TRUE;
 	WaitUsec(1000);
 	if ( rd(R_PWR_WELL_DRIVER) & PW2_STATE ) {
-		tm_printf((UB *)"igfx: psr: power well 2 stays on (KVMR %08x, debug %08x ask for it): no DC5\n",
+		DLOG(DISP, (UB *)"igfx: psr: power well 2 stays on (KVMR %08x, debug %08x ask for it): no DC5\n",
 			  rd(R_PWR_WELL_KVMR), rd(R_PWR_WELL_DEBUG));
 		return FALSE;
 	}
@@ -553,7 +554,7 @@ LOCAL void dc_on( void )
 		? DC_UPTO_DC5 : DC_UPTO_DC6;
 	wr(R_CHICKEN_DCPR_1, rd(R_CHICKEN_DCPR_1) | ALTERNATE_DC_EXIT);	/* Display WA #1183 */
 	dc_set(want);
-	tm_printf((UB *)"igfx: psr: DC states up to DC%d allowed, power well 2 %s (PWR_WELL_CTL1 %08x CTL2 %08x CTL3 %08x "
+	DLOG(DISP, (UB *)"igfx: psr: DC states up to DC%d allowed, power well 2 %s (PWR_WELL_CTL1 %08x CTL2 %08x CTL3 %08x "
 		  "CTL4 %08x)\n", ( want == DC_UPTO_DC6 ) ? 6 : 5, pw2 ? "off" : "on", rd(R_PWR_WELL_BIOS),
 		  rd(R_PWR_WELL_DRIVER), rd(R_PWR_WELL_KVMR), rd(R_PWR_WELL_DEBUG));
 }
@@ -599,7 +600,7 @@ LOCAL void vbt_read( void )
 		blk += 3 + sz;
 	}
 	if ( pt < 0 || pt > 15 ) {
-		tm_printf((UB *)"igfx: psr: the VBT's panel type %d: the first panel's entries used\n", pt);
+		DLOG(DISP, (UB *)"igfx: psr: the VBT's panel type %d: the first panel's entries used\n", pt);
 		pt = 0;
 	}
 	if ( psr != NULL && psr_sz >= 6 * ( pt + 1 ) ) {
@@ -622,7 +623,7 @@ LOCAL void vbt_read( void )
 	} else if ( ver >= 228 && pwr != NULL && pwr_sz >= 26 ) {
 		vbt_psr_en = ( ( pwr[24] | ( pwr[25] << 8 ) ) >> pt ) & 1;
 	}
-	tm_printf((UB *)"igfx: psr: VBT %d, panel type %d: PSR %s, %s, idle frames %d, TP1 %d us, TP2/TP3 %d us\n",
+	DLOG(DISP, (UB *)"igfx: psr: VBT %d, panel type %d: PSR %s, %s, idle frames %d, TP1 %d us, TP2/TP3 %d us\n",
 		  ver, pt, ( vbt_psr_en < 0 ) ? "not said" : vbt_psr_en ? "on" : "off",
 		  vbt_full_link ? "the link kept up" : "the link down", vbt_idle, vbt_tp1_us, vbt_tp23_us);
 }
@@ -679,7 +680,7 @@ LOCAL void frame_time( void )
 		frame_ns = calc;
 	}
 	frame_seen = TRUE;
-	tm_printf((UB *)"igfx: psr: the frame %d us by pipe A's frame counter (%d frames in %d ms); "
+	DLOG(DISP, (UB *)"igfx: psr: the frame %d us by pipe A's frame counter (%d frames in %d ms); "
 		  "%d us from the totals %d x %d and the pixel clock %d kHz\n", (INT)( frame_ns / 1000 ), (INT)( f1 - f0 ),
 		  (INT)( ( t1 - t0 ) / 1000000 ), (INT)( calc / 1000 ), (INT)ht, (INT)vt, (INT)khz);
 }
@@ -694,19 +695,19 @@ LOCAL void psr_on( void )
 
 	if ( broken || holds > 0 || active || !dmc_ok || !drawn ) return;
 	if ( vbt_psr_en == 0 ) {
-		tm_printf((UB *)"igfx: psr: not on: the VBT says the panel has no PSR\n");
+		DLOG(DISP, (UB *)"igfx: psr: not on: the VBT says the panel has no PSR\n");
 		why_off = "VBT: no PSR";
 		broken = TRUE;
 		return;
 	}
 	why = cannot();
 	if ( why != NULL ) {
-		if ( why_off != why ) tm_printf((UB *)"igfx: psr: not on: %s\n", why);
+		if ( why_off != why ) DLOG(DISP, (UB *)"igfx: psr: not on: %s\n", why);
 		why_off = why;
 		return;
 	}
 	if ( knl_igfx_dpcd_read(ch, DPCD_PSR_SUPPORT, &b, 1) != 1 || b == 0 ) {
-		tm_printf((UB *)"igfx: psr: the panel has no PSR (DPCD 070h %02x)\n", b);
+		DLOG(DISP, (UB *)"igfx: psr: the panel has no PSR (DPCD 070h %02x)\n", b);
 		broken = TRUE;
 		why_off = "the panel has no PSR";
 		return;
@@ -721,7 +722,7 @@ LOCAL void psr_on( void )
 	/* the panel: configured, then enabled */
 	sink = SINK_CRC_VERIFY | ( vbt_full_link ? SINK_MAIN_LINK_ACTIVE : 0 );
 	if ( knl_igfx_dpcd_write(ch, DPCD_PSR_EN_CFG, &sink, 1) != 1 ) {
-		tm_printf((UB *)"igfx: psr: DPCD 170h not written\n");
+		DLOG(DISP, (UB *)"igfx: psr: DPCD 170h not written\n");
 		return;
 	}
 	sink |= SINK_PSR_ENABLE;
@@ -739,14 +740,14 @@ LOCAL void psr_on( void )
 	ctl = PSR_ENABLE | (UW)idle_frames | PSR_MAX_SLEEP(0x1f) | ( vbt_full_link ? PSR_LINK_STANDBY : 0 )
 		| PSR_TP1_TIME(tp_code(vbt_tp1_us)) | PSR_TP23_TIME(tp_code(vbt_tp23_us)) | PSR_CRC_ENABLE
 		| ( tps3 ? PSR_TP_TP1_TP3 : 0 );
-	if ( rd(R_PSR_CTL) & PSR_ENABLE ) tm_printf((UB *)"igfx: psr: PSR_CTL %08x already enabled\n", rd(R_PSR_CTL));
+	if ( rd(R_PSR_CTL) & PSR_ENABLE ) DLOG(DISP, (UB *)"igfx: psr: PSR_CTL %08x already enabled\n", rd(R_PSR_CTL));
 	wr(R_PSR_CTL, ( rd(R_PSR_CTL) & PSR_RESTORE_CTX ) | ctl);
 	psr_ctl_val = ctl;
 	sw_exit = FALSE;
 	t_last = now_ns();
 	active = TRUE;
 	why_off = NULL;
-	tm_printf((UB *)"igfx: psr: on: PSR_CTL %08x, idle frames %d (frame %d us), DPCD 170h %02x, sync latency %d, "
+	DLOG(DISP, (UB *)"igfx: psr: on: PSR_CTL %08x, idle frames %d (frame %d us), DPCD 170h %02x, sync latency %d, "
 		  "TPS3 %s, entries counted %s\n", rd(R_PSR_CTL), idle_frames, (INT)( frame_ns / 1000 ), sink, sync,
 		  tps3 ? "yes" : "no", irq_count ? "by the latch" : "by the time");
 	dc_on();
@@ -774,11 +775,11 @@ LOCAL void psr_off( INT why, CONST char *what )
 	if ( ms >= WAIT_IDLE_MS ) {
 		why = WHY_TIMEOUT;
 		broken = TRUE;
-		tm_printf((UB *)"igfx: psr: PSR_STATUS %08x not idle %d ms after PSR was turned off: not again\n", st, ms);
+		DLOG(DISP, (UB *)"igfx: psr: PSR_STATUS %08x not idle %d ms after PSR was turned off: not again\n", st, ms);
 	}
 	n_exit[why]++;
 	why_off = what;
-	tm_printf((UB *)"igfx: psr: off: %s\n", what);
+	DLOG(DISP, (UB *)"igfx: psr: off: %s\n", what);
 }
 
 /* ---------------------------------------------------------------- the task */
@@ -1093,7 +1094,7 @@ EXPORT void knl_igfx_psr_start( void )
 	pw_sync = (BOOL)( knl_bootarg(knl_bootargs, "igfx.pwsync", v, sizeof(v)) && v[0] == '1' );
 	ext_on = (BOOL)( knl_bootarg(knl_bootargs, "ext", v, sizeof(v)) && v[0] == '1' );
 	if ( psr_mode != 1 ) {
-		tm_printf((UB *)"igfx: psr: off (i915.enable_psr=1 turns it on)\n");
+		DLOG(DISP, (UB *)"igfx: psr: off (i915.enable_psr=1 turns it on)\n");
 		why_off = "i915.enable_psr=0";
 		return;
 	}
@@ -1114,7 +1115,7 @@ EXPORT void knl_igfx_psr_start( void )
 	psr_tsk = tk_cre_tsk(&ct);
 	if ( psr_tsk > 0 ) tk_sta_tsk(psr_tsk, 0);
 	knl_fbcon_wake = knl_igfx_psr_panic;
-	tm_printf((UB *)"igfx: psr: asked for (i915.enable_psr=1), DC states %s%s%s\n",
+	DLOG(DISP, (UB *)"igfx: psr: asked for (i915.enable_psr=1), DC states %s%s%s\n",
 		  ( dc_mode == 0 ) ? "none" : ( dc_mode == 1 ) ? "up to DC5" : "up to DC6",
 		  psr_debug ? ", made to leave every second (i915.psr_debug=1)" : "",
 		  ext_on ? ", power well 2 asked for only while ext=1 looks at a port" : "");

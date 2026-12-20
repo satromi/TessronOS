@@ -1,0 +1,120 @@
+<tad version="1.0" encoding="UTF-8" filename="Shift_JISのCSVを読む">
+<document>
+<p>// Shift_JISのCSVを読む</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>Shift_JIS や EUC-JP で書かれた CSV ファイルの実身を読み、数値の列の合計を</p>
+<p>//<tab/>通知で知らせます。あわせて、UTF-8 に変換した写しを、下の「box」の行の</p>
+<p>//<tab/>仮身が指す箱(見本の書類)に作ります。元の実身は書き換えません。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・CSV ファイルの実身(ファイルを取り込んで作った実身)の管理情報の</p>
+<p>//<tab/>　〈付箋指定〉にこの台本の仮身をドロップして付箋にし、付箋から動かすと、</p>
+<p>//<tab/>　その CSV を読みます。</p>
+<p>//<tab/>・この台本の仮身をダブルクリックすると、まず Shift_JIS で書いた見本の</p>
+<p>//<tab/>　CSV「売上の見本(Shift_JIS)」を見本の書類に作り、それを読みます。</p>
+<p>//<tab/>　ファイルの実身の名前は、ファイル名から拡張子を除いたものになります。</p>
+<p>//<tab/>・文字コードは、UTF-8 として正しく読めれば UTF-8、読めなければ</p>
+<p>//<tab/>　Shift_JIS、それでも読めなければ EUC-JP とみなします</p>
+<p>//<tab/>　(TextDecoder の fatal で、読めない並びがあるかを調べます)。</p>
+<p>//<tab/>・通知をクリックすると、UTF-8 の写しを開きます。</p>
+<p>//</p>
+<p>// 必要な権限: object(ファイルの実身を作る)</p>
+<p></p>
+<p>import { notify } from 'btron:desk';</p>
+<p>import { createFile } from 'btron:obj';</p>
+<p>import { encode } from 'btron:text';</p>
+<p></p>
+<p>// 写しを置く箱</p>
+<p>const box = <link id="01a0d8c4-5c21-7a21-8b21-3c4d5e6f5c21_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000019" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:true},&quot;basic-figure-editor&quot;:{&quot;name&quot;:&quot;基本図形編集&quot;,&quot;defaultOpen&quot;:false}}"/>;</p>
+<p></p>
+<p>const SAMPLE = [</p>
+<p><tab/>'品名,数量,金額',</p>
+<p><tab/>'りんご,3,450',</p>
+<p><tab/>'みかん,10,800',</p>
+<p><tab/>'"ぶどう(巨峰)",2,1200',</p>
+<p><tab/>'',</p>
+<p>].join('\r\n');</p>
+<p></p>
+<p>// 読めた文字コードと文字列</p>
+<p>function decodeAny(bytes) {</p>
+<p><tab/>for (const label of ['utf-8', 'shift_jis', 'euc-jp']) {</p>
+<p><tab/><tab/>try {</p>
+<p><tab/><tab/><tab/>return [label, new TextDecoder(label, { fatal: true }).decode(bytes)];</p>
+<p><tab/><tab/>} catch (e) {</p>
+<p><tab/><tab/><tab/>if (!(e instanceof TypeError)) throw e;</p>
+<p><tab/><tab/>}</p>
+<p><tab/>}</p>
+<p><tab/>// どれでも読めないときは、読めない所を U+FFFD にして Shift_JIS で読む</p>
+<p><tab/>return ['shift_jis', new TextDecoder('shift_jis').decode(bytes)];</p>
+<p>}</p>
+<p></p>
+<p>// CSV の行の並び(" で囲んだ欄の中の , と改行と "" も扱う)</p>
+<p>function parseCsv(s) {</p>
+<p><tab/>const rows = [];</p>
+<p><tab/>let row = [], cell = '', q = false;</p>
+<p><tab/>for (let i = 0; i &lt; s.length; i++) {</p>
+<p><tab/><tab/>const c = s[i];</p>
+<p><tab/><tab/>if (q) {</p>
+<p><tab/><tab/><tab/>if (c !== '"') cell += c;</p>
+<p><tab/><tab/><tab/>else if (s[i + 1] === '"') { cell += '"'; i++; }</p>
+<p><tab/><tab/><tab/>else q = false;</p>
+<p><tab/><tab/>} else if (c === '"') {</p>
+<p><tab/><tab/><tab/>q = true;</p>
+<p><tab/><tab/>} else if (c === ',') {</p>
+<p><tab/><tab/><tab/>row.push(cell);</p>
+<p><tab/><tab/><tab/>cell = '';</p>
+<p><tab/><tab/>} else if (c === '\n' || c === '\r') {</p>
+<p><tab/><tab/><tab/>if (c === '\r' &amp;&amp; s[i + 1] === '\n') i++;</p>
+<p><tab/><tab/><tab/>row.push(cell);</p>
+<p><tab/><tab/><tab/>rows.push(row);</p>
+<p><tab/><tab/><tab/>row = [];</p>
+<p><tab/><tab/><tab/>cell = '';</p>
+<p><tab/><tab/>} else {</p>
+<p><tab/><tab/><tab/>cell += c;</p>
+<p><tab/><tab/>}</p>
+<p><tab/>}</p>
+<p><tab/>if (cell !== '' || row.length &gt; 0) {</p>
+<p><tab/><tab/>row.push(cell);</p>
+<p><tab/><tab/>rows.push(row);</p>
+<p><tab/>}</p>
+<p><tab/>return rows;</p>
+<p>}</p>
+<p></p>
+<p>// 数値だけの列の「見出し 合計」</p>
+<p>function sumsOf(rows) {</p>
+<p><tab/>const head = rows[0] || [], body = rows.slice(1), out = [];</p>
+<p><tab/>for (let k = 0; k &lt; head.length; k++) {</p>
+<p><tab/><tab/>const v = body.map((r) =&gt; (r[k] || '').trim());</p>
+<p><tab/><tab/>if (v.length === 0 || !v.every((x) =&gt; /^-?\d+(\.\d+)?$/.test(x))) continue;</p>
+<p><tab/><tab/>out.push(`${head[k]} ${v.reduce((a, x) =&gt; a + Number(x), 0)}`);</p>
+<p><tab/>}</p>
+<p><tab/>return out;</p>
+<p>}</p>
+<p></p>
+<p>function theFile() {</p>
+<p><tab/>const t = tacl.target;</p>
+<p><tab/>if (t !== null) return 'shows' in t ? t.shows : t;</p>
+<p><tab/>return createFile('売上の見本(Shift_JIS).csv', encode(SAMPLE, 'shift_jis'), { in: box });</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const file = theFile();</p>
+<p><tab/>if (file === null || file.records &lt; 2) {</p>
+<p><tab/><tab/>await notify('ファイルの実身ではありません', 'CSV ファイルを取り込んだ実身で動かしてください。');</p>
+<p><tab/><tab/>return null;</p>
+<p><tab/>}</p>
+<p><tab/>const [label, s] = decodeAny(file.read(1));</p>
+<p><tab/>const rows = parseCsv(s).filter((r) =&gt; r.some((x) =&gt; x !== ''));</p>
+<p><tab/>const base = file.name.replace(/\.csv$/i, '').replace(/\(Shift_JIS\)$/, '');</p>
+<p><tab/>const copy = createFile(`${base}(UTF-8).csv`, s, { in: box });</p>
+<p><tab/>const sums = sumsOf(rows);</p>
+<p><tab/>const how = await notify(`「${file.name}」を読みました`,</p>
+<p><tab/><tab/>[`文字コード: ${label}、データ ${Math.max(0, rows.length - 1)} 行`,</p>
+<p><tab/><tab/> sums.length &gt; 0 ? `合計: ${sums.join('、')}` : '数値だけの列はありません',</p>
+<p><tab/><tab/> `UTF-8 の写し「${copy.name}」を作りました`].join('\n'),</p>
+<p><tab/><tab/>{ open: copy });</p>
+<p><tab/>return { encoding: label, rows: rows.length, sums, opened: how === 'open' };</p>
+<p>}</p>
+</document>
+</tad>

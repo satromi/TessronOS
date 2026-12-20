@@ -4,43 +4,44 @@
 # window that is open comes forward; 適用 with nothing changed writes
 # nothing that is refused and closes it.
 wait 1000
-click 80 87
-click 80 87 1
-wait 500
-move 100 227
+click 80 72
+click 80 72 1
+# the cabinet's process opens the menu: what the pointer does before it is up does not reach it
+menu m1 open 30
+move 100 232
 wait 150
-move 160 227
+move 160 232
 wait 300
-move 200 227
+move 200 232
 wait 150
-move 210 307
+move 210 292
 wait 150
-click 210 307
-expect info: opened TADjsについての管理情報
+click 210 292
+expect info: opened 操作説明の管理情報
 wait 800
 # the first window brought in front by its band, the link chosen again;
 # the menu opens with 編集 on the pointer's row this time
 click 300 14
-wait 300
-click 80 87
-click 80 87 1
-wait 500
-move 100 151
+front f1 BTRON
+click 80 72
+click 80 72 1
+menu m2 open 30
+move 100 171
 wait 150
-move 160 151
+move 160 171
 wait 300
-move 200 151
+move 200 171
 wait 150
 move 210 231
 wait 150
 click 210 231
 expect info: brought forward
 wait 500
-nwin TADjsについての管理情報
+nwin 操作説明の管理情報
 want ok 1
-focus d1 TADjsについての管理情報
+focus d1 操作説明の管理情報
 want ok d1: has the keys
-absent info: opened TADjsについての管理情報 2
+absent info: opened 操作説明の管理情報 2
 # 適用
 click 460 473
 expect info: applied

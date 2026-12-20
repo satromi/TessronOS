@@ -174,6 +174,17 @@ SYSCALL ER ts_get_mono( UD *p_ns )
 	return E_OK;
 }
 
+/*
+ * System clock in ns since 1985-01-01 UTC (TessronOS, design 7.3): the
+ * clock the times of files are taken from
+ */
+SYSCALL ER ts_get_real( D *p_ns )
+{
+	*p_ns = knl_get_utc_ns() - DIFF_TRON_UTC_NS;
+
+	return E_OK;
+}
+
 # ifdef USE_FUNC_TD_GET_UTC
 /*
  * Refer system clock (ofs: ns below the millisecond)
@@ -256,9 +267,7 @@ EXPORT ER knl_cyclichandler_initialize( void )
 	end = knl_cyccb_table + NUM_CYCID;
 	for ( cyccb = knl_cyccb_table; cyccb < end; cyccb++ ) {
 		cyccb->cychdr = NULL; /* Unregistered handler */
-#if KLK_FINE_OBJ
 		cyccb->cycrun = 0;
-#endif
 		QueInsert((QUEUE*)cyccb, &knl_free_cyccb);
 	}
 
@@ -267,15 +276,84 @@ EXPORT ER knl_cyclichandler_initialize( void )
 
 
 /*
- * Cyclic handler routine
+ * The handlers of the time events are called with no lock of the kernel
+ * held (design 4.3.3), so that no processor waits for the kernel, its
+ * interrupts masked, for as long as a handler runs. The objects' locks
+ * are let go by the code before. Where the critical section is the big
+ * lock's (CNF_KLOCK_MODE 0 to 2), the caller -- the timer's interrupt
+ * handler, or a service call that calls a handler at once -- holds the
+ * big lock, once: it is let go for the call and taken again after it.
+ * The timer's handler reads its queue afresh after each call.
  */
-#if KLK_FINE_OBJ
+Inline void knl_tev_unlock_giant( void )
+{
+#if KLK_GIANT
+	knl_unlock_kernel_keep();
+#endif
+}
+
+Inline void knl_tev_relock_giant( void )
+{
+#if KLK_GIANT
+	(void)knl_lock_kernel();
+#endif
+}
+
 /*
- * The timer calls this with no lock held (design 4.3.3). Under the lock
- * of the time events it checks that the handler is still there and
- * started and that the event was not set again meanwhile, sets the next
- * one, and notes the processor that calls the handler, which is called
- * after the lock is let go; tk_del_cyc waits for that call to end.
+ * A handler called by the timer, with the interrupts above the timer's
+ * level allowed. 'run' notes the processor that calls it, for the
+ * deletion to wait for the call to end.
+ */
+LOCAL void knl_tev_call( FP hdr, void *exinf, void *cb, volatile ID *run )
+{
+	knl_tev_unlock_giant();
+	ENABLE_INTERRUPT_UPTO(TIMER_INTLEVEL);
+	CallUserHandlerP1(exinf, hdr, cb);
+	DISABLE_INTERRUPT;
+	__atomic_store_n(run, 0, __ATOMIC_RELEASE);
+	knl_tev_relock_giant();
+}
+
+/*
+ * A handler called at once by the service call that starts it, from
+ * its critical section, in the task-independent part with the
+ * interrupts masked
+ */
+LOCAL void knl_tev_call_now( FP hdr, void *exinf, void *cb, volatile ID *run )
+{
+	knl_tev_unlock_giant();
+	ENTER_TASK_INDEPENDENT;
+	CallUserHandlerP1(exinf, hdr, cb);
+	LEAVE_TASK_INDEPENDENT;
+	__atomic_store_n(run, 0, __ATOMIC_RELEASE);
+	knl_tev_relock_giant();
+}
+
+/*
+ * A handler of a time event about to be deleted that is being called on
+ * another processor is waited for, so that it is not called after the
+ * deletion returns. Called with the interrupts enabled and no lock of
+ * the kernel held.
+ */
+LOCAL void knl_tev_wait_idle( volatile ID *run )
+{
+	ID	r, me;
+	UINT	s = disint();
+
+	me = knl_pcpu()->prcid;
+	enaint(s);
+	while ( ( r = __atomic_load_n(run, __ATOMIC_ACQUIRE) ) != 0 && r != me ) {
+		CpuRelax();
+	}
+}
+
+/*
+ * Cyclic handler routine
+ *	Called by the timer. Under the lock of the time events it checks
+ *	that the handler is still there and started and that the event was
+ *	not set again meanwhile, sets the next one, and notes the processor
+ *	that calls the handler; the handler is called after the locks are
+ *	let go, and tk_del_cyc waits for that call to end.
  */
 EXPORT void knl_call_cychdr( CYCCB *cyccb )
 {
@@ -294,59 +372,8 @@ EXPORT void knl_call_cychdr( CYCCB *cyccb )
 	cyccb->cycrun = knl_pcpu()->prcid;
 	KLK_UNTEV();
 
-	ENABLE_INTERRUPT_UPTO(TIMER_INTLEVEL);
-	CallUserHandlerP1(exinf, hdr, cyccb);
-	DISABLE_INTERRUPT;
-	__atomic_store_n(&cyccb->cycrun, 0, __ATOMIC_RELEASE);
+	knl_tev_call(hdr, exinf, cyccb, &cyccb->cycrun);
 }
-#else
-EXPORT void knl_call_cychdr( CYCCB *cyccb )
-{
-	/* Set next startup time */
-	knl_cyc_timer_insert(cyccb, knl_cyc_next_time(cyccb));
-
-	/* Execute cyclic handler / Enable interrupt nest */
-	ENABLE_INTERRUPT_UPTO(TIMER_INTLEVEL);
-	CallUserHandlerP1(cyccb->exinf, cyccb->cychdr, cyccb);
-	DISABLE_INTERRUPT;
-}
-#endif
-
-#if KLK_FINE_OBJ
-/*
- * A handler of a time event about to be deleted that is being called on
- * another processor is waited for, so that it is not called after the
- * deletion returns. Called with the interrupts enabled.
- */
-LOCAL void knl_tev_wait_idle( volatile ID *run )
-{
-	ID	r, me;
-	UINT	s = disint();
-
-	me = knl_pcpu()->prcid;
-	enaint(s);
-	while ( ( r = __atomic_load_n(run, __ATOMIC_ACQUIRE) ) != 0 && r != me ) {
-		CpuRelax();
-	}
-}
-#endif
-
-#if !KLK_FINE_OBJ
-/*
- * Immediate call of cyclic handler
- */
-LOCAL void knl_immediate_call_cychdr( CYCCB *cyccb )
-{
-	/* Set next startup time */
-	knl_cyc_timer_insert(cyccb, knl_cyc_next_time(cyccb));
-
-	/* Execute cyclic handler in task-independent part
-	   (Keep interrupt disabled) */
-	ENTER_TASK_INDEPENDENT;
-	CallUserHandlerP1(cyccb->exinf, cyccb->cychdr, cyccb);
-	LEAVE_TASK_INDEPENDENT;
-}
-#endif
 
 #if CHK_RSATR
 LOCAL CONST ATR knl_valid_cycatr = {
@@ -367,9 +394,7 @@ LOCAL ID knl_cre_cyc_ns( void *exinf, ATR cycatr, FP cychdr, CONST UB *dsname, U
 	CYCCB	*cyccb;
 	ABSTIM	tm;
 	ER	ercd = E_OK;
-#if KLK_FINE_OBJ
 	CYCCB	*imm = NULL;		/* called at once, after the lock */
-#endif
 
 	CHECK_RSATR(cycatr, knl_valid_cycatr);
 	CHECK_PAR(cychdr != NULL);
@@ -407,13 +432,9 @@ LOCAL ID knl_cre_cyc_ns( void *exinf, ATR cycatr, FP cychdr, CONST UB *dsname, U
 		if ( cycphs_ns == 0 ) {
 			/* Immediate execution */
 			cyccb->cyctmeb.time = tm;
-#if KLK_FINE_OBJ
 			knl_cyc_timer_insert(cyccb, knl_cyc_next_time(cyccb));
 			cyccb->cycrun = knl_pcpu()->prcid;
 			imm = cyccb;
-#else
-			knl_immediate_call_cychdr(cyccb);
-#endif
 		} else {
 			/* Register onto timer event queue */
 			knl_cyc_timer_insert(cyccb, tm);
@@ -428,14 +449,9 @@ LOCAL ID knl_cre_cyc_ns( void *exinf, ATR cycatr, FP cychdr, CONST UB *dsname, U
 
     error_exit:
 	KLK_UNTEV();
-#if KLK_FINE_OBJ
 	if ( imm != NULL ) {
-		ENTER_TASK_INDEPENDENT;
-		CallUserHandlerP1(exinf, cychdr, imm);
-		LEAVE_TASK_INDEPENDENT;
-		__atomic_store_n(&imm->cycrun, 0, __ATOMIC_RELEASE);
+		knl_tev_call_now(cychdr, exinf, imm, &imm->cycrun);
 	}
-#endif
 	END_CRITICAL_SECTION;
 
 	return ercd;
@@ -489,11 +505,9 @@ SYSCALL ER tk_del_cyc( ID cycid )
 	}
 	KLK_UNTEV();
 	END_CRITICAL_SECTION;
-#if KLK_FINE_OBJ
 	if ( ercd == E_OK ) {
 		knl_tev_wait_idle(&cyccb->cycrun);
 	}
-#endif
 
 	return ercd;
 }
@@ -761,9 +775,7 @@ EXPORT ER knl_alarmhandler_initialize( void )
 	end = knl_almcb_table + NUM_ALMID;
 	for ( almcb = knl_almcb_table; almcb < end; almcb++ ) {
 		almcb->almhdr = NULL; /* Unregistered handler */
-#if KLK_FINE_OBJ
 		almcb->almrun = 0;
-#endif
 		QueInsert((QUEUE*)almcb, &knl_free_almcb);
 	}
 
@@ -773,9 +785,9 @@ EXPORT ER knl_alarmhandler_initialize( void )
 
 /*
  * Alarm handler start routine
+ *	As knl_call_cychdr: checked and noted under the lock, called
+ *	without it.
  */
-#if KLK_FINE_OBJ
-/* As knl_call_cychdr: checked and noted under the lock, called without it */
 EXPORT void knl_call_almhdr( ALMCB *almcb )
 {
 	FP	hdr;
@@ -793,22 +805,8 @@ EXPORT void knl_call_almhdr( ALMCB *almcb )
 	almcb->almrun = knl_pcpu()->prcid;
 	KLK_UNTEV();
 
-	ENABLE_INTERRUPT_UPTO(TIMER_INTLEVEL);
-	CallUserHandlerP1(exinf, hdr, almcb);
-	DISABLE_INTERRUPT;
-	__atomic_store_n(&almcb->almrun, 0, __ATOMIC_RELEASE);
+	knl_tev_call(hdr, exinf, almcb, &almcb->almrun);
 }
-#else
-EXPORT void knl_call_almhdr( ALMCB *almcb )
-{
-	almcb->almstat &= ~TALM_STA;
-
-	/* Execute alarm handler/ Enable interrupt nesting */
-	ENABLE_INTERRUPT_UPTO(TIMER_INTLEVEL);
-	CallUserHandlerP1(almcb->exinf, almcb->almhdr, almcb);
-	DISABLE_INTERRUPT;
-}
-#endif
 
 
 /*
@@ -888,31 +886,13 @@ SYSCALL ER tk_del_alm( ID almid )
 	}
 	KLK_UNTEV();
 	END_CRITICAL_SECTION;
-#if KLK_FINE_OBJ
 	if ( ercd == E_OK ) {
 		knl_tev_wait_idle(&almcb->almrun);
 	}
-#endif
 
 	return ercd;
 }
 #endif /* USE_FUNC_TK_DEL_ALM */
-
-#if !KLK_FINE_OBJ
-/*
- * Alarm handler immediate call
- */
-LOCAL void knl_immediate_call_almhdr( ALMCB *almcb )
-{
-	almcb->almstat &= ~TALM_STA;
-
-	/* Execute alarm handler in task-independent part
-	   (Keep interrupt disabled) */
-	ENTER_TASK_INDEPENDENT;
-	CallUserHandlerP1(almcb->exinf, almcb->almhdr, almcb);
-	LEAVE_TASK_INDEPENDENT;
-}
-#endif
 
 /*
  * Start alarm handler (common part; relative time in ns)
@@ -921,10 +901,8 @@ LOCAL ER knl_sta_alm_ns( ID almid, UD almtim_ns )
 {
 	ALMCB	*almcb;
 	ER	ercd = E_OK;
-#if KLK_FINE_OBJ
 	FP	imm = NULL;		/* called at once, after the lock */
 	void	*exinf = NULL;
-#endif
 
 	CHECK_ALMID(almid);
 
@@ -948,26 +926,17 @@ LOCAL ER knl_sta_alm_ns( ID almid, UD almtim_ns )
 		almcb->almstat |= TALM_STA;
 	} else {
 		/* Immediate execution */
-#if KLK_FINE_OBJ
 		almcb->almstat &= ~TALM_STA;
 		imm = almcb->almhdr;
 		exinf = almcb->exinf;
 		almcb->almrun = knl_pcpu()->prcid;
-#else
-		knl_immediate_call_almhdr(almcb);
-#endif
 	}
 
     error_exit:
 	KLK_UNTEV();
-#if KLK_FINE_OBJ
 	if ( imm != NULL ) {
-		ENTER_TASK_INDEPENDENT;
-		CallUserHandlerP1(exinf, imm, almcb);
-		LEAVE_TASK_INDEPENDENT;
-		__atomic_store_n(&almcb->almrun, 0, __ATOMIC_RELEASE);
+		knl_tev_call_now(imm, exinf, almcb, &almcb->almrun);
 	}
-#endif
 	END_CRITICAL_SECTION;
 
 	return ercd;

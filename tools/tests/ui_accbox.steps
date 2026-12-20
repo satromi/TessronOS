@@ -13,13 +13,15 @@ wait 1500
 shot ab_open
 # The order is the one 小物の設定 brings (R1.300): ユーザ環境設定 0, システム環境設定 1,
 # ネットワーク設定 2, ファイル変換 3, 音量ミキサー 4, ソフトウェアキーボード 5, コンソール 6,
-# バックアップ 7, 時計 8, ... BeFC 21 (歯車 has no program without GL=1)
+# コード編集 7 (R1.600), バックアップ 8, 時計 9, ... BeFC 23 (歯車 has no program without GL=1)
 accpos clock
-want ok 8 23 +
+want ok 9 27 +
 accpos console
-want ok 6 23 +
+want ok 6 27 +
 accpos befc
-want ok 22 23 +
+want ok 23 27 +
+accpos tessronos-codeedit
+want ok 7 27 +
 # コンソール (row 6): 一番下へ
 logmark
 click 200 314 1
@@ -34,25 +36,13 @@ wait 150
 click 330 495
 wait 800
 accpos console
-want ok 22 23 +
+want ok 26 27 +
 accpos befc
-want ok 21 23 +
+want ok 22 27 +
 accpos clock
-want ok 7 23 +
+want ok 8 27 +
 shot ab_bottom
-# 時計 (row 7): 一つ下へ, then 一つ上へ
-logmark
-click 200 337 1
-expectsince accbox: menu
-wait 600
-move 205 338
-wait 500
-move 330 337
-wait 150
-click 330 377
-wait 800
-accpos clock
-want ok 8 23 +
+# 時計 (row 8): 一つ下へ, then 一つ上へ
 logmark
 click 200 360 1
 expectsince accbox: menu
@@ -61,23 +51,35 @@ move 205 361
 wait 500
 move 330 360
 wait 150
-click 330 380
+click 330 400
 wait 800
 accpos clock
-want ok 7 23 +
-# バックアップ (row 6): 一番上へ
+want ok 9 27 +
 logmark
-click 200 314 1
+click 200 383 1
 expectsince accbox: menu
 wait 600
-move 205 315
+move 205 384
 wait 500
-move 330 314
+move 330 383
 wait 150
-click 330 314
+click 330 403
+wait 800
+accpos clock
+want ok 8 27 +
+# バックアップ (row 7, under コード編集): 一番上へ
+logmark
+click 200 337 1
+expectsince accbox: menu
+wait 600
+move 205 338
+wait 500
+move 330 337
+wait 150
+click 330 337
 wait 800
 accpos btron-backup
-want ok 0 23 +
+want ok 0 27 +
 # バックアップ: 小物メニューに表示しない; the box says so, and 小物 leaves it out
 logmark
 click 200 176 1
@@ -91,7 +93,7 @@ shot ab_sub
 click 330 276
 wait 800
 accpos btron-backup
-want ok 0 23 -
+want ok 0 27 -
 shot ab_hidden
 logmark
 click 600 300 1
@@ -106,17 +108,17 @@ key 29
 wait 300
 key 29
 wait 300
-# 時計 (row 7) carried and let go just above the middle of row 2: before システム環境設定
+# 時計 (row 8) carried and let go just above the middle of row 2: before システム環境設定
 accpos clock
-want ok 7 23 +
-drag 200 337 200 215
+want ok 8 27 +
+drag 200 360 200 215
 wait 800
 accpos clock
-want ok 2 23 +
+want ok 2 27 +
 accpos tessronos-sysenv
-want ok 3 23 +
+want ok 3 27 +
 accpos tessronos-userenv
-want ok 1 23 +
+want ok 1 27 +
 shot ab_drag
 # a package (.tpk) installed: there at once, at the end, the window made again
 mkpkg
@@ -125,7 +127,7 @@ proginst 01a0d8c4-5500-7f03-8b12-3c4d5e6f7b72
 want ok 0
 wait 800
 accpos ut-acc
-want ok 23 24 +
+want ok 27 28 +
 refs 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 1
 shot ab_installed
@@ -146,13 +148,13 @@ wait 1000
 progres
 adminpanels
 accpos ut-acc
-want ok 23 24 +
+want ok 27 28 +
 # removed: gone from the box, the menu and the settings, and a 屑実身
 progrm 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 0
 wait 800
 accpos ut-acc
-want ok -1 23 -
+want ok -1 27 -
 refs 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 0
 open 01a0d6d1-08d6-7896-adb0-7469517f6b4b
@@ -167,14 +169,14 @@ wait 800
 refs 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 1
 accpos ut-acc
-want ok 23 24 +
+want ok 27 28 +
 # removed, and registered again from the program object itself
 progrm 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 0
 proginst 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 0
 accpos ut-acc
-want ok 23 24 +
+want ok 27 28 +
 progrm 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 0
 wait 1000
@@ -211,37 +213,42 @@ want ok 0
 refs 01a0d889-5500-7a01-8b12-3c4d5e6f7b52
 want ok 1
 accpos befc
-want ok 22 23 +
+want ok 26 27 +
 wait 800
 # 屑実身操作: UT小物, in row 0 (y = 152 + 23i; the templates of the programs are the
 # system's, never 屑実身) once the list is made again without BeFC and its menu, deleted for good
 wait 2000
 shot ab_trash4
+# 屑実身操作 makes its list again each time the desktop tells it (each progrm and proginst
+# above), and takes what is put in only after that: each step waited for until it says so
+logmark
 click 210 152
-wait 300
+expectsincein 60 trash: picked 1
 shot ab_trash5
 key 4C
-wait 1000
-shot ab_confirm
-key 28
-# UT小物 was installed by the administrator: throwing it away asks for the administrator's
-# password, which this disk does not have yet (chosen, typed twice; Tab to the second box)
-wait 1000
-text ktest-admin
-key 2b
-text ktest-admin
+expectsincein 60 trash: ask panel open
 wait 300
+shot ab_confirm
+logmark
 key 28
-expect the administrator's password was set
+expectsincein 60 trash: ask panel answered yes
+# UT小物 was installed by the administrator: throwing it away asks for the administrator's
+# password: that of the person logged in (ktest-login), who is of the administrators' group
+expectsincein 60 TessronOS desktop: panel up
+text ktest-login
+key 28
+expectsince the administrator's rights for process
 wait 1500
 refs 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok -1
 # installed anew, removed, carried out of the 屑実身 to the BTRON window, saved there,
 # and its link's object registered again
+logmark
 proginst 01a0d8c4-5500-7f03-8b12-3c4d5e6f7b72
 want ok 0
 progrm 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 0
+expectsincein 60 trash: 1 objects
 wait 1000
 shot ab_trash6
 drag 210 152 70 195
@@ -256,6 +263,32 @@ want ok 0
 refs 01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73
 want ok 2
 accpos ut-acc
-want ok 23 24 +
+want ok 27 28 +
 wait 3000
+# 時計 carried out of the 小物箱 to the BTRON window: a link to the program object
+# itself, named as the accessory is (not a copy of the object), the box as it was;
+# opened there, the accessory starts
+open 01a0d6d1-08d0-7fbe-b385-b6d0c36f2308
+waitwin 小物箱 30
+wait 1000
+# (時計 stands in row 2 since it was carried there; the BTRON window is at 0,0 350x226,
+# its right part above the 小物箱 free)
+accpos clock
+want ok 2 28 +
+logmark
+drag 200 222 260 60
+expectsince carried 時計 (0) as a copy
+wait 1500
+shot ab_out
+accpos clock
+want ok 2 28 +
+# the link put in the BTRON window, opened there: 時計 starts
+logmark
+dclick 260 60
+expectsince cabinet: opened 時計 (0)
+waitwin 時計 60
+expectsince clock: up
+wait 1000
+shot ab_out_open
+absent as a new object
 absent !OACV!

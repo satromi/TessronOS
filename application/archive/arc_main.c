@@ -47,6 +47,8 @@
 #include <ts/json.h>
 #include <ts/ui.h>
 #include <stdarg.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define WORK_W		520
 #define WORK_H		300
@@ -108,7 +110,7 @@ static void log_line( const char *s )
 	char	line[400];
 
 	snprintf(line, sizeof(line), "archive: %s\n", s);
-	tm_putstring((const UB *)line);
+	DLOG(APP, (const UB *)line);
 }
 
 /* A line on the window's foot, the system's message line and the console */

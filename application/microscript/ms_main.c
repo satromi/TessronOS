@@ -33,6 +33,9 @@
 #include <ts/json.h>
 #include <ts/obatr.h>
 #include <ts/ui.h>
+#include <ts/dtreq.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 IMPORT ER ts_get_mono( UD *p_ns );
 
@@ -44,6 +47,11 @@ MSPROG	ms_prog;
 #define TITLE_H		34
 #define FRAME_W		16
 #define TICK_MS		10
+#define STICK_RIGHT	72		/* how far from the right end of the band a 付箋 stands */
+#define STICK_LOOK_MS	500		/* how often the window it is stuck on is looked for */
+#define STICK_ON_BAND	24		/* how far down a 付箋 comes over the band it is stuck on */
+#define STICK_W		320		/* a 付箋's stage at most this wide and high */
+#define STICK_H		200
 #define DCLICK_MS	300
 
 /* HID usages of the keys that are not letters */
@@ -67,6 +75,11 @@ static ID	kw, port;
 ID ms_win_key( void )
 {
 	return kw;
+}
+
+ID ms_win_port( void )
+{
+	return port;
 }
 static INT	gid = -1;
 static BOOL	dirty = TRUE, closing;
@@ -219,7 +232,7 @@ void ms_message( const char *utf8 )
 {
 	INT	i;
 
-	tm_putstring((const UB *)utf8);
+	DLOG(APP, (const UB *)utf8);
 	con_put(utf8);
 	for ( i = 0; utf8[i] != 0; i++ ) {
 		if ( utf8[i] == '\n' ) {
@@ -292,7 +305,7 @@ static void ask_tick( void )
 		snprintf(line, sizeof(line), "%s に接続します。よろしいですか。", ask.host);
 		ui_set_text(&ask.q, PT_ASK_HOST, line);
 		ask.open = TRUE;
-		tm_putstring((const UB *)"microscript: asked to connect\n");
+		DLOG(APP, (const UB *)"microscript: asked to connect\n");
 	} else if ( !ask.pending && ask.open ) {
 		ui_dlg_close(&ask.q);
 		ask.open = FALSE;
@@ -868,45 +881,68 @@ static void norm_name( const char *in, char *out, INT max )
 
 /*
  * The objects the virtual objects of an object point to, in the order
- * they stand in its first record; and their names when `names` is not
- * NULL (MS_NAME bytes each).
+ * they stand in its first record, in *p_ids; and their names in
+ * *p_names (MS_NAME bytes each) when p_names is not NULL. Both are as
+ * long as there are links, counted first, and freed with ms_free. How
+ * many, -1 when the object cannot be read, or E_NOMEM.
  */
-INT ms_links_of( const TS_UUID *u, TS_UUID *out, char (*names)[MS_NAME], INT max )
+INT ms_links_of( const TS_UUID *u, TS_UUID **p_ids, char (**p_names)[MS_NAME] )
 {
 	char	name[MS_NAME];
 	char	*rec = NULL;
-	INT	len = 0, n = 0;
+	char	(*nm)[MS_NAME] = NULL;
+	TS_UUID	*ids = NULL;
+	INT	len = 0, n = 0, pass;
 	MSXDOC	d;
 	MSX	*e;
 
+	*p_ids = NULL;
+	if ( p_names != NULL ) *p_names = NULL;
 	if ( !read_object(u, name, sizeof(name), &rec, &len) || rec == NULL ) {
 		ms_free(rec);
 		return -1;
 	}
 	msx_parse(&d, rec, len);
-	/* every <link>, in the order of the text */
-	for ( e = d.root->first; e != NULL && n < max; ) {
-		if ( msx_is(e, "link") ) {
-			TS_UUID	t;
+	/* every <link>, in the order of the text: counted, then kept */
+	for ( pass = 0; pass < 2; pass++ ) {
+		n = 0;
+		for ( e = d.root->first; e != NULL; ) {
+			if ( msx_is(e, "link") ) {
+				TS_UUID	t;
 
-			if ( ms_uuid(msx_attr(e, "id"), &t) || ms_uuid(msx_attr(e, "link_id"), &t) ) {
-				out[n] = t;
-				if ( names != NULL ) {
-					char	*r2 = NULL;
-					INT	l2;
+				if ( ms_uuid(msx_attr(e, "id"), &t) || ms_uuid(msx_attr(e, "link_id"), &t) ) {
+					if ( pass == 1 ) {
+						ids[n] = t;
+						if ( nm != NULL ) {
+							char	*r2 = NULL;
+							INT	l2;
 
-					names[n][0] = 0;
-					(void)read_object(&t, names[n], MS_NAME, &r2, &l2);
-					ms_free(r2);
+							(void)read_object(&t, nm[n], MS_NAME, &r2, &l2);
+							ms_free(r2);
+						}
+					}
+					n++;
 				}
-				n++;
+			}
+			if ( e->first != NULL ) { e = e->first; continue; }
+			while ( e != NULL && e->next == NULL ) e = e->parent;
+			if ( e != NULL ) e = e->next;
+		}
+		if ( pass == 0 ) {
+			if ( n == 0 ) break;
+			ids = calloc((size_t)n, sizeof(TS_UUID));
+			if ( p_names != NULL ) nm = calloc((size_t)n, sizeof(*nm));
+			if ( ids == NULL || ( p_names != NULL && nm == NULL ) ) {
+				free(ids);
+				free(nm);
+				ms_free(rec);
+				return E_NOMEM;
 			}
 		}
-		if ( e->first != NULL ) { e = e->first; continue; }
-		while ( e != NULL && e->next == NULL ) e = e->parent;
-		if ( e != NULL ) e = e->next;
 	}
 	ms_free(rec);
+	*p_ids = ids;
+	if ( p_names != NULL ) *p_names = nm;
 	return n;
 }
 
@@ -918,8 +954,7 @@ INT ms_links_of( const TS_UUID *u, TS_UUID *out, char (*names)[MS_NAME], INT max
  */
 BOOL ms_path_resolve( const char *path, TS_UUID *out )
 {
-	TS_UUID	cur, *ids;
-	char	(*nm)[MS_NAME];
+	TS_UUID	cur;
 	char	comp[MS_NAME];
 	const char *p = path;
 	BOOL	ok = TRUE;
@@ -933,11 +968,11 @@ BOOL ms_path_resolve( const char *path, TS_UUID *out )
 	} else {
 		cur = ms_win.fig;
 	}
-	ids = ms_alloc(sizeof(TS_UUID) * 256);
-	nm = ms_alloc(sizeof(*nm) * 256);
 	while ( ok && *p != 0 ) {
 		INT	k = 0, occ = 0, n, i, seen = 0;
 		char	*colon;
+		TS_UUID	*ids;
+		char	(*nm)[MS_NAME];
 
 		while ( *p != 0 && *p != '/' && k < MS_NAME - 1 ) {
 			if ( *p == '\\' && p[1] != 0 ) p++;
@@ -951,7 +986,7 @@ BOOL ms_path_resolve( const char *path, TS_UUID *out )
 			*colon = 0;
 			while ( colon > comp && colon[-1] == ' ' ) *--colon = 0;
 		}
-		n = ms_links_of(&cur, ids, nm, 256);
+		n = ms_links_of(&cur, &ids, &nm);
 		ok = FALSE;
 		for ( i = 0; i < n; i++ ) {
 			if ( strcmp(nm[i], comp) == 0 && seen++ == occ ) {
@@ -960,9 +995,9 @@ BOOL ms_path_resolve( const char *path, TS_UUID *out )
 				break;
 			}
 		}
+		ms_free(ids);
+		ms_free(nm);
 	}
-	ms_free(ids);
-	ms_free(nm);
 	if ( ok ) *out = cur;
 	return ok;
 }
@@ -1125,7 +1160,7 @@ static void show_source( void )
 
 	for ( i = 0; i < nlnames; i++ ) {
 		norm_name(lnames[i].name, nn, sizeof(nn));
-		if ( is_script_name(nn) && ms_vopen_obj(&lnames[i].uuid, &pid) >= E_OK ) {
+		if ( is_script_name(nn) && ms_vopen_obj(&lnames[i].uuid, FALSE, &pid) >= E_OK ) {
 			opened++;
 		}
 	}
@@ -1143,19 +1178,30 @@ static void menu( const T_OBNTM *m )
 
 	if ( !ms_uuid(SYSDEF_MENU_MICROSCRIPT, &def) || mn_cre_men(&def, &mid) < E_OK ) return;
 	if ( ms_uuid(SYSDEF_MENU_MS_OPS, &opdef) && n > 0 ) {
-		UB	*labels = ms_alloc((size_t)( n * 64 ));
+		/* each label whole, one after another ending in 0 (stride 0): 4 bytes of UTF-8 a letter at most */
+		size_t	total = 1, at = 0;
+		UB	*labels;
 
 		for ( i = 0; i < n; i++ ) {
-			INT	ln, k = 0, j;
+			INT	ln;
+
+			(void)rt_menu_label(i, &ln);
+			total += (size_t)ln * 4 + 1;
+		}
+		labels = ms_alloc(total);
+		for ( i = 0; labels != NULL && i < n; i++ ) {
+			INT	ln, j;
 			const UW *l = rt_menu_label(i, &ln);
 
 			/* "@X..." gives the item the letter X; the rest is its label */
 			j = ( ln >= 2 && l[0] == '@' ) ? 2 : 0;
-			for ( ; j < ln && k < 58; j++ ) k += ms_utf8_enc(l[j], labels + i * 64 + k);
-			labels[i * 64 + k] = 0;
+			for ( ; j < ln; j++ ) at += (size_t)ms_utf8_enc(l[j], labels + at);
+			labels[at++] = 0;
 		}
-		(void)mn_set_lst(mid, &opdef, "op", labels, 64, n);
-		ms_free(labels);
+		if ( labels != NULL ) {
+			(void)mn_set_lst(mid, &opdef, "op", labels, 0, n);
+			ms_free(labels);
+		}
 	}
 	if ( mn_pop_men(mid, kw, m->x, m->y, m->when, &sel) >= E_OK ) {
 		if ( sel_is(&sel, "close") ) {
@@ -1222,7 +1268,7 @@ static void fire_dclick( MSSEG *s, INT x, INT y )
 	if ( is_vobj(s) && !rt.finished ) {
 		INT	pid;
 
-		if ( ms_vopen_obj(&s->fs->target, &pid) >= E_OK && pid > 0 ) s->pid = pid;
+		if ( ms_vopen_obj(&s->fs->target, FALSE, &pid) >= E_OK && pid > 0 ) s->pid = pid;
 	}
 	rt_event(EV_DCLICK, s, x, y);
 }
@@ -1312,8 +1358,8 @@ static ER open_window( const char *title )
 {
 	T_OBCRE	c;
 	T_OBNTF	req;
-	char	json[192];
-	INT	l, t, w, h, n;
+	char	json[256];
+	INT	l, t, w, h, n, mode;
 	T_OBWPOS wp;
 	SZ	asz = 0;
 	char	fid[40];
@@ -1336,7 +1382,29 @@ static ER open_window( const char *title )
 		l = wm_new_x(l);	/* none kept: from the corner of the screen new windows open on */
 		t = wm_new_y(t);
 	}
-	switch ( wnext.mode ) {
+	mode = wnext.mode;
+	if ( ms_win.isstuck ) {
+		/*
+		 * スクリプトの付箋: a window of its own with a frame, at the band
+		 * of the window it is stuck on, toward its right end, kept just
+		 * in front of it and carried with it ("sub")
+		 */
+		ID	k = ob_opn_obj(&ms_win.stuck, OB_OP_R);
+		T_OBWPOS tp;
+
+		mode = WM_NORMAL;
+		if ( w > STICK_W ) w = STICK_W;		/* a slip on the band, not a window over it */
+		if ( h > STICK_H ) h = STICK_H;
+		if ( k > 0 && ob_rea_rec(k, OB_WR_PLACE, 0, &tp, sizeof(tp), &asz) >= E_OK ) {
+			/* over the band only, standing up from it, so that what is under the band stays seen */
+			l = tp.right - ( w + FRAME_W ) - STICK_RIGHT;
+			if ( l < tp.left ) l = tp.left;
+			t = tp.top + STICK_ON_BAND - ( h + TITLE_H );
+			if ( t < 0 ) t = 0;
+		}
+		if ( k > 0 ) ob_cls_obj(k);
+	}
+	switch ( mode ) {
 	case WM_FULL:
 		/* the whole of the screen it stands on: where the window would, from the corner of that screen */
 		snprintf(json, sizeof(json), "{\"rect\":[%d,%d,%d,%d],\"attr\":0,\"full\":1}", l, t, l + w, t + h);
@@ -1358,6 +1426,10 @@ static ER open_window( const char *title )
 	if ( n > 0 ) {
 		snprintf(json + n - 1, sizeof(json) - (size_t)n + 1, ",\"shows\":\"%s\"}", fid);
 	}
+	if ( ms_win.isstuck && ( n = (INT)strlen(json) ) > 0 ) {
+		ms_uuid_str(&ms_win.stuck, fid);
+		snprintf(json + n - 1, sizeof(json) - (size_t)n + 1, ",\"sub\":\"%s\"}", fid);
+	}
 	memset(&c, 0, sizeof(c));
 	c.type = OB_T_WINDOW;
 	c.sub = OB_S_WINDOW;
@@ -1377,7 +1449,7 @@ static ER open_window( const char *title )
 		ms_win.scrw = wp.sw;
 		ms_win.scrh = wp.sh;
 	}
-	if ( wnext.mode == WM_NORMAL ) ms_win_resize(w, h);
+	if ( mode == WM_NORMAL ) ms_win_resize(w, h);
 
 	/* the panels: the data box, asked over this window, heard on its channel */
 	memset(&ms_ui, 0, sizeof(ms_ui));
@@ -1520,13 +1592,27 @@ int main( void )
 	ms_win.start_ms = ms_now_ms();
 	ms_win.scrw = 1280;
 	ms_win.scrh = 800;
-	if ( ts_get_arg(&ms_win.fig, sizeof(ms_win.fig)) < (SZ)sizeof(ms_win.fig) ) {
-		tm_putstring((const UB *)"microscript: started without a figure\n");
-		return 1;
+	{
+		/* the figure alone, or a script stuck on a window (T_DTSTICK of ts/dtreq.h) */
+		T_DTSTICK	a;
+		SZ		an;
+
+		memset(&a, 0, sizeof(a));
+		an = ts_get_arg(&a, sizeof(a));
+		if ( an >= (SZ)sizeof(a) && memcmp(a.magic, DT_STICK_MAGIC, sizeof(a.magic)) == 0 ) {
+			ms_win.fig = a.script;
+			ms_win.stuck = a.win;
+			ms_win.isstuck = TRUE;
+		} else if ( an >= (SZ)sizeof(ms_win.fig) ) {
+			memcpy(&ms_win.fig, &a, sizeof(ms_win.fig));
+		} else {
+			DLOG(APP, (const UB *)"microscript: started without a figure\n");
+			return 1;
+		}
 	}
 	ms_win.kfig = ob_opn_obj(&ms_win.fig, OB_OP_R);
 	if ( ms_win.kfig <= 0 ) {
-		tm_putstring((const UB *)"microscript: the figure cannot be opened\n");
+		DLOG(APP, (const UB *)"microscript: the figure cannot be opened\n");
 		return 2;
 	}
 	meta_read();
@@ -1534,7 +1620,7 @@ int main( void )
 	(void)read_object(&ms_win.fig, name, sizeof(name), &rec, &len);
 	ms_free(rec);
 	if ( open_window(name[0] != 0 ? name : "マイクロスクリプト") < E_OK ) {
-		tm_putstring((const UB *)"microscript: no window\n");
+		DLOG(APP, (const UB *)"microscript: no window\n");
 		close_window();
 		return 3;
 	}
@@ -1555,10 +1641,22 @@ int main( void )
 
 		ask_tick();
 		at = next_due(close_at);
+		if ( ms_win.isstuck ) {
+			/* the window it is stuck on looked for every STICK_LOOK_MS: gone, the 付箋 goes with it */
+			UD	look = ms_now_ms() + STICK_LOOK_MS;
+			T_OBREF	ref;
+
+			if ( !closing && ob_ref_obj(&ms_win.stuck, &ref) < E_OK ) {
+				DLOG(APP, (const UB *)"microscript: the window it was stuck on closed\n");
+				closing = TRUE;
+			}
+			if ( at > look ) at = look;
+		}
 		for ( TMO tmo = ( at == MS_NEVER ) ? TMO_FEVR : ms_left(at);
 		      ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK; tmo = TMO_POL ) {
 			told = TRUE;
 			if ( ask_notice(&m) ) continue;
+			if ( ms_win_notice(&m) ) continue;	/* a part watched (PARTWAIT) */
 			switch ( m.event ) {
 			case OB_E_CLOSE:
 			case OB_E_DELETE:
@@ -1600,6 +1698,7 @@ int main( void )
 	ms_ime_end();
 	ms_net_end();
 	ms_vobj_end();
+	ms_win_end();
 	ms_shared_end();
 	close_window();
 	ob_cls_obj(ms_win.kfig);

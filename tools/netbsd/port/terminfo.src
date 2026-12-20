@@ -10,8 +10,13 @@
 # tessron is the console of TessronOS (application/lterm/lt_vt.c): the
 # sequences of a VT100 and of the ANSI standard it takes, eight colours,
 # a second screen for the programs that take the whole of it (less, vi),
-# and the keys it sends. vt100, xterm and xterm-256color are the same
-# terminal by the names programs from elsewhere are given.
+# and the keys it sends. vt100 and xterm are the same terminal by the
+# names programs from elsewhere are given. xterm-256color is the same
+# screen with what it has beyond them: 256 colours and colours of 24 bits
+# (Tc, RGB), the mouse (kmous, xterm's way), strike, the cursor's shape
+# (Ss, Se), what is pasted bracketed (BE, BD, PS, PE) and the keys with
+# modifiers -- the terminal of コード編集, the name full-screen programs of
+# Linux look for.
 #
 tessron|TessronOS console,
 	am, bce, km, mir, msgr, xenl, npc,
@@ -45,7 +50,16 @@ vt100|the console of TessronOS by the name vt100,
 	use=tessron,
 xterm|the console of TessronOS by the name xterm,
 	use=tessron,
-xterm-256color|the console of TessronOS by the name xterm-256color,
+xterm-256color|the terminal of TessronOS with 256 colours,
+	colors#256, pairs#65536,
+	setaf=\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m,
+	setab=\E[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m,
+	kmous=\E[M, smxx=\E[9m, rmxx=\E[29m,
+	Tc, RGB,
+	Ss=\E[%p1%d q, Se=\E[2 q,
+	BE=\E[?2004h, BD=\E[?2004l, PS=\E[200~, PE=\E[201~,
+	kUP5=\E[1;5A, kDN5=\E[1;5B, kRIT5=\E[1;5C, kLFT5=\E[1;5D,
+	kri=\E[1;2A, kind=\E[1;2B, kRIT=\E[1;2C, kLFT=\E[1;2D,
 	use=tessron,
 dumb|a terminal that only writes on,
 	am,

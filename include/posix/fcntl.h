@@ -15,6 +15,11 @@
 #ifndef __POSIX_FCNTL_H__
 #define __POSIX_FCNTL_H__
 
+/* the file layer's open flags (ts/fs.h) are other numbers: the two O_ sets are not to meet in one source */
+#if defined(__TS_FS_H__) && !defined(TS_FS_NO_OFLAGS)
+#error "the C library's <fcntl.h> after <ts/fs.h>: the two O_ sets differ (the open flags in ts/fs.h)"
+#endif
+
 #include_next <fcntl.h>
 
 #ifndef F_DUPFD_CLOEXEC

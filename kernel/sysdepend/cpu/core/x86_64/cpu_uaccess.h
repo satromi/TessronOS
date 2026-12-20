@@ -21,7 +21,7 @@
 #include <sys/sysdef.h>
 
 /*
- * The same rules as the other architecture's PAN (docs/tessronos/
+ * The same rules as the other architecture's PAN (docs/design/
  * 04-kernel.md 4.6.1). On a processor that has SMAP (CPUID 7:EBX bit
  * 20), CR4.SMAP is set from the start: a load or store of the kernel's
  * to a user page faults, and the fault handler records it, while

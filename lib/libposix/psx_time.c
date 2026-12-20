@@ -12,8 +12,7 @@
  *	Time and memory (lib/libposix, design 5.8.3)
  *
  *	The monotonic clock is the kernel's (ts_get_mono), the calendar the
- *	clock device's (tk_get_utc), read again once a second so that a clock
- *	set meanwhile is seen. The local zone comes from TZ, or, without it,
+ *	system clock the times of files are taken from (ts_get_real). The local zone comes from TZ, or, without it,
  *	from the system's offset (dt_getsystz), given to newlib as TZ.
  *
  *	The heap is one reservation of PSX_HEAP_MAX bytes of addresses, made
@@ -41,10 +40,6 @@
 
 /* ---------------------------------------------------------------- clocks */
 
-static int64_t	rt_offset;
-static uint64_t	rt_taken;
-static int	rt_ok;
-
 static uint64_t mono_ns( void )
 {
 	UD	ns = 0;
@@ -53,27 +48,20 @@ static uint64_t mono_ns( void )
 	return (uint64_t)ns;
 }
 
-static void rt_refresh( uint64_t now )
-{
-	SYSTIM	t;
-
-	if ( tk_get_utc(&t) >= E_OK ) {
-		int64_t	ms = ( (int64_t)t.hi << 32 ) | t.lo;
-
-		rt_offset = ms * 1000000LL - (int64_t)now;
-		rt_taken = now;
-		rt_ok = 1;
-	}
-}
+#define TRON_EPOCH_NS	( 473385600LL * 1000000000LL )	/* 1985-01-01 in ns since 1970-01-01 */
 
 int clock_gettime( clockid_t clk, struct timespec *ts )
 {
-	uint64_t now = mono_ns();
-	int64_t	t = (int64_t)now;
+	int64_t	t;
 
 	if ( clk == CLOCK_REALTIME ) {
-		if ( !rt_ok || now - rt_taken > 1000000000ULL ) rt_refresh(now);
-		t += rt_offset;
+		D	real = 0;
+
+		/* the clock the times of files are taken from */
+		(void)ts_get_real(&real);
+		t = (int64_t)real + TRON_EPOCH_NS;
+	} else {
+		t = (int64_t)mono_ns();
 	}
 	ts->tv_sec = (time_t)( t / 1000000000LL );
 	ts->tv_nsec = (long)( t % 1000000000LL );

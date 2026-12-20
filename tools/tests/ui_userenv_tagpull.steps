@@ -1,4 +1,4 @@
-# ユーザ環境設定's tags pulled out (docs/tessronos 10.6, 11.6), as ui_sysenv_tagpull.steps does for
+# ユーザ環境設定's tags pulled out (docs/design 10.6, 11.6), as ui_sysenv_tagpull.steps does for
 # システム環境設定: 〈音属性〉 pressed and moved past LK_DRAG_W is carried into BTRON, where the object
 # ユーザ環境設定：音属性 is made and a link to it put, as このページの仮身を作る makes one; the sheet shown stays 〈キー属性〉, and the link opened shows
 # 〈音属性〉 in the same window. For tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1
@@ -7,7 +7,7 @@ openapp 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53 {"tessronos-userenv":{"data":"key"}
 expect userenv: page "key"
 wait 1200
 win ユーザ環境設定
-want ok 180 90 772 652
+want ok 180 90 772 736
 move 900 700
 wait 300
 shot up_before

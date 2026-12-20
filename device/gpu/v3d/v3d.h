@@ -9,7 +9,7 @@
 
 /*
  *	v3d.h
- *	Inside the V3D driver (docs/tessronos/13-gpu.md 13.3).
+ *	Inside the V3D driver (docs/design/13-gpu.md 13.3).
  *
  *	The GPU's address space is kept apart from the hardware
  *	(v3d_mmu.c): the page table is ordinary memory and the allocator of
@@ -88,6 +88,10 @@ typedef struct {
 	UW	ovf_waits;	/* out-of-memory requests no piece was ready for */
 	UW	ovf_most;	/* the most pieces one job's binner took */
 	UW	resets;		/* resets of the block */
+	UW	tfu_jobs;	/* TFU jobs started */
+	UW	tfu_irq;	/* their ends told by the interrupt */
+	UW	tfu_poll;	/* their ends found by the watch first */
+	UW	tfu_tmo;	/* TFU jobs the time limit reset */
 } T_V3DSTAT;
 
 IMPORT void	v3d_stat( T_V3DSTAT *st );
@@ -144,5 +148,22 @@ IMPORT void	v3d_compose_start( void );
  */
 IMPORT BOOL	v3d_csd_check( void );
 IMPORT void	v3d_csd_offer( BOOL on );
+
+/*
+ * The texture formatting unit (13-gpu.md 13.3.6): whether the block has
+ * one at the 7.1 offsets (v3d.c, from the version and its status word),
+ * and the conversions compared with the processor's (v3d_test.c): one
+ * of them by its number (V3D_TFU_T_*), answering the wrong pixels or an
+ * error, and all of them at start, which decides whether the backend
+ * offers TFU jobs (GPU_FEAT_TFU).
+ */
+#define V3D_TFU_T_RASTER	0	/* raster to raster, 4 bytes a pixel */
+#define V3D_TFU_T_UIF		1	/* raster to UIF */
+#define V3D_TFU_T_MIPMAP	2	/* UIF level 0 to level 1, in place */
+#define V3D_TFU_T_N		3
+IMPORT BOOL	v3d_tfu_present( void );
+IMPORT void	v3d_tfu_offer( BOOL on );
+IMPORT INT	v3d_tfu_run( INT which );
+IMPORT BOOL	v3d_tfu_check( void );
 
 #endif /* _DEVICE_GPU_V3D_V3D_H_ */

@@ -44,6 +44,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
 #include "../snd/sndhw.h"
@@ -233,7 +234,7 @@ LOCAL SHARED *shared( BTC *c )
 	enc_tsk = ( enc_sem > 0 ) ? tk_cre_tsk(&ct) : E_LIMIT;
 	if ( enc_tsk > 0 ) (void)tk_sta_tsk(enc_tsk, 0);
 	if ( enc_sem <= 0 || enc_tsk <= 0 ) {
-		tm_printf((UB *)"bt: no task to encode LC3 (%d, %d)\n", (INT)enc_sem, (INT)enc_tsk);
+		DLOG(BT, (UB *)"bt: no task to encode LC3 (%d, %d)\n", (INT)enc_sem, (INT)enc_tsk);
 		Kfree(sh_room);
 		sh_room = NULL;
 	}
@@ -353,7 +354,7 @@ LOCAL void plan( BTC *c )
 		if ( ok ) break;
 	}
 	if ( k >= NCFG ) {
-		tm_printf((UB *)"bt: \"%s\": none of the LC3 settings this end makes fits\n", m[0]->p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": none of the LC3 settings this end makes fits\n", m[0]->p->name);
 		for ( i = 0; i < nm; i++ ) m[i]->failed = TRUE;
 		g.n = 0;
 		return;
@@ -374,11 +375,11 @@ LOCAL void plan( BTC *c )
 
 		for ( i = 0; i < g.n; i++ ) used += ( g.s[i].d == m[k] ) ? 1 : 0;
 		if ( m[k]->nase > used ) {
-			tm_printf((UB *)"bt: \"%s\": %d of its %d sink ASEs used: the output has %d channels\n",
+			DLOG(BT, (UB *)"bt: \"%s\": %d of its %d sink ASEs used: the output has %d channels\n",
 				  m[k]->p->name, used, m[k]->nase, LEA_OUT_CHANNELS);
 		}
 	}
-	tm_printf((UB *)"bt: \"%s\": LE Audio of %d stream(s) on %d device(s): LC3 %d Hz, 10 ms frames of %d bytes, %d kbit/s a channel\n",
+	DLOG(BT, (UB *)"bt: \"%s\": LE Audio of %d stream(s) on %d device(s): LC3 %d Hz, 10 ms frames of %d bytes, %d kbit/s a channel\n",
 		  m[0]->p->name, g.n, nm, g.rate, g.oct, g.oct * 8 / 10);
 }
 
@@ -462,7 +463,7 @@ LOCAL void stream_go( BTC *c )
 	__sync_synchronize();
 	sh->run = TRUE;
 	g.st = G_STREAM;
-	tm_printf((UB *)"bt: \"%s\": LE Audio streaming\n", name_of());
+	DLOG(BT, (UB *)"bt: \"%s\": LE Audio streaming\n", name_of());
 }
 
 /* The streams stopped: the ASEs disabled, the CISes let go */
@@ -481,7 +482,7 @@ LOCAL void stop( BTC *c )
 		s->path = FALSE;
 	}
 	if ( sh_room != NULL && g.st == G_STREAM ) {
-		tm_printf((UB *)"bt: \"%s\": LE Audio stopped: %d frames sent, %d lost\n", name_of(), sh_room->sent, sh_room->lost);
+		DLOG(BT, (UB *)"bt: \"%s\": LE Audio stopped: %d frames sent, %d lost\n", name_of(), sh_room->sent, sh_room->lost);
 	}
 	g.st = G_STOPPING;
 }
@@ -506,7 +507,7 @@ LOCAL void step( BTC *c )
 
 			if ( a == ASE_IDLE || a == ASE_RELEASING || a == ASE_CODEC ) {
 				if ( !g.reset ) {
-					tm_printf((UB *)"bt: \"%s\": an ASE went back to state %d\n", name_of(), a);
+					DLOG(BT, (UB *)"bt: \"%s\": an ASE went back to state %d\n", name_of(), a);
 					regroup(c);
 				}
 				return;
@@ -520,7 +521,7 @@ LOCAL void step( BTC *c )
 	case G_QOS:
 		if ( all_ase(ASE_QOS) ) {
 			g.st = G_READY;
-			tm_printf((UB *)"bt: \"%s\": LE Audio ready, an output\n", name_of());
+			DLOG(BT, (UB *)"bt: \"%s\": LE Audio ready, an output\n", name_of());
 		}
 		break;
 	case G_ENABLING:
@@ -580,7 +581,7 @@ EXPORT void knl_btlea_dev_ready( BTC *c, LEADEV *d )
 		LEADEV	*e = g.s[i].d;
 
 		if ( e != NULL && e != d && e->in_set && d->in_set && same_bt_bytes(e->sirk, d->sirk, 16) ) {
-			tm_printf((UB *)"bt: \"%s\": the other of the set of \"%s\"\n", d->p->name, e->p->name);
+			DLOG(BT, (UB *)"bt: \"%s\": the other of the set of \"%s\"\n", d->p->name, e->p->name);
 			if ( g.st >= G_ENABLING ) g.replan = TRUE;
 			else regroup(c);
 			return;
@@ -601,7 +602,7 @@ EXPORT void knl_btlea_dev_down( BTC *c, LEADEV *d )
 		}
 	}
 	if ( !mine ) return;
-	tm_printf((UB *)"bt: \"%s\": gone from the LE Audio group\n", d->p->name);
+	DLOG(BT, (UB *)"bt: \"%s\": gone from the LE Audio group\n", d->p->name);
 	regroup(c);
 }
 
@@ -624,7 +625,7 @@ EXPORT void knl_btlea_ase( BTC *c, LEADEV *d, INT ai )
 
 EXPORT void knl_btlea_cp_fail( BTC *c, LEADEV *d, INT ai, UB op, UB code, UB reason )
 {
-	tm_printf((UB *)"bt: \"%s\": ASE %d refused operation %d: response %02x, reason %02x\n",
+	DLOG(BT, (UB *)"bt: \"%s\": ASE %d refused operation %d: response %02x, reason %02x\n",
 		  d->p->name, d->ase[ai].id, op, code, reason);
 	d->failed = TRUE;
 	if ( g.c == c && g.n > 0 && !g.reset ) regroup(c);
@@ -637,7 +638,7 @@ EXPORT void knl_btlea_cig_done( BTC *c, INT st, INT n, CONST UH *handles )
 	if ( g.c != c || g.st != G_CIG ) return;
 	if ( st == 0 ) g.cig_set = TRUE;
 	if ( st != 0 || n < g.n ) {
-		tm_printf((UB *)"bt: \"%s\": the CIG not set up (%02x)\n", name_of(), st);
+		DLOG(BT, (UB *)"bt: \"%s\": the CIG not set up (%02x)\n", name_of(), st);
 		for ( i = 0; i < g.n; i++ ) {
 			if ( g.s[i].d != NULL ) g.s[i].d->failed = TRUE;
 		}
@@ -662,7 +663,7 @@ EXPORT void knl_btlea_cis_up( BTC *c, UH h, INT st )
 	if ( g.c != c || s == NULL ) return;
 	if ( st != 0 ) {
 		if ( g.st == G_CIS ) {
-			tm_printf((UB *)"bt: \"%s\": CIS %d not made (%02x)\n", name_of(), h, st);
+			DLOG(BT, (UB *)"bt: \"%s\": CIS %d not made (%02x)\n", name_of(), h, st);
 			stop(c);
 			step(c);
 		}
@@ -676,7 +677,7 @@ EXPORT void knl_btlea_cis_up( BTC *c, UH h, INT st )
 EXPORT void knl_btlea_cis_failed( BTC *c, INT st )
 {
 	if ( g.c != c || g.st != G_CIS ) return;
-	tm_printf((UB *)"bt: \"%s\": the CISes not made (%02x)\n", name_of(), st);
+	DLOG(BT, (UB *)"bt: \"%s\": the CISes not made (%02x)\n", name_of(), st);
 	stop(c);
 	step(c);
 }
@@ -687,7 +688,7 @@ EXPORT void knl_btlea_path_done( BTC *c, UH h, INT st )
 
 	if ( g.c != c || s == NULL || g.st != G_CIS ) return;
 	if ( st != 0 ) {
-		tm_printf((UB *)"bt: CIS %d: its data path not set up (%02x)\n", h, st);
+		DLOG(BT, (UB *)"bt: CIS %d: its data path not set up (%02x)\n", h, st);
 		stop(c);
 		step(c);
 		return;
@@ -704,7 +705,7 @@ EXPORT void knl_btlea_cis_down( BTC *c, UH h, INT reason )
 	s->up = FALSE;
 	s->path = FALSE;
 	if ( g.st == G_STREAM || g.st == G_CIS ) {
-		tm_printf((UB *)"bt: CIS %d gone, reason %02x\n", h, reason);
+		DLOG(BT, (UB *)"bt: CIS %d gone, reason %02x\n", h, reason);
 		stop(c);
 	}
 	step(c);

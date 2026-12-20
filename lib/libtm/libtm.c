@@ -92,7 +92,20 @@ EXPORT void tm_out_unlock( UINT intsts )
 LOCAL UB	tm_log[TM_LOG_SIZE];
 LOCAL UD	tm_log_end = 0;		/* bytes ever written */
 
-EXPORT INT tm_log_read( UD *p_pos, UB *buf, INT max )
+/*
+ * Whose each byte kept is (design 8.7.8): 0 the kernel's, else the
+ * serial of the writer's session, which is never used again, so that a
+ * session made later under the same number is not given what an earlier
+ * one wrote. A reader that is not to see everything reads only the
+ * bytes of its own session's tag, as Linux's dmesg_restrict and the
+ * journal of a user keep the kernel's log and other people's lines from
+ * a user. tm_tag is the tag of what is being written, set only while the
+ * console's lock is held, and 0 otherwise.
+ */
+LOCAL UW	tm_log_tag[TM_LOG_SIZE];
+LOCAL UW	tm_tag = 0;
+
+EXPORT INT tm_log_read_tag( UD *p_pos, UB *buf, INT max, UW tag )
 {
 	UINT	imask;
 	UD	pos, end;
@@ -111,7 +124,9 @@ EXPORT INT tm_log_read( UD *p_pos, UB *buf, INT max )
 		pos = end - TM_LOG_SIZE;
 	}
 	while ( pos < end && n < max ) {
-		buf[n++] = tm_log[pos % TM_LOG_SIZE];
+		if ( tag == TM_LOG_ALL || tm_log_tag[pos % TM_LOG_SIZE] == tag ) {
+			buf[n++] = tm_log[pos % TM_LOG_SIZE];
+		}
 		pos++;
 	}
 	*p_pos = pos;
@@ -123,6 +138,11 @@ EXPORT INT tm_log_read( UD *p_pos, UB *buf, INT max )
 	return n;
 }
 
+EXPORT INT tm_log_read( UD *p_pos, UB *buf, INT max )
+{
+	return tm_log_read_tag(p_pos, buf, max, TM_LOG_ALL);
+}
+
 /* Bytes ever written to the console: where the log ends (OB_SYS_LOG) */
 EXPORT UD tm_log_at( void )
 {
@@ -131,6 +151,12 @@ EXPORT UD tm_log_at( void )
 
 	tm_out_unlock(imask);
 	return end;
+}
+
+/* How many bytes of what went to the console are kept (klogctl SIZE_BUFFER) */
+EXPORT INT tm_log_size( void )
+{
+	return TM_LOG_SIZE;
 }
 
 /*
@@ -206,6 +232,7 @@ EXPORT void tm_urgent_puts( const UB *s )
 		}
 		tm_snd_dat(s, 1);
 		tm_log[tm_log_end % TM_LOG_SIZE] = *s;
+		tm_log_tag[tm_log_end % TM_LOG_SIZE] = 0;	/* the kernel's */
 		tm_log_end++;
 	}
 }
@@ -312,6 +339,7 @@ EXPORT INT tm_putchar( INT c )
 	}
 	tm_snd_dat(&buf, 1);
 	tm_log[tm_log_end % TM_LOG_SIZE] = buf;
+	tm_log_tag[tm_log_end % TM_LOG_SIZE] = tm_tag;
 	tm_log_end++;
 	if ( knl_obedge_came(&knl_tm_log_edge) ) {
 		tm_kick = 1;
@@ -334,6 +362,37 @@ EXPORT INT tm_putstring( const UB *buff )
 	while ( *p != (UB)'\0' ) {
 		tm_putchar(*p++);
 	}
+	tm_out_unlock(imask);
+
+	return 0;
+}
+
+/* The same written under a tag: what a process writes, tagged by its session */
+EXPORT INT tm_putstring_tag( UW tag, const UB *buff )
+{
+	UINT	imask;
+	UW	was;
+
+	imask = tm_out_lock();
+	was = tm_tag;
+	tm_tag = tag;
+	(void)tm_putstring(buff);
+	tm_tag = was;
+	tm_out_unlock(imask);
+
+	return 0;
+}
+
+EXPORT INT tm_putchar_tag( UW tag, INT c )
+{
+	UINT	imask;
+	UW	was;
+
+	imask = tm_out_lock();
+	was = tm_tag;
+	tm_tag = tag;
+	(void)tm_putchar(c);
+	tm_tag = was;
 	tm_out_unlock(imask);
 
 	return 0;

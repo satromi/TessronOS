@@ -26,9 +26,9 @@
 </panel>
 <panel num="3" rect="0,0,476,166" title="検索/置換">
 <text x="26" y="38">検索文字列</text>
-<box num="1" rect="118,16,454,42"></box>
+<box num="1" rect="118,16,454,42" jp="true"></box>
 <text x="26" y="72">置換文字列</text>
-<box num="2" rect="118,50,454,76"></box>
+<box num="2" rect="118,50,454,76" jp="true"></box>
 <switch num="5" rect="118,84,278,106" value="0">正規表現</switch>
 <button num="101" rect="22,122,102,148" answer="cancel">取消</button>
 <button num="3" rect="168,122,254,148">全置換</button>
@@ -37,7 +37,7 @@
 </panel>
 <panel num="4" rect="0,0,396,128" title="仮身化">
 <text num="1" x="26" y="36"> </text>
-<box num="2" rect="22,46,374,72"></box>
+<box num="2" rect="22,46,374,72" jp="true"></box>
 <button num="101" rect="192,84,278,110" answer="cancel">取消</button>
 <button num="102" rect="288,84,374,110" emph="true">設定</button>
 </panel>

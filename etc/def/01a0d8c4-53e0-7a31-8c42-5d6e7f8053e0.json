@@ -19,7 +19,7 @@
       "id": "disk-repair",
       "kind": "accessory",
       "name": "ディスク修復",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": true,
       "builtin": false,
       "base": []

@@ -40,6 +40,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/pcie.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
@@ -209,7 +210,7 @@ EXPORT int rumpcomp_tswifi_card( int *bus, unsigned int *id )
 	(void)ts_pcie_enable(&d);	/* as every driver does: the card and the path to it */
 	*bus = (int)d.bus;
 	*id = ( (UW)d.vendor << 16 ) | d.device;
-	tm_printf((UB *)"wifi: card %04x:%04x at %d:%d.%d, BAR0 %lx, for %s\n",
+	DLOG(WIFI, (UB *)"wifi: card %04x:%04x at %d:%d.%d, BAR0 %lx, for %s\n",
 		  d.vendor, d.device, d.bus, d.dev, d.fn, (unsigned long)d.bar[0],
 		  w_qca ? "athx" : w_mt ? "mwx" : w_iwx ? "iwx" : "iwm");
 	return 0;
@@ -406,7 +407,7 @@ LOCAL void cmdq_say( void )
 	if ( W_NOT_INTEL ) return;
 	if ( wregs == 0 ) return;
 	awake = card_wake(&mine);
-	tm_printf((UB *)"wifi: cmdq: card %s; HW_REV %08x RESET %08x GIO %08x GP_CNTRL %08x\n",
+	DLOG(WIFI, (UB *)"wifi: cmdq: card %s; HW_REV %08x RESET %08x GIO %08x GP_CNTRL %08x\n",
 		  awake ? "awake" : "NOT awake (the reads below may be 5a5a or a5a5)", wreg(CSR_HW_REV), wreg(CSR_RESET),
 		  wreg(CSR_GIO), wreg(CSR_GP_CNTRL));
 	if ( w_iwx ) {
@@ -417,20 +418,20 @@ LOCAL void cmdq_say( void )
 		 */
 		card_sleep(mine);
 		ict_look(&in, &ifirst, &ival);
-		tm_printf((UB *)"wifi: cmdq: ICT %08x: %d entries not 0, the first #%d = %08x\n", wreg(CSR_ICT), in, ifirst,
+		DLOG(WIFI, (UB *)"wifi: cmdq: ICT %08x: %d entries not 0, the first #%d = %08x\n", wreg(CSR_ICT), in, ifirst,
 			  ival);
 		return;
 	}
-	tm_printf((UB *)"wifi: cmdq: SCD SRAM %08x DRAM %08x TXFACT %08x GP %08x EN %08x AGGR %08x CHAINEXT %08x; "
+	DLOG(WIFI, (UB *)"wifi: cmdq: SCD SRAM %08x DRAM %08x TXFACT %08x GP %08x EN %08x AGGR %08x CHAINEXT %08x; "
 		  "queue %d: WRPTR %08x RDPTR %08x STATUS %08x\n", prph_rd(SCD_BASE), prph_rd(SCD_BASE + 0x8),
 		  prph_rd(SCD_BASE + 0x10), prph_rd(SCD_BASE + 0x1a8), prph_rd(SCD_BASE + 0x254), prph_rd(SCD_BASE + 0x248),
 		  prph_rd(SCD_BASE + 0x244), CMD_QUEUE, prph_rd(SCD_BASE + 0x18 + CMD_QUEUE * 4),
 		  prph_rd(SCD_BASE + 0x68 + CMD_QUEUE * 4), prph_rd(SCD_BASE + 0x10c + CMD_QUEUE * 4));
-	tm_printf((UB *)"wifi: cmdq: FH TX config 0-7 %08x %08x %08x %08x %08x %08x %08x %08x, status %08x, chicken %08x\n",
+	DLOG(WIFI, (UB *)"wifi: cmdq: FH TX config 0-7 %08x %08x %08x %08x %08x %08x %08x %08x, status %08x, chicken %08x\n",
 		  wreg(FH_TX_CONFIG(0)), wreg(FH_TX_CONFIG(1)), wreg(FH_TX_CONFIG(2)), wreg(FH_TX_CONFIG(3)),
 		  wreg(FH_TX_CONFIG(4)), wreg(FH_TX_CONFIG(5)), wreg(FH_TX_CONFIG(6)), wreg(FH_TX_CONFIG(7)),
 		  wreg(FH_TX_STATUS), wreg(FH_TX_CHICKEN));
-	tm_printf((UB *)"wifi: cmdq: FH RX status base %08x ring %08x WPTR %08x RDPTR %08x config %08x status %08x\n",
+	DLOG(WIFI, (UB *)"wifi: cmdq: FH RX status base %08x ring %08x WPTR %08x RDPTR %08x config %08x status %08x\n",
 		  wreg(FH_RX_STTS_WPTR), wreg(FH_RX_RBDCB_BASE), wreg(FH_RX_WPTR), wreg(FH_RX_RDPTR), wreg(FH_RX_CONFIG),
 		  wreg(FH_RX_STATUS));
 	ring = (UD)wreg(FH_CBBC(CMD_QUEUE)) << 8;
@@ -439,7 +440,7 @@ LOCAL void cmdq_say( void )
 
 	/* the TFDs the driver wrote (index 0 on), and the head of the command each carries */
 	t = host_at(ring, TFD_SIZE * 8);
-	tm_printf((UB *)"wifi: cmdq: queue %d's TFD ring at %lx%s\n", CMD_QUEUE, ring, ( t == NULL ) ? ": not RAM" : "");
+	DLOG(WIFI, (UB *)"wifi: cmdq: queue %d's TFD ring at %lx%s\n", CMD_QUEUE, ring, ( t == NULL ) ? ": not RAM" : "");
 	for ( i = 0; t != NULL && i < 8; i++ ) {
 		volatile UB *d = t + i * TFD_SIZE;
 		UW	lo = d[4] | ( d[5] << 8 ) | ( d[6] << 16 ) | ( (UW)d[7] << 24 );
@@ -448,7 +449,7 @@ LOCAL void cmdq_say( void )
 
 		if ( d[3] == 0 && lo == 0 ) break;		/* not written yet */
 		c = host_at(pa, 8);
-		tm_printf((UB *)"wifi: cmdq:   TFD %d: %d TB, TB0 at %lx, %d bytes; command %02x flags %02x idx %d qid %d%s\n", i,
+		DLOG(WIFI, (UB *)"wifi: cmdq:   TFD %d: %d TB, TB0 at %lx, %d bytes; command %02x flags %02x idx %d qid %d%s\n", i,
 			  d[3] & 0x1f, pa, hl >> 4, ( c != NULL ) ? c[0] : 0, ( c != NULL ) ? c[1] : 0, ( c != NULL ) ? c[2] : 0,
 			  ( c != NULL ) ? c[3] : 0, ( c == NULL ) ? " (not RAM)" : "");
 	}
@@ -456,17 +457,17 @@ LOCAL void cmdq_say( void )
 	/* what the card last said it wrote to the RX ring */
 	st = host_at(stat, 8);
 	if ( st != NULL ) {
-		tm_printf((UB *)"wifi: cmdq: RX status at %lx: closed RB %d, closed frame %d, finished RB %d\n", stat,
+		DLOG(WIFI, (UB *)"wifi: cmdq: RX status at %lx: closed RB %d, closed frame %d, finished RB %d\n", stat,
 			  ( st[0] | ( st[1] << 8 ) ) & 0xfff, st[2] | ( st[3] << 8 ), ( st[4] | ( st[5] << 8 ) ) & 0xfff);
 	}
 	ict_look(&in, &ifirst, &ival);
-	tm_printf((UB *)"wifi: cmdq: ICT %08x: %d entries not 0, the first #%d = %08x\n", wreg(CSR_ICT), in, ifirst, ival);
+	DLOG(WIFI, (UB *)"wifi: cmdq: ICT %08x: %d entries not 0, the first #%d = %08x\n", wreg(CSR_ICT), in, ifirst, ival);
 	if ( in > 1 ) {
 		volatile UW *it = (volatile UW *)host_at((UD)( wreg(CSR_ICT) & 0x0fffffffU ) << 12, 4096);
 
 		for ( i = 0, k = 0; it != NULL && i < 1024 && k < 16; i++ ) {
 			if ( it[i] != 0 ) {
-				tm_printf((UB *)"wifi: cmdq:   ICT #%d = %08x\n", i, it[i]);
+				DLOG(WIFI, (UB *)"wifi: cmdq:   ICT #%d = %08x\n", i, it[i]);
 				k++;
 			}
 		}
@@ -508,11 +509,11 @@ EXPORT void knl_wifi_irq_say( CONST char *why )
 	SZ	cnt;
 
 	if ( nirq == 0 ) {
-		tm_printf((UB *)"wifi: irq (%s): no message interrupt was set up\n", why);
+		DLOG(WIFI, (UB *)"wifi: irq (%s): no message interrupt was set up\n", why);
 		return;
 	}
 	cmd = ts_pcie_cfg_read(b, d, f, PCI_COMMAND, 4);
-	tm_printf((UB *)"wifi: irq (%s): interrupt %d to PRC %d, %u taken, %u woke the handler's thread; "
+	DLOG(WIFI, (UB *)"wifi: irq (%s): interrupt %d to PRC %d, %u taken, %u woke the handler's thread; "
 		  "PCI command %04x status %04x\n", why, irqs[0].intno, (INT)GetIntTarget(irqs[0].intno),
 		  (UINT)w_nint, (UINT)w_nwake, cmd & 0xffff, cmd >> 16);
 	if ( wmsi != 0 ) {
@@ -529,7 +530,7 @@ EXPORT void knl_wifi_irq_say( CONST char *why )
 			maskb = ts_pcie_cfg_read(b, d, f, wmsi + data_off + 4, 4);
 			pend = ts_pcie_cfg_read(b, d, f, wmsi + data_off + 8, 4);
 		}
-		tm_printf((UB *)"wifi: irq: MSI at %02x: control %04x, address %08x %08x, data %04x, mask %08x, "
+		DLOG(WIFI, (UB *)"wifi: irq: MSI at %02x: control %04x, address %08x %08x, data %04x, mask %08x, "
 			  "pending %08x\n", wmsi, ctrl, hi, lo, data, maskb, pend);
 	}
 	{
@@ -537,7 +538,7 @@ EXPORT void knl_wifi_irq_say( CONST char *why )
 		UINT	pe = ts_pcie_cap_find(&wcard, PCI_CAP_EXPRESS);
 
 		if ( pe != 0 ) {
-			tm_printf((UB *)"wifi: irq: PCIe device control %04x, link control %04x status %04x, "
+			DLOG(WIFI, (UB *)"wifi: irq: PCIe device control %04x, link control %04x status %04x, "
 				  "device control 2 %04x\n", ts_pcie_cfg_read(b, d, f, pe + 0x08, 2),
 				  ts_pcie_cfg_read(b, d, f, pe + 0x10, 2), ts_pcie_cfg_read(b, d, f, pe + 0x12, 2),
 				  ts_pcie_cfg_read(b, d, f, pe + 0x28, 2));
@@ -546,21 +547,21 @@ EXPORT void knl_wifi_irq_say( CONST char *why )
 	if ( W_NOT_INTEL ) {
 		/* the interrupts counted above and the driver's own lines are what there is of MediaTek's and Qualcomm's */
 	} else if ( w_iwx ) {
-		tm_printf((UB *)"wifi: irq: card CSR_INT %08x INT_MASK %08x FH_INT %08x GP_CNTRL %08x ICT %08x\n",
+		DLOG(WIFI, (UB *)"wifi: irq: card CSR_INT %08x INT_MASK %08x FH_INT %08x GP_CNTRL %08x ICT %08x\n",
 			  wreg(CSR_INT), wreg(CSR_INT_MASK), wreg(CSR_FH_INT), wreg(CSR_GP_CNTRL), wreg(CSR_ICT));
 	} else {
-		tm_printf((UB *)"wifi: irq: card CSR_INT %08x INT_MASK %08x FH_INT %08x GP_CNTRL %08x ICT %08x; "
+		DLOG(WIFI, (UB *)"wifi: irq: card CSR_INT %08x INT_MASK %08x FH_INT %08x GP_CNTRL %08x ICT %08x; "
 			  "FH service channel %08x, TX status %08x\n", wreg(CSR_INT), wreg(CSR_INT_MASK), wreg(CSR_FH_INT),
 			  wreg(CSR_GP_CNTRL), wreg(CSR_ICT), wreg(FH_SRVC_TX_CFG), wreg(FH_TX_STATUS));
 	}
-	tm_printf((UB *)"wifi: irq: DMA memory: %u pieces within %lx-%lx; %u addresses refused\n", (UINT)w_dma_n, w_dma_lo,
+	DLOG(WIFI, (UB *)"wifi: irq: DMA memory: %u pieces within %lx-%lx; %u addresses refused\n", (UINT)w_dma_n, w_dma_lo,
 		  w_dma_hi, (UINT)w_refused);
 	knl_vtd_faults(why);
 	cmdq_say();
 	cnt = ( w_nint < WIFI_SEEN_N ) ? (SZ)w_nint : WIFI_SEEN_N;
 	for ( i = 0; !W_NOT_INTEL && i < (INT)cnt; i++ ) {
 		k = (INT)( ( w_nint - cnt + (UW)i ) % WIFI_SEEN_N );
-		tm_printf((UB *)"wifi: irq:   #%u %ld ms ago: CSR_INT %08x INT_MASK %08x FH_INT %08x; ICT %d not 0, "
+		DLOG(WIFI, (UB *)"wifi: irq:   #%u %ld ms ago: CSR_INT %08x INT_MASK %08x FH_INT %08x; ICT %d not 0, "
 			  "first #%d = %08x\n", (UINT)( w_nint - cnt + (UW)i ), (D)( ( now - w_seen[k].at ) * 1000 / frq ),
 			  w_seen[k].cause, w_seen[k].mask, w_seen[k].fh, w_seen[k].ict_n, w_seen[k].ict_first,
 			  w_seen[k].ict_val);
@@ -627,7 +628,7 @@ EXPORT int rumpcomp_pci_irq_map( unsigned bus, unsigned dev, unsigned fun, int i
 	if ( q->sem <= 0 ) return NB_ENOMEM;
 	er = ts_pcie_msi_plain_alloc(&d, &intno);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"wifi: no message interrupt for %d:%d.%d (%d)\n", bus, dev, fun, (INT)er);
+		DLOG(WIFI, (UB *)"wifi: no message interrupt for %d:%d.%d (%d)\n", bus, dev, fun, (INT)er);
 		tk_del_sem(q->sem);
 		return NB_ENXIO;
 	}
@@ -641,7 +642,7 @@ EXPORT int rumpcomp_pci_irq_map( unsigned bus, unsigned dev, unsigned fun, int i
 	nirq++;
 	knl_define_inthdr((INT)intno, TA_HLNG, (FP)wifi_inthdr);
 	EnableInt(intno, INTPRI_DEVICE);
-	tm_printf((UB *)"wifi: message interrupt %d\n", (INT)intno);
+	DLOG(WIFI, (UB *)"wifi: message interrupt %d\n", (INT)intno);
 	return 0;
 }
 
@@ -688,7 +689,7 @@ EXPORT int rumpcomp_pci_dmalloc( unsigned long size, unsigned long align, unsign
 	if ( w_dma_lo == 0 || pa < w_dma_lo ) w_dma_lo = pa;
 	if ( pa + ( (UD)PAGE_SIZE << o ) > w_dma_hi ) w_dma_hi = pa + ( (UD)PAGE_SIZE << o );
 	if ( size >= 16 * 1024 ) {
-		tm_printf((UB *)"wifi: DMA memory %lu bytes (align %lu) at %lx\n", size, align, (unsigned long)pa);
+		DLOG(WIFI, (UB *)"wifi: DMA memory %lu bytes (align %lu) at %lx\n", size, align, (unsigned long)pa);
 	}
 	*pap = (unsigned long)pa;
 	*vap = (unsigned long)PA2VA(pa);
@@ -762,7 +763,7 @@ EXPORT unsigned long rumpcomp_pci_virt_to_mach( void *va )
 	if ( ok && ( !ram_has(pa) || pa >= CARD_DMA_LIMIT ) ) ok = FALSE;
 	if ( !ok ) {
 		if ( w_refused++ < 16 ) {
-			tm_printf((UB *)"wifi: DMA REFUSED: %p is not memory the card may reach (as %lx); the card is given "
+			DLOG(WIFI, (UB *)"wifi: DMA REFUSED: %p is not memory the card may reach (as %lx); the card is given "
 				  "the sink page %lx instead (called from %p)\n", va, (unsigned long)pa,
 				  (unsigned long)w_sink_pa, __builtin_return_address(0));
 		}
@@ -804,7 +805,7 @@ EXPORT int rumpcomp_tswifi_fw_open( CONST char *name, void **data, UD *size )
 		if ( name[i] == '\0' && wifi_fw[k].name[i] == '\0' ) break;
 	}
 	if ( k == (INT)( sizeof(wifi_fw) / sizeof(wifi_fw[0]) ) ) {
-		tm_printf((UB *)"wifi: firmware %s: not one the system has\n", name);
+		DLOG(WIFI, (UB *)"wifi: firmware %s: not one the system has\n", name);
 		return NB_ENOENT;
 	}
 	W_UNSCHED(n);
@@ -831,11 +832,11 @@ EXPORT int rumpcomp_tswifi_fw_open( CONST char *name, void **data, UD *size )
 	W_SCHED(n);
 	if ( er < E_OK ) {
 		if ( buf != NULL ) Kfree(buf);
-		tm_printf((UB *)"wifi: firmware %s: the object %s could not be read (%d)\n",
+		DLOG(WIFI, (UB *)"wifi: firmware %s: the object %s could not be read (%d)\n",
 			  name, wifi_fw[k].uuid, (INT)er);
 		return ( er == E_NOMEM ) ? NB_ENOMEM : NB_ENOENT;
 	}
-	tm_printf((UB *)"wifi: firmware %s: %d bytes from the object %s\n", name, (INT)sz, wifi_fw[k].uuid);
+	DLOG(WIFI, (UB *)"wifi: firmware %s: %d bytes from the object %s\n", name, (INT)sz, wifi_fw[k].uuid);
 	wifi_watch_start();
 	*data = buf;
 	*size = sz;
@@ -858,7 +859,7 @@ EXPORT void rumpcomp_tswifi_input( CONST void *frame, UD len )
 
 EXPORT void rumpcomp_tswifi_say( CONST char *s )
 {
-	tm_putstring((CONST UB *)s);
+	DLOG(WIFI, (UB *)"%s", s);
 }
 
 #endif /* X64 */

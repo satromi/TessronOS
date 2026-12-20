@@ -1,0 +1,117 @@
+<tad version="1.0" encoding="UTF-8" filename="表記ゆれを調べる">
+<document>
+<p>// 表記ゆれを調べる</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>文章の中で、同じ語が違う書き方で混ざっているところ(「出来る」と「できる」、</p>
+<p>//<tab/>「サーバ」と「サーバー」など)を数えて、通知で知らせます。文章は読むだけで、</p>
+<p>//<tab/>書き換えません。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身のメニューから〈機能に常設する〉を選ぶと、基本文章編集の</p>
+<p>//<tab/>　〈機能〉のメニューに「表記ゆれを調べる」がいつも出ます。</p>
+<p>//<tab/>　文字を選んでから選ぶと選んだところを、何も選ばずに選ぶと文章の全体を、</p>
+<p>//<tab/>　仮身を選んでから選ぶと、その仮身が指す文章を調べます。</p>
+<p>//<tab/>・常設をやめるには、同じメニューから〈機能の常設をやめる〉を選びます。</p>
+<p>//<tab/>・この台本の仮身をダブルクリックすると、下の「sample」の行の仮身が指す</p>
+<p>//<tab/>　文章(週報の見本)を調べます。</p>
+<p>//</p>
+<p>// 〈機能〉の宣言:</p>
+<p>//<tab/>台本の実身の tessronos.tacl.functions に、コード hyoki、項目名</p>
+<p>//<tab/>「表記ゆれを調べる」、相手 document、関数 check を書いています。</p>
+<p>//<tab/>〈機能〉から呼ばれると、check が呼出し(call)を受け取ります。</p>
+<p>//</p>
+<p>// 必要な権限: なし(宣言なし。許可を尋ねずに動きます)</p>
+<p></p>
+<p>import { notify } from 'btron:desk';</p>
+<p></p>
+<p>// ダブルクリックしたときに調べる文章</p>
+<p>const sample = <link id="01a0d8c4-5c22-7a22-8b22-3c4d5e6f5c22_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000018" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>;</p>
+<p></p>
+<p>// [書き方A, A を探す式, 書き方B, B を探す式]</p>
+<p>const WORDS = [</p>
+<p><tab/>['出来る', /出来(?=る|ない|ます|た)/g, 'できる', /でき(?=る|ない|ます|た)/g],</p>
+<p><tab/>['下さい', /下さい/g, 'ください', /ください/g],</p>
+<p><tab/>['致します', /致し(?=ます)/g, 'いたします', /いたし(?=ます)/g],</p>
+<p><tab/>['全て', /全て/g, 'すべて', /すべて/g],</p>
+<p><tab/>['又は', /又は/g, 'または', /または/g],</p>
+<p><tab/>['及び', /及び/g, 'および', /および/g],</p>
+<p><tab/>['全角の英数字', /[Ａ-Ｚａ-ｚ０-９]+/g, '半角の英数字', /[A-Za-z0-9]+/g],</p>
+<p>];</p>
+<p>// 長音の「ー」を付けるか付けないかでゆれやすい語</p>
+<p>for (const w of ['コンピュータ', 'サーバ', 'ユーザ', 'プリンタ', 'メモリ', 'フォルダ']) {</p>
+<p><tab/>WORDS.push([w, new RegExp(w + '(?!ー)', 'g'), w + 'ー', new RegExp(w + 'ー', 'g')]);</p>
+<p>}</p>
+<p></p>
+<p>// xmlTAD の本文を文字に戻す</p>
+<p>function lettersOf(xml) {</p>
+<p><tab/>const at = xml.search(/&lt;document[\s&gt;]/);</p>
+<p><tab/>return (at &lt; 0 ? xml : xml.slice(at))</p>
+<p><tab/><tab/>.replace(/&lt;link\b[^&gt;]*\/&gt;/g, '')</p>
+<p><tab/><tab/>.replace(/&lt;link\b[^&gt;]*&gt;[\s\S]*?&lt;\/link&gt;/g, '')</p>
+<p><tab/><tab/>.replace(/&lt;br\s*\/?&gt;/g, '\n')</p>
+<p><tab/><tab/>.replace(/&lt;\/p&gt;/g, '\n')</p>
+<p><tab/><tab/>.replace(/&lt;[^&gt;]*&gt;/g, '')</p>
+<p><tab/><tab/>.replace(/&amp;lt;/g, '&lt;').replace(/&amp;gt;/g, '&gt;').replace(/&amp;quot;/g, '"').replace(/&amp;apos;/g, "'")</p>
+<p><tab/><tab/>.replace(/&amp;amp;/g, '&amp;');</p>
+<p>}</p>
+<p></p>
+<p>// 両方の書き方が出てくる語の一覧</p>
+<p>function swingsOf(text) {</p>
+<p><tab/>const out = [];</p>
+<p><tab/>for (const [a, ra, b, rb] of WORDS) {</p>
+<p><tab/><tab/>const na = (text.match(ra) || []).length, nb = (text.match(rb) || []).length;</p>
+<p><tab/><tab/>if (na &gt; 0 &amp;&amp; nb &gt; 0) out.push(`「${a}」${na}か所と「${b}」${nb}か所`);</p>
+<p><tab/>}</p>
+<p><tab/>return out;</p>
+<p>}</p>
+<p></p>
+<p>function report(name, found) {</p>
+<p><tab/>if (found.length === 0) return notify(`「${name}」に表記ゆれはありません`, '');</p>
+<p><tab/>return notify(`「${name}」に表記ゆれが${found.length}組あります`, found.join('\n'));</p>
+<p>}</p>
+<p></p>
+<p>// 〈機能〉から呼ばれたとき</p>
+<p>export async function check(call) {</p>
+<p><tab/>let name, found = [];</p>
+<p><tab/>if (call.target === 'objects') {</p>
+<p><tab/><tab/>const list = call.objects();</p>
+<p><tab/><tab/>const names = [];</p>
+<p><tab/><tab/>for (let i = 0; i &lt; list.length; i++) {</p>
+<p><tab/><tab/><tab/>call.step(i, list.length);</p>
+<p><tab/><tab/><tab/>if (list[i].kind !== 'document') continue;</p>
+<p><tab/><tab/><tab/>names.push(list[i].obj.name);</p>
+<p><tab/><tab/><tab/>found = found.concat(swingsOf(lettersOf(list[i].read())));</p>
+<p><tab/><tab/>}</p>
+<p><tab/><tab/>name = names.join('」「');</p>
+<p><tab/>} else if (call.target === 'range') {</p>
+<p><tab/><tab/>name = '選んだところ';</p>
+<p><tab/><tab/>found = swingsOf(call.text());</p>
+<p><tab/>} else {</p>
+<p><tab/><tab/>const c = call.win.content();</p>
+<p><tab/><tab/>if (c === null) {</p>
+<p><tab/><tab/><tab/>call.end(false);</p>
+<p><tab/><tab/><tab/>await notify('この文章の中身は読めません', '');</p>
+<p><tab/><tab/><tab/>return;</p>
+<p><tab/><tab/>}</p>
+<p><tab/><tab/>try {</p>
+<p><tab/><tab/><tab/>name = call.win.title;</p>
+<p><tab/><tab/><tab/>found = swingsOf(lettersOf(c.xml));</p>
+<p><tab/><tab/>} finally {</p>
+<p><tab/><tab/><tab/>c.close();</p>
+<p><tab/><tab/>}</p>
+<p><tab/>}</p>
+<p><tab/>// 呼出しを終えてから知らせる(通知が消えるまでウインドウを待たせない)</p>
+<p><tab/>call.end(true);</p>
+<p><tab/>await report(name, found);</p>
+<p>}</p>
+<p></p>
+<p>// ダブルクリックや付箋から動かしたとき</p>
+<p>export default async function () {</p>
+<p><tab/>const t = tacl.target;</p>
+<p><tab/>const doc = t === null ? sample : ('shows' in t ? t.shows || sample : t);</p>
+<p><tab/>await report(doc.name, swingsOf(lettersOf(doc.read(0))));</p>
+<p><tab/>return null;</p>
+<p>}</p>
+</document>
+</tad>

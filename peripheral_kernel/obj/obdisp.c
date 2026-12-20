@@ -41,6 +41,7 @@
 #include <ts/dispout.h>
 #include <ts/conf.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 
 #if defined(RPI5) || defined(RPI4)
@@ -131,7 +132,7 @@ LOCAL INT modes_take( UH (**p_m)[2] )
 /* ---------------------------------------------------------------- the outputs */
 
 /*
- * The outputs (docs/tessronos 10.4.9, 10.4.10). Each one is a device
+ * The outputs (docs/design 10.4.9, 10.4.10). Each one is a device
  * object of its own, under its connector's name ("Virtual-2", "HDMI-A-1")
  * in the device box, which the screen's record 0 links to: record 1 says
  * what it is and the modes it offers, record 2 is its EDID. The screen's
@@ -561,7 +562,7 @@ LOCAL void out_policy( INT i )
 	if ( i <= 0 || ts_disp_output(i, &oi) < E_OK ) return;
 	er_policy = ts_disp_state(&st);
 	if ( er_policy < E_OK ) {
-		tm_printf((UB *)"ob: %s: the outputs' state not read (%d)\n", oi.name, (INT)er_policy);
+		DLOG(OB, (UB *)"ob: %s: the outputs' state not read (%d)\n", oi.name, (INT)er_policy);
 		return;
 	}
 	if ( i < st.n ) {
@@ -582,7 +583,7 @@ LOCAL void out_policy_on( INT i, CONST T_DISPOUTINFO *pi, T_DISPSTATE *pst )
 	if ( oi.status == DISP_ST_OFF && st.out[i].on ) {
 		st.out[i].on = FALSE;
 		er = ts_disp_commit(&st);
-		tm_printf((UB *)"ob: %s taken out: off (%d)\n", oi.name, (INT)er);
+		DLOG(OB, (UB *)"ob: %s taken out: off (%d)\n", oi.name, (INT)er);
 		return;
 	}
 	if ( oi.status != DISP_ST_ON || st.out[i].on || oi.edid_len == 0 ) return;
@@ -595,7 +596,7 @@ LOCAL void out_policy_on( INT i, CONST T_DISPOUTINFO *pi, T_DISPSTATE *pst )
 		SZ	j;
 
 		if ( v[0] == 'o' && v[1] == 'f' ) {
-			tm_printf((UB *)"ob: %s plugged in: kept off (%s)\n", oi.name, key);
+			DLOG(OB, (UB *)"ob: %s plugged in: kept off (%s)\n", oi.name, key);
 			return;
 		}
 		for ( j = 0; v[j] != 0 && ( v[j] < '0' || v[j] > '9' ); j++ ) ;
@@ -606,14 +607,14 @@ LOCAL void out_policy_on( INT i, CONST T_DISPOUTINFO *pi, T_DISPSTATE *pst )
 			while ( v[j] == ' ' ) j++;
 			if ( side_of((UB)v[j]) >= 0 ) st.out[i].side = side_of((UB)v[j]);
 			er = ts_disp_commit(&st);
-			tm_printf((UB *)"ob: %s plugged in: as kept, %s (%d)\n", oi.name, v, (INT)er);
+			DLOG(OB, (UB *)"ob: %s plugged in: as kept, %s (%d)\n", oi.name, v, (INT)er);
 			if ( er >= E_OK ) return;
 			if ( st.out[i].side == DISP_SIDE_MIRROR && ts_disp_mirror_mode(i, &w, &h) >= E_OK ) {
 				/* kept mirroring in a size it no longer takes (the main screen's changed): the size mirroring takes now */
 				st.out[i].w = (UH)w;
 				st.out[i].h = (UH)h;
 				er = ts_disp_commit(&st);
-				tm_printf((UB *)"ob: %s plugged in: mirroring the main screen in %d x %d (%d)\n", oi.name,
+				DLOG(OB, (UB *)"ob: %s plugged in: mirroring the main screen in %d x %d (%d)\n", oi.name,
 					  (INT)w, (INT)h, (INT)er);
 				if ( er >= E_OK ) return;
 			}
@@ -622,7 +623,7 @@ LOCAL void out_policy_on( INT i, CONST T_DISPOUTINFO *pi, T_DISPSTATE *pst )
 	}
 	nm = out_modes_take(i, &m);
 	if ( nm < 0 ) {
-		tm_printf((UB *)"ob: %s plugged in: its modes not read (%d)\n", oi.name, nm);
+		DLOG(OB, (UB *)"ob: %s plugged in: its modes not read (%d)\n", oi.name, nm);
 		return;
 	}
 	for ( k = 0; k < nm; k++ ) {
@@ -630,13 +631,13 @@ LOCAL void out_policy_on( INT i, CONST T_DISPOUTINFO *pi, T_DISPSTATE *pst )
 		st.out[i].h = m[k].vdisp;
 		if ( ts_disp_check(&st) < E_OK ) continue;
 		er = ts_disp_commit(&st);
-		tm_printf((UB *)"ob: %s plugged in: %d x %d right of the main screen (%d)\n", oi.name,
+		DLOG(OB, (UB *)"ob: %s plugged in: %d x %d right of the main screen (%d)\n", oi.name,
 			  (INT)m[k].hdisp, (INT)m[k].vdisp, (INT)er);
 		if ( er >= E_OK ) break;
 	}
 	if ( m != NULL ) Kfree(m);
 	if ( k == nm ) {
-		tm_printf((UB *)"ob: %s plugged in: none of its %d modes could be turned on (%d)\n", oi.name, nm, (INT)er);
+		DLOG(OB, (UB *)"ob: %s plugged in: none of its %d modes could be turned on (%d)\n", oi.name, nm, (INT)er);
 	}
 }
 
@@ -662,7 +663,7 @@ LOCAL void outs_start( void )
 	}
 	out_uuid = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)no);
 	if ( out_uuid == NULL ) {
-		tm_printf((UB *)"ob: no room for the objects of the %d outputs\n", no);
+		DLOG(OB, (UB *)"ob: no room for the objects of the %d outputs\n", no);
 		return;
 	}
 	for ( i = 0; i < no; i++ ) {
@@ -1041,7 +1042,7 @@ EXPORT void knl_obdisp_start( void )
 	}
 	er = knl_obdev_add((CONST UB *)"画面", &ob_uuid_display, &disp_ops, NULL, NULL);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"ob: no screen object (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: no screen object (%d)\n", (INT)er);
 		return;
 	}
 	disp_there = TRUE;

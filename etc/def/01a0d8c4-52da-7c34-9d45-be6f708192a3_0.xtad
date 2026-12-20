@@ -2,5 +2,6 @@
 <document>
 <p>実時間メディア</p>
 <p>実時間制御TADの音(音声ファイル、音符、MIDIメッセージ、PCM)を鳴らすプロセス。デスクトップの再生部が起動し、チャネルで指示する。ウインドウは持たない。</p>
+<p>操作説明：<link id="019a6c96-e262-7dfd-a3bc-1e85d495d60d_0.xtad" vobjid="01a0d8c4-52da-7db5-8d98-3a754b981d71" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -58,7 +58,7 @@ static void say( const char *f, ... )
 	va_start(ap, f);
 	(void)vsnprintf(b, sizeof(b), f, ap);
 	va_end(ap);
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 }
 
 /* One byte of a GPE block's register: the status half first, the enable half after it */
@@ -133,7 +133,7 @@ void knl_acpica_wake_found( void )
 	len = gpe_bits(b, len, (int)sizeof(b), &AcpiGbl_FADT.XGpe1Block, AcpiGbl_FADT.Gpe1BlockLength, 0,
 		       AcpiGbl_FADT.Gpe1Base);
 	(void)snprintf(b + len, sizeof(b) - (ACPI_SIZE)len, "\n");
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 }
 
 /* \_TTS(state): 1 when run, 0 when the firmware has none, -1 when it failed */
@@ -208,11 +208,11 @@ void knl_acpica_off_plan( void )
 	len = snprintf(b, sizeof(b), "acpi: off: GPEs enabled now:");
 	len = gpe_flags(b, len, (int)sizeof(b), ACPI_EVENT_FLAG_ENABLED);
 	(void)snprintf(b + len, sizeof(b) - (ACPI_SIZE)len, "\n");
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 	len = snprintf(b, sizeof(b), "acpi: off: GPEs left enabled for waking from S5:");
 	len = gpe_flags(b, len, (int)sizeof(b), ACPI_EVENT_FLAG_WAKE_ENABLED);
 	(void)snprintf(b + len, sizeof(b) - (ACPI_SIZE)len, "\n");
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 }
 
 /*

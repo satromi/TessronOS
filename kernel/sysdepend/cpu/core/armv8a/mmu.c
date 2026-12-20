@@ -215,6 +215,8 @@ LOCAL UD *pt_alloc( void )
  */
 LOCAL T_SPLOCK	pt_lock;
 
+LOCAL UW	pt_kernel = 0;		/* tables made for the kernel's space: it never gives them back */
+
 /*
  * Return the L3 table for 'va' under the L0 table at l0_pa, creating the
  * intermediate tables when 'create' is set. NULL if absent or if a block
@@ -234,6 +236,7 @@ LOCAL UD *pt_l3_of( UD l0_pa, UBINT va, BOOL create )
 			if ( !create ) return NULL;
 			nt = pt_alloc();
 			if ( nt == NULL ) return NULL;
+			if ( l0_pa == knl_pt_l0_k_pa ) pt_kernel++;
 			*ent = VA2PA(nt) | PTE_TABLE_DESC;
 			Asm("dsb ishst" ::: "memory");
 			tbl = nt;
@@ -426,6 +429,12 @@ EXPORT BOOL knl_pt_reclaim( void )
 		knl_free_pages(knl_pa_to_pf(free_pa[i]), 0);
 	}
 	return left;
+}
+
+/* The tables made for the kernel's space since the start, which it keeps (the tests) */
+EXPORT UW knl_pt_kernel_tables( void )
+{
+	return pt_kernel;
 }
 
 /* Tables taken out so far, and those not yet given back (the tests) */

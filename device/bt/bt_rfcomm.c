@@ -39,6 +39,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
@@ -231,7 +232,7 @@ EXPORT ER knl_btf_send( BTC *c, CONST UB *d, INT n )
 	if ( n <= 0 ) return E_OK;
 	if ( rfc.txn + n > RFC_TXQ_LIMIT ) {
 		/* the earphones have taken nothing for long: the one sending is told, nothing is let go */
-		tm_printf((UB *)"bt: RFCOMM: %d bytes wait for the earphones, who take nothing now: %d more not taken\n", rfc.txn, n);
+		DLOG(BT, (UB *)"bt: RFCOMM: %d bytes wait for the earphones, who take nothing now: %d more not taken\n", rfc.txn, n);
 		return E_BUSY;
 	}
 	if ( rfc.txh + rfc.txn + n > rfc.txcap ) {
@@ -245,7 +246,7 @@ EXPORT ER knl_btf_send( BTC *c, CONST UB *d, INT n )
 			while ( cap < rfc.txn + n ) cap *= 2;
 			nb = (UB *)Kmalloc((SZ)cap);
 			if ( nb == NULL ) {
-				tm_printf((UB *)"bt: RFCOMM: no room for %d bytes to the earphones\n", rfc.txn + n);
+				DLOG(BT, (UB *)"bt: RFCOMM: no room for %d bytes to the earphones\n", rfc.txn + n);
 				return E_NOMEM;
 			}
 			if ( rfc.txn > 0 ) knl_memcpy(nb, rfc.txq + rfc.txh, rfc.txn);
@@ -290,7 +291,7 @@ LOCAL void dlc_open( void )
 	rfc.dst = D_OPEN;
 	rfc.due = 0;
 	if ( rfc.n1 <= 0 ) rfc.n1 = N1_DEFAULT;
-	tm_printf((UB *)"bt: \"%s\": RFCOMM channel %d open, %s, frames of %d\n", rfc.p->name, rfc.dlci >> 1,
+	DLOG(BT, (UB *)"bt: \"%s\": RFCOMM channel %d open, %s, frames of %d\n", rfc.p->name, rfc.dlci >> 1,
 		  rfc.cfc ? "by credits" : "no credits", rfc.n1);
 	send_msc(TRUE);
 	rfc.msc_sent = TRUE;
@@ -465,7 +466,7 @@ EXPORT void knl_btf_in( BTC *c, PEER *p, CONST UB *f, INT n )
 	}
 	if ( hdr + len + 1 != n ) return;
 	if ( f[n - 1] != fcs_of(f, ( type == F_UIH ) ? 2 : ( ( f[2] & 1 ) ? 3 : 4 )) ) {
-		tm_printf((UB *)"bt: RFCOMM: a frame with a bad check sum left\n");
+		DLOG(BT, (UB *)"bt: RFCOMM: a frame with a bad check sum left\n");
 		return;
 	}
 	info = f + hdr;
@@ -501,10 +502,10 @@ EXPORT void knl_btf_in( BTC *c, PEER *p, CONST UB *f, INT n )
 		break;
 	case F_DM:
 		if ( dlci == 0 ) {
-			tm_printf((UB *)"bt: \"%s\": RFCOMM: the session refused\n", p->name);
+			DLOG(BT, (UB *)"bt: \"%s\": RFCOMM: the session refused\n", p->name);
 			session_end(TRUE);
 		} else if ( dlci == rfc.dlci ) {
-			tm_printf((UB *)"bt: \"%s\": RFCOMM: channel %d refused or gone\n", p->name, dlci >> 1);
+			DLOG(BT, (UB *)"bt: \"%s\": RFCOMM: channel %d refused or gone\n", p->name, dlci >> 1);
 			dlc_down();
 		}
 		break;
@@ -561,7 +562,7 @@ EXPORT void knl_btf_tick( BTC *c )
 	if ( rfc.c != c || rfc.p == NULL || rfc.st == S_NONE ) return;
 	tx_pump();
 	if ( rfc.due != 0 && (W)( knl_btx_now() - rfc.due ) >= 0 ) {
-		tm_printf((UB *)"bt: \"%s\": RFCOMM did not answer\n", rfc.p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": RFCOMM did not answer\n", rfc.p->name);
 		session_end(TRUE);
 	}
 }

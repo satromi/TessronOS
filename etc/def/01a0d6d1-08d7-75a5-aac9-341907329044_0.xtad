@@ -2,5 +2,6 @@
 <document>
 <p>実身/仮身検索</p>
 <p>実身名、続柄、本文のどれか、またはその全てに検索文字列を含む実身、作成日・更新日・参照日が期間に入る実身を探し、その仮身を一覧するシステムの道具。プロセスとして動く(application/systool/sr_main.c)。</p>
+<p>操作説明：<link id="019b1c1a-3ad9-7b3d-b9b9-13b190692d05_0.xtad" vobjid="01a0d6d1-08d7-72cf-b141-7ec569d79cb1" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

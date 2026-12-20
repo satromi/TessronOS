@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Make the USB disk the test of システム環境設定's 書体 plugs in
-(tools/tests/ui_sysenv_font.steps, docs/tessronos 11.6).
+(tools/tests/ui_sysenv_font.steps, docs/design 11.6).
 
   mkfontdisk.py OUTDIR
 

@@ -1,0 +1,9 @@
+<tad version="1.0" encoding="UTF-8" filename="機能">
+<document>
+<p>機能</p>
+<p>ほかのプログラムがウインドウの中身に対して提供する機能。メニューの定義。項目はメニューを開くときにシステムが埋める。</p>
+</document>
+<menu>
+<list code="func.item"/>
+</menu>
+</tad>

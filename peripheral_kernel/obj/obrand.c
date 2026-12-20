@@ -25,6 +25,7 @@
 #include <tk/tkernel.h>
 #include <ts/uuid.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 LOCAL INT rand_text( void *ctx, UB *t, INT n, INT max )
 {
@@ -87,6 +88,6 @@ EXPORT void knl_obrand_start( void )
 	ER	er = knl_obdev_add((CONST UB *)"乱数", &ob_uuid_random, &rand_ops, NULL, NULL);
 
 	if ( er < E_OK ) {
-		tm_printf((UB *)"ob: no random source object (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: no random source object (%d)\n", (INT)er);
 	}
 }

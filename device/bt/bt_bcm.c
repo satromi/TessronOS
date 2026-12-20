@@ -15,8 +15,8 @@
  *	its RAM, and started. Without one it still works, as its ROM has it.
  *
  *	This runs in the controller's task before the ordinary start, and
- *	waits for its answers itself, as bt_intel.c does: nothing else is
- *	going on yet. The steps, each said on the console with its number
+ *	waits for its answers itself: nothing else is going on yet. The
+ *	steps, each said in the log (DLOG BT) with its number
  *	("bt: bcm: 3 ..."), so that a log shows how far it came:
  *
  *	  1 Reset, at the speed after power on
@@ -41,10 +41,12 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
 #include <ts/bt.h>
+#include <ts/sysnote.h>
 #include "../usb/usbdev.h"
 #include "../../peripheral_kernel/obj/obj.h"
 #include "btint.h"
@@ -158,7 +160,7 @@ LOCAL BOOL next_event( BTC *c, INT tmo )
 /*
  * A command and its answer: the return parameters after the status at
  * *p_ret, their length *p_len. FALSE when it was not taken, not answered,
- * or answered with a status not 0 (said on the console).
+ * or answered with a status not 0 (said in the log, DLOG BT).
  */
 LOCAL BOOL ask( BTC *c, UH op, CONST UB *p, INT n, CONST UB **p_ret, INT *p_len )
 {
@@ -167,7 +169,7 @@ LOCAL BOOL ask( BTC *c, UH op, CONST UB *p, INT n, CONST UB **p_ret, INT *p_len 
 	ER	er;
 
 	if ( n < 0 || n > HCI_PARAM_MAX ) {
-		tm_printf((UB *)"bt: bcm: command %04x of %d bytes of parameters refused\n", op, n);
+		DLOG(BT, (UB *)"bt: bcm: command %04x of %d bytes of parameters refused\n", op, n);
 		return FALSE;
 	}
 	b[0] = (UB)op;
@@ -176,14 +178,14 @@ LOCAL BOOL ask( BTC *c, UH op, CONST UB *p, INT n, CONST UB **p_ret, INT *p_len 
 	if ( n > 0 ) knl_memcpy(b + 3, p, n);
 	er = c->gone ? E_IO : c->tr->cmd(c, b, n + 3);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"bt: bcm: command %04x not sent (%d)\n", op, (INT)er);
+		DLOG(BT, (UB *)"bt: bcm: command %04x not sent (%d)\n", op, (INT)er);
 		return FALSE;
 	}
 	while ( (W)( knl_btx_now() - due ) < 0 ) {
 		if ( !next_event(c, CMD_TMO) ) break;
 		if ( c->ev[0] == E_CMD_DONE && c->ev[1] >= 4 && (UH)( c->ev[3] | ( c->ev[4] << 8 ) ) == op ) {
 			if ( c->ev[5] != 0 ) {
-				tm_printf((UB *)"bt: bcm: command %04x answered status %02x\n", op, c->ev[5]);
+				DLOG(BT, (UB *)"bt: bcm: command %04x answered status %02x\n", op, c->ev[5]);
 				return FALSE;
 			}
 			if ( p_ret != NULL ) *p_ret = c->ev + 6;
@@ -191,22 +193,23 @@ LOCAL BOOL ask( BTC *c, UH op, CONST UB *p, INT n, CONST UB **p_ret, INT *p_len 
 			return TRUE;
 		}
 		if ( c->ev[0] == E_CMD_STATUS && c->ev[1] >= 4 && (UH)( c->ev[4] | ( c->ev[5] << 8 ) ) == op && c->ev[2] != 0 ) {
-			tm_printf((UB *)"bt: bcm: command %04x refused, status %02x\n", op, c->ev[2]);
+			DLOG(BT, (UB *)"bt: bcm: command %04x refused, status %02x\n", op, c->ev[2]);
 			return FALSE;
 		}
 		if ( c->ev[0] == E_VENDOR ) knl_bti_log_bytes("bcm: vendor event", c->ev + 2, c->ev[1]);
 	}
-	tm_printf((UB *)"bt: bcm: command %04x not answered in %d ms\n", op, CMD_TMO);
+	DLOG(BT, (UB *)"bt: bcm: command %04x not answered in %d ms\n", op, CMD_TMO);
 	return FALSE;
 }
 
-/* Why it stopped, kept for the settings and said on the console */
+/* Why it stopped, kept for the settings and said in the log (DLOG BT) */
 LOCAL BOOL fail( BTC *c, UW state, INT step, CONST char *why, CONST char *file )
 {
 	INT	i;
 
-	tm_printf((UB *)"bt: bcm: stopped at step %d: %s%s%s\n", step, why,
+	DLOG(BT, (UB *)"bt: bcm: stopped at step %d: %s%s%s\n", step, why,
 		  ( file != NULL ) ? " " : "", ( file != NULL ) ? file : "");
+	knl_btx_note(SN_ERROR, "bt.firmware", NULL, "Bluetoothのアダプタが起動しません", "Bluetoothのアダプタのファームウェアを読み込めないため、Bluetoothを使えません。", "コンピュータを再起動してください。なおらないときは、システムを更新してください。");
 	c->st.state = state;
 	knl_memset(c->st.file, 0, sizeof(c->st.file));
 	for ( i = 0; file != NULL && file[i] != 0 && i < (INT)sizeof(c->st.file) - 1; i++ ) c->st.file[i] = (UB)file[i];
@@ -222,7 +225,7 @@ LOCAL BOOL reset( BTC *c )
 	return TRUE;
 }
 
-/* Its version: the LMP subversion, and the rest on the console */
+/* Its version: the LMP subversion, and the rest in the log (DLOG BT) */
 LOCAL BOOL version( BTC *c, INT step, UH *p_subver )
 {
 	CONST UB	*r;
@@ -233,7 +236,7 @@ LOCAL BOOL version( BTC *c, INT step, UH *p_subver )
 	/* HCI version, its revision (16), LMP version, the maker (16), the LMP subversion (16) */
 	rev = (UH)( r[1] | ( r[2] << 8 ) );
 	sub = (UH)( r[6] | ( r[7] << 8 ) );
-	tm_printf((UB *)"bt: bcm: %d version: HCI %d revision %04x, LMP %d subversion %04x, maker %04x: %03d.%03d.%03d build %04d\n",
+	DLOG(BT, (UB *)"bt: bcm: %d version: HCI %d revision %04x, LMP %d subversion %04x, maker %04x: %03d.%03d.%03d build %04d\n",
 		  step, r[0], rev, r[3], sub, r[4] | ( r[5] << 8 ),
 		  ( sub & 0xe000 ) >> 13, ( sub & 0x1f00 ) >> 8, sub & 0xff, rev & 0x0fff);
 	*p_subver = sub;
@@ -247,7 +250,7 @@ LOCAL BOOL raise( BTC *c, CONST BTBCFG *cfg, INT step )
 	UH	sub;
 
 	if ( cfg->oper_baud == 0 || cfg->oper_baud == cfg->init_baud || cfg->speed == NULL ) {
-		tm_printf((UB *)"bt: bcm: %d speed stays %d baud\n", step, (INT)cfg->init_baud);
+		DLOG(BT, (UB *)"bt: bcm: %d speed stays %d baud\n", step, (INT)cfg->init_baud);
 		return TRUE;
 	}
 	if ( cfg->oper_baud > BAUD_NO_CLOCK ) {
@@ -262,10 +265,10 @@ LOCAL BOOL raise( BTC *c, CONST BTBCFG *cfg, INT step )
 	if ( !ask(c, C_BCM_BAUD, p, 6, NULL, NULL) ) return FALSE;
 	if ( cfg->speed(c, cfg->oper_baud) < E_OK ) return FALSE;
 	if ( !version(c, step, &sub) ) {
-		tm_printf((UB *)"bt: bcm: %d no answer at %d baud\n", step, (INT)cfg->oper_baud);
+		DLOG(BT, (UB *)"bt: bcm: %d no answer at %d baud\n", step, (INT)cfg->oper_baud);
 		return FALSE;
 	}
-	tm_printf((UB *)"bt: bcm: %d speed %d baud\n", step, (INT)cfg->oper_baud);
+	DLOG(BT, (UB *)"bt: bcm: %d speed %d baud\n", step, (INT)cfg->oper_baud);
 	return TRUE;
 }
 
@@ -290,7 +293,7 @@ LOCAL UB *fw_read( CONST char *uuid, INT *p_n )
 	len = knl_ob_rea_all(key, 1, 0, &b, NULL);
 	(void)ob_cls_obj(key);
 	if ( len < 0 ) {
-		tm_printf((UB *)"bt: a firmware's record not read (%d)\n", len);
+		DLOG(BT, (UB *)"bt: a firmware's record not read (%d)\n", len);
 		return NULL;
 	}
 	*p_n = len;
@@ -312,14 +315,14 @@ LOCAL BOOL give( BTC *c, CONST UB *fw, INT n, CONST char *file )
 		INT	len = fw[at + 2];
 
 		if ( !ask(c, op, fw + at + 3, len, NULL, NULL) ) {
-			tm_printf((UB *)"bt: bcm: 5 the patch's command %d (%04x, at %d) not taken\n", cmds, op, at);
+			DLOG(BT, (UB *)"bt: bcm: 5 the patch's command %d (%04x, at %d) not taken\n", cmds, op, at);
 			return fail(c, BT_ST_FWFAILED, 5, "the patch not taken:", file);
 		}
 		at += 3 + len;
 		cmds++;
 	}
 	tk_dly_tsk(LAUNCH_MS);
-	tm_printf((UB *)"bt: bcm: 5 %s: %d commands, %d bytes taken in %d ms, launched\n",
+	DLOG(BT, (UB *)"bt: bcm: 5 %s: %d commands, %d bytes taken in %d ms, launched\n",
 		  file, cmds, n, (INT)( knl_btx_now() - t0 ));
 	return TRUE;
 }
@@ -333,21 +336,21 @@ LOCAL void address( BTC *c, CONST BTBCFG *cfg )
 	BOOL		ph = FALSE;
 
 	if ( !ask(c, C_READ_ADDR, NULL, 0, &r, &len) || len < 6 ) {
-		tm_printf((UB *)"bt: bcm: 8 its address not answered\n");
+		DLOG(BT, (UB *)"bt: bcm: 8 its address not answered\n");
 		return;
 	}
 	for ( i = 0; i < (INT)( sizeof(placeholder) / sizeof(placeholder[0]) ); i++ ) {
 		if ( same_bt_bytes(r, placeholder[i], 6) ) ph = TRUE;
 	}
-	tm_printf((UB *)"bt: bcm: 8 its address %02x:%02x:%02x:%02x:%02x:%02x%s\n",
+	DLOG(BT, (UB *)"bt: bcm: 8 its address %02x:%02x:%02x:%02x:%02x:%02x%s\n",
 		  r[5], r[4], r[3], r[2], r[1], r[0], ph ? ", the chip's placeholder" : "");
 	if ( !ph ) return;
 	if ( same_bt_bytes(a, placeholder[2], 6) ) {
-		tm_printf((UB *)"bt: bcm: 8 the device tree gives no address: the placeholder stays\n");
+		DLOG(BT, (UB *)"bt: bcm: 8 the device tree gives no address: the placeholder stays\n");
 		return;
 	}
 	if ( !ask(c, C_BCM_ADDR, a, 6, NULL, NULL) ) return;
-	tm_printf((UB *)"bt: bcm: 8 the board's address %02x:%02x:%02x:%02x:%02x:%02x given\n",
+	DLOG(BT, (UB *)"bt: bcm: 8 the board's address %02x:%02x:%02x:%02x:%02x:%02x given\n",
 		  a[5], a[4], a[3], a[2], a[1], a[0]);
 }
 
@@ -372,20 +375,20 @@ LOCAL void sco_route( BTC *c, CONST BTBCFG *cfg )
 	read = (BOOL)( ask(c, C_BCM_PCM_R, NULL, 0, &r, &len) && len >= PCM_PARAMS );
 	if ( read ) {
 		knl_memcpy(p, r, PCM_PARAMS);
-		tm_printf((UB *)"bt: bcm: 9 SCO's PCM parameters %02x %02x %02x %02x %02x (routing %d: %s)\n",
+		DLOG(BT, (UB *)"bt: bcm: 9 SCO's PCM parameters %02x %02x %02x %02x %02x (routing %d: %s)\n",
 			  p[0], p[1], p[2], p[3], p[4], p[0], ( p[0] == ROUTE_HCI ) ? "the HCI" : ( p[0] == ROUTE_PCM ) ? "the PCM pins" : "another");
 	} else {
 		knl_memcpy(p, dflt, PCM_PARAMS);
-		tm_printf((UB *)"bt: bcm: 9 SCO's PCM parameters not read: %02x %02x %02x %02x %02x written\n",
+		DLOG(BT, (UB *)"bt: bcm: 9 SCO's PCM parameters not read: %02x %02x %02x %02x %02x written\n",
 			  p[0], p[1], p[2], p[3], p[4]);
 	}
 	p[0] = ROUTE_HCI;
 	if ( !ask(c, C_BCM_PCM_W, p, PCM_PARAMS, NULL, NULL) ) {
-		tm_printf((UB *)"bt: bcm: 9 SCO not routed to the HCI: no voice for the hands-free profile\n");
+		DLOG(BT, (UB *)"bt: bcm: 9 SCO not routed to the HCI: no voice for the hands-free profile\n");
 		return;
 	}
 	c->sco_hci = TRUE;
-	tm_printf((UB *)"bt: bcm: 9 SCO routed to the HCI\n");
+	DLOG(BT, (UB *)"bt: bcm: 9 SCO routed to the HCI\n");
 }
 
 /* Going on without a patch: the address all the same */
@@ -393,7 +396,7 @@ LOCAL BOOL rom( BTC *c, CONST BTBCFG *cfg )
 {
 	address(c, cfg);
 	sco_route(c, cfg);
-	tm_printf((UB *)"bt: bcm: done without a patch, on to the ordinary start\n");
+	DLOG(BT, (UB *)"bt: bcm: done without a patch, on to the ordinary start\n");
 	return TRUE;
 }
 
@@ -406,7 +409,7 @@ LOCAL BOOL bcm_start( BTC *c, CONST BTBCFG *cfg, BOOL given, CONST UB *fw_given,
 	UH		sub = 0;
 	BOOL		ok;
 
-	tm_printf((UB *)"bt: bcm: 1 reset at %d baud\n", (INT)cfg->init_baud);
+	DLOG(BT, (UB *)"bt: bcm: 1 reset at %d baud\n", (INT)cfg->init_baud);
 	if ( !reset(c) ) {
 		return fail(c, BT_ST_NOANSWER, 1, "no answer to Reset: the chip is not on, or the line is not as set", NULL);
 	}
@@ -417,7 +420,7 @@ LOCAL BOOL bcm_start( BTC *c, CONST BTBCFG *cfg, BOOL given, CONST UB *fw_given,
 			uuid = chips[i].uuid;
 		}
 	}
-	tm_printf((UB *)"bt: bcm: 2 the chip is %s\n", ( chip != NULL ) ? chip : "one not known here");
+	DLOG(BT, (UB *)"bt: bcm: 2 the chip is %s\n", ( chip != NULL ) ? chip : "one not known here");
 	if ( !raise(c, cfg, 3) ) return fail(c, BT_ST_NOANSWER, 3, "the speed not raised", NULL);
 
 	/* the patch: given (the tests), or the chip's from its object */
@@ -429,28 +432,28 @@ LOCAL BOOL bcm_start( BTC *c, CONST BTBCFG *cfg, BOOL given, CONST UB *fw_given,
 		tm_sprintf((UB *)name, (UB *)"%s.hcd", ( chip != NULL ) ? chip : "BCM");
 		file = name;
 		if ( uuid == NULL ) {
-			tm_printf((UB *)"bt: bcm: 4 the system has no patch for %s: going on as its ROM has it\n",
+			DLOG(BT, (UB *)"bt: bcm: 4 the system has no patch for %s: going on as its ROM has it\n",
 				  ( chip != NULL ) ? chip : "this chip");
 			return rom(c, cfg);
 		}
 		fw = fw_read(uuid, &n);
 		if ( fw == NULL ) {
-			tm_printf((UB *)"bt: bcm: 4 no object %s for %s: going on as its ROM has it\n", uuid, file);
+			DLOG(BT, (UB *)"bt: bcm: 4 no object %s for %s: going on as its ROM has it\n", uuid, file);
 			return rom(c, cfg);
 		}
 	}
 	if ( fw == NULL ) {
-		tm_printf((UB *)"bt: bcm: 4 no patch: going on as its ROM has it\n");
+		DLOG(BT, (UB *)"bt: bcm: 4 no patch: going on as its ROM has it\n");
 		return rom(c, cfg);
 	}
 	k = knl_btb_hcd_check(fw, n, &at);
 	if ( k <= 0 ) {
-		tm_printf((UB *)"bt: bcm: 4 %s (%d bytes) is not a whole patch (%d at %d): not given, going on as its ROM has it\n",
+		DLOG(BT, (UB *)"bt: bcm: 4 %s (%d bytes) is not a whole patch (%d at %d): not given, going on as its ROM has it\n",
 			  file, n, k, at);
 		if ( !given ) Kfree(fw);
 		return rom(c, cfg);
 	}
-	tm_printf((UB *)"bt: bcm: 4 %s: %d bytes, %d commands\n", file, n, k);
+	DLOG(BT, (UB *)"bt: bcm: 4 %s: %d bytes, %d commands\n", file, n, k);
 	ok = give(c, fw, n, file);
 	if ( !given ) Kfree(fw);
 	if ( !ok ) return FALSE;
@@ -459,13 +462,13 @@ LOCAL BOOL bcm_start( BTC *c, CONST BTBCFG *cfg, BOOL given, CONST UB *fw_given,
 	if ( cfg->speed != NULL && cfg->oper_baud != 0 && cfg->oper_baud != cfg->init_baud ) {
 		if ( cfg->speed(c, cfg->init_baud) < E_OK ) return fail(c, BT_ST_FWFAILED, 6, "the host's speed not set:", file);
 	}
-	tm_printf((UB *)"bt: bcm: 6 reset at %d baud\n", (INT)cfg->init_baud);
+	DLOG(BT, (UB *)"bt: bcm: 6 reset at %d baud\n", (INT)cfg->init_baud);
 	if ( !reset(c) ) return fail(c, BT_ST_FWFAILED, 6, "no answer to Reset after the patch:", file);
 	if ( !version(c, 7, &sub) ) return fail(c, BT_ST_FWFAILED, 7, "its version not answered after the patch:", file);
 	if ( !raise(c, cfg, 7) ) return fail(c, BT_ST_FWFAILED, 7, "the speed not raised after the patch:", file);
 	address(c, cfg);
 	sco_route(c, cfg);
-	tm_printf((UB *)"bt: bcm: done, on to the ordinary start\n");
+	DLOG(BT, (UB *)"bt: bcm: done, on to the ordinary start\n");
 	return TRUE;
 }
 

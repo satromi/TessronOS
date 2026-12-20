@@ -1,0 +1,146 @@
+# ログインの画面とロックの画面 (docs/design 8.7.8, 11.37), for tools/ui_run.py run with
+# --login none (a --tag of its own): the machine is kept at the screen it starts with, which
+# with no person's account is the one that makes the first user. Its right button gives a
+# menu of ソフトウェアキーボード alone, which starts the screen keyboard as the system;
+# nothing else is started while the screen is up. The first user made takes over what was
+# 利用者's and logs in; logged out, a wrong password is told and the right one lets in;
+# locked, the screen of the lock comes up over the session and the same password ends it.
+# It needs a disk with no person's account yet: a test disk made afresh, before a KTEST run
+# (which makes the person ktest) has used it.
+expect TessronOS desktop: login screen up (first)
+wait 500
+shot login_first
+# the window's panel alone (the window at 376,199): its ground where a panel frame would be
+pixel 384 450 e0e0e0
+pixel 385 300 e0e0e0
+logmark
+clickin 60 60 1 最初の利用者の作成
+expectsince desktop: menu login
+wait 300
+shot login_menu
+clickin 135 56 0 最初の利用者の作成
+expectsince desktop: chosen login.softkb
+expectsince login: the screen keyboard started
+wait 1500
+shot login_softkb
+wins
+absent !OACV!
+# the first user made, and logged in
+logmark
+login tester test
+want ok
+expectsincein 60 usres: 利用者's taken over by the first user
+expectsincein 60 TessronOS desktop: the first user made
+expectsincein 60 login: the screen keyboard ended with the screen
+expectsincein 60 TessronOS desktop: logged in
+expectsincein 90 TessronOS desktop: the first window is up
+wait 1000
+firstobj
+want ok user up
+shot login_desktop
+# logged out: the screen of the login, a wrong password told
+logmark
+session logout
+want ok
+expectsincein 60 TessronOS desktop: login screen up (login)
+wait 500
+shot login_login
+login tester wrong
+want ok
+expectsincein 20 login: a wrong password, or no such person
+wait 500
+shot login_wrong
+logmark
+login tester test
+want ok
+expectsincein 60 TessronOS desktop: logged in
+expectsincein 90 TessronOS desktop: the first window is up
+# locked: the screen of the lock over the session, its programs left as they are
+logmark
+session lock
+want ok
+expectsincein 30 TessronOS desktop: login screen up (lock)
+wait 500
+shot login_lock
+login tester test
+want ok
+expectsincein 30 TessronOS desktop: logged in
+wait 1000
+firstobj
+want ok user up
+# typed as a person types (the window at 414,187): the screen is the window's panel alone,
+# no panel frame inside the window's (its ground where the frame was); その他の利用者 chosen
+# gives the name box the keys; a wrong password with 〈ログイン〉 pressed leaves the screen
+# taking the keys at once in the password box, and the right one typed then lets in
+logmark
+session lock
+want ok
+expectsincein 30 TessronOS desktop: login screen up (lock)
+wait 800
+pixel 424 350 e0e0e0
+pixel 425 450 e0e0e0
+click 500 285
+wait 300
+text tester
+key 2b
+text x
+wait 300
+shot login_other
+logmark
+click 783 578
+expectsincein 30 login: a wrong password, or no such person
+wait 800
+logmark
+text test
+key 28
+expectsincein 30 TessronOS desktop: logged in
+wait 1000
+# the same with the screen keyboard, moved down off the screen's 〈ログイン〉 (t at 577,697,
+# e at 493,697, s at 462,742 there)
+logmark
+session lock
+want ok
+expectsincein 30 TessronOS desktop: login screen up (lock)
+wait 800
+logmark
+clickin 60 60 1 ロック中
+expectsince desktop: menu login
+wait 300
+clickin 135 56 0 ロック中
+expectsince login: the screen keyboard started
+wait 1500
+win ソフトウェアキーボード
+want ok 270 448 1014 718
+drag 380 461 380 613
+wait 800
+win ソフトウェアキーボード
+want ok 270 600 1014 870
+logmark
+click 577 697
+expectsince softkb: typed 17
+wait 300
+click 783 578
+expectsincein 30 login: a wrong password, or no such person
+wait 800
+shot login_skb_wrong
+logmark
+click 577 697
+expectsince softkb: typed 17
+wait 200
+click 493 697
+expectsince softkb: typed 08
+wait 200
+click 462 742
+expectsince softkb: typed 16
+wait 200
+click 577 697
+expectsince softkb: typed 17
+wait 300
+click 783 578
+expectsincein 30 TessronOS desktop: logged in
+wait 1000
+firstobj
+want ok user up
+absent ended by force
+absent !OACV!
+absent !EXCEPTION!

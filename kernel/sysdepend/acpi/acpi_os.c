@@ -11,12 +11,13 @@
  *	acpi_os.c
  *	The kernel's services the ACPI interpreter's OS layer is built on
  *	(acpica/tsacpi_os.h, acpica/osl.c): memory, the PCI configuration
- *	space, the SCI, time, semaphores, tasks and spin locks, in plain C
+ *	space, the SCI, time, semaphores, mutexes, tasks and spin locks, in plain C
  *	types, so that the interpreter, built apart from the kernel, needs
  *	none of the kernel's headers.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -109,7 +110,7 @@ EXPORT int knl_acpi_os_irq( unsigned int irq, void (*fn)( void *ctx ), void *ctx
 	knl_define_inthdr((INT)sci_intno, TA_HLNG, (FP)sci_inthdr);
 	SetIntMode(sci_intno, mode);
 	EnableInt(sci_intno, INTPRI_DEVICE);
-	tm_printf((UB *)"acpi: the SCI is interrupt %d (GSI %d, %s, active %s)\n", (INT)sci_intno, (INT)gsi,
+	DLOG(SYS, (UB *)"acpi: the SCI is interrupt %d (GSI %d, %s, active %s)\n", (INT)sci_intno, (INT)gsi,
 		  ( mode & IM_EDGE ) ? "edge" : "level", ( mode & IM_LOW ) ? "low" : "high");
 	return 0;
 }
@@ -232,6 +233,56 @@ EXPORT void knl_acpi_os_sem_signal( int sem, unsigned int units )
 	if ( sem > 0 && !knl_acpi_os_alone ) tk_sig_sem((ID)sem, (INT)units);
 }
 
+/* ---------------------------------------------------------------- mutexes */
+
+/*
+ * A lock held by the task that takes it, with priority inheritance: a
+ * task of high priority waiting for it lends that priority to the
+ * holder, so that a task of middle priority cannot keep the holder
+ * from giving it back.
+ */
+EXPORT int knl_acpi_os_mtx_new( void )
+{
+	T_CMTX	c;
+	ID	id;
+
+	knl_memset(&c, 0, sizeof(c));
+	c.mtxatr = TA_INHERIT;
+	id = tk_cre_mtx(&c);
+	return ( id > 0 ) ? (int)id : 0;
+}
+
+EXPORT void knl_acpi_os_mtx_del( int mtx )
+{
+	if ( mtx > 0 ) tk_del_mtx((ID)mtx);
+}
+
+/*
+ * As the machine turns off or starts again (knl_acpi_os_alone) the lock
+ * is had at once, as a semaphore's wait is. Elsewhere it needs a task
+ * that can wait to own it: in an interrupt, or with the interrupts or
+ * the dispatching off, it is not had. A wait cut short (E_RLWAI,
+ * E_DISWAI) is not had either: the caller gives up its access.
+ */
+EXPORT int knl_acpi_os_mtx_lock( int mtx, int tmo )
+{
+	ER	er;
+
+	if ( knl_acpi_os_alone ) {
+		return 0;
+	}
+	if ( mtx <= 0 || !knl_acpi_os_can_wait() || in_ddsp() ) {
+		return -1;
+	}
+	er = tk_loc_mtx((ID)mtx, ( tmo < 0 ) ? TMO_FEVR : (TMO)tmo);
+	return ( er >= E_OK ) ? 0 : -1;
+}
+
+EXPORT void knl_acpi_os_mtx_unlock( int mtx )
+{
+	if ( mtx > 0 && !knl_acpi_os_alone ) tk_unl_mtx((ID)mtx);
+}
+
 EXPORT unsigned int knl_acpi_os_tid( void )
 {
 	if ( !in_indp() ) {
@@ -318,6 +369,11 @@ EXPORT void knl_acpi_os_puts( const char *s )
 	tm_putstring((UB *)s);
 }
 
+EXPORT void knl_acpi_os_dlog( const char *s )
+{
+	DLOG(SYS, (UB *)"%s", s);
+}
+
 IMPORT BOOL	knl_acpi_power_pressed( BOOL array );	/* acpi_power.c */
 
 /*
@@ -333,14 +389,20 @@ LOCAL void power_button( BOOL array )
 	ER	er;
 
 	if ( !knl_acpi_power_pressed(array) ) {
-		tm_printf((UB *)"acpi: the power button: the same press, told the other way too\n");
+		DLOG(SYS, (UB *)"acpi: the power button: the same press, told the other way too\n");
 		return;
 	}
 	if ( knl_pm_button() ) return;
-	tm_printf((UB *)"acpi: the power button: the session ends and the machine turns off\n");
-	er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"OFF", 3);
+	/* the desktop asks the person what to do; without its task, the machine turns off */
+	DLOG(SYS, (UB *)"acpi: the power button: the desktop asks what to do\n");
+	er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"ASK", 3);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"acpi: no desktop to end the session (%d)\n", (INT)er);
+		DLOG(SYS, (UB *)"acpi: the power button: nobody to ask (%d): the session ends and the machine turns off\n",
+		     (INT)er);
+		er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"OFF", 3);
+	}
+	if ( er < E_OK ) {
+		DLOG(SYS, (UB *)"acpi: no desktop to end the session (%d)\n", (INT)er);
 	}
 }
 

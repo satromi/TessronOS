@@ -70,7 +70,7 @@ IMPORT ER	knl_campwr_on( T_CAMPWR *p );
 IMPORT void	knl_campwr_off( T_CAMPWR *p );
 /* The levels of reset and powerdown taken the other way from now on (said; for a sensor that did not answer) */
 IMPORT void	knl_campwr_swap( T_CAMPWR *p );
-/* Its lines said on the console, with how the pads are now */
+/* Its lines said in the log (DLOG CAM), with how the pads are now */
 IMPORT void	knl_campwr_say( T_CAMPWR *p, CONST char *when );
 
 /* ---------------------------------------------------------------- the sensor (ov5693.c) */
@@ -137,7 +137,7 @@ IMPORT ER	knl_ov5693_stream( T_OV5693 *s, BOOL on );
 IMPORT ER	knl_ov5693_exposure( T_OV5693 *s, UW exposure, UW gain );
 /* The largest exposure the mode allows */
 IMPORT UW	knl_ov5693_max_exposure( T_OV5693 *s );
-/* Registers that tell how it is set up, said on the console */
+/* Registers that tell how it is set up, said in the log (DLOG CAM) */
 IMPORT void	knl_ov5693_say( T_OV5693 *s, CONST char *when );
 
 /* ---------------------------------------------------------------- the receiver (cio2.c) */

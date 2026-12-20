@@ -50,6 +50,7 @@
 #include "tstdlib.h"
 #include "sysman/pfalloc.h"
 #include "rumpglue.h"
+#include <ts/dlog.h>
 
 #define RUMPUSER_VERSION	17
 
@@ -302,6 +303,14 @@ EXPORT int rumpuser_init( int version, CONST void *hyp )
 	return 0;
 }
 
+/*
+ * A task with its lwp set is inside the rump kernel, on one of its
+ * virtual processors: counted as a lock of the kernel's layers
+ * (knl_klock_hold), as a task stopped there would keep the processor
+ * for good and the network stack would run on one fewer.
+ */
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
+
 EXPORT void rumpuser_curlwpop( int op, void *l )
 {
 	ID	tid = ru_tid();
@@ -312,6 +321,7 @@ EXPORT void rumpuser_curlwpop( int op, void *l )
 		if ( ru_curlwp[tid] != NULL ) ru_ev_tell("set over another", tid, l, ru_curlwp[tid]);
 #endif
 		EV2(EV_SET, l);
+		if ( ru_curlwp[tid] == NULL && l != NULL ) knl_klock_hold(1);
 		ru_curlwp[tid] = l;
 		break;
 	case 3:				/* RUMPUSER_LWP_CLEAR */
@@ -319,6 +329,7 @@ EXPORT void rumpuser_curlwpop( int op, void *l )
 		if ( ru_curlwp[tid] != l ) ru_ev_tell("cleared, not the one it is", tid, l, ru_curlwp[tid]);
 #endif
 		EV2(EV_CLEAR, l);
+		if ( ru_curlwp[tid] != NULL ) knl_klock_hold(-1);
 		ru_curlwp[tid] = NULL;
 		break;
 	default:			/* made and destroyed: nothing kept here */
@@ -667,6 +678,13 @@ LOCAL ID q_wake( RU_WAITER *w )
 
 /* ---------------------------------------------------------------- a sleeping lock */
 
+/*
+ * The locks here are counted as the kernel's locks of the task that
+ * holds them (knl_klock_hold): a task of the system in the network
+ * stack is not stopped from outside while it holds one, which would
+ * leave the lock held for good.
+ */
+
 typedef struct {
 	T_SPLOCK	sl;
 	volatile BOOL	held;
@@ -691,6 +709,9 @@ LOCAL BOOL lk_try( RU_LOCK *l )
 		got = TRUE;
 	}
 	ISpinUnlock(&l->sl, &imask);
+	if ( got ) {
+		knl_klock_hold(1);
+	}
 	return got;
 }
 
@@ -720,6 +741,7 @@ LOCAL void lk_lock( RU_LOCK *l )
 			l->held = TRUE;
 			ISpinUnlock(&l->sl, &imask);
 			sem_put(w.semid);
+			knl_klock_hold(1);
 			return;
 		}
 		q_add(&l->q, &w);
@@ -735,6 +757,7 @@ LOCAL void lk_unlock( RU_LOCK *l )
 	UINT		imask;
 	ID		sem = 0;
 
+	knl_klock_hold(-1);
 	ISpinLock(&l->sl, &imask);
 	l->held = FALSE;
 	w = q_take(&l->q);
@@ -893,6 +916,7 @@ EXPORT int rumpuser_rw_tryenter( int lk, RU_RW *rw )
 	if ( !got ) {
 		return NB_EBUSY;
 	}
+	knl_klock_hold(1);
 	if ( lk == RUMPUSER_RW_WRITER ) {
 		rw->writer = rumpuser_curlwp();
 	}
@@ -928,6 +952,7 @@ EXPORT void rumpuser_rw_enter( int lk, RU_RW *rw )
 			break;
 		}
 	}
+	knl_klock_hold(1);
 	knl_rump_sched(n);
 	if ( lk == RUMPUSER_RW_WRITER ) {
 		rw->writer = rumpuser_curlwp();
@@ -987,6 +1012,7 @@ EXPORT void rumpuser_rw_exit( RU_RW *rw )
 	}
 	list = rw_free(rw);
 	ISpinUnlock(&rw->sl, &imask);
+	knl_klock_hold(-1);
 	rw_signal(list);
 }
 
@@ -1419,10 +1445,19 @@ EXPORT int rumpuser_getrandom( void *buf, UD buflen, int flags, UD *retp )
  * longer than the gathering place goes out in parts as the place fills,
  * the line's end only after its last part: nothing of it is left out
  * and no line break is put in it.
+ *
+ * The lines are investigation output (DLOG, area net). The last of them
+ * are kept in a ring all the same, so that what the rump kernel said
+ * before it stopped (its panic) goes to the console in every build
+ * (rumpuser_exit).
  */
 LOCAL T_SPLOCK	con_lock;
 LOCAL char	con_line[160];
 LOCAL INT	con_len = 0;
+
+#define CON_KEEP	8
+LOCAL char	con_kept[CON_KEEP][sizeof(con_line)];
+LOCAL UW	con_nkept = 0;
 
 EXPORT void rumpuser_putchar( int c )
 {
@@ -1444,9 +1479,16 @@ EXPORT void rumpuser_putchar( int c )
 		end = ( c == '\n' );
 		n = ( n > 0 || end ) ? 1 : 0;
 	}
+	if ( n != 0 ) {
+		char	*k = con_kept[con_nkept++ % CON_KEEP];
+		INT	i;
+
+		for ( i = 0; out[i] != '\0'; i++ ) k[i] = out[i];
+		k[i] = '\0';
+	}
 	ISpinUnlock(&con_lock, &imask);
 	if ( n != 0 ) {
-		tm_printf((UB *)( end ? "%s\n" : "%s" ), out);
+		DLOG(NET, (UB *)( end ? "%s\n" : "%s" ), out);
 	}
 }
 
@@ -1455,7 +1497,7 @@ LOCAL void dp_put( char *buf, INT size, INT *p_o, char c )
 {
 	if ( *p_o >= size - 1 ) {
 		buf[*p_o] = '\0';
-		tm_printf((UB *)"%s", buf);
+		DLOG(NET, (UB *)"%s", buf);
 		*p_o = 0;
 	}
 	buf[(*p_o)++] = c;
@@ -1534,7 +1576,7 @@ EXPORT void rumpuser_dprintf( CONST char *fmt, ... )
 	}
 	__builtin_va_end(ap);
 	buf[o] = '\0';
-	tm_printf((UB *)"%s", buf);
+	DLOG(NET, (UB *)"%s", buf);
 }
 
 EXPORT void rumpuser_seterrno( int error )
@@ -1548,6 +1590,14 @@ EXPORT void rumpuser_seterrno( int error )
  */
 EXPORT void rumpuser_exit( int rv )
 {
+	UW	k;
+
+	if ( !DLOG_ON(NET) ) {
+		/* the last lines of the rump kernel's console, its panic among them */
+		for ( k = ( con_nkept > CON_KEEP ) ? con_nkept - CON_KEEP : 0; k < con_nkept; k++ ) {
+			tm_printf((UB *)"%s\n", con_kept[k % CON_KEEP]);
+		}
+	}
 	tm_printf((UB *)"rumpuser: the network stack stopped (%d)\n", rv);
 	for ( ;; ) {
 		tk_slp_tsk(TMO_FEVR);

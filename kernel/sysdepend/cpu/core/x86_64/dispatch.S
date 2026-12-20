@@ -202,7 +202,7 @@ l_dispatch2:
 
 	mov	(TCB_tskctxb + CTXB_ssp)(%rbx), %rsp	/* restore SP from TCB */
 	movl	$0, %gs:PCPU_dispatch_disabled	/* dispatch enable */
-	jmp	knl_int_restore			/* return to the task (vector.S) */
+	jmp	knl_lx_uret_chk			/* return to the task (vector.S) */
 	.size	knl_dispatch_entry, . - knl_dispatch_entry
 
 	.section .note.GNU-stack, "", @progbits

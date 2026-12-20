@@ -48,6 +48,7 @@
 #include <ts/fs.h>
 #include <ts/tsfs.h>
 #include "obj/obj.h"
+#include "lx/lx.h"
 #include <ts/dp.h>
 #include <ts/wm.h>
 #include <ts/fn.h>
@@ -64,6 +65,8 @@
 #include <ts/sysdef.h>
 #include <ts/psx.h>
 #include <ts/sbx.h>
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
 typedef UBINT (*SVCFN)( UBINT, UBINT, UBINT, UBINT, UBINT, UBINT, UBINT, UBINT );
 
@@ -224,7 +227,11 @@ LOCAL ER svc_ts_get_random( void *buf, SZ len )
  * children, and a child send to and look at its parent, whoever they
  * act for. Collecting a process is its parent's alone: another would
  * take its exit code from it. The system process's tasks (pid 0) are
- * not asked. A packet is made sure of and passes through the kernel.
+ * not asked. Another user's process, which the caller does not see
+ * (knl_obprc_sees), is not there for it (E_NOEXS) whatever it would do
+ * -- look at it, wait for it, end it, signal it or send to it --, so
+ * that no refusal tells it is there; only its user and an administrator
+ * see it. A packet is made sure of and passes through the kernel.
  */
 LOCAL ER svc_ts_ter_prc( ID pid, INT abortcd )
 {
@@ -251,7 +258,7 @@ LOCAL ER svc_ts_wai_prc( ID pid, T_PSTS *pk_psts, TMO tmout )
 			return E_NOEXS;
 		}
 		if ( r.ppid != me ) {
-			return E_OACV;
+			return knl_obprc_sees(pid) ? E_OACV : E_NOEXS;	/* another user's is not there */
 		}
 	}
 	er = ts_wai_prc(pid, &s, tmout);
@@ -350,6 +357,21 @@ LOCAL ER svc_ts_get_mono( UD *p_ns )
 		return E_MACV;
 	}
 	er = ts_get_mono(&ns);
+	if ( er >= E_OK ) {
+		knl_ua_put(p_ns, &ns, sizeof(ns));
+	}
+	return er;
+}
+
+LOCAL ER svc_ts_get_real( D *p_ns )
+{
+	D	ns = 0;
+	ER	er;
+
+	if ( !user_ok(p_ns, sizeof(*p_ns), TRUE) ) {
+		return E_MACV;
+	}
+	er = ts_get_real(&ns);
 	if ( er >= E_OK ) {
 		knl_ua_put(p_ns, &ns, sizeof(ns));
 	}
@@ -477,7 +499,7 @@ LOCAL ER svc_ts_lkp_obj( CONST char *path, TS_UUID *p_uuid )
 		er = EX_ACCES;
 	}
 	if ( er >= EX_OK ) {
-		er = knl_objfs_lookup(p, &u);
+		er = knl_objfs_obj_of(p, &u);
 	}
 	Kfree(p);
 	if ( er < EX_OK ) {
@@ -683,6 +705,10 @@ LOCAL const SBXCALL sbx_calls[] = {
 	{ TSN_OB_LST_LNK,	TS_SBX_OBJ },
 	{ TSN_OB_FND_SYS,	TS_SBX_OBJ },
 	{ TSN_OB_ACC_OBJ,	TS_SBX_OBJ },
+	{ TSN_OB_XF_REFRESH,	TS_SBX_OBJ },
+	{ TSN_OB_XF_CREATE,	TS_SBX_OBJ },
+	{ TSN_OB_FND_USR,	TS_SBX_OBJ },
+	{ TSN_OB_PUT_USR,	TS_SBX_OBJ },
 	{ TSN_OB_REF_VOB,	TS_SBX_OBJ },
 	{ TSN_OB_REF_VID,	TS_SBX_OBJ },
 	{ TSN_OB_DUP_OBJ,	TS_SBX_OBJ },
@@ -690,6 +716,8 @@ LOCAL const SBXCALL sbx_calls[] = {
 	{ TSN_OB_REF_NAM,	TS_SBX_OBJ },
 	{ TSN_OB_REF_OBJ2,	TS_SBX_OBJ },
 	{ TSN_OB_CHK_LABEL,	TS_SBX_OBJ },
+	{ TSN_OB_REF_TIM,	TS_SBX_OBJ },
+	{ TSN_OB_SET_TIM,	TS_SBX_OBJ },
 	/* files and folders by path */
 	{ TSN_FS_OPEN,		TS_SBX_OBJ },
 	{ TSN_FS_STAT,		TS_SBX_OBJ },
@@ -702,8 +730,13 @@ LOCAL const SBXCALL sbx_calls[] = {
 	{ TSN_FS_UTIME,		TS_SBX_OBJ },
 	{ TSN_FS_XSTAT,		TS_SBX_OBJ },
 	{ TSN_FS_LINK,		TS_SBX_OBJ },
+	{ TSN_FS_SYMLINK,	TS_SBX_OBJ },
+	{ TSN_FS_READLINK,	TS_SBX_OBJ },
+	{ TSN_FS_LXSTAT,	TS_SBX_OBJ },
 	{ TSN_FS_CHMOD,		TS_SBX_OBJ },
 	{ TSN_FS_OPENAT,	TS_SBX_OBJ },
+	{ TSN_FS_OPEN_MODE,	TS_SBX_OBJ },
+	{ TSN_FS_OPENAT_MODE,	TS_SBX_OBJ },
 	{ TSN_FS_STATAT,	TS_SBX_OBJ },
 	{ TSN_FS_MKDIRAT,	TS_SBX_OBJ },
 	{ TSN_FS_RMDIRAT,	TS_SBX_OBJ },
@@ -711,12 +744,15 @@ LOCAL const SBXCALL sbx_calls[] = {
 	{ TSN_FS_UTIMEAT,	TS_SBX_OBJ },
 	{ TSN_FS_RENAMEAT,	TS_SBX_OBJ },
 	{ TSN_FS_FSTATVFS,	TS_SBX_OBJ },
+	{ TSN_FS_STATX,		TS_SBX_OBJ },
+	{ TSN_FS_UTIMENS,	TS_SBX_OBJ },
 	/* the system's own */
 	{ TSN_FS_SYNC,		TS_SBX_SYS },
 	{ TSN_FS_ATTACH_DEV,	TS_SBX_SYS },
 	{ TSN_FS_DETACH_DEV,	TS_SBX_SYS },
 	{ TSN_FS_MOUNTS,	TS_SBX_SYS },
 	{ TSN_FS_OPN_VOL,	TS_SBX_SYS },
+	{ TSN_FS_REF_DEV,	TS_SBX_SYS },
 	{ TSN_TK_SET_TIM,	TS_SBX_SYS },
 	{ TSN_TK_SET_TIM_U,	TS_SBX_SYS },
 	{ TSN_TK_SET_UTC,	TS_SBX_SYS },
@@ -738,6 +774,7 @@ LOCAL const SBXCALL sbx_calls[] = {
 	{ TSN_OB_CHK_BOOT,	TS_SBX_SYS },
 	{ TSN_OB_CNV_VOL,	TS_SBX_SYS },
 	{ TSN_OB_CNV_BOOT,	TS_SBX_SYS },
+	{ TSN_OB_SEAL_RESET,	TS_SBX_SYS },
 };
 
 LOCAL CONST char * const sbx_prefix[SBX_CLASSES] = {
@@ -773,6 +810,32 @@ LOCAL UINT sbx_group_of( UINT fncd, UBINT a0, UBINT a2, ID me )
  * there and then (now); a layer behind it, inside a call into the
  * objects that has to come out first, has it ended as that call returns.
  */
+/*
+ * The person whose process it is told that it was ended by its sandbox,
+ * once for the process (it does not come back), with its file's name
+ */
+LOCAL void sbx_note_end( ID me )
+{
+	UB		name[TS_FLT_FILE];
+	char		text[TS_FLT_FILE + 256];
+	CONST TS_UUID	*who = &knl_ob_crd_of(me)->user;
+
+	if ( knl_ob_uuid_zero(who) || ts_uuid_cmp(who, &knl_ob_crd_system.user) == 0 ) {
+		who = NULL;
+	}
+	if ( knl_prc_file_peek(me, name, sizeof(name)) > 0 ) {
+		name[sizeof(name) - 1] = 0;
+		knl_strcpy(text, "「");
+		knl_strcat(text, (CONST char *)name);
+		knl_strcat(text, "」が、許されていない操作をしようとしたため、終了しました。\n");
+	} else {
+		knl_strcpy(text, "アプリが、許されていない操作をしようとしたため、終了しました。\n");
+	}
+	knl_strcat(text, "保存していない内容は失われています。\n"
+			 "続けて起きるときは、アプリの提供元に知らせてください。");
+	knl_sys_note(SN_ERROR, "app.sandbox", who, NULL, "サンドボックスがアプリを終了しました", text);
+}
+
 LOCAL UBINT sbx_refuse( UINT fncd, UINT groups, UW sbx, ID me, BOOL now )
 {
 	UINT	cls = TSN_CLASS(fncd);
@@ -789,15 +852,16 @@ LOCAL UBINT sbx_refuse( UINT fncd, UINT groups, UW sbx, ID me, BOOL now )
 				name[0] = '?';		/* started from a program object: no file name */
 				name[1] = 0;
 			}
-			tm_printf((UB *)"TessronOS: pid %d \"%s\" is refused by its sandbox (%x): %s%d (call %x, group %x);"
+			DLOG(SYS, (UB *)"TessronOS: pid %d \"%s\" is refused by its sandbox (%x): %s%d (call %x, group %x);"
 				  " further refusals are counted\n",
 				  me, name, sbx & TS_SBX_ALL, pre, TSN_NUMBER(fncd), fncd, groups);
 		}
 		knl_ob_deny_note("sandbox", NULL, fncd, groups);
 		return (UBINT)(BINT)( ( cls == TSN_CLASS_FS ) ? EX_PERM : E_OACV );
 	}
-	tm_printf((UB *)"TessronOS: pid %d breaks its sandbox (%x): %s%d (call %x, group %x), and ends\n",
+	DLOG(SYS, (UB *)"TessronOS: pid %d breaks its sandbox (%x): %s%d (call %x, group %x), and ends\n",
 		  me, sbx & TS_SBX_ALL, pre, TSN_NUMBER(fncd), fncd, groups);
+	sbx_note_end(me);
 	if ( now ) {
 		(void)ts_ter_prc(me, TS_ABORT_SBX);	/* no return */
 	}
@@ -823,6 +887,29 @@ EXPORT ER knl_sbx_may( UINT groups, UINT fncd )
 		return E_OK;
 	}
 	return (ER)(BINT)sbx_refuse(fncd, sbx & groups & TS_SBX_ALL, sbx, me, FALSE);
+}
+
+/*
+ * An object a call of 〈機能〉 the caller took grants it (10.11.4): its
+ * window, that window's content and queue of requests, the window of a
+ * call still waiting for the caller to take it, and the caller's own
+ * windows made under a window lent it (ob_cre_obj with "sub"), which it
+ * opens to draw in. NULL: whether it holds any such call.
+ */
+EXPORT BOOL knl_sbx_granted( CONST TS_UUID *uuid )
+{
+	T_WMWIN	w;
+	TS_UUID	pu;
+	INT	wid;
+
+	if ( knl_wmfunc_granted(uuid, WM_FN_GRANT_ALL | WM_FN_GRANT_TAKE) ) {
+		return TRUE;
+	}
+	if ( uuid == NULL || ( wid = wm_obj_wid(uuid) ) <= 0 || wm_obj_maker(wid) != ts_get_pid()
+	  || wm_ref(wid, &w) < E_OK || w.parent <= 0 || wm_obj_uuid(w.parent, &pu) < E_OK ) {
+		return FALSE;
+	}
+	return knl_wmfunc_granted(&pu, WM_FN_GRANT_SUB);
 }
 
 LOCAL ER svc_ts_set_sbx( UINT groups, UINT how )
@@ -859,6 +946,7 @@ LOCAL const FP ts_svc_tbl[TSN_TS_MAX + 1] = {
 	[TSN_NUMBER(TSN_TS_SPN_OBJ)]	= F(svc_ts_spn_obj),
 	[TSN_NUMBER(TSN_TS_LKP_OBJ)]	= F(svc_ts_lkp_obj),
 	[TSN_NUMBER(TSN_TS_GET_MONO)]	= F(svc_ts_get_mono),
+	[TSN_NUMBER(TSN_TS_GET_REAL)]	= F(svc_ts_get_real),
 	[TSN_NUMBER(TSN_TS_REF_CPU)]	= F(svc_ts_ref_cpu),
 	[TSN_NUMBER(TSN_TS_DEF_FLT)]	= F(ts_def_flt),
 	[TSN_NUMBER(TSN_TS_FLT_RET)]	= F(ts_flt_ret),	/* taken by the gateway itself */
@@ -1048,11 +1136,19 @@ IMPORT const FP knl_ob_svc_tbl[TSN_OB_MAX + 1];
  * or ".." and no empty part -- so that what it names is what it says,
  * and the files an object store keeps its objects in are closed to all
  * but administrators: a process reaches objects through ob_, where
- * their protection is (design 18.9). The kernel's own use of fs_ does
- * not come this way.
+ * their protection is (design 18.9). A disk's volume, whose files have
+ * no owner, is reached as a whole (knl_fs_mount_kind, design 7.2):
+ * one the system mounted for itself (/boot, /tslog: the kernel, the
+ * loader, the start-up settings) by the administrators alone, for
+ * reading too, and a medium under FS_MEDIA_DIR by who mounted it and
+ * the administrators. An administrator for a while (ob_end_adm) is one
+ * while the rights hold, as knl_ob_crd_of says. The kernel's own use of
+ * fs_ -- the system's update, the packages, the store -- does not come
+ * this way.
  */
 EXPORT BOOL knl_fs_path_let( CONST char *path, CONST T_OBCRD *crd )
 {
+	TS_UUID	owner;
 	INT	i, part = 0;
 
 	if ( path == NULL || path[0] != '/' ) {
@@ -1071,7 +1167,24 @@ EXPORT BOOL knl_fs_path_let( CONST char *path, CONST T_OBCRD *crd )
 			part++;
 		}
 	}
-	return ( !knl_tsfs_guards(path) || knl_ob_is_admin(crd) );
+	if ( crd == NULL ) {
+		return FALSE;
+	}
+	if ( knl_ob_is_admin(crd) ) {
+		return TRUE;
+	}
+	switch ( knl_fs_mount_kind(path, &owner) ) {
+	  case FS_MT_SYSTEM:
+		return FALSE;
+	  case FS_MT_MEDIA:
+		if ( knl_ob_uuid_zero(&owner) || ts_uuid_cmp(&owner, &crd->user) != 0 ) {
+			return FALSE;
+		}
+		break;
+	  default:
+		break;
+	}
+	return !knl_tsfs_guards(path);
 }
 
 /*
@@ -1130,6 +1243,17 @@ LOCAL INT svc_fs_open( CONST char *path, UINT oflags )
 	return knl_fs_open_as(p, oflags, pid);
 }
 
+LOCAL INT svc_fs_open_mode( CONST char *path, UINT oflags, UINT mode )
+{
+	char	p[FS_PATH_MAX];
+	ID	pid = ts_get_pid();
+	ER	er = user_path(path, p);
+
+	if ( er < EX_OK ) return er;
+	if ( pid <= 0 ) return EX_PERM;
+	return knl_fs_open_mode_as(p, oflags, mode & 07777, pid);
+}
+
 LOCAL ER svc_fs_close( INT fd )
 {
 	return fd_mine(fd) ? fs_close(fd) : EX_BADF;
@@ -1145,20 +1269,32 @@ LOCAL ER svc_fs_close( INT fd )
  */
 #define FS_PRC_PIECE	( 256 * 1024 )
 
-LOCAL INT fs_pieces( INT fd, UB *buf, SZ len, BOOL wr )
+/*
+ * off < 0: at the descriptor's offset, its lock held across the pieces
+ * so that another thread's read or write of it comes before or after
+ * the whole; else at off, the descriptor's offset not touched.
+ */
+LOCAL INT fs_pieces( INT fd, UB *buf, SZ len, BOOL wr, D off )
 {
+	T_FILE	*hold = ( off < 0 ) ? knl_fs_pos_hold(fd) : NULL;
 	SZ	done = 0, want;
 	INT	n;
 
 	do {
 		want = ( len - done > FS_PRC_PIECE ) ? FS_PRC_PIECE : len - done;
-		n = UACCESS(wr ? fs_write(fd, buf + done, want) : fs_read(fd, buf + done, want));
+		if ( off < 0 ) {
+			n = UACCESS(wr ? fs_write(fd, buf + done, want) : fs_read(fd, buf + done, want));
+		} else {
+			n = UACCESS(wr ? fs_pwrite(fd, buf + done, want, off + done) : fs_pread(fd, buf + done, want, off + done));
+		}
 		if ( n <= 0 ) {
-			return ( done > 0 ) ? (INT)done : n;
+			if ( done == 0 ) done = n;
+			break;
 		}
 		done += n;
 	} while ( n == (INT)want && done < len && !knl_prc_ending() );
 
+	knl_fs_pos_free(hold);
 	return (INT)done;
 }
 
@@ -1167,7 +1303,7 @@ LOCAL INT svc_fs_read( INT fd, void *buf, SZ len )
 	if ( !fd_mine(fd) ) return EX_BADF;
 	if ( len < 0 ) return EX_INVAL;
 	if ( len > 0 && !user_ok(buf, len, TRUE) ) return EX_FAULT;
-	return fs_pieces(fd, (UB *)buf, len, FALSE);
+	return fs_pieces(fd, (UB *)buf, len, FALSE, -1);
 }
 
 LOCAL INT svc_fs_write( INT fd, CONST void *buf, SZ len )
@@ -1175,8 +1311,79 @@ LOCAL INT svc_fs_write( INT fd, CONST void *buf, SZ len )
 	if ( !fd_mine(fd) ) return EX_BADF;
 	if ( len < 0 ) return EX_INVAL;
 	if ( len > 0 && !user_ok(buf, len, FALSE) ) return EX_FAULT;
-	return fs_pieces(fd, (UB *)buf, len, TRUE);
+	return fs_pieces(fd, (UB *)buf, len, TRUE, -1);
 }
+
+/* pread and pwrite: at off, the descriptor's offset not touched */
+LOCAL INT svc_fs_pread( INT fd, void *buf, SZ len, D off )
+{
+	if ( !fd_mine(fd) ) return EX_BADF;
+	if ( len < 0 || off < 0 ) return EX_INVAL;
+	if ( len > 0 && !user_ok(buf, len, TRUE) ) return EX_FAULT;
+	if ( len == 0 ) return fs_pread(fd, buf, 0, off);	/* what may not be read at an offset still told */
+	return fs_pieces(fd, (UB *)buf, len, FALSE, off);
+}
+
+LOCAL INT svc_fs_pwrite( INT fd, CONST void *buf, SZ len, D off )
+{
+	if ( !fd_mine(fd) ) return EX_BADF;
+	if ( len < 0 || off < 0 ) return EX_INVAL;
+	if ( len > 0 && !user_ok(buf, len, FALSE) ) return EX_FAULT;
+	if ( len == 0 ) return fs_pwrite(fd, buf, 0, off);
+	return fs_pieces(fd, (UB *)buf, len, TRUE, off);
+}
+
+/*
+ * readv and writev: the vector as one transfer at the descriptor's
+ * offset, its lock held across the whole, so that another thread's read
+ * or write of the open file comes before or after it (a pipe or a
+ * terminal has no lock). The vector is taken into the kernel and each
+ * piece looked at first; each goes in pieces of FS_PRC_PIECE as a read
+ * or write does, and a short one ends it.
+ */
+#define FS_IOV_MAX	1024
+
+LOCAL INT svc_fs_rwv( INT fd, CONST T_FSIOV *uiov, INT cnt, BOOL wr )
+{
+	T_FSIOV	*v;
+	T_FILE	*hold;
+	SZ	total = 0;
+	INT	i, n = 0;
+
+	if ( !fd_mine(fd) ) return EX_BADF;
+	if ( cnt < 0 || cnt > FS_IOV_MAX ) return EX_INVAL;
+	if ( cnt == 0 ) return 0;
+	if ( !user_ok(uiov, (SZ)cnt * (SZ)sizeof(T_FSIOV), FALSE) ) return EX_FAULT;
+	v = (T_FSIOV *)Kmalloc((SZ)cnt * (SZ)sizeof(T_FSIOV));
+	if ( v == NULL ) return EX_NOMEM;
+	knl_ua_get(v, uiov, (SZ)cnt * (SZ)sizeof(T_FSIOV));
+	for ( i = 0; i < cnt; i++ ) {
+		if ( v[i].len < 0 || v[i].len > (SZ)0x7FFFF000 - total ) {
+			Kfree(v);
+			return EX_INVAL;
+		}
+		if ( v[i].len > 0 && !user_ok(v[i].base, v[i].len, !wr) ) {
+			Kfree(v);
+			return EX_FAULT;
+		}
+		total += v[i].len;
+	}
+	hold = knl_fs_pos_hold(fd);
+	total = 0;
+	for ( i = 0; i < cnt; i++ ) {
+		if ( v[i].len == 0 ) continue;
+		n = fs_pieces(fd, (UB *)v[i].base, v[i].len, wr, -1);
+		if ( n < 0 ) break;
+		total += n;
+		if ( n < v[i].len || knl_prc_ending() ) break;
+	}
+	knl_fs_pos_free(hold);
+	Kfree(v);
+	return ( total > 0 || n >= 0 ) ? (INT)total : n;
+}
+
+LOCAL INT svc_fs_readv( INT fd, CONST T_FSIOV *iov, INT cnt )	{ return svc_fs_rwv(fd, iov, cnt, FALSE); }
+LOCAL INT svc_fs_writev( INT fd, CONST T_FSIOV *iov, INT cnt )	{ return svc_fs_rwv(fd, iov, cnt, TRUE); }
 
 LOCAL D svc_fs_lseek( INT fd, D offset, INT whence )
 {
@@ -1330,6 +1537,73 @@ LOCAL ER svc_fs_xstat( CONST char *path, T_FSXSTAT *st )
 	return er;
 }
 
+/*
+ * The times to the nanosecond: a path from the top of the tree (vd
+ * FS_AT_TREE, let through as fs_xstat's) or below a disk's root opened
+ * by fs_opn_vol; as much of T_FSSTATX as the caller's size
+ */
+LOCAL ER at_path_in( INT vd, CONST char *path, char *p )
+{
+	if ( vd == FS_AT_TREE ) return user_path(path, p);
+	if ( !fd_mine(vd) ) return EX_BADF;
+	return user_cstr(path, p, FS_PATH_MAX);
+}
+
+LOCAL ER svc_fs_statx( INT vd, CONST char *path, UINT flags, T_FSSTATX *st, SZ size )
+{
+	char		p[FS_PATH_MAX];
+	T_FSSTATX	x;
+	ER		er;
+
+	if ( size <= 0 ) return EX_INVAL;
+	if ( size > (SZ)sizeof(x) ) size = (SZ)sizeof(x);
+	if ( ( er = at_path_in(vd, path, p) ) < EX_OK ) return er;
+	if ( !user_ok(st, size, TRUE) ) return EX_FAULT;
+	er = fs_statx(vd, p, flags, &x, (SZ)sizeof(x));
+	if ( er >= EX_OK ) knl_ua_put(st, &x, size);
+	return er;
+}
+
+LOCAL ER svc_fs_fstatx( INT fd, T_FSSTATX *st, SZ size )
+{
+	T_FSSTATX	x;
+	ER		er;
+
+	if ( !fd_mine(fd) ) return EX_BADF;
+	if ( size <= 0 ) return EX_INVAL;
+	if ( size > (SZ)sizeof(x) ) size = (SZ)sizeof(x);
+	if ( !user_ok(st, size, TRUE) ) return EX_FAULT;
+	er = fs_fstatx(fd, &x, (SZ)sizeof(x));
+	if ( er >= EX_OK ) knl_ua_put(st, &x, size);
+	return er;
+}
+
+LOCAL ER svc_fs_utimens( INT vd, CONST char *path, CONST T_FSTIME *t, UINT flags )
+{
+	char		p[FS_PATH_MAX];
+	T_FSTIME	k[2];
+	ER		er;
+
+	if ( ( er = at_path_in(vd, path, p) ) < EX_OK ) return er;
+	if ( t != NULL ) {
+		if ( !user_ok(t, sizeof(k), FALSE) ) return EX_FAULT;
+		knl_ua_get(k, t, sizeof(k));
+	}
+	return fs_utimens(vd, p, ( t != NULL ) ? k : NULL, flags);
+}
+
+LOCAL ER svc_fs_futimens( INT fd, CONST T_FSTIME *t )
+{
+	T_FSTIME	k[2];
+
+	if ( !fd_mine(fd) ) return EX_BADF;
+	if ( t != NULL ) {
+		if ( !user_ok(t, sizeof(k), FALSE) ) return EX_FAULT;
+		knl_ua_get(k, t, sizeof(k));
+	}
+	return fs_futimens(fd, ( t != NULL ) ? k : NULL);
+}
+
 LOCAL ER svc_fs_fxstat( INT fd, T_FSXSTAT *st )
 {
 	T_FSXSTAT	x;
@@ -1437,6 +1711,70 @@ LOCAL ER svc_fs_link( CONST char *from, CONST char *to )
 	return ( er < EX_OK ) ? er : fs_link(f, t);
 }
 
+/*
+ * A lock of a descriptor of the caller's (fs_lock): T_FSLOCK taken in and,
+ * for FS_LK_GET, given back. A wait is the caller's: a signal ends it.
+ */
+LOCAL ER svc_fs_lock( INT fd, INT cmd, T_FSLOCK *lk )
+{
+	T_FSLOCK	k;
+	ER		er;
+
+	if ( !fd_mine(fd) ) return EX_BADF;
+	if ( !user_ok(lk, sizeof(k), TRUE) ) return EX_FAULT;
+	knl_ua_get(&k, lk, sizeof(k));
+	er = knl_fs_lock_as(fd, cmd, &k, ts_get_pid());
+	if ( er >= EX_OK && ( cmd & 0x0F ) == FS_LK_GET ) knl_ua_put(lk, &k, sizeof(k));
+	return er;
+}
+
+LOCAL ER svc_fs_mkfifo( CONST char *path, UINT mode )
+{
+	char	p[FS_PATH_MAX];
+	ER	er = user_path(path, p);
+
+	return ( er < EX_OK ) ? er : fs_mkfifo(p, mode);
+}
+
+LOCAL ER svc_fs_symlink( CONST char *target, CONST char *path )
+{
+	char	t[FS_PATH_MAX], p[FS_PATH_MAX];
+	ER	er;
+
+	er = user_cstr(target, t, FS_PATH_MAX);
+	if ( er < EX_OK ) return er;
+	er = user_path(path, p);
+	return ( er < EX_OK ) ? er : fs_symlink(t, p);
+}
+
+LOCAL INT svc_fs_readlink( CONST char *path, char *buf, INT max )
+{
+	char	p[FS_PATH_MAX], t[FS_PATH_MAX];
+	INT	n;
+	ER	er = user_path(path, p);
+
+	if ( er < EX_OK ) return er;
+	if ( max <= 0 ) return EX_INVAL;
+	if ( max > FS_PATH_MAX ) max = FS_PATH_MAX;
+	if ( !user_ok(buf, (SZ)max, TRUE) ) return EX_FAULT;
+	n = fs_readlink(p, t, max);
+	if ( n > 0 ) knl_ua_put(buf, t, (SZ)n);
+	return n;
+}
+
+LOCAL ER svc_fs_lxstat( CONST char *path, T_FSXSTAT *st )
+{
+	char		p[FS_PATH_MAX];
+	T_FSXSTAT	x;
+	ER		er = user_path(path, p);
+
+	if ( er < EX_OK ) return er;
+	if ( !user_ok(st, sizeof(*st), TRUE) ) return EX_FAULT;
+	er = fs_lxstat(p, &x);
+	if ( er >= EX_OK ) knl_ua_put(st, &x, sizeof(x));
+	return er;
+}
+
 LOCAL ER svc_fs_chmod( CONST char *path, UINT mode )
 {
 	char	p[FS_PATH_MAX];
@@ -1471,6 +1809,16 @@ LOCAL INT svc_fs_openat( INT vd, CONST char *path, UINT oflags )
 	if ( !fd_mine(vd) ) return EX_BADF;
 	if ( ( er = user_cstr(path, p, FS_PATH_MAX) ) < EX_OK ) return er;
 	return knl_fs_openat_as(vd, p, oflags, ts_get_pid());
+}
+
+LOCAL INT svc_fs_openat_mode( INT vd, CONST char *path, UINT oflags, UINT mode )
+{
+	char	p[FS_PATH_MAX];
+	ER	er;
+
+	if ( !fd_mine(vd) ) return EX_BADF;
+	if ( ( er = user_cstr(path, p, FS_PATH_MAX) ) < EX_OK ) return er;
+	return knl_fs_openat_mode_as(vd, p, oflags, mode & 07777, ts_get_pid());
 }
 
 LOCAL ER svc_fs_statat( INT vd, CONST char *path, T_FSTAT *st )
@@ -1527,9 +1875,32 @@ LOCAL ER svc_fs_fstatvfs( INT vd, T_FSSTAT *st )
 	return UACCESS(fs_fstatvfs(vd, st));
 }
 
+/* How a disk's volume is in use, the calling process's descriptors told apart */
+LOCAL ER svc_fs_ref_dev( ID devkey, T_FSRDEV *pk )
+{
+	ID		pid = ts_get_pid();
+	T_FSRDEV	*k;
+	ER		er;
+
+	if ( pid <= 0 ) return EX_PERM;
+	if ( !user_ok(pk, sizeof(*pk), TRUE) ) return EX_FAULT;
+	/* filled under the file layer's lock in the kernel's memory, then copied out */
+	k = (T_FSRDEV *)Kmalloc(sizeof(T_FSRDEV));
+	if ( k == NULL ) return EX_NOMEM;
+	er = knl_fs_ref_dev_as(devkey, k, pid);
+	if ( er >= EX_OK ) knl_ua_put(pk, k, sizeof(*k));
+	Kfree(k);
+	return er;
+}
+
 LOCAL ER svc_fs_fsync( INT fd )
 {
 	return fd_mine(fd) ? fs_fsync(fd) : EX_BADF;
+}
+
+LOCAL ER svc_fs_fsearch( INT fd )
+{
+	return fd_mine(fd) ? fs_fsearch(fd) : EX_BADF;
 }
 
 LOCAL const FP fs_svc_tbl[TSN_FS_MAX + 1] = {
@@ -1542,6 +1913,9 @@ LOCAL const FP fs_svc_tbl[TSN_FS_MAX + 1] = {
 	[TSN_NUMBER(TSN_FS_POLL)]	= F(svc_fs_poll),
 	[TSN_NUMBER(TSN_FS_LINK)]	= F(svc_fs_link),
 	[TSN_NUMBER(TSN_FS_CHMOD)]	= F(svc_fs_chmod),
+	[TSN_NUMBER(TSN_FS_SYMLINK)]	= F(svc_fs_symlink),
+	[TSN_NUMBER(TSN_FS_READLINK)]	= F(svc_fs_readlink),
+	[TSN_NUMBER(TSN_FS_LXSTAT)]	= F(svc_fs_lxstat),
 	[TSN_NUMBER(TSN_FS_OPEN)]	= F(svc_fs_open),
 	[TSN_NUMBER(TSN_FS_CLOSE)]	= F(svc_fs_close),
 	[TSN_NUMBER(TSN_FS_READ)]	= F(svc_fs_read),
@@ -1564,6 +1938,8 @@ LOCAL const FP fs_svc_tbl[TSN_FS_MAX + 1] = {
 	[TSN_NUMBER(TSN_FS_UTIME)]	= F(svc_fs_utime),
 	[TSN_NUMBER(TSN_FS_OPN_VOL)]	= F(svc_fs_opn_vol),
 	[TSN_NUMBER(TSN_FS_OPENAT)]	= F(svc_fs_openat),
+	[TSN_NUMBER(TSN_FS_OPEN_MODE)]	= F(svc_fs_open_mode),
+	[TSN_NUMBER(TSN_FS_OPENAT_MODE)] = F(svc_fs_openat_mode),
 	[TSN_NUMBER(TSN_FS_STATAT)]	= F(svc_fs_statat),
 	[TSN_NUMBER(TSN_FS_MKDIRAT)]	= F(svc_fs_mkdirat),
 	[TSN_NUMBER(TSN_FS_RMDIRAT)]	= F(svc_fs_rmdirat),
@@ -1572,6 +1948,18 @@ LOCAL const FP fs_svc_tbl[TSN_FS_MAX + 1] = {
 	[TSN_NUMBER(TSN_FS_RENAMEAT)]	= F(svc_fs_renameat),
 	[TSN_NUMBER(TSN_FS_FSTATVFS)]	= F(svc_fs_fstatvfs),
 	[TSN_NUMBER(TSN_FS_FSYNC)]	= F(svc_fs_fsync),
+	[TSN_NUMBER(TSN_FS_REF_DEV)]	= F(svc_fs_ref_dev),
+	[TSN_NUMBER(TSN_FS_FSEARCH)]	= F(svc_fs_fsearch),
+	[TSN_NUMBER(TSN_FS_PREAD)]	= F(svc_fs_pread),
+	[TSN_NUMBER(TSN_FS_PWRITE)]	= F(svc_fs_pwrite),
+	[TSN_NUMBER(TSN_FS_READV)]	= F(svc_fs_readv),
+	[TSN_NUMBER(TSN_FS_WRITEV)]	= F(svc_fs_writev),
+	[TSN_NUMBER(TSN_FS_STATX)]	= F(svc_fs_statx),
+	[TSN_NUMBER(TSN_FS_FSTATX)]	= F(svc_fs_fstatx),
+	[TSN_NUMBER(TSN_FS_UTIMENS)]	= F(svc_fs_utimens),
+	[TSN_NUMBER(TSN_FS_FUTIMENS)]	= F(svc_fs_futimens),
+	[TSN_NUMBER(TSN_FS_LOCK)]	= F(svc_fs_lock),
+	[TSN_NUMBER(TSN_FS_MKFIFO)]	= F(svc_fs_mkfifo),
 };
 
 /* so_ (class 5): peripheral_kernel/network/so_prc.c */
@@ -1924,6 +2312,39 @@ LOCAL INT svc_wm_obj_gid( ID key )
 }
 
 /* What was drawn in a window, shown: the rectangle of its work area, or all of it */
+/*
+ * Parts of a panel the key may write, copied whole after its last ones
+ * (wm_panel_clone, include/ts/uapp.h): map[k] the number of the copy of
+ * part first + k. The map is the caller's, n of them.
+ */
+LOCAL INT svc_wm_panel_clone( ID key, INT first, INT n, INT *map )
+{
+	TS_UUID	u;
+	INT	*m, res;
+	ER	er;
+
+	if ( n <= 0 || (SZ)n > (SZ)( 0x7FFFFFFF / sizeof(INT) ) ) {
+		return E_PAR;
+	}
+	if ( !user_ok(map, (SZ)n * (SZ)sizeof(INT), TRUE) ) {
+		return E_MACV;
+	}
+	er = knl_ob_key_uuid(key, OB_OP_WRITE, &u);
+	if ( er < E_OK ) {
+		return er;
+	}
+	m = (INT *)Kmalloc((SZ)n * (SZ)sizeof(INT));
+	if ( m == NULL ) {
+		return E_NOMEM;
+	}
+	res = wm_obj_panel_clone(&u, first, n, m);
+	if ( res >= 0 ) {
+		knl_ua_put(map, m, (SZ)n * (SZ)sizeof(INT));
+	}
+	Kfree(m);
+	return res;
+}
+
 LOCAL ER svc_wm_obj_flush( ID key, CONST T_DPRECT *r )
 {
 	TS_UUID		u;
@@ -2723,7 +3144,7 @@ LOCAL ER svc_mn_pop_men( ID mid, ID wkey, INT x, INT y, UD when, T_MNSEL *sel )
 	wid = wm_obj_wid(&u);
 	if ( wid <= 0 ) return E_OBJ;
 	mn_winlist_fill(mid);			/* ウインドウ, when the menu has it */
-	mn_tail_fill(mid);			/* 小物 and 実行 */
+	mn_tail_fill(mid, wid);			/* 機能, 小物 and 実行 */
 	pid = mn_opn_men(mid, wid, x, y);
 	if ( pid < 0 ) return (ER)pid;
 	wm_panel_draw(pid);
@@ -2735,7 +3156,7 @@ LOCAL ER svc_mn_pop_men( ID mid, ID wkey, INT x, INT y, UD when, T_MNSEL *sel )
 		return ( cmd < 0 ) ? (ER)cmd : E_NOEXS;
 	}
 	er = mn_get_sel(mid, cmd, &s);
-	if ( er >= E_OK && ( mn_winlist_do(&s) || mn_tail_do(&s) ) ) {
+	if ( er >= E_OK && ( mn_winlist_do(&s) || mn_tail_do(&s, wid) ) ) {
 		return E_NOEXS;			/* the system's: nothing for the program to do */
 	}
 	if ( er >= E_OK ) {
@@ -2748,53 +3169,160 @@ LOCAL ER svc_mn_pop_men( ID mid, ID wkey, INT x, INT y, UD when, T_MNSEL *sel )
  * かな漢字変換 for a process: a session of the converter that is the
  * process's, keys given as the keyboard gives them and turned into the
  * converter's in the input mode each key came in. A session whose
- * process has ended is closed when the next is opened.
+ * process has ended is closed when the next is opened. The converter
+ * learns for the person at the machine and offers what they learnt and
+ * registered: a process of a session behind (knl_ses_at_front) is
+ * answered E_BUSY until its session is the active one again, so that it
+ * neither reads the candidates made from another person's learning nor
+ * teaches it its own input (design 8.7.8).
  */
-#define KC_SESS_MAX	16
+/*
+ * As many sessions as the processes open: each made once and kept for the
+ * next (its place does not move), in a table that doubles when it is
+ * full, the one before left in place, so that kc_slot reads it without
+ * the lock. Opening and closing are under kc_mtx.
+ */
+typedef struct {
+	ID	owner;
+	TS_UUID	prc;			/* the owner's process object: another process given the same number is not it */
+	INT	kid;
+	INT	roman;			/* how its letters were last typed: 1 romaji, 0 kana, -1 not yet */
+} KCSLOT;
 
-LOCAL ID	kc_owner[KC_SESS_MAX];
-LOCAL INT	kc_kid[KC_SESS_MAX];
-LOCAL INT	kc_roman[KC_SESS_MAX];	/* how its letters were last typed: 1 romaji, 0 kana, -1 not yet */
+LOCAL KCSLOT	**volatile kc_tab = NULL;
+LOCAL volatile INT kc_n = 0;
+LOCAL INT	kc_cap = 0;
+LOCAL ID	kc_mtx = 0;
+
+LOCAL BOOL kc_lock( void )
+{
+	if ( kc_mtx == 0 ) {
+		T_CMTX	c;
+		ID	id;
+
+		c.exinf = NULL;
+		c.mtxatr = TA_INHERIT;
+		c.ceilpri = 0;
+		id = tk_cre_mtx(&c);
+		if ( id <= 0 ) return FALSE;
+		/* the first to set it wins; tasks on other processors race here */
+		if ( atomic_cmpxchg((UW *)&kc_mtx, (UW)id, 0) == 0 ) {
+			id = 0;
+		}
+		if ( id > 0 ) tk_del_mtx(id);
+	}
+	return (BOOL)( tk_loc_mtx(kc_mtx, TMO_FEVR) >= E_OK );
+}
+
+/* The caller's process object, zero for one made before there was a clock */
+LOCAL void kc_prc_of( ID pid, TS_UUID *u )
+{
+	knl_memset(u, 0, sizeof(*u));
+	if ( pid > 0 && knl_prc_uuid(pid, u, NULL) < E_OK ) {
+		knl_memset(u, 0, sizeof(*u));
+	}
+}
+
+LOCAL BOOL kc_same_prc( CONST TS_UUID *a, CONST TS_UUID *b )
+{
+	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
+}
 
 LOCAL INT kc_slot( INT kid )
 {
-	INT	i;
+	INT	i, n = kc_n;
+	KCSLOT	**t = kc_tab;
 	ID	pid = ts_get_pid();
+	TS_UUID	me;
 
-	for ( i = 0; i < KC_SESS_MAX; i++ ) {
-		if ( kc_owner[i] == pid && kc_kid[i] == kid && kid > 0 ) return i;
+	if ( kid <= 0 ) return -1;
+	kc_prc_of(pid, &me);
+	for ( i = 0; t != NULL && i < n; i++ ) {
+		if ( t[i]->owner == pid && t[i]->kid == kid && kc_same_prc(&t[i]->prc, &me) ) return i;
 	}
 	return -1;
 }
 
+/* The caller converts only while its session is the active one, or it is the system's */
+LOCAL ER kc_front( void )
+{
+	return knl_ses_at_front(ts_get_pid()) ? E_OK : E_BUSY;
+}
+
+/* A slot not in use, one more made when every one is: NULL without memory. Under kc_mtx. */
+LOCAL KCSLOT *kc_free_slot( void )
+{
+	KCSLOT	**t = kc_tab, *e;
+	T_RPRC	r;
+	INT	i, cap = kc_cap;
+
+	for ( i = 0; i < kc_n; i++ ) {
+		TS_UUID	now;
+
+		e = kc_tab[i];
+		if ( e->owner > 0 ) kc_prc_of(e->owner, &now);
+		if ( e->owner > 0 && ( ts_ref_prc(e->owner, &r) < E_OK || !kc_same_prc(&e->prc, &now) ) ) {
+			kc_close(e->kid);		/* its process has gone, its number perhaps another's now */
+			e->owner = 0;
+		}
+		if ( e->owner == 0 ) return e;
+	}
+	if ( kc_n >= kc_cap ) {
+		cap = ( kc_cap > 0 ) ? kc_cap * 2 : 16;
+		t = (KCSLOT **)Kcalloc((SZ)cap, sizeof(KCSLOT *));
+		if ( t == NULL ) return NULL;
+		for ( i = 0; i < kc_n; i++ ) t[i] = kc_tab[i];
+	}
+	e = (KCSLOT *)Kcalloc(1, sizeof(KCSLOT));
+	if ( e == NULL ) {
+		if ( t != kc_tab ) Kfree(t);
+		return NULL;
+	}
+	t[kc_n] = e;
+	kc_tab = t;
+	kc_cap = cap;
+	kc_n++;
+	return e;
+}
+
 LOCAL INT svc_kc_open( void )
 {
-	T_RPRC	r;
-	INT	i, slot = -1, kid;
+	KCSLOT	*e;
+	INT	kid;
 
-	for ( i = 0; i < KC_SESS_MAX; i++ ) {
-		if ( kc_owner[i] > 0 && ts_ref_prc(kc_owner[i], &r) < E_OK ) {
-			kc_close(kc_kid[i]);		/* its process has gone */
-			kc_owner[i] = 0;
-		}
-		if ( kc_owner[i] == 0 && slot < 0 ) slot = i;
+	if ( !kc_lock() ) return E_SYS;
+	e = kc_free_slot();
+	if ( e == NULL ) {
+		tk_unl_mtx(kc_mtx);
+		return E_NOMEM;
 	}
-	if ( slot < 0 ) return E_LIMIT;
 	kid = kc_open();
-	if ( kid <= 0 ) return ( kid < 0 ) ? kid : E_LIMIT;
-	kc_owner[slot] = ts_get_pid();
-	kc_kid[slot] = kid;
-	kc_roman[slot] = -1;
+	if ( kid <= 0 ) {
+		tk_unl_mtx(kc_mtx);
+		return ( kid < 0 ) ? kid : E_LIMIT;
+	}
+	e->kid = kid;
+	e->roman = -1;
+	kc_prc_of(ts_get_pid(), &e->prc);
+	e->owner = ts_get_pid();
+	tk_unl_mtx(kc_mtx);
 	return kid;
 }
 
+/* Under kc_mtx, as opening is: a slot given back is not taken by an opening between the two */
 LOCAL ER svc_kc_close( INT kid )
 {
-	INT	i = kc_slot(kid);
+	INT	i;
 
-	if ( i < 0 ) return E_ID;
+	if ( !kc_lock() ) return E_SYS;
+	i = kc_slot(kid);
+	if ( i < 0 ) {
+		tk_unl_mtx(kc_mtx);
+		return E_ID;
+	}
 	kc_close(kid);
-	kc_owner[i] = 0;
+	kc_tab[i]->owner = 0;
+	tk_unl_mtx(kc_mtx);
 	return E_OK;
 }
 
@@ -2830,18 +3358,29 @@ LOCAL INT svc_kc_hid_key( INT kid, UINT key, UINT mods, UINT mode, T_KCOUT *out 
 	T_KCOUT	*o;
 
 	if ( i < 0 ) return E_ID;
+	if ( kc_front() < E_OK ) return E_BUSY;
 	if ( !user_ok(out, sizeof(*out), TRUE) ) return E_MACV;
 	if ( ( mode & WM_MODE_ALPH ) != 0 ) {
 		return KC_NOTMINE;
 	}
 	roman = ( ( mode & WM_MODE_ROMAN ) != 0 ) ? 1 : 0;
-	if ( roman != kc_roman[i] ) {
+	if ( roman != kc_tab[i]->roman ) {
 		(void)kc_input(kid, roman ? TSMOZC_M_ROMAN : 0);
-		kc_roman[i] = roman;
+		kc_tab[i]->roman = roman;
 	}
 	if ( shift ) stat |= TSMOZC_S_SHIFT;
 	if ( ( mode & WM_MODE_KANA ) != 0 ) stat |= TSMOZC_S_KANA;
 	code = kc_code_key(key, mods);
+	if ( code == TSMOZC_K_PG_U || code == TSMOZC_K_PG_D ) {
+		/* while candidates are listed the page keys turn the list's pages, as in a box of a panel */
+		UB	*lb = (UB *)Kmalloc(256);
+		INT	cnt = 0, first = 0, total = 0;
+
+		if ( lb != NULL && kc_list(kid, lb, 256, &cnt, &first, &total) > 0 && cnt > 0 ) {
+			code = ( code == TSMOZC_K_PG_U ) ? TSMOZC_K_LIST_PREV : TSMOZC_K_LIST_NEXT;
+		}
+		if ( lb != NULL ) Kfree(lb);
+	}
 	if ( code == 0 ) {
 		ch = wm_key_char(key, mods);
 		code = roman ? ( ( ch > 0x20 && ch < 0x7F ) ? ch : 0 ) : kc_kana_key_m(key, mods);
@@ -2860,6 +3399,7 @@ LOCAL INT svc_kc_choose( INT kid, INT n, T_KCOUT *out )
 	INT	r;
 
 	if ( kc_slot(kid) < 0 ) return E_ID;
+	if ( kc_front() < E_OK ) return E_BUSY;
 	if ( !user_ok(out, sizeof(*out), TRUE) ) return E_MACV;
 	o = (T_KCOUT *)Kmalloc(sizeof(T_KCOUT));
 	if ( o == NULL ) return E_NOMEM;
@@ -2874,6 +3414,7 @@ LOCAL INT svc_kc_list( INT kid, UB *buf, INT size, INT *p_count, INT *p_first, I
 	INT	r, count = 0, first = 0, total = 0;
 
 	if ( kc_slot(kid) < 0 ) return E_ID;
+	if ( kc_front() < E_OK ) return E_BUSY;
 	if ( size <= 0 || size > 65536 ) return E_PAR;
 	if ( !user_ok(buf, size, TRUE) || !user_ok(p_count, sizeof(INT), TRUE)
 	  || !user_ok(p_first, sizeof(INT), TRUE) || !user_ok(p_total, sizeof(INT), TRUE) ) return E_MACV;
@@ -2921,6 +3462,14 @@ LOCAL ER svc_wm_msg_put( CONST UB *utf8 )
  * write the user information it is kept in; the windows' look by
  * whoever may write the machine's settings; any other only by an
  * administrator, since it is what every window is drawn with.
+ *
+ * The table is the one of the screen, which shows the active session:
+ * it is written from that session alone, and from the system's
+ * (knl_ses_at_front; design 8.7.8). A person's setting written from a
+ * session behind is theirs to keep in their ユーザ情報, which the program
+ * writes: it is taken (wm_conf_apply) when their session is the active
+ * one again, and E_OK is answered without the table changing. Anything
+ * else from there is refused (E_BUSY).
  */
 LOCAL UW svc_wm_look( UINT num )
 {
@@ -2952,7 +3501,13 @@ LOCAL ER svc_wm_set_look( UINT num, UW value )
 		if ( (INT)value < it->lo || (INT)value > it->hi ) {
 			return E_PAR;
 		}
+		if ( !knl_ses_at_front(ts_get_pid()) ) {
+			return E_OK;			/* kept in the person's ユーザ情報 only, taken when they are back */
+		}
 		return knl_look_setting(num, value);	/* a person's setting, not the scheme's */
+	}
+	if ( !knl_ses_at_front(ts_get_pid()) ) {
+		return E_BUSY;
 	}
 	if ( cf_look_look(num) != NULL ) {
 		/* the windows' look: on every window with a frame, at once */
@@ -2967,15 +3522,43 @@ LOCAL ER svc_wm_set_look( UINT num, UW value )
 }
 
 /* A key typed by a screen keyboard: its window, by a key that may write it */
+/*
+ * While the login gate is on (wm_login_gate) only the screen keyboard
+ * started for the login, lock and first-user screens may type or set
+ * where a finger presses: no other process reaches those screens.
+ */
+LOCAL BOOL login_gate_bars( void )
+{
+	ID	helper;
+
+	if ( !wm_login_gated() ) {
+		return FALSE;
+	}
+	helper = wm_login_helper();
+	return (BOOL)( helper <= 0 || ts_get_pid() != helper );
+}
+
+/*
+ * A key typed by a screen keyboard, or the places of a window where a
+ * finger presses, go to a window of the caller's own session alone
+ * (design 8.7.8 安全の境目, wm_ses_reach): a key that may write another
+ * person's window -- one they were given, or an administrator's -- does
+ * not reach into their session. A key goes in only while the caller's
+ * session is the one on the screen.
+ */
 LOCAL ER svc_wm_key_put( ID key, UINT code, UINT mods )
 {
 	TS_UUID	u;
 	INT	wid;
-	ER	er = knl_ob_key_uuid(key, OB_OP_WRITE, &u);
+	ER	er;
 
+	if ( login_gate_bars() ) return E_OACV;
+	er = knl_ob_key_uuid(key, OB_OP_WRITE, &u);
 	if ( er < E_OK ) return er;
 	wid = wm_obj_wid(&u);
 	if ( wid <= 0 ) return E_OBJ;
+	er = wm_ses_reach(ts_get_pid(), wid, TRUE);
+	if ( er < E_OK ) return er;
 	return wm_obj_key_put(wid, code, mods);
 }
 
@@ -2988,12 +3571,16 @@ LOCAL ER svc_wm_press_area( ID key, CONST T_DPRECT *r, INT n )
 	TS_UUID		u;
 	T_DPRECT	*k = NULL;
 	INT		wid;
-	ER		er = knl_ob_key_uuid(key, OB_OP_WRITE, &u);
+	ER		er;
 
+	if ( login_gate_bars() ) return E_OACV;
+	er = knl_ob_key_uuid(key, OB_OP_WRITE, &u);
 	if ( er < E_OK ) return er;
-	if ( n < 0 || n > WM_PRESS_RECTS ) return E_PAR;
+	if ( n < 0 || (SZ)n > (SZ)0x7FFFFFFF / (SZ)sizeof(T_DPRECT) ) return E_PAR;
 	wid = wm_obj_wid(&u);
 	if ( wid <= 0 ) return E_OBJ;
+	er = wm_ses_reach(ts_get_pid(), wid, FALSE);
+	if ( er < E_OK ) return er;
 	if ( n > 0 ) {
 		if ( !user_ok(r, (SZ)n * (SZ)sizeof(T_DPRECT), FALSE) ) return E_MACV;
 		k = (T_DPRECT *)Kmalloc((SZ)n * (SZ)sizeof(T_DPRECT));
@@ -3048,6 +3635,58 @@ LOCAL ER svc_km_set( CONST T_KMSTATE *st, UINT what )
 	}
 	(void)ob_cls_obj(k);
 	return km_set(&s, what);
+}
+
+LOCAL ER svc_km_getv( T_KMSTATEV *st )
+{
+	T_KMSTATEV	*s;
+	ER		er;
+
+	if ( !user_ok(st, sizeof(*st), TRUE) ) {
+		return E_MACV;
+	}
+	s = (T_KMSTATEV *)Kmalloc(sizeof(*s));
+	if ( s == NULL ) {
+		return E_NOMEM;
+	}
+	er = km_getv(s);
+	if ( er >= E_OK ) {
+		knl_ua_put(st, s, sizeof(*s));
+	}
+	Kfree(s);
+	return er;
+}
+
+/* The same as svc_km_set, for every key */
+LOCAL ER svc_km_setv( CONST T_KMSTATEV *st, UINT what )
+{
+	T_KMSTATEV	*s;
+	TS_UUID		u;
+	ID		k;
+	INT		n;
+	ER		er;
+
+	if ( !user_ok(st, sizeof(*st), FALSE) ) {
+		return E_MACV;
+	}
+	if ( ob_fnd_sys(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, &u) < E_OK ) {
+		return E_SYS;
+	}
+	for ( n = 0; ( k = ob_opn_obj(&u, OB_OP_WRITE | OB_O_WEXCL) ) == E_BUSY && n < 100; n++ ) {
+		tk_dly_tsk(10);
+	}
+	if ( k < E_OK ) {
+		return ( k == E_NOEXS ) ? E_NOEXS : E_OACV;
+	}
+	(void)ob_cls_obj(k);
+	s = (T_KMSTATEV *)Kmalloc(sizeof(*s));
+	if ( s == NULL ) {
+		return E_NOMEM;
+	}
+	knl_ua_get(s, st, sizeof(*s));
+	er = km_setv(s, what);
+	Kfree(s);
+	return er;
 }
 
 LOCAL INT svc_km_label( UINT what, UINT code, UINT mods, char *buf, INT max )
@@ -3186,6 +3825,9 @@ LOCAL ER svc_wm_grab_screen( UW *dst, INT pitch, CONST T_DPRECT *r, BOOL pointer
 	h = k.bottom - k.top;
 	if ( w <= 0 || h <= 0 || pitch < w ) return E_PAR;
 	if ( !user_ok(dst, ( (SZ)( h - 1 ) * pitch + w ) * (SZ)sizeof(UW), TRUE) ) return E_MACV;
+	/* only while the caller's session is on the screen: never another person's, nor the login's (wm_ses_screen) */
+	er = wm_ses_screen(ts_get_pid());
+	if ( er < E_OK ) return er;
 	rows = GRAB_BAND / w;
 	if ( rows < 1 ) rows = 1;
 	if ( rows > h ) rows = h;
@@ -3237,6 +3879,15 @@ LOCAL ER svc_wm_grab_window( T_WMGRAB *ug )
 	if ( !user_ok(ug, sizeof(*ug), TRUE) ) return E_MACV;
 	knl_ua_get(&g, ug, sizeof(g));
 	if ( g.maxw <= 0 || g.maxh <= 0 || g.pitch < g.maxw ) return E_PAR;
+	/*
+	 * a window of the caller's session alone, while that session is on
+	 * the screen (wm_ses_reach), and none while the screens of the login
+	 * and the lock are up (wm_ses_screen): what is typed there is shown
+	 */
+	if ( ts_get_pid() > 0 && wm_login_gated() ) return E_OACV;
+	er = wm_ses_reach(ts_get_pid(), g.wid, TRUE);
+	if ( er == E_ID ) return E_NOEXS;
+	if ( er < E_OK ) return er;
 	if ( !user_ok(g.dst, ( (SZ)( g.maxh - 1 ) * g.pitch + g.maxw ) * (SZ)sizeof(UW), TRUE) ) return E_MACV;
 	rows = GRAB_BAND / g.maxw;
 	if ( rows < 1 ) rows = 1;
@@ -3281,7 +3932,9 @@ LOCAL ER svc_wm_draw_bar( INT gid, CONST T_DPRECT *r, CONST T_WMBAR *b, BOOL acr
  * only the one that opened it; so a process's call is done by a task
  * of the kernel's, one call at a time, and what goes in and comes out
  * passes through memory of the kernel's. What a process puts in and
- * takes out is the person's, as the desktop's windows' is.
+ * takes out is the person's, as the desktop's windows' is. The task
+ * works for the caller's session (knl_ses_work), so that the call uses
+ * that session's tray.
  */
 #define TJ_PSH		1
 #define TJ_ADD		2
@@ -3293,19 +3946,20 @@ LOCAL ER svc_wm_draw_bar( INT gid, CONST T_DPRECT *r, CONST T_WMBAR *b, BOOL acr
 #define TJ_MOV		8
 #define TJ_DEL		9
 #define TJ_CLR		10
+#define TJ_STSV		11
 #define TJ_BYTES_MAX	( 16 * 1024 * 1024 )	/* bytes of one set going in or one record coming out */
 #define TJ_PRI		12
 
 typedef struct {
 	INT	op;
 	INT	level, rec, to, n;
-	T_TRREC	r[TR_REC_MAX];
-	UB	name[TR_NAME_MAX];
-	BOOL	named;
+	T_TRREC	*r;			/* n of them, each one's bytes copied in */
+	UB	*name;			/* the set's name, whole, or NULL */
 	UB	*buf;
 	SZ	size, asz;
 	T_TRSTS	sts;
 	T_TRINF	inf;
+	ID	sid;			/* the caller's session, whose tray the task uses */
 	ER	er;
 } TRJOB;
 
@@ -3322,11 +3976,18 @@ LOCAL void tj_task( INT stacd, void *exinf )
 		if ( tk_wai_sem(tj_go, 1, TMO_FEVR) < E_OK ) {
 			continue;
 		}
+		if ( tj.sid < 0 ) {
+			tj.er = (ER)tj.sid;		/* a process with no session has no tray */
+			(void)tk_sig_sem(tj_done, 1);
+			continue;
+		}
+		(void)knl_ses_work(tj.sid);
 		switch ( tj.op ) {
-		case TJ_PSH:	tj.er = tr_psh_dat(tj.r, tj.n, tj.named ? tj.name : NULL);	break;
+		case TJ_PSH:	tj.er = tr_psh_dat(tj.r, tj.n, tj.name);			break;
 		case TJ_ADD:	tj.er = tr_add_dat(tj.r, tj.n);				break;
 		case TJ_SET:	tj.er = tr_set_dat(( tj.n > 0 ) ? tj.r : NULL, tj.n);		break;
 		case TJ_STS:	tj.er = tr_get_sts(&tj.sts);					break;
+		case TJ_STSV:	tj.er = tr_get_stsv((T_TRSTSV *)tj.buf, tj.size);		break;
 		case TJ_REF:	tj.er = tr_ref_rec(tj.level, tj.rec, &tj.inf);			break;
 		case TJ_REA:	tj.er = tr_rea_rec(tj.level, tj.rec, tj.buf, tj.size, &tj.asz);	break;
 		case TJ_SEL:	tj.er = tr_sel_dat(tj.level);					break;
@@ -3393,6 +4054,7 @@ LOCAL ER tj_begin( void )
 LOCAL ER tj_run( INT op )
 {
 	tj.op = op;
+	tj.sid = knl_ses_of(ts_get_pid());
 	(void)tk_sig_sem(tj_go, 1);
 	(void)tk_wai_sem(tj_done, 1, TMO_FEVR);
 	return tj.er;
@@ -3402,10 +4064,14 @@ LOCAL void tj_end( void )
 {
 	INT	i;
 
-	for ( i = 0; i < tj.n && i < TR_REC_MAX; i++ ) {
+	for ( i = 0; tj.r != NULL && i < tj.n; i++ ) {
 		if ( tj.r[i].data != NULL ) Kfree((void *)tj.r[i].data);
 	}
+	if ( tj.r != NULL ) Kfree(tj.r);
+	if ( tj.name != NULL ) Kfree(tj.name);
 	if ( tj.buf != NULL ) Kfree(tj.buf);
+	tj.r = NULL;
+	tj.name = NULL;
 	tj.buf = NULL;
 	tj.n = 0;
 	(void)tk_unl_mtx(tj_mtx);
@@ -3417,8 +4083,10 @@ LOCAL ER tj_recs( CONST T_TRREC *recs, INT n )
 	SZ	total = 0;
 	INT	i;
 
-	if ( n <= 0 || n > TR_REC_MAX ) return E_PAR;
+	if ( n <= 0 || (SZ)n > TJ_BYTES_MAX / (SZ)sizeof(T_TRREC) ) return E_PAR;
 	if ( !user_ok(recs, sizeof(T_TRREC) * (SZ)n, FALSE) ) return E_MACV;
+	tj.r = (T_TRREC *)Kmalloc(sizeof(T_TRREC) * (SZ)n);
+	if ( tj.r == NULL ) return E_NOMEM;
 	for ( i = 0; i < n; i++ ) {
 		T_TRREC	r;
 
@@ -3450,8 +4118,9 @@ LOCAL ER svc_tr_put( INT op, CONST T_TRREC *recs, INT n, CONST UB *name )
 		er = tj_recs(recs, n);
 	}
 	if ( er >= E_OK && name != NULL ) {
-		tj.named = TRUE;
-		if ( !user_str(name, tj.name, sizeof(tj.name)) ) er = E_MACV;
+		INT	k = user_str_all(name, FALSE, &tj.name);
+
+		if ( k < 0 ) er = (ER)k;
 	}
 	if ( er >= E_OK ) er = tj_run(op);
 	tj_end();
@@ -3481,6 +4150,27 @@ LOCAL ER svc_tr_get_sts( T_TRSTS *sts )
 	if ( ( er = tj_begin() ) < E_OK ) return er;
 	er = tj_run(TJ_STS);
 	if ( er >= E_OK ) knl_ua_put(sts, &tj.sts, sizeof(tj.sts));
+	tj_end();
+	return er;
+}
+
+/* The tray whole: the bytes it takes, copied out when they fit in size (tray.h) */
+LOCAL ER svc_tr_get_stsv( T_TRSTSV *sts, SZ size )
+{
+	ER	er;
+
+	if ( size < 0 || ( size > 0 && ( sts == NULL || !user_ok(sts, size, TRUE) ) ) ) return E_MACV;
+	if ( size > TJ_BYTES_MAX ) size = TJ_BYTES_MAX;
+	if ( ( er = tj_begin() ) < E_OK ) return er;
+	if ( size > 0 ) {
+		tj.buf = (UB *)Kmalloc(size);
+		tj.size = ( tj.buf != NULL ) ? size : 0;
+	}
+	er = ( size > 0 && tj.buf == NULL ) ? E_NOMEM : tj_run(TJ_STSV);
+	/* the whole when it fitted, else the head alone when there was room for it */
+	if ( er >= E_OK && tj.buf != NULL && size >= TR_STSV_HEAD ) {
+		knl_ua_put(sts, tj.buf, ( (SZ)er <= size ) ? (SZ)er : TR_STSV_HEAD);
+	}
 	tj_end();
 	return er;
 }
@@ -3591,6 +4281,11 @@ LOCAL const FP wm_svc_tbl[TSN_WM_MAX + 1] = {
 	[TSN_NUMBER(TSN_WM_PLACE_OPEN)]		= F(svc_wm_place_open),
 	[TSN_NUMBER(TSN_WM_SCREEN_NEW)]		= F(svc_wm_screen_new),
 	[TSN_NUMBER(TSN_WM_SCREEN_OF)]		= F(svc_wm_screen_of),
+	[TSN_NUMBER(TSN_KM_GETV)]	= F(svc_km_getv),
+	[TSN_NUMBER(TSN_KM_SETV)]	= F(svc_km_setv),
+	[TSN_NUMBER(TSN_TR_GET_STSV)]	= F(svc_tr_get_stsv),
+	[TSN_NUMBER(TSN_WM_PANEL_CLONE)]	= F(svc_wm_panel_clone),
+	[TSN_NUMBER(TSN_WM_IDLE_HOLD)]	= F(wm_idle_hold),
 };
 
 /* What went to the console, from where the process had got to */
@@ -3607,7 +4302,8 @@ LOCAL INT svc_tm_log_read( UD *p_pos, UB *buf, INT max )
 		return E_MACV;
 	}
 	knl_ua_get(&pos, p_pos, sizeof(pos));
-	n = UACCESS(tm_log_read(&pos, buf, max));
+	/* everything for an administrator, else the lines of the caller's own session (knl_ses_log_view) */
+	n = UACCESS(tm_log_read_tag(&pos, buf, max, knl_ses_log_view(ts_get_pid())));
 	knl_ua_put(p_pos, &pos, sizeof(pos));
 	return n;
 }
@@ -3620,18 +4316,25 @@ LOCAL INT svc_tm_log_read( UD *p_pos, UB *buf, INT max )
  */
 #define PUT_PIECE	256
 
+/* What a process writes is tagged by its session, so that whose it is is known as it is read (knl_ses_log_view) */
+LOCAL UW svc_tm_tag( void )
+{
+	return knl_ses_tag(knl_ses_of(ts_get_pid()));
+}
+
 LOCAL INT svc_tm_putstring( CONST UB *s )
 {
 	UB	t[PUT_PIECE];
 	INT	i;
 	BOOL	end = FALSE;
+	UW	tag = svc_tm_tag();
 
 	while ( !end ) {
 		for ( i = 0; i < PUT_PIECE - 1; i++ ) {
 			if ( ( i == 0 || ( ( (UBINT)( s + i ) ) & ( PAGE_SIZE - 1 ) ) == 0 )
 			  && !user_ok(s + i, 1, FALSE) ) {
 				t[i] = 0;
-				(void)tm_putstring(t);
+				(void)tm_putstring_tag(tag, t);
 				return E_MACV;
 			}
 			t[i] = UACCESS(s[i]);
@@ -3641,15 +4344,20 @@ LOCAL INT svc_tm_putstring( CONST UB *s )
 			}
 		}
 		t[i] = 0;
-		(void)tm_putstring(t);
+		(void)tm_putstring_tag(tag, t);
 		s += i;
 	}
 	return E_OK;
 }
 
+LOCAL INT svc_tm_putchar( INT c )
+{
+	return tm_putchar_tag(svc_tm_tag(), c);
+}
+
 LOCAL const FP tm_prc_tbl[TSN_TM_MAX + 1] = {
 	[TSN_NUMBER(TSN_TM_PUTSTRING)]	= F(svc_tm_putstring),
-	[TSN_NUMBER(TSN_TM_PUTCHAR)]	= F(tm_putchar),
+	[TSN_NUMBER(TSN_TM_PUTCHAR)]	= F(svc_tm_putchar),
 	[TSN_NUMBER(TSN_TM_LOG_READ)]	= F(svc_tm_log_read),
 };
 
@@ -3669,7 +4377,7 @@ IMPORT const FP knl_sr_svc_tbl[TSN_SR_MAX + 1];
 IMPORT const FP knl_us_svc_tbl[TSN_US_MAX + 1];
 
 /*
- * The table of rights (include/ts/svc.h, docs/tessronos/A-svc.md, 権限の表):
+ * The table of rights (include/ts/svc.h, docs/design/A-svc.md, 権限の表):
  * the calls that act on the whole system and the right each takes. The
  * gateway asks before the call is made; the layers behind ask again
  * where they always did, for the kernel's own callers as well.
@@ -3699,6 +4407,7 @@ LOCAL const SVCRIGHT svc_rights[] = {
 	{ TSN_OB_CNV_VOL,	TSN_RIGHT_ADMIN },
 	{ TSN_WM_SET_LOOK,	TSN_RIGHT_CONF_USER },
 	{ TSN_KM_SET,		TSN_RIGHT_CONF_DEV },
+	{ TSN_KM_SETV,		TSN_RIGHT_CONF_DEV },
 };
 
 /* Whether the credentials let ops on the object named by the string s */
@@ -3802,6 +4511,11 @@ EXPORT UBINT knl_svc_gateway( T_EXCFRAME *frame )
 	TCB	*me = knl_ctxtsk;		/* interrupts are still disabled here */
 	ID	prc = ( me != NULL ) ? me->owner : 0;
 
+	/* a Linux process: its numbers are Linux's, not these classes */
+	if ( prc > 0 && prc < CNF_PID_MAX && knl_lx_prc[prc] != NULL ) {
+		return knl_lx_syscall(frame, prc);
+	}
+
 	if ( cls == TSN_CLASS_TK && no <= TSN_TK_MAX ) {
 		fn = ( prc > 0 ) ? knl_tk_prc_tbl[no] : tk_svc_tbl[no];
 	} else if ( cls == TSN_CLASS_TF && no <= TSN_TS_MAX ) {
@@ -3856,6 +4570,15 @@ EXPORT UBINT knl_svc_gateway( T_EXCFRAME *frame )
 	if ( ( sbx & TS_SBX_ALL ) != 0 ) {
 		UINT	g = sbx_group_of(fncd, KNL_SVC_ARG(frame, 0), KNL_SVC_ARG(frame, 2), prc) & sbx;
 
+		/*
+		 * The objects shut out, but a call of 〈機能〉 held: what it
+		 * opens or makes is judged of the object itself behind the
+		 * gateway (obsvc.c), where its UUID has been read
+		 */
+		if ( ( g & TS_SBX_OBJ ) != 0 && ( fncd == TSN_OB_OPN_OBJ || fncd == TSN_OB_CRE_OBJ )
+		  && knl_sbx_granted(NULL) ) {
+			g &= ~(UINT)TS_SBX_OBJ;
+		}
 		if ( g != 0 ) {
 			ret = sbx_refuse(fncd, g, sbx, prc, TRUE);
 			if ( busy ) {
@@ -3894,12 +4617,16 @@ EXPORT UBINT knl_svc_gateway( T_EXCFRAME *frame )
 	 * knl_prc_call_enter. Drawing and the windows hold the drawing
 	 * environments, the font engine, the screen's order and what the
 	 * call allocated; a task taken down there would leave them half
-	 * changed. A call of any class goes out through knl_prc_call_leave
-	 * while the kernel has met an address of some process's that was
-	 * not there.
+	 * changed. So with the devices a program talks to itself -- its own
+	 * USB devices, the serial ports, the calendar's clock --, whose
+	 * calls hold the USB manager's lock or a driver's. A call of any
+	 * class goes out through knl_prc_call_leave while the kernel has
+	 * met an address of some process's that was not there, and when the
+	 * process is to end: the task then does not go back to the program.
 	 */
 	inside = ( cls == TSN_CLASS_FS || cls == TSN_CLASS_SO || cls == TSN_CLASS_OB
 		|| cls == TSN_CLASS_DP || cls == TSN_CLASS_WM || cls == TSN_CLASS_GP
+		|| cls == TSN_CLASS_US || cls == TSN_CLASS_SR || cls == TSN_CLASS_DT
 		|| fncd == TSN_TS_SPN_PRC || fncd == TSN_TS_SPN_OBJ
 		|| fncd == TSN_TS_LKP_OBJ );
 	if ( inside && knl_prc_call_enter() < E_OK ) {
@@ -3920,7 +4647,7 @@ EXPORT UBINT knl_svc_gateway( T_EXCFRAME *frame )
 		ret = ((SVCFN)fn)(KNL_SVC_ARG(frame, 0), KNL_SVC_ARG(frame, 1), KNL_SVC_ARG(frame, 2),
 				  KNL_SVC_ARG(frame, 3), KNL_SVC_ARG(frame, 4), KNL_SVC_ARG(frame, 5),
 				  KNL_SVC_ARG(frame, 6), KNL_SVC_ARG(frame, 7));
-		if ( inside || knl_prc_kfaults > 0 ) {
+		if ( inside || knl_prc_kfaults > 0 || ( busy && knl_prc_ending() ) ) {
 			knl_prc_call_leave(inside);
 		}
 	}

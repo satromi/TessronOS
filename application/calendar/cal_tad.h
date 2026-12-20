@@ -120,7 +120,6 @@ typedef struct {
 	INT	at, len;
 } CTEL;
 
-/* The <link> elements of a record, in order; how many */
 /* The <link> elements of a record, max at most; with out NULL how many there are */
 IMPORT INT  ct_links( CONST UB *x, INT n, CTEL *out, INT max );
 
@@ -136,18 +135,21 @@ IMPORT BOOL ct_uuid_parse( CONST UB *s, TS_UUID *u );
 
 /* ---------------------------------------------------------------- holidays */
 
-#define CT_HOL_NAME	64
-
 typedef struct {
-	INT	y, m, d;
-	UB	name[CT_HOL_NAME];
+	INT		y, m, d;
+	CONST UB	*name;		/* as long as it is, ending in 0, in the room the reader was given */
 } CTHOL;
 
-/* The lines "YYYY/MM/DD<tab>name" of the 休日 object's text */
-IMPORT INT  ct_hol_text( CONST UB *x, INT n, CTHOL *out, INT max );
+/*
+ * The lines "YYYY/MM/DD<tab>name" of the 休日 object's text. With out NULL:
+ * how many there are, and in *p_room the bytes their names take (what the
+ * caller makes the room of). With out given: the first max of them, their
+ * names in room (*p_room bytes); no name is cut.
+ */
+IMPORT INT  ct_hol_text( CONST UB *x, INT n, CTHOL *out, INT max, UB *room, INT *p_room );
 
-/* The holidays a month record names in its cells (<docmemo text="holiday"/>) */
-IMPORT INT  ct_hol_month( CONST UB *x, INT n, INT y, INT m, CTHOL *out, INT max );
+/* The holidays a month record names in its cells (<docmemo text="holiday"/>), counted and read as ct_hol_text does */
+IMPORT INT  ct_hol_month( CONST UB *x, INT n, INT y, INT m, CTHOL *out, INT max, UB *room, INT *p_room );
 
 IMPORT CONST UB *ct_hol_find( CONST CTHOL *h, INT nh, INT y, INT m, INT d );
 
@@ -302,10 +304,12 @@ IMPORT ER   ct_link_from( T_DTREQ *rq, CONST TS_UUID *parent, CONST TS_UUID *cha
 
 /*
  * What a window opened from a link did to it, as the desktop told it
- * (DT_HOW_LINK_VIEW, DT_HOW_LINK_ADD): the object whose record holds the
- * link and the link's vobjid. For DT_HOW_LINK_VIEW, the attributes to
- * set in the link, as ct_link_edit takes them, their texts in v; how
- * many (none for DT_HOW_LINK_ADD). -1 when the answer is not one. an is
+ * (DT_HOW_LINK_VIEW, DT_HOW_LINK_ADD), or 起動固定 set in 管理情報
+ * (DT_HOW_LINK_KEEP): the object whose record holds the link and the
+ * link's vobjid. For DT_HOW_LINK_VIEW, the attributes to set in the
+ * link, as ct_link_edit takes them, their texts in v; for
+ * DT_HOW_LINK_KEEP, its applist (NULL: taken off), the text in the
+ * answer an; how many (none for DT_HOW_LINK_ADD). -1 when the answer is not one. an is
  * the notice read whole, its tail after it; what it says is the tail's
  * text (DT_TAIL_TEXT).
  */

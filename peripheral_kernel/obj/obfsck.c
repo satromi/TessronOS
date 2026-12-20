@@ -10,7 +10,7 @@
 /*
  *	obfsck.c
  *	The file manager's side of the disk check (ts/tsfsck.h,
- *	docs/tessronos/07-filesystem.md 7.5)
+ *	docs/design/07-filesystem.md 7.5)
  *
  *	Which native volumes the machine has: every partition of every disk
  *	the device management knows whose superblock says it is one, whether
@@ -26,9 +26,10 @@
  *	that nothing has an object of it open while the repair writes. What
  *	that repair found and did is kept for the accessory to show.
  *
- *	The conversion of a volume to the format's version 5 (7.3) is done
- *	the same way: the system volume at start, before it is attached,
- *	when it is of version 4 (and any volume asked for with CONVREQ);
+ *	The conversion of a volume to the format's newest version, 6 (7.3),
+ *	is done the same way: the system volume at start, before it is
+ *	attached, when it is of version 4 or 5 (and any volume asked for
+ *	with CONVREQ);
  *	another volume at once, taken off for it when it is attached. What
  *	the conversion at start did is kept for the desktop's notice.
  */
@@ -44,6 +45,7 @@
 #include <ts/tsfsck.h>
 #include <ts/crc32c.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 #define CHK_BOOT_EV	64		/* events the list of the repair at start is first taken for */
 #define SB_VERSION	8
@@ -165,8 +167,9 @@ LOCAL BOOL read_sb( CONST char *devnm, T_TSFSCKDEV *d )
 			knl_memset(d->label, 0, sizeof(d->label));
 			knl_memcpy(d->label, buf + SB_LABEL, n);
 			d->blocks = rd64(buf + SB_TOTAL);
-			d->format = ( ( rd64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT5 ) != 0 )
-				  ? TSFSBLK_VERSION5 : rd32(buf + SB_VERSION);
+			d->format = ( ( rd64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT6 ) != 0 ) ? TSFSBLK_VERSION6
+				  : ( ( rd64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT5 ) != 0 ) ? TSFSBLK_VERSION5
+				  : rd32(buf + SB_VERSION);
 			d->flags &= ~(UINT)TSFSCK_F_CONVREQ;
 			if ( ( rd64(buf + SB_COMPAT) & TSFSBLK_COMPAT_CONVREQ ) != 0 ) {
 				d->flags |= TSFSCK_F_CONVREQ;
@@ -379,7 +382,7 @@ LOCAL void xref_check( ID vol, UINT mode, T_TSFSCK *res, FP_TSFSCK fn, void *ctx
 
 	er = knl_obxref_check(vol, fix, res, fn, ctx);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"ob: links from other volumes not checked (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: links from other volumes not checked (%d)\n", (INT)er);
 		return;
 	}
 	if ( !fix ) {
@@ -423,7 +426,7 @@ EXPORT ER ob_chk_run( CONST char *devnm, UINT mode, T_TSFSCK *res, FP_TSFSCK fn,
 		if ( knl_obfile_detach(devnm) >= E_OK ) {
 			detached = TRUE;
 			vol = 0;
-			tm_printf((UB *)"ob: %s taken off to be repaired\n", devnm);
+			DLOG(OB, (UB *)"ob: %s taken off to be repaired\n", devnm);
 		} else {
 			inuse = TRUE;
 		}
@@ -455,7 +458,7 @@ EXPORT ER ob_chk_run( CONST char *devnm, UINT mode, T_TSFSCK *res, FP_TSFSCK fn,
 	if ( detached ) {
 		ER	ea = knl_obfile_attach(devnm, TSFS_STORE_BLK);
 
-		tm_printf((UB *)"ob: %s put back (%d)\n", devnm, (INT)ea);
+		DLOG(OB, (UB *)"ob: %s put back (%d)\n", devnm, (INT)ea);
 		if ( er >= E_OK && ea < E_OK ) {
 			er = ea;
 		}
@@ -570,10 +573,10 @@ EXPORT ER knl_ob_chk_boot( CONST char *sysvol )
 		mode = mode * 10 + (UINT)( line[i] - '0' );
 	}
 	if ( sysvol != NULL && !same_name(boot_dev, sysvol) ) {
-		tm_printf((UB *)"ob: the disk repair asked for %s, which is not the system volume\n", boot_dev);
+		DLOG(OB, (UB *)"ob: the disk repair asked for %s, which is not the system volume\n", boot_dev);
 		return E_PAR;
 	}
-	tm_printf((UB *)"ob: %s is repaired before it is used (mode 0x%x)\n", boot_dev, mode);
+	DLOG(OB, (UB *)"ob: %s is repaired before it is used (mode 0x%x)\n", boot_dev, mode);
 	if ( boot_ev != NULL ) {
 		Kfree(boot_ev);
 		boot_ev = NULL;
@@ -588,10 +591,10 @@ EXPORT ER knl_ob_chk_boot( CONST char *sysvol )
 	er = ts_chk_vol(vol, mode | TSFSCK_REPAIR | TSFSCK_ALONE, &boot_res, keep_ev, NULL);
 	(void)ts_cls_vol(vol);
 	boot_done = (BOOL)( er >= E_OK );
-	tm_printf((UB *)"ob: the repair of %s: %d found, %d left (%d)\n", boot_dev,
+	DLOG(OB, (UB *)"ob: the repair of %s: %d found, %d left (%d)\n", boot_dev,
 		  boot_res.problems, boot_res.remaining, (INT)er);
 	if ( boot_lost > 0 ) {
-		tm_printf((UB *)"ob: %d events of the repair of %s were not kept: no memory\n", boot_lost, boot_dev);
+		DLOG(OB, (UB *)"ob: %d events of the repair of %s were not kept: no memory\n", boot_lost, boot_dev);
 	}
 	return er;
 }
@@ -615,7 +618,7 @@ EXPORT void knl_ob_chk_boot_forget( void )
 	tk_unl_mtx(chk_mtx);
 }
 
-/* ---------------------------------------------------------------- the conversion to version 5 */
+/* ---------------------------------------------------------------- the conversion to the newest version */
 
 /*
  * The events of the check the conversion at start made, kept as those
@@ -680,37 +683,37 @@ LOCAL ER cnv_one( CONST char *devnm, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn, vo
 	ER		er;
 
 	knl_memset(res, 0, sizeof(*res));
-	tm_printf((UB *)"tsfs: %s: convert: checking\n", devnm);
+	DLOG(OB, (UB *)"tsfs: %s: convert: checking\n", devnm);
 	bvol = ts_obj_mount(devnm);
 	if ( bvol <= 0 ) {
 		res->state = TSFSCNV_S_FAILED;
 		res->er = ( bvol < 0 ) ? (ER)bvol : E_SYS;
-		tm_printf((UB *)"tsfs: %s: convert: not opened (%d)\n", devnm, (INT)res->er);
+		DLOG(OB, (UB *)"tsfs: %s: convert: not opened (%d)\n", devnm, (INT)res->er);
 		return res->er;
 	}
 	er = ts_cnv_vol(bvol, mode, res, fn, ctx);
-	tm_printf((UB *)"tsfs: %s: convert: checked in %d ms: %d objects, %d records, %d links, %d blocks read, %d found\n",
+	DLOG(OB, (UB *)"tsfs: %s: convert: checked in %d ms: %d objects, %d records, %d links, %d blocks read, %d found\n",
 		  devnm, (INT)res->check_ms, (INT)res->ck.objects, (INT)res->ck.records, (INT)res->ck.links,
 		  (INT)res->ck.checked, res->ck.problems);
 	switch ( res->state ) {
 	case TSFSCNV_S_DONE:
-		tm_printf((UB *)"tsfs: %s: convert: done in %d ms (%d)\n", devnm, (INT)res->total_ms, (INT)res->er);
+		DLOG(OB, (UB *)"tsfs: %s: convert: done in %d ms (%d)\n", devnm, (INT)res->total_ms, (INT)res->er);
 		break;
 	case TSFSCNV_S_NOTV4:
-		tm_printf((UB *)"tsfs: %s: convert: not a volume of version 4\n", devnm);
+		DLOG(OB, (UB *)"tsfs: %s: convert: not a volume of version 4 or 5\n", devnm);
 		break;
 	case TSFSCNV_S_DAMAGE:
-		tm_printf((UB *)"tsfs: %s: convert: not converted, the check found %d problems\n", devnm, res->ck.problems);
+		DLOG(OB, (UB *)"tsfs: %s: convert: not converted, the check found %d problems\n", devnm, res->ck.problems);
 		break;
 	default:
-		tm_printf((UB *)"tsfs: %s: convert: failed (%d)\n", devnm, (INT)res->er);
+		DLOG(OB, (UB *)"tsfs: %s: convert: failed (%d)\n", devnm, (INT)res->er);
 		break;
 	}
 	if ( res->state != TSFSCNV_S_DONE && unask && ts_ref_vol_blk(bvol, &sb) >= E_OK
-	  && ( sb.compat & TSFSBLK_COMPAT_CONVREQ ) != 0 && ( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) == 0 ) {
+	  && ( sb.compat & TSFSBLK_COMPAT_CONVREQ ) != 0 && ( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) == 0 ) {
 		ER	eq = ts_blk_convreq(bvol, FALSE);
 
-		tm_printf((UB *)"tsfs: %s: convert: the request taken off (%d)\n", devnm, (INT)eq);
+		DLOG(OB, (UB *)"tsfs: %s: convert: the request taken off (%d)\n", devnm, (INT)eq);
 	}
 	(void)ts_obj_unmount(bvol);
 	return er;
@@ -718,7 +721,7 @@ LOCAL ER cnv_one( CONST char *devnm, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn, vo
 
 /*
  * At start, before the system volume is attached: the system volume
- * converted when it is of version 4, every other native volume when it
+ * converted when it is of version 4 or 5, every other native volume when it
  * has CONVREQ. What came of the system volume is kept (of another one
  * when the system volume was not tried) for the desktop's notice and
  * ディスク修復.
@@ -752,7 +755,7 @@ EXPORT ER knl_ob_conv_boot( CONST char *sysvol )
 	}
 	for ( i = 0; i < n; i++ ) {
 		sys = (BOOL)( sysvol != NULL && same_name(d[i].devnm, sysvol) );
-		if ( sys ? ( d[i].format != TSFSBLK_VERSION ) : ( ( d[i].flags & TSFSCK_F_CONVREQ ) == 0 ) ) {
+		if ( sys ? ( d[i].format >= TSFSBLK_VERSION_CUR ) : ( ( d[i].flags & TSFSCK_F_CONVREQ ) == 0 ) ) {
 			continue;
 		}
 		if ( d[i].attached || knl_ob_chk_busy((CONST char *)d[i].devnm) ) {
@@ -766,7 +769,7 @@ EXPORT ER knl_ob_conv_boot( CONST char *sysvol )
 			cnv_done = TRUE;
 			kept_sys = sys;
 			if ( cnv_lost > 0 ) {
-				tm_printf((UB *)"tsfs: %s: convert: %d events of the check not kept: no memory\n",
+				DLOG(OB, (UB *)"tsfs: %s: convert: %d events of the check not kept: no memory\n",
 					  d[i].devnm, cnv_lost);
 			}
 		} else {
@@ -875,7 +878,7 @@ EXPORT ER ob_cnv_run( CONST char *devnm, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn
 	if ( is_system(devnm) ) {
 		return E_RONLY;			/* converted at start, before it is attached */
 	}
-	if ( d.format != TSFSBLK_VERSION ) {
+	if ( d.format >= TSFSBLK_VERSION_CUR ) {
 		res->state = TSFSCNV_S_NOTV4;
 		return E_OK;
 	}
@@ -891,11 +894,11 @@ EXPORT ER ob_cnv_run( CONST char *devnm, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn
 		if ( knl_obfile_detach(devnm) < E_OK ) {
 			res->ck.inuse = TRUE;	/* an object of it is open */
 			er = E_BUSY;
-			tm_printf((UB *)"tsfs: %s: convert: in use, not converted\n", devnm);
+			DLOG(OB, (UB *)"tsfs: %s: convert: in use, not converted\n", devnm);
 			goto out;
 		}
 		detached = TRUE;
-		tm_printf((UB *)"ob: %s taken off to be converted\n", devnm);
+		DLOG(OB, (UB *)"ob: %s taken off to be converted\n", devnm);
 	}
 	er = cnv_one(devnm, mode, res, fn, ctx, TRUE);
 
@@ -906,7 +909,7 @@ EXPORT ER ob_cnv_run( CONST char *devnm, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn
 	if ( detached ) {
 		ER	ea = knl_obfile_attach(devnm, TSFS_STORE_BLK);
 
-		tm_printf((UB *)"ob: %s put back (%d)\n", devnm, (INT)ea);
+		DLOG(OB, (UB *)"ob: %s put back (%d)\n", devnm, (INT)ea);
 		if ( er >= E_OK && ea < E_OK ) {
 			er = ea;
 		}
@@ -937,7 +940,7 @@ EXPORT ER ob_cnv_request( CONST char *devnm, BOOL on )
 	if ( !read_sb(devnm, &d) ) {
 		return E_NOEXS;
 	}
-	if ( d.format != TSFSBLK_VERSION ) {
+	if ( d.format >= TSFSBLK_VERSION_CUR ) {
 		return E_OBJ;
 	}
 	bvol = ts_vol_blk_of(devnm);
@@ -962,7 +965,7 @@ EXPORT ER ob_cnv_request( CONST char *devnm, BOOL on )
 		chk_busy[0] = 0;
 		tk_unl_mtx(chk_mtx);
 	}
-	tm_printf((UB *)"tsfs: %s: convert: the request %s (%d)\n", devnm, on ? "set" : "taken off", (INT)er);
+	DLOG(OB, (UB *)"tsfs: %s: convert: the request %s (%d)\n", devnm, on ? "set" : "taken off", (INT)er);
 	return er;
 }
 

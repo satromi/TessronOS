@@ -15,7 +15,7 @@ click 200 195
 wait 300
 click 200 195 1
 wait 800
-move 208 435
+move 208 455
 wait 1000
 shot exec_template
 click 800 700
@@ -23,18 +23,18 @@ wait 800
 click 800 700
 wait 800
 apps 019a4370-3819-79a2-9758-881e1e0de90a basic-text-editor basic-figure-editor virtual-object-list basic-calc-editor basic-slide base-calendar tessronos-microcard tessronos-techo web-browser archive-manager kana-typing-trainer microscript
-click 60 131
+click 60 99
 wait 300
-click 60 131 1
+click 60 99 1
 wait 800
-move 68 372
+move 68 360
 wait 800
-move 150 372
+move 150 360
 wait 200
-move 220 592
+move 220 580
 wait 500
 shot exec_many
-click 220 592
+click 220 580
 expect cabinet: chosen exec.app
 wait 3000
 shot exec_many_ran

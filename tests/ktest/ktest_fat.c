@@ -1071,6 +1071,18 @@ LOCAL void test_rename_dir( void )
 
 	if ( nup == 0 ) KT_SKIP("no FAT volume");
 	EACH_VOL(v) {
+		pj(top, v->mnt, ( v->bits == 32 ) ? "FATTOPMV" : "TOPMV");
+		if ( v->bits == 32 ) {
+			/*
+			 * A FAT32 root is a chain that grows a cluster when its
+			 * last one is full and never shrinks: the entry the
+			 * directory moved to the root takes below may grow it,
+			 * by what earlier tests left there. Its slot made and
+			 * freed before the count, as for v->dir in test_mount.
+			 */
+			(void)fs_mkdir(top);
+			(void)fs_rmdir(top);
+		}
 		f0 = bfree(v);
 		KT_ASSERT_ER(fs_mkdir(pj(a, v->dir, "RD2")), EX_OK);
 		KT_ASSERT_ER(fs_mkdir(pj(a, v->dir, "RD3")), EX_OK);
@@ -1104,7 +1116,6 @@ LOCAL void test_rename_dir( void )
 		KT_ASSERT_EQ(size_of(pj(a, v->dir, "RD2/MOVED/F.TXT")), 777);
 
 		/* to the root of the volume: ".." names the root */
-		pj(top, v->mnt, ( v->bits == 32 ) ? "FATTOPMV" : "TOPMV");
 		KT_ASSERT_ER(fs_rename(pj(a, v->dir, "RD2/MOVED"), top), EX_OK);
 		KT_ASSERT_ER(fs_stat(pj(a, top, ".."), &st), EX_OK);
 		KT_ASSERT_ER(fs_stat(v->mnt, &st2), EX_OK);
@@ -1548,6 +1559,91 @@ LOCAL void test_check( void )
 	}
 }
 
+/*
+ * A directory whose chain goes round: SUB's first cluster made to be
+ * followed by itself, its entries after . and .. all volume labels, so
+ * that it has no end mark and no free entry. Listing it ends at the most
+ * a directory may hold (each round gives . and .. again) rather than
+ * going round for ever, and a name cannot be made in it. The cluster
+ * and the table put back, SUB reads as before.
+ */
+LOCAL void test_dir_loop( void )
+{
+	static char	p[FS_PATH_MAX];
+	UB	b[BLK_SECTOR_SIZE], *keep;
+	GEOM	g;
+	VOL	*v;
+	UD	spc, rootents, data, sub = 0, was0, was1, s, k;
+	INT	fd, i, n, cnt;
+	static T_DIRENT	de[5];
+
+	if ( nup == 0 ) KT_SKIP("no FAT volume");
+	EACH_UNMOUNTABLE(v) {
+		if ( v->bits == 32 ) continue;
+		KT_ASSERT_ER(fs_detach(v->mnt), EX_OK);
+		KT_ASSERT(geom_open(v, &g));
+		raw_rw(&g, 0, b, FALSE);
+		spc = b[13];
+		rootents = (UD)b[17] | ((UD)b[18] << 8);
+		data = g.root_sect + ( rootents * 32 + BLK_SECTOR_SIZE - 1 ) / BLK_SECTOR_SIZE;
+		for ( s = g.root_sect; s < data && sub == 0; s++ ) {
+			raw_rw(&g, s, b, FALSE);
+			for ( i = 0; i < BLK_SECTOR_SIZE; i += 32 ) {
+				if ( same_bytes(b + i, "SUB        ", 11) && ( b[i + 11] & 0x10 ) != 0 ) {
+					sub = (UD)b[i + 26] | ((UD)b[i + 27] << 8);
+				}
+			}
+		}
+		KT_ASSERT(sub >= 2 && spc > 0);
+		keep = (UB *)Kmalloc((SZ)( spc * BLK_SECTOR_SIZE ));
+		KT_ASSERT(keep != NULL);
+		if ( sub < 2 || spc == 0 || keep == NULL ) {
+			if ( keep != NULL ) Kfree(keep);
+			tk_cls_dev(g.dd, 0);
+			KT_ASSERT_ER(fs_attach("fatfs", v->dev, v->mnt, 0), EX_OK);
+			continue;
+		}
+		s = data + ( sub - 2 ) * spc;
+		for ( k = 0; k < spc; k++ ) {
+			raw_rw(&g, s + k, keep + k * BLK_SECTOR_SIZE, FALSE);
+			knl_memcpy(b, keep + k * BLK_SECTOR_SIZE, BLK_SECTOR_SIZE);
+			for ( i = ( k == 0 ) ? 64 : 0; i < BLK_SECTOR_SIZE; i += 32 ) {
+				knl_memset(b + i, ' ', 11);
+				knl_memset(b + i + 11, 0, 21);
+				b[i + 11] = 0x08;
+			}
+			raw_rw(&g, s + k, b, TRUE);
+		}
+		was0 = fat_ent(&g, 0, sub);
+		was1 = fat_ent(&g, 1, sub);
+		fat_ent_set(&g, 0, sub, sub);
+		fat_ent_set(&g, 1, sub, sub);
+
+		KT_ASSERT_ER(fs_attach("fatfs", v->dev, v->mnt, 0), EX_OK);
+		cnt = 0;
+		fd = fs_open(pj(p, v->mnt, "SUB"), O_RDONLY | O_DIRECTORY);
+		KT_ASSERT(fd >= 0);
+		if ( fd >= 0 ) {
+			while ( ( n = fs_getdents(fd, de, 5) ) > 0 ) cnt += n;
+			fs_close(fd);
+		}
+		KT_ASSERT(cnt >= 2 && cnt <= 2 * (INT)( 65536 / ( spc * 16 ) ));
+		fd = fs_open(pj(p, v->mnt, "SUB/NEW.TXT"), O_WRONLY | O_CREAT);
+		KT_ASSERT(fd < 0);
+		if ( fd >= 0 ) fs_close(fd);
+		KT_ASSERT_ER(fs_detach(v->mnt), EX_OK);
+
+		for ( k = 0; k < spc; k++ ) raw_rw(&g, s + k, keep + k * BLK_SECTOR_SIZE, TRUE);
+		fat_ent_set(&g, 0, sub, was0);
+		fat_ent_set(&g, 1, sub, was1);
+		Kfree(keep);
+		tk_cls_dev(g.dd, 0);
+		KT_ASSERT_ER(fs_attach("fatfs", v->dev, v->mnt, 0), EX_OK);
+		KT_ASSERT(exists(pj(p, v->mnt, "SUB")));
+		sub = 0;
+	}
+}
+
 /* ---------------------------------------------------------------- renames cut off */
 
 /* The last name of a path, and the directory it is in copied to 'dir' */
@@ -1820,6 +1916,7 @@ EXPORT void ktest_fat( void )
 	KT_RUN(test_inuse);
 	KT_RUN(test_fsinfo);
 	KT_RUN(test_check);
+	KT_RUN(test_dir_loop);
 	KT_RUN(test_rename_cut);
 	KT_RUN(test_keep);
 	KT_RUN(test_remount);

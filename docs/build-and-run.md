@@ -1,6 +1,6 @@
 # ビルドと実行の手順
 
-TessronOSをソースからビルドし、Raspberry Pi 5とRaspberry Pi Compute Module 5(以下CM5)で起動する手順と、WindowsのQEMUで試す手順を説明する。設計の詳細は[TessronOS設計書](tessronos.md)の第12章(開発と試験)、第14章(ブラウザ)にある。
+TessronOSをソースからビルドし、Raspberry Pi 5とRaspberry Pi Compute Module 5(以下CM5)で起動する手順と、WindowsのQEMUで試す手順を説明する。設計の詳細は[TessronOS設計書](design.md)の第12章(開発と試験)、第14章(ブラウザ)にある。
 
 ## 1. 必要なもの
 
@@ -40,16 +40,16 @@ swap=16GB
 
 ### 2.2 ツールチェーンとQEMU
 
-WSLのUbuntuで、補助のパッケージを入れてから、リポジトリの`tools/setup_wsl.sh`を実行する。xPackのGCC(aarch64-none-elf-gcc 15.2.1-1.1)とQEMU(9.2.4-1)が`~/.local/xPacks`に入る。root権限は要らない。
+WSLのUbuntuで、補助のパッケージを入れてから、リポジトリの`tools/setup_wsl.sh`を実行する。xPackのQEMU(9.2.4-1)を取り寄せ、GCC(aarch64-none-elf-gcc 15.2.0。binutils、newlib、GDBを含む)を`tools/toolchain/build_toolchain.sh`でソースから作って、どちらも`~/.local/xPacks`に置く。GCCのビルドには、-j8で30分から1時間半ほどかかる(ほかの処理の負荷による)。root権限は要らない。x64のツールチェーンは`tools/toolchain/build_toolchain.sh fetch x86_64 gdb mingw nasm`で作る(設計書12.1.1)。
 
 ```sh
-sudo apt install -y build-essential git curl python3 device-tree-compiler gdb-multiarch
+sudo apt install -y build-essential git curl python3 device-tree-compiler gdb-multiarch bison flex m4 gnupg xz-utils bzip2 file
 cd /mnt/c/home/TessronOS
 ./tools/setup_wsl.sh
 source tools/env.sh
 ```
 
-`source tools/env.sh`は、ビルドする端末ごとに一度実行する(`~/.bashrc`に書いてもよい)。`aarch64-none-elf-gcc --version`で15.2.1と出れば準備ができている。
+`source tools/env.sh`は、ビルドする端末ごとに一度実行する(`~/.bashrc`に書いてもよい)。`aarch64-none-elf-gcc --version`で「TessronOS aarch64 GCC 15.2.0-1」と出れば準備ができている。
 
 ### 2.3 Windows側
 
@@ -139,8 +139,8 @@ python3 tools/gen_chardic.py fetch ~/chardic    # TessronOSの最上位で実行
 
 | もの | 既定の場所 | 環境変数 |
 | --- | --- | --- |
-| Chromium 153.0.8010.36のチェックアウト(depot_toolsで取得し、DEPSの依存を含む) | `~/cr6/src` | `CR` |
-| そのチェックアウトに合うgnとninja | `~/btron-upgrade/gnpkg153/` | `GN`、`NINJA` |
+| Chromium 158.0.8127.99のチェックアウト(depot_toolsで取得し、DEPSの依存を含む) | `~/cr6/src` | `CR` |
+| そのチェックアウトに合うgnとninja | `~/btron-upgrade/gnpkg158/` | `GN`、`NINJA` |
 | ホストのライブラリの代わりのpkg-configの記述 | `~/btron-upgrade/pkgstub` | `PKGSTUB` |
 | コンパイルし直した生成物の置き場 | `~/tessronos-obj` | `OBJ` |
 

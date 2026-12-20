@@ -64,11 +64,16 @@
 
 #include <sys/machine.h>
 #include "kernel.h"
+#include <tm/tmonitor.h>
 #include "sysdepend/sysdepend.h"
 #include <ts/umem.h>
 #include "pfalloc.h"
 #include "space.h"
 #include "umem.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
+
+IMPORT UD knl_pf_free_want( UD want );	/* pfalloc.c: free pages, what a cache keeps given back first */
 
 #define UMEM_FLOOR	4096		/* pages always left to the kernel (16MB) */
 #define UMEM_FIRST	16		/* intervals a list starts with */
@@ -320,8 +325,27 @@ LOCAL void page_gone( T_UMEM *um, UD pa, BOOL hold )
 		um->held = pa;
 		__atomic_store_n(&um->nheld, um->nheld + 1, __ATOMIC_SEQ_CST);
 	} else {
-		knl_free_pages(knl_pa_to_pf(pa), 0);
+		knl_upage_put(pa);
 	}
+}
+
+/*
+ * The entry of the page at va (ent as it is) given the bits attr. A page
+ * shared since fork (PTE_SW_COW) is made the space's own first when it
+ * is to be writable; given to be read or run, it stays shared and
+ * marked, no longer to be made writable by a write.
+ */
+LOCAL ER page_attr( T_SPACE *sp, UBINT va, UD ent, UD attr )
+{
+	if ( ( ent & PTE_SW_COW ) != 0 ) {
+		if ( ENT_EL0_W(attr) ) {
+			if ( !knl_space_cow(sp, va) ) return E_NOMEM;
+			ent = knl_pt_entry(sp->l0_pa, va);
+		} else {
+			attr |= PTE_SW_COW;
+		}
+	}
+	return knl_pt_map(sp->l0_pa, va, ent & PTE_ADDR_MASK, PAGE_SIZE, attr);
 }
 
 /*
@@ -340,7 +364,7 @@ LOCAL ER pages_make( T_UMEM *um, T_SPACE *sp, UBINT s, UBINT e, UINT prot )
 	for ( va = s; va < e; va += PAGE_SIZE ) {
 		if ( knl_pt_entry(sp->l0_pa, va) == 0 ) need++;
 	}
-	if ( need + UMEM_FLOOR > knl_pf_free_count(-1) ) {
+	if ( need + UMEM_FLOOR > knl_pf_free_want(need + UMEM_FLOOR) ) {
 		return E_NOMEM;
 	}
 	for ( va = s; va < e; va += PAGE_SIZE ) {
@@ -368,7 +392,7 @@ LOCAL ER pages_make( T_UMEM *um, T_SPACE *sp, UBINT s, UBINT e, UINT prot )
 				knl_icache_sync((UBINT)PA2VA(ent & PTE_ADDR_MASK), PAGE_SIZE);
 				made_x = TRUE;
 			}
-			if ( knl_pt_map(sp->l0_pa, va, ent & PTE_ADDR_MASK, PAGE_SIZE, attr) != E_OK ) {
+			if ( page_attr(sp, va, ent, attr) != E_OK ) {
 				er = E_NOMEM;
 				break;
 			}
@@ -394,7 +418,7 @@ LOCAL ER pages_jit( T_SPACE *sp, UBINT s, UBINT e )
 		UD	ent = knl_pt_entry(sp->l0_pa, va);
 
 		if ( ent == 0 || ENT_EL0_W(ent) || ENT_EL0_X(ent) ) continue;
-		if ( knl_pt_map(sp->l0_pa, va, ent & PTE_ADDR_MASK, PAGE_SIZE, PTE_PAGE_UDATA) != E_OK ) {
+		if ( page_attr(sp, va, ent, PTE_PAGE_UDATA) != E_OK ) {
 			return E_NOMEM;
 		}
 	}
@@ -414,7 +438,7 @@ LOCAL ER pages_rw( T_SPACE *sp, UBINT s, UBINT e )
 		UD	ent = knl_pt_entry(sp->l0_pa, va);
 
 		if ( ent == 0 || ( ent & ~PTE_ADDR_MASK ) == PTE_PAGE_UDATA ) continue;
-		if ( knl_pt_map(sp->l0_pa, va, ent & PTE_ADDR_MASK, PAGE_SIZE, PTE_PAGE_UDATA) != E_OK ) {
+		if ( page_attr(sp, va, ent, PTE_PAGE_UDATA) != E_OK ) {
 			return E_NOMEM;
 		}
 	}
@@ -430,7 +454,7 @@ LOCAL BOOL page_new( T_UMEM *um, T_SPACE *sp, UBINT va, UD attr )
 	PFRAME	*pf;
 	UD	pa;
 
-	if ( UMEM_FLOOR >= knl_pf_free_count(-1) ) {
+	if ( UMEM_FLOOR >= knl_pf_free_want(UMEM_FLOOR + 1) ) {
 		return FALSE;
 	}
 	pf = knl_alloc_pages(0, ZONE_NORMAL, KAF_ZERO);
@@ -633,6 +657,35 @@ EXPORT ER knl_umem_ctl( T_UMEM **pp, T_SPACE *sp, UBINT va, UD size, UINT prot, 
 }
 
 /*
+ * A page of a stretch the process may touch made for its fault. When
+ * there is no memory for it the access is the process's to end on, as
+ * Linux's out of memory ends a process; the console is told so (the
+ * first few times), for the fault alone does not say that the address
+ * was a good one.
+ */
+#define UMEM_OOM_TELL	8
+
+LOCAL BOOL page_fault_new( T_UMEM *um, T_SPACE *sp, UBINT va, UD attr )
+{
+	static INT	told;
+
+	if ( page_new(um, sp, va, attr) ) {
+		return TRUE;
+	}
+	if ( told < UMEM_OOM_TELL ) {
+		told++;
+		DLOG(SYS, (UB *)"TessronOS: no memory for a page at %lx: %ld pages free, %ld kept for the system\n",
+			  (UD)va, (UD)knl_pf_free_count(-1), (UD)UMEM_FLOOR);
+	}
+	/* each time: the notice of the same key takes the place of the one before */
+	knl_sys_note(SN_ERROR, "mem.out", NULL, NULL, "メモリが足りないため、アプリを終了しました",
+		     "アプリが使うメモリを、これ以上確保できませんでした。\n"
+		     "終了したアプリの保存していない内容は失われています。\n"
+		     "使っていないアプリを終了してから、もう一度開いてください。");
+	return FALSE;
+}
+
+/*
  * A fault of the process at 'va' in its space: 'acc' is the access
  * (UM_ACC_*). In a writable stretch, a page that is not there is made,
  * zero filled and writable, for a read or a write; running it is the
@@ -656,22 +709,22 @@ EXPORT BOOL knl_umem_fault( T_UMEM *um, T_SPACE *sp, UBINT va, UINT acc )
 		  || knl_pt_entry(sp->l0_pa, va) != 0 ) {
 			return FALSE;
 		}
-		return page_new(um, sp, va, PTE_PAGE_UDATA);
+		return page_fault_new(um, sp, va, PTE_PAGE_UDATA);
 	}
 	ent = knl_pt_entry(sp->l0_pa, va);
 	if ( ent == 0 ) {
-		return page_new(um, sp, va, ( acc == UM_ACC_EXEC ) ? PTE_PAGE_UTEXT : PTE_PAGE_UDATA);
+		return page_fault_new(um, sp, va, ( acc == UM_ACC_EXEC ) ? PTE_PAGE_UTEXT : PTE_PAGE_UDATA);
 	}
 	pa = ent & PTE_ADDR_MASK;
 	if ( acc == UM_ACC_EXEC && !ENT_EL0_X(ent) ) {
 		knl_icache_sync((UBINT)PA2VA(pa), PAGE_SIZE);
-		if ( knl_pt_map(sp->l0_pa, va, pa, PAGE_SIZE, PTE_PAGE_UTEXT) != E_OK ) {
+		if ( page_attr(sp, va, ent, PTE_PAGE_UTEXT) != E_OK ) {
 			return FALSE;
 		}
 		knl_sync_cores(sp->ttbr0);
 		um->to_exec++;
 	} else if ( acc == UM_ACC_WRITE && !ENT_EL0_W(ent) ) {
-		if ( knl_pt_map(sp->l0_pa, va, pa, PAGE_SIZE, PTE_PAGE_UDATA) != E_OK ) {
+		if ( page_attr(sp, va, ent, PTE_PAGE_UDATA) != E_OK ) {
 			return FALSE;
 		}
 		um->to_write++;
@@ -748,6 +801,92 @@ EXPORT void knl_umem_wx( T_UMEM *um, T_SPACE *sp, UD out[6] )
 }
 
 /*
+ * What a part of the reservations allows, when all of it allows the
+ * same (*p_prot, TS_MEM_*): a stretch written and run by turns, a
+ * writable one (its pages made or not), or else what the pages there
+ * allow -- pages to be read or run are made at once, so a stretch with
+ * none is TS_MEM_NONE. E_PAR when it is not all reserved, E_OBJ when
+ * its parts allow different things. For what moves the pages
+ * elsewhere (mremap) and must keep what they allow.
+ */
+EXPORT ER knl_umem_prot( T_UMEM *um, T_SPACE *sp, UBINT va, UD size, UINT *p_prot )
+{
+	UBINT	e, pg, next;
+	UINT	pr = TS_MEM_NONE;
+	ER	er;
+
+	size = align_up(size, PAGE_SIZE);
+	er = check_range(va, size);
+	if ( er < E_OK ) return er;
+	if ( um == NULL || ls_find(&um->res, va, va + size) < 0 ) {
+		return E_PAR;
+	}
+	e = va + size;
+	if ( ls_find(&um->jit, va, e) >= 0 ) {
+		*p_prot = TS_MEM_JIT;
+		return E_OK;
+	}
+	if ( ls_find(&um->lazy, va, e) >= 0 ) {
+		*p_prot = TS_MEM_RW;
+		return E_OK;
+	}
+	if ( !ls_free_at(&um->jit, va, e) || !ls_free_at(&um->lazy, va, e) ) {
+		return E_OBJ;
+	}
+	/* the pages there: every one of them, one after the other, alike; or none */
+	pg = knl_pt_next(sp->l0_pa, va, e);
+	if ( pg >= e ) {
+		*p_prot = TS_MEM_NONE;
+		return E_OK;
+	}
+	if ( pg != va ) return E_OBJ;
+	for ( ; pg < e; pg = next ) {
+		UD	ent = knl_pt_entry(sp->l0_pa, pg);
+		UINT	p = TS_MEM_READ | ( ENT_EL0_X(ent) ? TS_MEM_EXEC : 0 );
+
+		if ( ent == 0 || !ENT_EL0_R(ent) || ( pg != va && p != pr ) ) return E_OBJ;
+		pr = p;
+		next = knl_pt_next(sp->l0_pa, pg + PAGE_SIZE, e);
+		if ( next < e && next != pg + PAGE_SIZE ) return E_OBJ;
+	}
+	*p_prot = ( pr == ( TS_MEM_READ | TS_MEM_EXEC ) ) ? TS_MEM_EXEC : pr;
+	return E_OK;
+}
+
+/*
+ * The stretches of space sp mapped for the process in [lo, hi): pages
+ * that follow one another and allow the same, from the lowest, at most
+ * max of them put; how many there are
+ */
+EXPORT INT knl_umem_runs( T_SPACE *sp, UBINT lo, UBINT hi, UBINT *s, UBINT *e, UINT *prot, INT max )
+{
+	UBINT	va, end = 0;
+	UINT	cur = 0, pr;
+	INT	n = 0;
+
+	for ( va = knl_pt_next(sp->l0_pa, lo, hi); va < hi; va = knl_pt_next(sp->l0_pa, va + PAGE_SIZE, hi) ) {
+		UD	ent = knl_pt_entry(sp->l0_pa, va);
+
+		if ( ent == 0 || !ENT_EL0_R(ent) ) continue;
+		pr = TS_MEM_READ | ( ENT_EL0_W(ent) ? TS_MEM_WRITE : 0 ) | ( ENT_EL0_X(ent) ? TS_MEM_EXEC : 0 );
+		if ( n > 0 && va == end && pr == cur ) {
+			end += PAGE_SIZE;
+			if ( n <= max ) e[n - 1] = end;
+			continue;
+		}
+		if ( n < max ) {
+			s[n] = va;
+			e[n] = va + PAGE_SIZE;
+			prot[n] = pr;
+		}
+		n++;
+		cur = pr;
+		end = va + PAGE_SIZE;
+	}
+	return n;
+}
+
+/*
  * Whether pages are held back: read without the lock by the last call
  * of the process with pages lent to a device to come out
  * (knl_prc_call_leave), which then gives them back under it
@@ -764,7 +903,7 @@ EXPORT void knl_umem_flush( T_UMEM *um )
 		UD	pa = um->held;
 
 		um->held = *(UD *)PA2VA(pa);
-		knl_free_pages(knl_pa_to_pf(pa), 0);
+		knl_upage_put(pa);
 	}
 	__atomic_store_n(&um->nheld, 0, __ATOMIC_SEQ_CST);
 }
@@ -791,4 +930,34 @@ EXPORT void knl_umem_free( T_UMEM **pp )
 	Kfree(um->lazy.r);
 	Kfree(um);
 	*pp = NULL;
+}
+
+/*
+ * fork: the child's reservations those of the parent, as they are; the
+ * pages are its space's, copied with it (knl_space_copy)
+ */
+EXPORT ER knl_umem_copy( T_UMEM **pp, T_UMEM *src )
+{
+	T_UMEM	*um;
+	INT	i;
+	ER	er = E_OK;
+
+	if ( src == NULL ) {
+		return E_OK;
+	}
+	um = um_get(pp);
+	if ( um == NULL ) {
+		return E_NOMEM;
+	}
+	for ( i = 0; er >= E_OK && i < src->res.n; i++ ) {
+		er = ls_add(&um->res, src->res.r[i].s, src->res.r[i].e);
+	}
+	for ( i = 0; er >= E_OK && i < src->jit.n; i++ ) {
+		er = ls_add(&um->jit, src->jit.r[i].s, src->jit.r[i].e);
+	}
+	for ( i = 0; er >= E_OK && i < src->lazy.n; i++ ) {
+		er = ls_add(&um->lazy, src->lazy.r[i].s, src->lazy.r[i].e);
+	}
+	um->pages = src->pages;
+	return er;
 }

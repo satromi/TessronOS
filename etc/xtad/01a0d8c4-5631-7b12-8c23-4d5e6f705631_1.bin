@@ -1,0 +1,9 @@
+#include <stdio.h>
+#include "util.h"
+
+/* 漢字のコメント: 全角の文字は2桁を使う */
+int main( void )
+{
+	printf("hello, %s\n", NAME);
+	return 0;
+}

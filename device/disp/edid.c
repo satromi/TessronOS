@@ -11,7 +11,7 @@
  *	edid.c
  *	What a display says of itself in its EDID (VESA E-EDID 1.3 and 1.4,
  *	CTA-861 extensions): who made it, its size, whether it is HDMI and
- *	plays sound, and the modes it offers (docs/tessronos 10.4.9).
+ *	plays sound, and the modes it offers (docs/design 10.4.9).
  *
  *	The modes are listed in the order Linux's DRM adds them
  *	(drm_add_edid_modes): the detailed timings first, of the base block

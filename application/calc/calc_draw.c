@@ -249,25 +249,77 @@ static INT cell_px( CONST CXSTYLE *st )
 	return ( ( st->has & CX_S_SIZE ) && st->size > 0 ) ? px_of(st->size) : 12;
 }
 
-/* Words cut at a letter's edge to fit width, with "…" when they were cut */
+/* Where the k-th letter of a UTF-8 text begins */
+static INT letter_at( CONST char *s, INT k )
+{
+	INT	n = 0;
+
+	while ( s[n] != 0 ) {
+		if ( ( s[n] & 0xC0 ) != 0x80 && k-- == 0 ) break;
+		n++;
+	}
+	return n;
+}
+
+/* Whether the words before n with "…" after them are no wider than width; out kept as it was */
+static BOOL cut_fits( char *out, INT n, INT px, INT width )
+{
+	char	keep[4];
+	BOOL	ok;
+
+	memcpy(keep, out + n, sizeof(keep));
+	strcpy(out + n, "…");
+	ok = (BOOL)( dp_text_width((CONST UB *)out, px) <= width );
+	memcpy(out + n, keep, sizeof(keep));
+	return ok;
+}
+
+/*
+ * Words cut at a letter's edge to fit width, with "…" when they were
+ * cut. out has room for max bytes, 5 more than the words it is to hold.
+ * The cut is looked for by halves, so that a long text costs its
+ * length times the log of it, not its length squared.
+ */
 static INT fit( CONST UB *s, INT px, INT width, char *out, INT max )
 {
-	INT	n;
+	INT	n, nl = 0, lo, hi, best = 0;
 
 	snprintf(out, (size_t)max - 4, "%s", (CONST char *)s);
 	for ( n = 0; out[n] != 0; n++ ) {
 		if ( out[n] == '\n' || out[n] == '\r' || out[n] == '\t' ) out[n] = ' ';
+		if ( ( out[n] & 0xC0 ) != 0x80 ) nl++;
 	}
 	if ( dp_text_width((CONST UB *)out, px) <= width ) return dp_text_width((CONST UB *)out, px);
-	while ( n > 0 ) {
-		do {
-			n--;
-		} while ( n > 0 && ( out[n] & 0xC0 ) == 0x80 );
-		strcpy(out + n, "…");
-		if ( dp_text_width((CONST UB *)out, px) <= width ) break;
+	/* the most letters, fewer than all, that fit with "…"; none fit when it is 0 */
+	lo = 1;
+	hi = nl - 1;
+	while ( lo <= hi ) {
+		INT	mid = lo + ( hi - lo ) / 2;
+
+		if ( cut_fits(out, letter_at(out, mid), px, width) ) {
+			best = mid;
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
 	}
-	if ( n == 0 ) out[0] = 0;
+	if ( best == 0 ) out[0] = 0;
+	else strcpy(out + letter_at(out, best), "…");
 	return dp_text_width((CONST UB *)out, px);
+}
+
+/*
+ * Words cut at a letter's edge to fit width at px points, with "…" when
+ * they were cut, in memory of their own (free it); NULL without memory.
+ */
+char *fit_text( CONST UB *s, INT px, INT width )
+{
+	INT	len = (INT)strlen((CONST char *)s);
+	char	*out = malloc((size_t)len + 5);
+
+	if ( out == NULL ) return NULL;
+	(void)fit(s, px, width, out, len + 5);
+	return out;
 }
 
 /* A side of a frame: its kind drawn as runs */
@@ -445,12 +497,26 @@ static void draw_cell( CONST CXCELL *c, INT col, INT row, CONST T_DPRECT *r, CON
 		return;
 	}
 	{
-		char	w[TEXT_MAX];
+		/*
+		 * The words cut to the cell's width: room for all of them and
+		 * the "…", so that a long cell in a wide column is not cut
+		 * short of its width. Without that memory, the room on the
+		 * stack, which cuts a text longer than it.
+		 */
+		char	wbuf[TEXT_MAX], *wmem = NULL, *w = wbuf;
+		INT	wmax = (INT)sizeof(wbuf), wlen = (INT)strlen((CONST char *)cx_shown(c));
 		INT	tw, x = r->left + 4, y, lpx = px;
 
+		if ( wlen + 5 > wmax ) {
+			wmem = malloc((size_t)wlen + 5);
+			if ( wmem != NULL ) {
+				w = wmem;
+				wmax = wlen + 5;
+			}
+		}
 		/* above and below the line: smaller, raised or lowered */
 		if ( st->has & ( CX_S_SUPER | CX_S_SUB ) ) lpx = px * 3 / 4;
-		tw = fit(cx_shown(c), lpx, r->right - r->left - 8 - ( ( st->has & CX_S_BOLD ) ? 1 : 0 ), w, sizeof(w));
+		tw = fit(cx_shown(c), lpx, r->right - r->left - 8 - ( ( st->has & CX_S_BOLD ) ? 1 : 0 ), w, wmax);
 		y = r->top + ( r->bottom - r->top + px ) / 2 - px / 8;
 		if ( st->has & CX_S_ALIGN ) {
 			if ( strcmp(st->align, "center") == 0 ) x = r->left + ( r->right - r->left - tw ) / 2;
@@ -462,11 +528,13 @@ static void draw_cell( CONST CXCELL *c, INT col, INT row, CONST T_DPRECT *r, CON
 		}
 		if ( st->has & CX_S_SUPER ) y -= px / 3;
 		if ( st->has & CX_S_SUB ) y += px / 4;
-		if ( w[0] == 0 ) return;
-		(void)dp_text(g_gid, x, y, (CONST UB *)w, ink, lpx);
-		if ( st->has & CX_S_BOLD ) (void)dp_text(g_gid, x + 1, y, (CONST UB *)w, ink, lpx);
-		if ( st->has & CX_S_UNDER ) fill(x, y + 2, x + tw, y + 3, ink);
-		if ( st->has & CX_S_STRIKE ) fill(x, y - lpx / 3, x + tw, y - lpx / 3 + 1, ink);
+		if ( w[0] != 0 ) {
+			(void)dp_text(g_gid, x, y, (CONST UB *)w, ink, lpx);
+			if ( st->has & CX_S_BOLD ) (void)dp_text(g_gid, x + 1, y, (CONST UB *)w, ink, lpx);
+			if ( st->has & CX_S_UNDER ) fill(x, y + 2, x + tw, y + 3, ink);
+			if ( st->has & CX_S_STRIKE ) fill(x, y - lpx / 3, x + tw, y - lpx / 3 + 1, ink);
+		}
+		free(wmem);
 	}
 }
 

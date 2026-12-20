@@ -19,7 +19,7 @@
       "id": "real-object-info",
       "kind": "utility",
       "name": "管理情報",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": false,
       "builtin": false,
       "openArg": "link",

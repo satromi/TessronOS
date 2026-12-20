@@ -1,0 +1,118 @@
+# TACLの付箋の付け方と許可(design 11.35.3), for tools/ui_run.py: in 管理情報's 付箋指定 a
+# script's link dropped on the list of 機能付箋 adds a TACL 付箋 and shows what its script
+# declares; 適用 seals it; the object opened then runs the script without asking, and once
+# the script is written anew asks again (the panel answered with Enter, 〈許可〉). A TACL
+# 付箋 copied (コピー, Ctrl+C) and pasted (貼り付け, Ctrl+V) into another object's
+# 付箋指定 keeps its seal, which does not fit there: asked at its first run. A link that is
+# no script and no program is refused with the word on the message line.
+# 管理情報 opens over the first window with its work area at 50,68 (as ui_info_keep):
+# 付箋指定 at 262,93, the list of 機能付箋 with its rows at 181, 198, 215 (the template's
+# 基本文章編集 and 基本図形編集, then what is added), 適用 at 460,473.
+wait 1000
+# a text (big1, the paper) and a script declaring read (big), its text 42
+mkbig doc 1
+mktacl read
+xml <tad version="1.0" encoding="UTF-8"><document><p>export default 42;</p></document></tad>
+xmlbig
+logmark
+info big1
+expectsince info: opened
+wait 1500
+click 262 93
+wait 600
+shot t_apps0
+# the script's link dropped on the list
+logmark
+linkbig 200 200
+expectsince info: tacl added
+expectsince info: dropped tacl needs read
+wait 600
+shot t_dropped
+# the TACL 付箋 (the third row) chosen, the second row first since the one dropped is the
+# list's value already: the one the paper opens with
+click 200 198
+wait 400
+click 200 215
+wait 400
+shot t_chosen
+logmark
+click 460 473
+expectsince info: tacl sealed for the object (0)
+expectsince info: applied
+expectsince info: closed
+wait 1000
+# opened: the seal fits, the script runs unasked
+logmark
+open big1
+expectsincein 120 tacl: leave: sealed, as it was allowed
+expectsincein 120 tacl: result 42
+wait 1000
+# the script written anew: asked again, and allowed
+xml <tad version="1.0" encoding="UTF-8"><document><p>export default 43;</p></document></tad>
+xmlbig
+logmark
+open big1
+expectsincein 120 tacl: leave: the script was changed
+wait 2500
+shot t_asked
+key 28
+expectsincein 60 tacl: leave: allowed
+expectsincein 60 tacl: result 43
+wait 1000
+# the TACL 付箋 copied to the tray
+logmark
+info big1
+expectsince info: opened
+wait 1500
+click 262 93
+wait 600
+shot t_reopened
+click 200 215
+wait 300
+key 06 01
+expectsince info: copied
+key 08 01
+expectsince info: closed
+wait 800
+# another text, its 付箋指定 given the 付箋 from the tray
+mkbig doc 1
+logmark
+info big
+expectsince info: opened
+wait 1500
+click 262 93
+wait 600
+key 19 01
+expectsince info: tacl added
+wait 300
+click 200 215
+wait 300
+shot t_pasted
+logmark
+click 460 473
+expectsince info: applied
+wait 1000
+# run there: the seal was made for the other text, so it is asked
+logmark
+open big
+expectsincein 120 tacl: leave: the seal does not fit
+wait 2500
+key 28
+expectsincein 60 tacl: result 43
+wait 1000
+# a link that is no script nor program (the second text) refused on the script's own 付箋指定,
+# with the word on the message line (an object whose 管理情報 closed a moment ago is not
+# opened again at once: the desktop takes its process for one still being started)
+logmark
+info big1
+expectsince info: opened
+wait 1500
+click 262 93
+wait 600
+linkbig 200 200
+expectsince info: drop refused: no script or program
+wait 300
+shot t_refused
+key 08 01
+expectsince info: closed
+absent !OACV!

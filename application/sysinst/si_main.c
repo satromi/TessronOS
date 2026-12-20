@@ -10,7 +10,7 @@
 /*
  *	si_main.c
  *	システム登録: the system the PC was started from put on an internal
- *	disk, an accessory running as a process (docs/tessronos/
+ *	disk, an accessory running as a process (docs/design/
  *	03-platform.md 3.10.10, 11-desktop.md 11.32)
  *
  *	The window is a panel of the data box (SYSDEF_BOX_SYSINST). The
@@ -58,6 +58,8 @@
 #include <ts/ob.h>
 #include <ts/dtreq.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* The words of the next request and the last answer, as long as they are (dtask.h) */
 static DTASK	g_dq;
@@ -68,9 +70,7 @@ static DTASK	g_dq;
 #define SW_W		620		/* the window's panel */
 #define SW_H		724
 #define SW_ROWS		9		/* lines of what is under way and what came of it */
-#define SW_DISK_MAX	8
-#define SW_PART_MAX	32
-#define ROW_MAX		DT_TEXT_MAX
+#define ROW_MAX		DT_SI_LINE_MAX
 #define POLL_MS		200		/* how often a copy that runs is asked how it goes */
 
 /* the panels and their parts */
@@ -98,13 +98,17 @@ static DTASK	g_dq;
 static UI	sw;
 static BOOL	g_quit = FALSE;
 
-static char	sw_dname[SW_DISK_MAX][ROW_MAX];		/* the disks' device names */
-static char	sw_drow[SW_DISK_MAX][ROW_MAX];		/* and their rows */
-static char	*sw_drows[SW_DISK_MAX];
+/*
+ * The disks and the partitions that can go, as many as the desktop says:
+ * the tables grow to them, the names and the rows each whole (malloc).
+ */
+static char	**sw_dname = NULL;			/* the disks' device names */
+static char	**sw_drows = NULL;			/* and their rows */
+static INT	sw_dcap = 0;
 static INT	sw_ndisk = 0, sw_sel = 0;
-static INT	sw_punit[SW_PART_MAX];			/* the partitions that can go: their subunits */
-static char	sw_prow[SW_PART_MAX][ROW_MAX];
-static char	*sw_prows[SW_PART_MAX];
+static INT	*sw_punit = NULL;			/* the partitions that can go: their subunits */
+static char	**sw_prows = NULL;
+static INT	sw_pcap = 0;
 static INT	sw_npart = 0, sw_psel = 0, sw_pdisk = -1;
 static INT	sw_mode = DT_SI_COEXIST;
 static INT	sw_keep = 1;				/* 1 上書きする, 0 初期化する, -1 neither chosen */
@@ -120,7 +124,7 @@ static void note( CONST char *s )
 	char	b[240];
 
 	snprintf(b, sizeof(b), "sysinst: %s\n", s);
-	tm_putstring((CONST UB *)b);
+	DLOG(APP, (CONST UB *)b);
 }
 
 /* ---------------------------------------------------------------- the desktop */
@@ -161,17 +165,38 @@ static void lines_clear( void )
 }
 
 /* "A<tab>B": A into a, B into b */
-static void split( CONST UB *t, char *a, INT na, char *b, INT nb )
+/* The words before the tab and after it, each whole in memory of its own; FALSE without memory */
+static BOOL split_dup( CONST UB *t, char **p_a, char **p_b )
 {
-	INT	i = 0, k = 0;
+	INT	i = 0;
 
-	while ( t[i] != 0 && t[i] != '\t' ) {
-		if ( k < na - 1 ) a[k++] = (char)t[i];
-		i++;
+	while ( t[i] != 0 && t[i] != '\t' ) i++;
+	*p_a = (char *)malloc((size_t)i + 1);
+	*p_b = strdup((CONST char *)t + ( ( t[i] == '\t' ) ? i + 1 : i ));
+	if ( *p_a == NULL || *p_b == NULL ) {
+		free(*p_a);
+		free(*p_b);
+		*p_a = *p_b = NULL;
+		return FALSE;
 	}
-	a[k] = 0;
-	if ( t[i] == '\t' ) i++;
-	snprintf(b, (size_t)nb, "%s", (CONST char *)t + i);
+	memcpy(*p_a, t, (size_t)i);
+	( *p_a )[i] = 0;
+	return TRUE;
+}
+
+/* Room for one more of n entries of esz bytes in *pp (cap of them), doubled when full */
+static BOOL grow( void **pp, INT *cap, INT n, size_t esz )
+{
+	void	*q;
+	INT	c;
+
+	if ( n < *cap ) return TRUE;
+	c = ( *cap > 0 ) ? *cap * 2 : 8;
+	q = realloc(*pp, esz * (size_t)c);
+	if ( q == NULL ) return FALSE;
+	*pp = q;
+	*cap = c;
+	return TRUE;
 }
 
 /* The lines of what grab_x of DT_SI_LINE says, from the first */
@@ -207,18 +232,26 @@ static void setup_lines( void )
 static void list_parts( void )
 {
 	T_DTANS	an;
-	char	unit[16];
-	INT	i, n = SW_PART_MAX;
+	char	*unit, *row;
+	INT	i, n = 1, pc = sw_pcap;
 
+	for ( i = 0; i < sw_npart; i++ ) free(sw_prows[i]);
 	sw_npart = 0;
 	sw_psel = 0;
 	sw_pdisk = sw_sel;
-	for ( i = 0; sw_sel < sw_ndisk && i < n && i < SW_PART_MAX; i++ ) {
+	/* every partition the desktop says there is: as many as the first answer says */
+	for ( i = 0; sw_sel < sw_ndisk && i < n; i++ ) {
 		if ( ask(DT_SI_PART, sw_sel, i, NULL, &an, 5000) < E_OK ) break;
 		n = (INT)an.how;
-		split(ANS_TEXT, unit, sizeof(unit), sw_prow[i], ROW_MAX);
+		pc = sw_pcap;
+		if ( !grow((void **)&sw_punit, &pc, i, sizeof(INT)) || !grow((void **)&sw_prows, &sw_pcap, i, sizeof(char *))
+		  || !split_dup(ANS_TEXT, &unit, &row) ) {
+			note("no memory for the partitions");
+			break;
+		}
 		sw_punit[i] = atoi(unit);
-		sw_prows[i] = sw_prow[i];
+		free(unit);
+		sw_prows[i] = row;
 		if ( ( an.flags & DT_F_SI_BEST ) != 0 ) sw_psel = i;
 		sw_npart++;
 	}
@@ -230,17 +263,26 @@ static void list_parts( void )
 static BOOL list_disks( void )
 {
 	T_DTANS	an;
-	INT	i, n = SW_DISK_MAX;
+	INT	i, n = 1, dc;
 	ER	er = E_OK;
 	char	b[32];
 
+	for ( i = 0; i < sw_ndisk; i++ ) {
+		free(sw_dname[i]);
+		free(sw_drows[i]);
+	}
 	sw_ndisk = 0;
-	for ( i = 0; i < n && i < SW_DISK_MAX; i++ ) {
+	/* every disk the desktop says there is: as many as the first answer says */
+	for ( i = 0; i < n; i++ ) {
 		er = ask(DT_SI_DISK, i, 0, NULL, &an, 30000);
 		if ( er < E_OK ) break;
 		n = (INT)an.how;
-		split(ANS_TEXT, sw_dname[i], ROW_MAX, sw_drow[i], ROW_MAX);
-		sw_drows[i] = sw_drow[i];
+		dc = sw_dcap;
+		if ( !grow((void **)&sw_dname, &dc, i, sizeof(char *)) || !grow((void **)&sw_drows, &sw_dcap, i, sizeof(char *))
+		  || !split_dup(ANS_TEXT, &sw_dname[i], &sw_drows[i]) ) {
+			note("no memory for the disks");
+			break;
+		}
 		sw_ndisk++;
 	}
 	if ( er == E_NOSPT ) return FALSE;

@@ -35,7 +35,6 @@
 
 #include "mc_db.h"
 
-#define PAGE_MAX	500
 #define LIST_PT		10		/* the letters of the list on paper */
 
 LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
@@ -193,7 +192,7 @@ LOCAL INT one_subst( CTBUF *b, CONST UB *s, INT n, CONST MCDB *db, CONST MCCARD 
 		i = e + 1;
 		if ( f < 0 ) return quiet ? i : 0;
 	} else {
-		while ( i < n && s[i] >= '0' && s[i] <= '9' && digits < 3 ) {
+		while ( i < n && s[i] >= '0' && s[i] <= '9' && digits < 9 ) {	/* a field's number: as many as an INT holds */
 			num = num * 10 + ( s[i++] - '0' );
 			digits++;
 		}
@@ -231,11 +230,14 @@ LOCAL INT one_subst( CTBUF *b, CONST UB *s, INT n, CONST MCDB *db, CONST MCCARD 
 		put_text(b, db->f[f].name, mc_len(db->f[f].name), esc);
 		return i;
 	}
-	v = (UB *)mc_alloc(MC_VALUE_MAX + 8);
-	if ( v == NULL ) return i;
 	{
-		INT	vn = ( c != NULL ) ? mc_shown(db, c, f, v, MC_VALUE_MAX) : 0;
+		INT	vn = 0;
 
+		v = ( c != NULL ) ? mc_shown_all(db, c, f, &vn) : NULL;
+		if ( vn < 0 ) {
+			b->fail = TRUE;		/* no memory for it: the page is not made */
+			vn = 0;
+		}
 		if ( right ) {
 			/* the value to the right of the field's room: full width spaces, or half for a number */
 			INT	pad = db->f[f].max - mc_letters(v, vn);
@@ -382,54 +384,128 @@ LOCAL void head_foot( CTBUF *b, CONST UB *s, CONST MCDB *db, INT ntgt, CONST MCM
 	ct_put(b, "</p>\n");
 }
 
+/*
+ * Room for a page, or an element of one, that is written again when it
+ * does not fit: the caller's work at first, then memory of its own twice
+ * as large each time.
+ */
+typedef struct {
+	UB	*own;
+	INT	cap;
+	UB	*work;			/* the caller's, NULL none */
+	INT	wmax;
+} ROOM;
+
+LOCAL void room_init( ROOM *r, UB *work, INT wmax )
+{
+	r->own = NULL;
+	r->cap = 0;
+	r->work = work;
+	r->wmax = ( work != NULL ) ? wmax : 0;
+}
+
+/* b begun on the room: FALSE without memory for any */
+LOCAL BOOL room_begin( ROOM *r, CTBUF *b, INT first )
+{
+	if ( r->own == NULL && r->wmax < first ) {
+		r->own = (UB *)mc_alloc(first);
+		if ( r->own == NULL ) return FALSE;
+		r->cap = first;
+	}
+	if ( r->own != NULL ) ct_buf(b, r->own, r->cap);
+	else ct_buf(b, r->work, r->wmax);
+	return TRUE;
+}
+
+/* Whether what was written into b is to be written again, in twice the room; *p_er E_NOMEM when there is none */
+LOCAL BOOL room_again( ROOM *r, CTBUF *b, ER *p_er )
+{
+	INT	m;
+	UB	*nb;
+
+	if ( !b->fail ) return FALSE;
+	if ( b->max >= 0x3FFFFFFF ) {
+		*p_er = E_NOMEM;
+		return FALSE;
+	}
+	m = ( b->max < 4096 ) ? 8192 : b->max * 2;
+	nb = (UB *)mc_alloc(m);
+	if ( nb == NULL ) {
+		*p_er = E_NOMEM;
+		return FALSE;
+	}
+	mc_free(r->own);
+	r->own = nb;
+	r->cap = m;
+	return TRUE;
+}
+
+LOCAL void room_free( ROOM *r )
+{
+	mc_free(r->own);
+	r->own = NULL;
+}
+
 /* The list on paper: the names, then a line a card */
 LOCAL ER list_pages( CONST MCDB *db, CONST MCPRINT *p, CONST INT *idx, INT n, CONST MCMINFO *mi,
 		     CONST MCSINK *sink, UB *work, INT wmax )
 {
 	INT	per = per_page(p, FALSE, TRUE), page, w, h, m[4], k, at = 0;
-	UB	*v = (UB *)mc_alloc(MC_VALUE_MAX + 8);
 	CTBUF	b;
+	ROOM	rm;
+	ER	er = E_OK;
 
-	if ( v == NULL ) return E_NOMEM;
+	room_init(&rm, work, wmax);
+	b.fail = FALSE;
 	mc_paper(p, &w, &h, m);
 	sink->start(sink->arg, MC_PG_DOC, w, h);
-	for ( page = 1; at < n; page++ ) {
-		INT	i;
+	for ( page = 1; at < n && er >= E_OK; page++ ) {
+		INT	i, from = at;
 
-		ct_buf(&b, work, wmax);
-		head_foot(&b, p->head, db, n, mi, page);
-		ct_put(&b, "<p>");
-		for ( k = 0; k < db->nf; k++ ) {
-			if ( db->f[k].width == 0 ) continue;
-			ct_put(&b, "<tab/>");
-			ct_esc(&b, db->f[k].name, mc_len(db->f[k].name));
-		}
-		ct_put(&b, "</p>\n");
-		for ( i = 0; i < per && at < n; i++, at++ ) {
-			CONST MCCARD	*c = db->c[idx[at]];
-
+		do {
+			at = from;
+			if ( !room_begin(&rm, &b, 4096) ) {
+				er = E_NOMEM;
+				break;
+			}
+			head_foot(&b, p->head, db, n, mi, page);
 			ct_put(&b, "<p>");
-			put_num(&b, at + 1, 0);
 			for ( k = 0; k < db->nf; k++ ) {
-				INT	vn;
-
 				if ( db->f[k].width == 0 ) continue;
-				vn = mc_shown(db, c, k, v, MC_VALUE_MAX);
-				/* as much as the list shows of it */
-				vn = mc_cut(v, vn, db->f[k].width * ( ( db->f[k].type == MC_T_NUM ) ? 1 : 1 ));
 				ct_put(&b, "<tab/>");
-				ct_esc(&b, v, vn);
+				ct_esc(&b, db->f[k].name, mc_len(db->f[k].name));
 			}
 			ct_put(&b, "</p>\n");
-		}
-		head_foot(&b, p->foot, db, n, mi, page);
-		if ( b.fail ) {
-			mc_free(v);
-			return E_LIMIT;
-		}
+			for ( i = 0; i < per && at < n && !b.fail; i++, at++ ) {
+				CONST MCCARD	*c = db->c[idx[at]];
+
+				ct_put(&b, "<p>");
+				put_num(&b, at + 1, 0);
+				for ( k = 0; k < db->nf; k++ ) {
+					INT	vn = 0;
+					UB	*v;
+
+					if ( db->f[k].width == 0 ) continue;
+					v = mc_shown_all(db, c, k, &vn);
+					if ( vn < 0 ) {
+						b.fail = TRUE;
+						break;
+					}
+					/* as much as the list shows of it */
+					vn = mc_cut(v, vn, db->f[k].width);
+					ct_put(&b, "<tab/>");
+					if ( v != NULL ) ct_esc(&b, v, vn);
+					mc_free(v);
+				}
+				ct_put(&b, "</p>\n");
+			}
+			head_foot(&b, p->foot, db, n, mi, page);
+		} while ( room_again(&rm, &b, &er) );
+		if ( er < E_OK || b.fail ) break;
 		sink->page(sink->arg, b.p, b.n);
 	}
-	mc_free(v);
+	room_free(&rm);
+	if ( er < E_OK || b.fail ) return E_NOMEM;
 	sink->end(sink->arg);
 	return E_OK;
 }
@@ -468,6 +544,27 @@ LOCAL INT elem_end( CONST UB *x, INT n, INT a )
 	return e;
 }
 
+/* An element of the layout with the % letters made the card's, moved by dx, dy, into b */
+LOCAL void fig_elem( CTBUF *b, ROOM *el, CONST UB *x, INT len, CONST MCDB *db, CONST MCCARD *c, INT all_i, INT tgt_i,
+		     INT ntgt, CONST MCMINFO *mi, INT page, INT dx, INT dy )
+{
+	CTBUF	s;
+	ER	er = E_OK;
+
+	do {
+		if ( !room_begin(el, &s, len * 4 + 1024) ) {
+			b->fail = TRUE;
+			return;
+		}
+		mc_subst(&s, x, len, db, c, all_i, tgt_i, ntgt, mi, page, TRUE);
+	} while ( room_again(el, &s, &er) );
+	if ( er < E_OK || s.fail ) {
+		b->fail = TRUE;
+		return;
+	}
+	mc_shift(b, s.p, s.n, dx, dy);
+}
+
 LOCAL ER fig_pages( CONST MCDB *db, CONST MCPRINT *p, CONST UB *x, INT xn, CONST INT *idx, INT n,
 		    CONST MCMINFO *mi, CONST MCSINK *sink, UB *work, INT wmax )
 {
@@ -476,46 +573,29 @@ LOCAL ER fig_pages( CONST MCDB *db, CONST MCPRINT *p, CONST UB *x, INT xn, CONST
 	INT	down = ( p->down > 0 ) ? p->down : 1;
 	INT	gx, gy;
 	CTBUF	b;
+	ROOM	rm, el;
+	ER	er = E_OK;
 
 	if ( !inner(x, xn, "<figure", "</figure>", &a, &e) ) return E_PAR;
+	room_init(&rm, work, wmax);
+	b.fail = FALSE;
+	room_init(&el, NULL, 0);
 	mc_paper(p, &w, &h, m);
 	/* how far apart the cards are: as set, or the room shared out */
 	gx = ( p->gapx > 0 ) ? p->gapx * 96 / 254 : ( w - m[2] - m[3] ) / across;
 	gy = ( p->gapy > 0 ) ? p->gapy * 96 / 254 : ( h - m[0] - m[1] ) / down;
 	sink->start(sink->arg, MC_PG_FIG, w, h);
-	for ( page = 1; at < n; page++ ) {
-		INT	i, j;
+	for ( page = 1; at < n && er >= E_OK; page++ ) {
+		INT	i, j, from = at;
 
-		ct_buf(&b, work, wmax);
-		/* the page's own elements, once */
-		for ( j = a; j < e; ) {
-			INT	k;
-
-			if ( x[j] != '<' ) {
-				j++;
-				continue;
+		do {
+			at = from;
+			if ( !room_begin(&rm, &b, 4096) ) {
+				er = E_NOMEM;
+				break;
 			}
-			k = elem_end(x, e, j);
-			if ( ct_attr_bool(x + j, tag_end(x, e, j) - j, "background", FALSE) ) {
-				UB	*t = (UB *)mc_alloc(( k - j ) * 4 + 1024);
-				CTBUF	s;
-
-				if ( t != NULL ) {
-					ct_buf(&s, t, ( k - j ) * 4 + 1024);
-					mc_subst(&s, x + j, k - j, db, NULL, 0, 0, n, mi, page, TRUE);
-					mc_shift(&b, s.p, s.n, m[2], m[0]);
-					mc_free(t);
-				}
-				ct_put(&b, "\n");
-			}
-			j = k;
-		}
-		for ( i = 0; i < per && at < n; i++, at++ ) {
-			INT	col = p->downfirst ? i / down : i % across;
-			INT	row = p->downfirst ? i % down : i / across;
-			INT	dx = m[2] + col * gx, dy = m[0] + row * gy;
-
-			for ( j = a; j < e; ) {
+			/* the page's own elements, once */
+			for ( j = a; j < e && !b.fail; ) {
 				INT	k;
 
 				if ( x[j] != '<' ) {
@@ -523,24 +603,39 @@ LOCAL ER fig_pages( CONST MCDB *db, CONST MCPRINT *p, CONST UB *x, INT xn, CONST
 					continue;
 				}
 				k = elem_end(x, e, j);
-				if ( !ct_attr_bool(x + j, tag_end(x, e, j) - j, "background", FALSE) ) {
-					UB	*t = (UB *)mc_alloc(( k - j ) * 4 + 4096);
-					CTBUF	s;
-
-					if ( t != NULL ) {
-						ct_buf(&s, t, ( k - j ) * 4 + 4096);
-						mc_subst(&s, x + j, k - j, db, db->c[idx[at]], idx[at], at, n, mi, page, TRUE);
-						mc_shift(&b, s.p, s.n, dx, dy);
-						mc_free(t);
-					}
+				if ( ct_attr_bool(x + j, tag_end(x, e, j) - j, "background", FALSE) ) {
+					fig_elem(&b, &el, x + j, k - j, db, NULL, 0, 0, n, mi, page, m[2], m[0]);
 					ct_put(&b, "\n");
 				}
 				j = k;
 			}
-		}
-		if ( b.fail ) return E_LIMIT;
+			for ( i = 0; i < per && at < n && !b.fail; i++, at++ ) {
+				INT	col = p->downfirst ? i / down : i % across;
+				INT	row = p->downfirst ? i % down : i / across;
+				INT	dx = m[2] + col * gx, dy = m[0] + row * gy;
+
+				for ( j = a; j < e && !b.fail; ) {
+					INT	k;
+
+					if ( x[j] != '<' ) {
+						j++;
+						continue;
+					}
+					k = elem_end(x, e, j);
+					if ( !ct_attr_bool(x + j, tag_end(x, e, j) - j, "background", FALSE) ) {
+						fig_elem(&b, &el, x + j, k - j, db, db->c[idx[at]], idx[at], at, n, mi, page, dx, dy);
+						ct_put(&b, "\n");
+					}
+					j = k;
+				}
+			}
+		} while ( room_again(&rm, &b, &er) );
+		if ( er < E_OK || b.fail ) break;
 		sink->page(sink->arg, b.p, b.n);
 	}
+	room_free(&rm);
+	room_free(&el);
+	if ( er < E_OK || b.fail ) return E_NOMEM;
 	sink->end(sink->arg);
 	return E_OK;
 }
@@ -550,18 +645,29 @@ LOCAL ER doc_pages( CONST MCDB *db, CONST MCPRINT *p, CONST UB *x, INT xn, CONST
 {
 	INT	a, e, w, h, m[4], at;
 	CTBUF	b;
+	ROOM	rm;
+	ER	er = E_OK;
 
 	if ( !inner(x, xn, "<document", "</document>", &a, &e) ) return E_PAR;
+	room_init(&rm, work, wmax);
+	b.fail = FALSE;
 	mc_paper(p, &w, &h, m);
 	sink->start(sink->arg, MC_PG_DOC, w, h);
-	for ( at = 0; at < n; at++ ) {
-		ct_buf(&b, work, wmax);
-		head_foot(&b, p->head, db, n, mi, at + 1);
-		mc_subst(&b, x + a, e - a, db, db->c[idx[at]], idx[at], at, n, mi, at + 1, TRUE);
-		head_foot(&b, p->foot, db, n, mi, at + 1);
-		if ( b.fail ) return E_LIMIT;
+	for ( at = 0; at < n && er >= E_OK; at++ ) {
+		do {
+			if ( !room_begin(&rm, &b, 4096) ) {
+				er = E_NOMEM;
+				break;
+			}
+			head_foot(&b, p->head, db, n, mi, at + 1);
+			mc_subst(&b, x + a, e - a, db, db->c[idx[at]], idx[at], at, n, mi, at + 1, TRUE);
+			head_foot(&b, p->foot, db, n, mi, at + 1);
+		} while ( room_again(&rm, &b, &er) );
+		if ( er < E_OK || b.fail ) break;
 		sink->page(sink->arg, b.p, b.n);
 	}
+	room_free(&rm);
+	if ( er < E_OK || b.fail ) return E_NOMEM;
 	sink->end(sink->arg);
 	return E_OK;
 }
@@ -572,7 +678,6 @@ EXPORT ER mc_merge( CONST MCDB *db, CONST MCPRINT *p, CONST UB *x, INT xn, CONST
 	BOOL	fig = (BOOL)( x != NULL && find(x, xn, 0, "<figure") >= 0 );
 	BOOL	list = (BOOL)( x == NULL );
 
-	if ( mc_pages(db, p, fig, list, n) > PAGE_MAX ) return E_LIMIT;
 	if ( n <= 0 ) return E_NOEXS;
 	if ( list ) return list_pages(db, p, idx, n, mi, sink, work, wmax);
 	if ( fig ) return fig_pages(db, p, x, xn, idx, n, mi, sink, work, wmax);

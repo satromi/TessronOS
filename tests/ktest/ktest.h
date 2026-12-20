@@ -59,6 +59,22 @@ IMPORT BOOL kt_room( const char *path, UD need );
 IMPORT ER   kt_inject( const T_HIDEV *ev );
 
 /*
+ * The person the tests are logged in as (design 8.7.8). Nobody is logged
+ * in as the machine starts, and a process started for the person at the
+ * machine (TS_PRC_USER) is refused then; so as they start, the tests make
+ * a person's account "ktest" of the administrators' group (taking over
+ * what was 利用者's, as the first user does) and make its session the
+ * active one. kt_person: that account. kt_session: crd's person logged in
+ * as the screen of the login does it, the session before ended unless it
+ * is the test person's; NULL: back to the test person's session. KT_PW is
+ * the test person's password.
+ */
+#include <ts/ob.h>
+#define KT_PW	"ktest-login"
+IMPORT CONST TS_UUID *kt_person( void );
+IMPORT ER   kt_session( CONST T_OBCRD *crd );
+
+/*
  * A file the system brings, as the object its box links to (the 書体箱
  * or the 壁紙箱, by the name the file had), and the bytes of that
  * object's data record read whole into memory to be freed with Kfree.
@@ -239,6 +255,7 @@ IMPORT void ktest_smp( void );
 IMPORT void ktest_klk( void );
 IMPORT void ktest_lockup( void );
 IMPORT void ktest_blk( void );
+IMPORT void ktest_discard( void );
 IMPORT void ktest_sd( void );
 IMPORT void ktest_board( void );
 IMPORT void ktest_ser( void );
@@ -246,6 +263,7 @@ IMPORT void ktest_fs( void );
 IMPORT void ktest_fat( void );
 IMPORT void ktest_proc( void );
 IMPORT void ktest_prcobj( void );
+IMPORT void ktest_sysnote( void );
 IMPORT void ktest_pan( void );
 IMPORT void ktest_stkg( void );
 IMPORT void ktest_wg( void );
@@ -277,6 +295,8 @@ IMPORT void ktest_emu( void );
 IMPORT void ktest_digi( void );
 IMPORT void ktest_tpanel( void );
 IMPORT void ktest_snd( void );
+IMPORT void ktest_tts( void );
+IMPORT void ktest_srdr( void );
 IMPORT void ktest_cam( void );
 IMPORT void ktest_disp( void );
 IMPORT void ktest_dp( void );
@@ -286,10 +306,12 @@ IMPORT void ktest_tv( void );
 IMPORT void ktest_vt( void );
 IMPORT void ktest_prn( void );
 IMPORT void ktest_store( void );
+IMPORT void ktest_aplink( void );
 IMPORT void ktest_sysup( void );
 IMPORT void ktest_part( void );
 IMPORT void ktest_mn( void );
 IMPORT void ktest_ms( void );
+IMPORT void ktest_lterm( void );
 IMPORT void ktest_unp( void );
 IMPORT void ktest_arc( void );
 IMPORT void ktest_btbk( void );
@@ -302,6 +324,19 @@ IMPORT void ktest_btcd( void );
 IMPORT void ktest_vols( void );
 IMPORT void ktest_grow( void );
 IMPORT void ktest_drop( void );
+IMPORT void ktest_peek( void );
+IMPORT void ktest_func( void );	/* ktest_func.c: 〈機能〉, the items, the calls and their grants */
+IMPORT void ktest_funcdt( void );	/* ktest_funcdt.c: 〈機能〉 with the desktop: declared functions started */
+IMPORT void ktest_shc( void );	/* ktest_shc.c: content objects, with ktest_shcfig and ktest_shcdoc */
+IMPORT void ktest_shrq( void );	/* ktest_shcreq.c: other processes asking for changes of the content */
+IMPORT void ktest_fncv( void );	/* ktest_fnconv.c: 文字種の変換, the example of 〈機能〉, on a document */
+IMPORT void ktest_stick( void );
+IMPORT void ktest_tacl( void );	/* ktest_tacl.c: lib/libtacl, the parts of another program's window */
+IMPORT void ktest_taclid( void );	/* ktest_tacl.c: the same by the definitions of panels, parts and items (10.11.5) */
+IMPORT void ktest_taclv8( void );	/* ktest_taclv8.c: the program tacl, scripts run in V8 */
+IMPORT void ktest_taclseal( void );	/* ktest_taclseal.c: the leave a TACL 付箋 keeps, and its seal */
+IMPORT void kt_tacl_leave_answer( BOOL on );	/* 〈許可〉 pushed on every panel asking a script's leave */
+IMPORT void ktest_route( void );	/* ktest_route.c: お回し, routes taken on by tacl --manager */
 IMPORT void ktest_dtwin( void );
 IMPORT void ktest_fault( void );
 IMPORT void ktest_fq( void );
@@ -313,11 +348,14 @@ IMPORT void ktest_so( void );
 IMPORT void ktest_rump( void );
 IMPORT void ktest_svcio( void );
 IMPORT void ktest_psx( void );
+IMPORT void ktest_fsimp( void );
+IMPORT void ktest_lx( void );
 IMPORT void ktest_gpu( void );
 IMPORT void ktest_gl( void );
 IMPORT void ktest_cal( void );
 IMPORT void ktest_calc( void );
 IMPORT void ktest_kana( void );
+IMPORT void ktest_applim( void );
 IMPORT void ktest_udic( void );
 IMPORT void ktest_calcu( void );
 IMPORT void ktest_km( void );
@@ -332,6 +370,13 @@ IMPORT void ktest_rt( void );
 /* Helpers shared by the groups */
 IMPORT ID kt_cre_tsk( FP task, PRI pri, void *exinf );	/* TA_HLNG|TA_RNG0, 4KB stack */
 IMPORT ID kt_cre_tsk_any( FP task, PRI pri, void *exinf );	/* same, not pinned to a processor */
+/*
+ * The desktop just started (dt_start) waited for until its start is
+ * over: the windows it opens by itself (自動起動) are up, so that the
+ * windows a test opens after this stay in front of them. FALSE when it
+ * is not over in 60 seconds.
+ */
+IMPORT BOOL kt_desk_settled( void );
 /* A task created as c says, run on processor prc alone (any PRC, beyond 64 too: tk_set_asp) */
 IMPORT ID kt_cre_on( T_CTSK *c, ID prc );
 

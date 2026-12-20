@@ -9,7 +9,7 @@
 
 /*
  *	platform_tessronos.c
- *	The EGL platform of TessronOS (docs/tessronos/13-gpu.md 13.6.3),
+ *	The EGL platform of TessronOS (docs/design/13-gpu.md 13.6.3),
  *	put into Mesa's tree by tools/mesa/build.sh and built with libEGL.
  *
  *	A native window is a window of the window system, named by the key of

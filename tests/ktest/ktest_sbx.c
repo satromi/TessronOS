@@ -194,6 +194,30 @@ LOCAL void test_end( void )
 }
 
 /*
+ * The set of the browser's GPU process (TS_SBX_GPUPROC): the GPU's calls
+ * work, and a BO is made an object with no name (ob_cre_key) and given
+ * another key of the process's own; by ob_cre_obj or by its UUID it is
+ * refused, as are the devices and the network
+ */
+LOCAL void test_gpu( void )
+{
+	ID	pid;
+
+	if ( !have_prog ) KT_SKIP("no program");
+	pid = start_mode("sbx g");
+	KT_ASSERT(pid > 0);
+	if ( pid > 0 ) {
+		UW	cnt[TS_SBX_NGROUP + 2];
+
+		/* refused: ob_cre_obj, ob_opn_obj twice (the BO's and 乱数), the socket */
+		KT_ASSERT(ended_counts(pid, cnt));
+		KT_ASSERT(cnt[0] >= 4);
+		KT_ASSERT_EQ(cnt[1 + 3], 0);		/* nothing of the GPU's group */
+		KT_ASSERT_EQ(wait_code(pid), 0);
+	}
+}
+
+/*
  * A restricted parent's child starts with the parent's set, adds to it
  * and cannot take any away nor go back to refusing; its end by a call
  * shut out reads as SIGSYS to its parent's waitpid
@@ -216,5 +240,6 @@ EXPORT void ktest_sbx( void )
 	KT_RUN(test_renderer);
 	KT_RUN(test_network);
 	KT_RUN(test_end);
+	KT_RUN(test_gpu);
 	KT_RUN(test_inherit);
 }

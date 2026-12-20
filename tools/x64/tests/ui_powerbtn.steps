@@ -1,0 +1,24 @@
+# The power button pressed (design 8.7.8, 11-desktop.md), for tools/x64/ui_run64.py: QEMU's
+# system_powerdown presses the ACPI power button of the q35 machine; the kernel writes "ASK"
+# to the power record of the system object (acpi_os.c), and the desktop asks the person on
+# the screen in a panel of its own (DT_PNL_LEAVE) with 〈ロック〉〈ログアウト〉〈OS終了（電源断）〉
+# 〈取消〉. Escape is 〈取消〉: the panel goes, nothing happens, the machine stays on and the
+# first window stays.
+firstobj
+want ok user up
+logmark
+hmp system_powerdown
+expectsincein 20 acpi: the power button: the desktop asks what to do
+expectsince TessronOS desktop: the power button: the person is asked
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+shot pwr_panel
+key 29
+expectsincein 20 TessronOS desktop: 電源ボタンが押されました。: -1 chosen
+wait 2000
+shot pwr_after
+firstobj
+want ok user up
+absent shutdown:
+absent the session ends and the machine turns off
+absent !OACV!

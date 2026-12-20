@@ -1,0 +1,19 @@
+# 「TACLの見本」の巻(ui_tacl_samples_save.steps で作ったバックアップの巻)を取り込む。
+# 先に巻のファイルを実身にしておく。実機では試験用の遠隔操作の put(MCP の put)、QEMU では
+# fileobj PATH。lastput がその実身を答え、バックアップがそこから復帰する。ルートの仮身は、巻が覚えている
+# 「仮身サンプル」(019a4370-…)の中の場所に戻る(bkrest の2つ目の実身は、その場所に戻せないときに置く先)。
+# 復帰した実身はどれも新しい UUID で作られるので、同梱の見本と重なっても別の実身になる。
+# 仮身サンプルをウインドウで開いたまま復帰すると、そのウインドウが後で保存したときに仮身が消えるので、
+# 先に閉じておく。
+ready
+lastput
+keep V
+logmark
+bkrest {V} 019a4370-3819-79a2-9758-881e1e0de90a
+expectsincein 300 backup: restored
+rmobj {V}
+open 019a4370-3819-79a2-9758-881e1e0de90a
+waitwin 仮身サンプル 30
+wait 1500
+shot tacl_samples_load
+absent !OACV!

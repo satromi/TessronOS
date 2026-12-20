@@ -117,7 +117,7 @@ shot cs_info_var
 click 500 500 1
 wait 600
 shot cs_menu
-click 520 686
+click 520 666
 expect charsearch: zoom z2
 click 232 114
 wait 500

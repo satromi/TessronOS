@@ -16,6 +16,15 @@
  *	and lets everyone do what its readable/editable/deletable flags
  *	allow. The decision is made in operation bits, the rwx of the mode
  *	standing for groups of them.
+ *
+ *	On a box -- an object that opens in 仮身一覧, the キャビネット or the
+ *	小物箱 -- r is listing what it holds and x (OB_OP_EXEC) is looking a
+ *	name up in it, going through it on a path, as on a directory. The
+ *	access text written since x had that meaning says so ("search":
+ *	true). One written before it, or none at all, gave a box no x of
+ *	its own, its r letting it be gone through as well: x is read into
+ *	such a box where r is, as the systems without search bits of their
+ *	own are shown with x on every directory that may be read.
  */
 
 #include <sys/machine.h>
@@ -58,6 +67,37 @@ LOCAL UINT expand( UINT rwx )
 	     | ( ( rwx & 1 ) ? OB_OP_X : 0 );
 }
 
+/*
+ * Whether the metadata is a box's: one of the box programs among its
+ * applications, and not a file or a program as well (objfs shows those
+ * as files)
+ */
+EXPORT BOOL knl_ob_json_box( CONST UB *j, INT len )
+{
+	INT	root, apps;
+
+	if ( j == NULL || len <= 0 || ( root = knl_oj_root(j, len) ) < 0 ) {
+		return FALSE;
+	}
+	if ( knl_oj_path(j, len, "tessronos", "file") >= 0
+	  || knl_oj_path(j, len, "tessronos", "exec") >= 0 ) {
+		return FALSE;
+	}
+	apps = knl_oj_member(j, len, root, "applist");
+	if ( apps < 0 || j[apps] != '{' ) {
+		return FALSE;
+	}
+	return (BOOL)( knl_oj_member(j, len, apps, "virtual-object-list") >= 0
+		    || knl_oj_member(j, len, apps, "base-file-manager") >= 0
+		    || knl_oj_member(j, len, apps, "accessory-box") >= 0 );
+}
+
+/* x where r is, in each of the three: a box gone through by whoever may list it */
+EXPORT void knl_ob_prt_box( T_OBPRT *prt )
+{
+	prt->mode |= ( prt->mode & 0444U ) >> 2;
+}
+
 /* An object written without TessronOS's protection: no owner, the flags it has */
 EXPORT void knl_ob_prt_legacy( T_OBPRT *prt, BOOL readable, BOOL editable,
 			       BOOL deletable )
@@ -69,11 +109,18 @@ EXPORT void knl_ob_prt_legacy( T_OBPRT *prt, BOOL readable, BOOL editable,
 	if ( !deletable ) prt->attr |= OB_A_PERM;
 }
 
-/* What an object gets when its maker says nothing: the maker's, rw-r--r-- */
+/*
+ * What an object gets when its maker says nothing: the maker's. One a
+ * user makes is that user's alone, rw------- (design 8.6): what is to
+ * be shared is shared by saying so, in its mode or its ACL. One the
+ * system makes -- its own objects, the boxes all share, the programs --
+ * is rw-r--r--, for every user to read.
+ */
 EXPORT void knl_ob_prt_default( T_OBPRT *prt, CONST T_OBCRD *crd )
 {
 	knl_memset(prt, 0, sizeof(*prt));
-	prt->mode = 0644;
+	prt->mode = ( crd != NULL && crd != &knl_ob_crd_system
+		      && !same_uuid(&crd->user, &ob_user_system) ) ? 0600 : 0644;
 	if ( crd != NULL ) {
 		prt->owner = crd->user;
 		if ( crd->ngrp > 0 ) {
@@ -294,6 +341,9 @@ EXPORT ER knl_ob_prt_parse( CONST UB *j, INT len, T_OBPRT **p_prt )
 			return E_NOMEM;
 		}
 		knl_ob_prt_legacy(prt, rd, ed, dl);
+		if ( !rd && knl_ob_json_box(j, len) ) {
+			prt->mode &= ~0111U;	/* a box's x follows its r */
+		}
 		*p_prt = prt;
 		return E_OK;
 	}
@@ -359,6 +409,14 @@ EXPORT ER knl_ob_prt_parse( CONST UB *j, INT len, T_OBPRT **p_prt )
 	if ( prt->nacl < na ) {
 		knl_memcpy(OB_PRT_RMASK(prt), rm, (INT)( sizeof(T_OBRMASK) * (SZ)prt->nrmask ));
 	}
+
+	/* written before a box's x was its search: whoever could read it went through it */
+	if ( knl_oj_member(j, len, acc, "search") < 0 && knl_ob_json_box(j, len) ) {
+		knl_ob_prt_box(prt);
+		for ( v = 0; v < prt->nacl; v++ ) {
+			if ( ( prt->acl[v].ops & OB_OP_READ ) != 0 ) prt->acl[v].ops |= OB_OP_EXEC;
+		}
+	}
 	*p_prt = prt;
 	return E_OK;
 }
@@ -407,7 +465,7 @@ LOCAL INT access_text( void *ctx, UB *t, INT max )
 	}
 	n = knl_oj_put(t, n, max, "\"mode\":");
 	n = knl_oj_put_str(t, n, max, (CONST UB *)mode);
-	n = knl_oj_put(t, n, max, ",\"attr\":[");
+	n = knl_oj_put(t, n, max, ",\"search\":true,\"attr\":[");
 	first = TRUE;
 	if ( ( prt->attr & OB_A_RONLY ) != 0 ) {
 		n = knl_oj_put(t, n, max, "\"ronly\"");

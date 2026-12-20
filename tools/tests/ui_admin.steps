@@ -1,12 +1,14 @@
 # 管理者の権限の一時的な昇格 (design 8.7.2), for tools/ui_run.py: ネットワーク設定 is
-# started from its program as the desktop starts it, and acts as 利用者; its settings
-# are the administrator's, so writing them asks the desktop for the administrator's
-# password. On a disk whose 管理者 has none yet, the panel asks for one to be chosen
-# (typed twice; Tab goes to the second box); then a wrong one is refused and the right
-# one let; then the panel is put away and the settings are not written. The window
+# started from its program as the desktop starts it, and acts for the person logged in; its settings
+# are the administrator's, so writing them asks the desktop for an administrator's
+# password: the person logged in (ktest, made with the password ktest-login as ui_run starts
+# the machine) is of the administrators' group, so it is theirs (design 8.7.8, U-16).
+# A wrong one is refused and the right one let; then the panel is put away (Escape is
+# 〈取消〉) and the settings are not written. The window
 # of ネットワーク設定 is at 200,120, its box 自ホスト at 405,222; Ctrl+S is 設定を更新,
 # and Enter agrees to its question. The password panel is over the desktop's own
-# window, which holds the keys while it is up.
+# window, which holds the keys while it is up: what is typed into it waits for the
+# desktop to say it is up (panel up), and so does what is typed into what it tells.
 open 01a0d8c4-52b5-7a41-8c61-2d7e9f0a1b31
 expect netenv: ready
 wait 800
@@ -15,16 +17,15 @@ text kthost
 wait 300
 key 16 01
 wait 800
+logmark
 key 28
-wait 1000
-shot adm_choose
-text ktest-admin
-key 2b
-text ktest-admin
+expectsincein 20 TessronOS desktop: panel up
 wait 300
+shot adm_first
+text ktest-login
 key 28
-expect the administrator's password was set
-expect the administrator's rights for process
+expectsince the administrator's rights for process
+expectsince : given
 expect netenv: written
 wait 500
 # the second time: a wrong password told, the right one let
@@ -32,19 +33,26 @@ click 405 222
 text 2
 key 16 01
 wait 800
+logmark
 key 28
-wait 1000
+expectsincein 20 TessronOS desktop: panel up
+wait 300
 shot adm_ask
+logmark
 text wrong
 key 28
-expect password typed wrong (1)
-wait 800
+expectsince password typed wrong (1)
+expectsincein 20 TessronOS desktop: panel up
+wait 300
 shot adm_wrong
+logmark
 key 28
-wait 800
-text ktest-admin
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+text ktest-login
 key 28
-expect netenv: written
+expectsince : given
+expectsince netenv: written
 wait 500
 # the third time: the panel put away, nothing written and nothing more said
 wait 1500
@@ -52,10 +60,12 @@ click 405 222
 text 3
 key 16 01
 wait 1500
+logmark
 key 28
-wait 1000
+expectsincein 20 TessronOS desktop: panel up
+wait 300
 key 29
-expect : not asked
-expect netenv: not written: no right
+expectsince : not asked
+expectsince netenv: not written: no right
 wait 500
 shot adm_cancel

@@ -56,9 +56,21 @@ static const char	greeting[] = "hello from a TessronOS process\n";
 static char		scratch[64];
 static UW		counter;
 
+/*
+ * As the command hello, what it prints is its output. As the init program and
+ * /boot/HELLO.ELF the lines only show a developer that the path works, so they
+ * are compiled in only with DLOG (design 12.2.2); the exit code is the result.
+ */
+#define DLOG_PRINTF(s)		tm_putstring((const UB *)(s))
+#include <ts/dlog.h>
+
 static void put( const char *s )
 {
+#ifdef HELLO_CMD
 	tm_putstring((const UB *)s);
+#else
+	DLOG(SYS, s);
+#endif
 }
 
 static void put_dec( INT v )

@@ -68,13 +68,21 @@ static INT text( INT gid, INT x, INT y, CONST char *s, UW c, INT px, BOOL bold )
 /* Letters cut at a letter's edge to fit width */
 static void text_clip( INT gid, INT x, INT y, CONST UB *s, UW col, INT px, INT width )
 {
-	UB	b[TC_LINE_MAX];
-	INT	n;
+	UB	*b;
+	INT	n, k, len;
 
 	if ( width <= 0 || s == NULL || s[0] == 0 ) return;
-	strncpy((char *)b, (CONST char *)s, sizeof(b) - 1);
-	b[sizeof(b) - 1] = 0;
-	n = (INT)strlen((char *)b);
+	/* a letter is a quarter of its size wide at the least: no more of them than that can be seen */
+	len = (INT)strlen((CONST char *)s);
+	for ( n = 0, k = 0; n < len && k <= width / ( px >= 8 ? px / 4 : 1 ); k++ ) {
+		do {
+			n++;
+		} while ( n < len && ( s[n] & 0xC0 ) == 0x80 );
+	}
+	b = malloc((size_t)n + 1);
+	if ( b == NULL ) return;
+	memcpy(b, s, (size_t)n);
+	b[n] = 0;
 	while ( n > 0 && dp_text_width(b, px) > width ) {
 		do {
 			n--;
@@ -82,6 +90,7 @@ static void text_clip( INT gid, INT x, INT y, CONST UB *s, UW col, INT px, INT w
 		b[n] = 0;
 	}
 	if ( n > 0 ) (void)dp_text(gid, x, y, b, col, px);
+	free(b);
 }
 
 /* A mark of a triangle in a box: pointing left or right */
@@ -99,8 +108,6 @@ static void mark( INT gid, INT l, INT t, INT r, INT b, BOOL left, BOOL grey )
 }
 
 /* ---------------------------------------------------------------- 予定表 */
-
-#define SCHED_TOP	42
 
 static void sched_draw( TCWIN *w )
 {
@@ -123,14 +130,14 @@ static void sched_draw( TCWIN *w )
 	mark(gid, w->w - 52, 8, w->w - 32, 30, TRUE, (BOOL)( g_day <= TC_DAY_FIRST ));
 	mark(gid, w->w - 28, 8, w->w - 8, 30, FALSE, (BOOL)( g_day >= TC_DAY_LAST ));
 	fill(gid, 6, SCHED_TOP - 2, w->w - 6, SCHED_TOP - 1, C_LINE);
-	for ( i = 0; i < TC_ROWS; i++ ) {
+	for ( i = g_row_top; i < field_count(W_SCHED); i++ ) {
 		T_DPRECT	r;
 
-		(void)field_box(W_SCHED, i, &r);
+		if ( !field_box(W_SCHED, i, &r) ) break;	/* past the rows the window shows */
 		fill(gid, r.left, r.bottom - 1, r.right, r.bottom, C_RULE);
 		if ( !( ed_win() == W_SCHED && ed_field() == i ) ) {
 			text_clip(gid, r.left + 4, r.top + ( r.bottom - r.top + FIELD_PX ) / 2 - FIELD_PX / 8,
-				  g_rows[i], C_TEXT, FIELD_PX, r.right - r.left - 8);
+				  field_text(W_SCHED, i), C_TEXT, FIELD_PX, r.right - r.left - 8);
 		}
 	}
 	frame(gid, 6, SCHED_TOP - 2, w->w - 6, w->h - 4, C_LINE, 1);
@@ -273,10 +280,11 @@ BOOL field_box( INT w, INT f, T_DPRECT *r )
 	if ( w < 0 || w >= W_N || f < 0 ) return FALSE;
 	t = &g_w[w];
 	if ( w == W_SCHED ) {
-		if ( f >= TC_ROWS ) return FALSE;
+		/* the rows the window shows, from the first scrolled to */
+		if ( f >= field_count(W_SCHED) || f < g_row_top || f >= g_row_top + rows_shown() ) return FALSE;
 		r->left = 10;
 		r->right = t->w - 10;
-		r->top = SCHED_TOP + f * ROW_H;
+		r->top = SCHED_TOP + ( f - g_row_top ) * ROW_H;
 		r->bottom = r->top + ROW_H - 1;
 		return TRUE;
 	}
@@ -326,8 +334,8 @@ INT part_at( INT w, INT x, INT y )
 	T_DPRECT	r;
 	INT		f;
 
-	for ( f = 0; field_box(w, f, &r); f++ ) {
-		if ( in(x, y, r.left, r.top, r.right, r.bottom) ) return f;
+	for ( f = 0; f < field_count(w); f++ ) {
+		if ( field_box(w, f, &r) && in(x, y, r.left, r.top, r.right, r.bottom) ) return f;
 	}
 	if ( in(x, y, t->w - 54, 4, t->w - 30, 32) ) return PT_PREV;
 	if ( in(x, y, t->w - 30, 4, t->w - 4, 32) ) return PT_NEXT;

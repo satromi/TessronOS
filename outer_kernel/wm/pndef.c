@@ -63,6 +63,7 @@
 #include <ts/om.h>
 #include <ts/uuid.h>
 #include "pdraw.h"
+#include <ts/dlog.h>
 
 LOCAL BOOL str_same( CONST UB *a, CONST char *b )
 {
@@ -220,15 +221,35 @@ LOCAL BOOL label( T_WMPART *pt, CONST T_TADNODE *nd )
 LOCAL void serial( T_WMPART *pt, CONST T_TADNODE *nd, BOOL *p_lost )
 {
 	CONST T_TADNODE	*c;
-	INT		n = 0, f = 0, k;
+	INT		n = 0, f = 0, k, len = 1, nf = 0;
+	UB		*lab;
+	T_WMSBF		*sb = NULL;
 
+	/* how long the label is and how many fields there are, every one of them */
+	for ( c = nd->first; c != NULL; c = c->next ) {
+		if ( c->kind == TAD_ND_TEXT && c->text != NULL ) {
+			len += (INT)knl_strlen((CONST char *)c->text);
+		} else if ( is(c, "f") || is(c, "n") ) {
+			INT	w = num(c, "w", 2);
+
+			len += ( w > 0 ? w : 0 ) + 1;
+			nf++;
+		}
+	}
+	lab = (UB *)Kmalloc((SZ)len);
+	if ( lab == NULL || ( nf > 0 && ( sb = wm_part_sb_room(pt, nf) ) == NULL ) ) {
+		if ( lab != NULL ) Kfree(lab);
+		*p_lost = TRUE;
+		pt->sb_n = 0;
+		return;
+	}
 	for ( c = nd->first; c != NULL; c = c->next ) {
 		if ( c->kind == TAD_ND_TEXT && c->text != NULL ) {
 			CONST UB *t = c->text;
 
-			while ( *t != 0 && n < WM_LABEL_MAX - 1 ) {
+			while ( *t != 0 && n < len - 1 ) {
 				if ( *t != '\n' && *t != '\r' && *t != '\t' && *t != '#' ) {
-					pt->label[n++] = *t;
+					lab[n++] = *t;
 				}
 				t++;
 			}
@@ -237,64 +258,74 @@ LOCAL void serial( T_WMPART *pt, CONST T_TADNODE *nd, BOOL *p_lost )
 		if ( !is(c, "f") && !is(c, "n") ) {
 			continue;
 		}
-		if ( f >= WM_SB_MAX ) {
-			/* a box of fields holds WM_SB_MAX: the rest are said, not left out unsaid */
-			tm_printf((UB *)"pndef: a box of fields has more than %d fields: those after are not shown\n", WM_SB_MAX);
-			break;
-		}
-		pt->sbw[f] = num(c, "w", 2);
-		for ( k = 0; k < pt->sbw[f] && n < WM_LABEL_MAX - 1; k++ ) {
-			pt->label[n++] = '#';
+		sb[f].w = num(c, "w", 2);
+		for ( k = 0; k < sb[f].w && n < len - 1; k++ ) {
+			lab[n++] = '#';
 		}
 		if ( is(c, "f") ) {
-			pt->sblo[f] = num(c, "lo", 0);
-			pt->sbhi[f] = num(c, "hi", 0);
-			pt->sbv[f] = num(c, "value", pt->sblo[f]);
-			if ( yes(c, "zero") ) pt->sbf[f] |= SBF_ZERO;
-			if ( yes(c, "left") ) pt->sbf[f] |= SBF_LEFT;
+			sb[f].lo = num(c, "lo", 0);
+			sb[f].hi = num(c, "hi", 0);
+			sb[f].v = num(c, "value", sb[f].lo);
+			if ( yes(c, "zero") ) sb[f].f |= SBF_ZERO;
+			if ( yes(c, "left") ) sb[f].f |= SBF_LEFT;
 		} else {
 			INT	at, cnt = names(pt, c, &at, "name", p_lost);
 
-			pt->sbf[f] = SBF_NAMES;
-			pt->sbpool[f] = at;
-			pt->sblo[f] = 0;
-			pt->sbhi[f] = ( cnt > 0 ) ? cnt - 1 : 0;
-			pt->sbv[f] = num(c, "value", 0);
+			sb = WM_PT_SB(pt);	/* the names are kept beside the table, which stays where it is */
+			sb[f].f = SBF_NAMES;
+			sb[f].pool = at;
+			sb[f].lo = 0;
+			sb[f].hi = ( cnt > 0 ) ? cnt - 1 : 0;
+			sb[f].v = num(c, "value", 0);
 		}
 		f++;
 		/* two fields side by side are kept apart */
-		if ( c->next != NULL && ( is(c->next, "f") || is(c->next, "n") ) && n < WM_LABEL_MAX - 1 ) {
-			pt->label[n++] = ' ';
+		if ( c->next != NULL && ( is(c->next, "f") || is(c->next, "n") ) && n < len - 1 ) {
+			lab[n++] = ' ';
 		}
 	}
-	pt->label[n] = 0;
+	lab[n] = 0;
+	if ( wm_part_set_label(pt, lab, n) < E_OK ) {
+		*p_lost = TRUE;
+	}
+	Kfree(lab);
 	pt->sb_n = f;
 	pt->sb_at = 0;
 }
 
-/* The widths a list's columns are given, cols="0,72r,96" (sbw, sbf, sb_n) */
+/* The widths a list's columns are given, cols="0,72r,96" (w and f of the fields, sb_n) */
 LOCAL void cols( T_WMPART *pt, CONST T_TADNODE *nd )
 {
 	CONST UB *v = tad_attr(nd, "cols");
-	INT	k = 0;
+	INT	k = 0, n = 0, i;
+	T_WMSBF	*sb;
 
-	while ( v != NULL && *v != 0 && k < WM_SB_MAX ) {
+	pt->sb_n = 0;
+	if ( v == NULL || *v == 0 ) {
+		return;
+	}
+	/* as many widths as are written */
+	for ( n = 1, i = 0; v[i] != 0; i++ ) {
+		if ( v[i] == ',' ) n++;
+	}
+	sb = wm_part_sb_room(pt, n);
+	if ( sb == NULL ) {
+		DLOG(WM, (UB *)"pndef: no memory for the widths of %d columns: the widths come from the names\n", n);
+		return;
+	}
+	while ( *v != 0 && k < n ) {
 		INT	w = 0;
 
 		while ( *v == ' ' ) v++;
 		while ( *v >= '0' && *v <= '9' ) w = w * 10 + ( *v++ - '0' );
-		pt->sbw[k] = w;
-		pt->sbf[k] = 0;
+		sb[k].w = w;
+		sb[k].f = 0;
 		while ( *v != 0 && *v != ',' ) {
-			if ( *v == 'r' || *v == 'R' ) pt->sbf[k] |= SBF_RIGHT;
+			if ( *v == 'r' || *v == 'R' ) sb[k].f |= SBF_RIGHT;
 			v++;
 		}
 		k++;
 		if ( *v == ',' ) v++;
-	}
-	if ( v != NULL && *v != 0 ) {
-		tm_printf((UB *)"pndef: a list's columns are given more than %d widths: those after are not given theirs\n",
-			  WM_SB_MAX);
 	}
 	pt->sb_n = k;
 }
@@ -518,6 +549,8 @@ EXPORT ER knl_pn_load( CONST TS_UUID *box, INT n, T_WMPANEL *def, UB *title, INT
 		CONST UB *kind = tad_attr(pn, "kind");
 
 		def->num = n;
+		def->box = *box;		/* the definition it is made from, which a script names it by */
+		def->defnum = n;
 		if ( !rect(pn, "rect", &def->r) || def->r.right <= def->r.left
 		  || def->r.bottom <= def->r.top ) {
 			er = E_OBJ;

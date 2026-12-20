@@ -1,0 +1,66 @@
+{
+  "name": "回覧の見本",
+  "relationship": [],
+  "linktype": false,
+  "makeDate": "2026-11-27T00:00:00Z",
+  "updateDate": "2026-11-27T00:00:00Z",
+  "accessDate": "2026-11-27T00:00:00Z",
+  "periodDate": null,
+  "refCount": 1,
+  "recordCount": 4,
+  "editable": true,
+  "deletable": true,
+  "readable": true,
+  "maker": "TessronOS",
+  "applist": {
+    "tacl": {
+      "name": "TACL",
+      "defaultOpen": true
+    }
+  },
+  "records": [
+    {
+      "rid": 1,
+      "rt": 1,
+      "sub": 0
+    },
+    {
+      "rid": 2,
+      "rt": 15,
+      "sub": 0
+    },
+    {
+      "rid": 3,
+      "rt": 15,
+      "sub": 0
+    },
+    {
+      "rid": 4,
+      "rt": 1,
+      "sub": 0
+    }
+  ],
+  "tessronos": {
+    "tacl": {
+      "route": true
+    },
+    "records": [
+      {
+        "n": 0,
+        "rt": 1
+      },
+      {
+        "n": 1,
+        "rt": 15
+      },
+      {
+        "n": 2,
+        "rt": 15
+      },
+      {
+        "n": 3,
+        "rt": 1
+      }
+    ]
+  }
+}

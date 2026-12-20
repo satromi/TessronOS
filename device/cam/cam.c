@@ -22,6 +22,9 @@
  *	never waits for a reader; a frame that finds no buffer free is
  *	counted dropped. A read gives the newest frame the program has not
  *	had yet (each program's last frame number is kept), or nothing.
+ *	A process of a session that is not the active one is given a black
+ *	picture of the same format and size in its place (frame_seen,
+ *	design 8.7.8).
  *
  *	The buffers are as large as the largest frame of the mode picked;
  *	they are made when a mode is picked, while the camera does not
@@ -33,6 +36,7 @@
 #include <ts/pm.h>
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/proc.h>
 #include <ts/time.h>
 #include <ts/cam.h>
@@ -218,7 +222,7 @@ EXPORT INT knl_cam_attach( T_CAMSRC *s )
 		knl_obdev_changed();		/* the new units have objects */
 	}
 	if ( u >= 0 ) {
-		tm_printf((UB *)"cam: %s on cama%d, %d modes\n", s->info.product, u, s->nmodes);
+		DLOG(CAM, (UB *)"cam: %s on cama%d, %d modes\n", s->info.product, u, s->nmodes);
 	}
 	return u;
 }
@@ -313,12 +317,158 @@ LOCAL INT seen_slot( CAM *c, ID key )
 	return free;
 }
 
+/* ---------------------------------------------------------------- a black picture */
+
+/*
+ * What the camera sees is the active session's alone (design 8.7.8): a
+ * process of a session that is not on the screen is given each frame as
+ * a black picture of the same format and size, numbered and timed as the
+ * camera's, so that a program stays going and records nothing of the
+ * room. The system's processes and the kernel's tasks see the camera.
+ */
+LOCAL BOOL frame_seen( void )
+{
+	ID	pid = ts_get_pid();
+	ID	sid = ( pid > 0 ) ? knl_ses_of(pid) : OB_SES_SYSTEM;
+
+	return (BOOL)( sid <= OB_SES_SYSTEM || sid == knl_ses_front() );
+}
+
+/*
+ * The bits of a black JPEG written out, 0xFF followed by 0 in the
+ * entropy-coded data; out NULL counts them only. Bytes past max are
+ * counted, not written.
+ */
+typedef struct {
+	UB	*out;
+	INT	max, n;
+	UW	acc;
+	INT	nbit;
+} JBITS;
+
+LOCAL void jb_byte( JBITS *j, UB v )
+{
+	if ( j->out != NULL && j->n < j->max ) j->out[j->n] = v;
+	j->n++;
+}
+
+LOCAL void jb_put( JBITS *j, UW code, INT len )
+{
+	while ( len-- > 0 ) {
+		j->acc = ( j->acc << 1 ) | ( ( code >> len ) & 1 );
+		if ( ++j->nbit == 8 ) {
+			jb_byte(j, (UB)j->acc);
+			if ( (UB)j->acc == 0xff ) jb_byte(j, 0);
+			j->acc = 0;
+			j->nbit = 0;
+		}
+	}
+}
+
+LOCAL void jb_seg( JBITS *j, CONST UB *s, INT len )
+{
+	INT	i;
+
+	for ( i = 0; i < len; i++ ) jb_byte(j, s[i]);
+}
+
+/*
+ * A baseline JPEG, Y'CbCr 4:2:2 as the cameras send, every block of it
+ * the DC alone: Y' 0 (black), Cb and Cr 128. Its Huffman tables are the
+ * standard ones (ITU-T T.81 K.3) and are left out, as an MJPEG frame's
+ * may be (ts/cam.h). Answers its length.
+ */
+LOCAL INT black_jpeg( INT w, INT hgt, UB *out, INT max )
+{
+	JBITS	j;
+	UB	s[20];
+	INT	i, mcus;
+
+	knl_memset(&j, 0, sizeof(j));
+	j.out = out;
+	j.max = max;
+	s[0] = 0xff; s[1] = 0xd8;				/* SOI */
+	jb_seg(&j, s, 2);
+	s[0] = 0xff; s[1] = 0xdb; s[2] = 0; s[3] = 67; s[4] = 0;	/* DQT: table 0, every step 16 */
+	jb_seg(&j, s, 5);
+	for ( i = 0; i < 64; i++ ) jb_byte(&j, 16);
+	s[0] = 0xff; s[1] = 0xc0; s[2] = 0; s[3] = 17; s[4] = 8;	/* SOF0 */
+	s[5] = (UB)( hgt >> 8 ); s[6] = (UB)hgt; s[7] = (UB)( w >> 8 ); s[8] = (UB)w;
+	s[9] = 3;
+	s[10] = 1; s[11] = 0x21; s[12] = 0;
+	s[13] = 2; s[14] = 0x11; s[15] = 0;
+	s[16] = 3; s[17] = 0x11; s[18] = 0;
+	jb_seg(&j, s, 19);
+	s[0] = 0xff; s[1] = 0xda; s[2] = 0; s[3] = 12; s[4] = 3;	/* SOS */
+	s[5] = 1; s[6] = 0x00; s[7] = 2; s[8] = 0x11; s[9] = 3; s[10] = 0x11;
+	s[11] = 0; s[12] = 63; s[13] = 0;
+	jb_seg(&j, s, 14);
+	mcus = ( ( w + 15 ) / 16 ) * ( ( hgt + 7 ) / 8 );
+	for ( i = 0; i < mcus; i++ ) {
+		if ( i == 0 ) {
+			/* the first Y' block: DC -1024 / 16 = -64, category 7 (11110), its bits 0111111 */
+			jb_put(&j, 0x1e, 5);
+			jb_put(&j, 0x3f, 7);
+		} else {
+			jb_put(&j, 0x0, 2);	/* no difference */
+		}
+		jb_put(&j, 0xa, 4);		/* EOB of the luminance */
+		jb_put(&j, 0x0, 2);		/* the second Y' block */
+		jb_put(&j, 0xa, 4);
+		jb_put(&j, 0x0, 4);		/* Cb: no difference, EOB of the chrominance */
+		jb_put(&j, 0x0, 4);		/* Cr */
+	}
+	if ( j.nbit > 0 ) jb_put(&j, ( 1U << ( 8 - j.nbit ) ) - 1, 8 - j.nbit);	/* padded with ones */
+	s[0] = 0xff; s[1] = 0xd9;				/* EOI */
+	jb_seg(&j, s, 2);
+	return j.n;
+}
+
+/* A black picture of the format and size, at most max bytes of it put in out (NULL: none); its length */
+LOCAL INT black_frame( UINT format, INT w, INT hgt, UB *out, INT max )
+{
+	INT	len, i;
+
+	if ( w <= 0 || hgt <= 0 ) {
+		return 0;
+	}
+	switch ( format ) {
+	case CAMFMT_YUY2:
+	case CAMFMT_UYVY:
+		len = w * hgt * 2;
+		for ( i = 0; out != NULL && i < len && i < max; i++ ) {
+			/* Y' 16 and the chroma 128 by turns, which comes first by the format */
+			out[i] = (UB)( ( ( i & 1 ) == ( format == CAMFMT_YUY2 ? 0 : 1 ) ) ? 16 : 128 );
+		}
+		return len;
+	case CAMFMT_NV12:
+		len = w * hgt + w * ( ( hgt + 1 ) / 2 );
+		for ( i = 0; out != NULL && i < len && i < max; i++ ) {
+			out[i] = (UB)( ( i < w * hgt ) ? 16 : 128 );
+		}
+		return len;
+	case CAMFMT_MJPEG:
+		return black_jpeg(w, hgt, out, max);
+	default:
+		return 0;
+	}
+}
+
+#ifdef USE_KTEST
+/* For a test: the black picture a session not on the screen is given */
+EXPORT INT knl_cam_black( UINT format, INT w, INT hgt, UB *out, INT max )
+{
+	return black_frame(format, w, hgt, out, max);
+}
+#endif
+
 LOCAL ER read_frame( CAM *c, T_DEVREQ *req )
 {
 	T_CAMFRAME	h;
 	UINT		im;
 	INT		b, n, slot;
 	ID		key = requester();
+	BOOL		seen = frame_seen();
 
 	ISpinLock(&c->lk, &im);
 	slot = seen_slot(c, key);
@@ -328,6 +478,36 @@ LOCAL ER read_frame( CAM *c, T_DEVREQ *req )
 		req->asize = 0;
 		return E_OK;
 	}
+	h.format = ( c->src != NULL && c->curmode >= 0 ) ? c->src->modes[c->curmode].format : CAMFMT_NONE;
+	h.width = ( c->src != NULL && c->curmode >= 0 ) ? c->src->modes[c->curmode].width : 0;
+	h.height = ( c->src != NULL && c->curmode >= 0 ) ? c->src->modes[c->curmode].height : 0;
+	if ( !seen ) {
+		/* a session not on the screen: the frame's number and time, and a black picture */
+		INT	len = black_frame(h.format, (INT)h.width, (INT)h.height, NULL, 0);
+
+		if ( req->size <= 0 ) {
+			req->asize = (SZ)( sizeof(h) + len );
+			ISpinUnlock(&c->lk, &im);
+			return E_OK;
+		}
+		h.seq = c->seq[b];
+		h.flags = 0;
+		h.bytes = (UW)len;
+		h.msec = c->msec[b];
+		h.pts = c->pts[b];
+		c->seen[slot].seen = h.seq;
+		ISpinUnlock(&c->lk, &im);
+		if ( req->size < (SZ)sizeof(h) ) {
+			return E_PAR;
+		}
+		n = (INT)req->size - (INT)sizeof(h);
+		if ( n > len ) n = len;
+		if ( n < len ) h.flags |= CAMFR_TRUNC;
+		knl_memcpy(req->buf, &h, sizeof(h));
+		(void)black_frame(h.format, (INT)h.width, (INT)h.height, (UB *)req->buf + sizeof(h), n);
+		req->asize = (SZ)( sizeof(h) + n );
+		return E_OK;
+	}
 	if ( req->size <= 0 ) {
 		req->asize = (SZ)( sizeof(h) + c->len[b] );
 		ISpinUnlock(&c->lk, &im);
@@ -335,10 +515,7 @@ LOCAL ER read_frame( CAM *c, T_DEVREQ *req )
 	}
 	c->readers[b]++;
 	h.seq = c->seq[b];
-	h.format = ( c->src != NULL && c->curmode >= 0 ) ? c->src->modes[c->curmode].format : CAMFMT_NONE;
 	h.flags = 0;
-	h.width = ( c->src != NULL && c->curmode >= 0 ) ? c->src->modes[c->curmode].width : 0;
-	h.height = ( c->src != NULL && c->curmode >= 0 ) ? c->src->modes[c->curmode].height : 0;
 	h.bytes = (UW)c->len[b];
 	h.msec = c->msec[b];
 	h.pts = c->pts[b];
@@ -587,7 +764,7 @@ LOCAL void cam_pm_resume( void *arg, INT how )
 		if ( c->pm_ran && c->src->start != NULL ) {
 			ER	er = c->src->start(c->src);
 
-			tm_printf((UB *)"cam: started again after the sleep: %d\n", er);
+			DLOG(CAM, (UB *)"cam: started again after the sleep: %d\n", er);
 		}
 	}
 }

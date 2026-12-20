@@ -10,7 +10,7 @@
 /*
  *	igt_gen.h (x64 PC)
  *	Which Intel graphics a PCI device identifier names, from the 11th
- *	generation of the graphics on (docs/tessronos/13-gpu.md 13.11.16).
+ *	generation of the graphics on (docs/design/13-gpu.md 13.11.16).
  */
 
 #ifndef _SYSDEPEND_X64_IGT_GEN_H_

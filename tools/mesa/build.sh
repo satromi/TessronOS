@@ -60,9 +60,12 @@ log() { echo "mesa: $*"; }
 
 disk_guard() {
 	local free_gb
-	free_gb=$(df -BG /mnt/c 2>/dev/null | awk 'NR==2 { sub("G", "", $4); print $4 }')
+	local at=/mnt/c
+	# WSL: C: (where its virtual disk is); elsewhere (TessronOS) the disk of the work area
+	[ -d "$at" ] || { mkdir -p "$MESA_HOME"; at=$MESA_HOME; }
+	free_gb=$(df -BG "$at" 2>/dev/null | awk 'NR==2 { sub("G", "", $4); print $4 }')
 	if [ -n "$free_gb" ] && [ "$free_gb" -lt "$MINFREE_GB" ]; then
-		log "only ${free_gb}GB left on C:, stopping"
+		log "only ${free_gb}GB left on $at, stopping"
 		exit 1
 	fi
 }

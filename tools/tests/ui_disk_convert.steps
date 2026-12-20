@@ -2,27 +2,27 @@
 # the system's disk, of version 5 as a build makes it (and as the start
 # leaves one of version 4, converting it before it is attached), so the
 # program says in its panel that its format is the new one and does
-# nothing. The first window is made larger; ディスク操作 is at 440,480
+# nothing. The first window is made larger; ディスク操作 is at 440,500
 # the first time the menu opens at 400,300, its submenu 接続, 切り離し, 状態表示, 区画作成, 拡張,
-# 形式を新しくする, 20 pixels apart from 481.
+# 形式を新しくする, 20 pixels apart from 501.
 click 250 60
 wait 300
 drag 346 222 620 420
 wait 500
 click 400 300 1
 wait 300
-move 430 480
+move 430 500
 wait 150
-move 440 480
+move 440 500
 wait 300
-move 510 480
+move 510 500
 wait 150
-move 530 481
+move 530 501
 wait 300
-move 530 581
+move 530 601
 wait 300
 shot disk_convert_menu
-click 530 581
+click 530 601
 expect diskop: started disk.convert
 expect disk: form vblka2 is of version 5
 expect diskop: convert vblka2 is of version 5, the system's

@@ -26,6 +26,14 @@ extern "C" {
 IMPORT ER ts_get_mono( UD *p_ns );
 
 /*
+ * The system clock (UTC) in nanoseconds since 1985-01-01, signed: the
+ * monotonic clock and the offset the clock was set by. The times of
+ * files and the realtime clock of the Linux layer are read from it, so
+ * that a file just written is never after the clock a program reads.
+ */
+IMPORT ER ts_get_real( D *p_ns );
+
+/*
  * The processors: how many are online, and the time each has spent
  * running tasks since the kernel started, in counts of the generic
  * timer (freq a second). A processor's load over a while is what its

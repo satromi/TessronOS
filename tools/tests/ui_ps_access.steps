@@ -1,0 +1,33 @@
+# ほかの利用者のプロセスが見えないこと (design 8.5), for tools/ui_run.py. A process
+# the desktop's task starts (SVCPROG.ELF 33, which waits with no window) acts as the
+# system; the コンソール opened from its program acts for the person logged in (ktest,
+# made as ui_run starts the machine), whose processes are not given the administrators'
+# group though the person is of it (design 8.7.8). Its ps lists the processes
+# proc lists to it: its own, named by its program, and not the system's, which ps
+# would show as one with no program object. The window 強制終了 still lists the
+# system's process: shot for the record.
+run /boot/SVCPROG.ELF 33
+keep P
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+# 半角
+key 35
+logmark
+text ps
+key 28
+expectsince コンソール
+wait 800
+absent {P}  (プログラムの実身はありません)
+key 48 03
+expect the window is up
+win 強制終了
+wait 1500
+shot psacc_fq
+key 48 03
+wait 500
+absent !OACV!
+absent !EXCEPTION!
+absent !STACK!

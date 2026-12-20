@@ -28,6 +28,8 @@
 #include <ts/svc.h>
 #include <ts/proc.h>
 #include <ts/ser.h>
+#include <ts/ob.h>
+#include "obj/obj.h"
 
 #define SR_OPEN_FIRST	8		/* entries the table of opened ports starts with; it doubles when full */
 #define SR_CHUNK	256		/* bytes moved at a time */
@@ -166,11 +168,16 @@ LOCAL INT svc_sr_lst_prt( T_SRPORT *list, INT max )
 	return count;
 }
 
-/* sr_opn_prt: a port opened by its name; the caller's number for it */
+/*
+ * sr_opn_prt: a port opened by its name; the caller's number for it. As
+ * its device object lets the caller write it (knl_ob_permit_on): every
+ * port but the console's, which is the administrators' alone (obdev.c).
+ */
 LOCAL INT svc_sr_opn_prt( CONST UB *name )
 {
 	UB	nm[L_DEVNM + 1];
 	T_RDEV	rd;
+	TS_UUID	u;
 	ID	pid = ts_get_pid(), dd;
 	INT	i, pd = 0;
 	UINT	imask;
@@ -179,6 +186,10 @@ LOCAL INT svc_sr_opn_prt( CONST UB *name )
 	if ( !user_str(name, nm, sizeof(nm)) ) return E_MACV;
 	if ( tk_ref_dev(nm, &rd) < E_OK || ( rd.devatr & TD_DEVKIND ) != TDK_SERIAL ) {
 		return E_NOEXS;
+	}
+	if ( knl_obdev_uuid(nm, &u) < E_OK
+	  || ( knl_ob_permit_on(&u, knl_ob_crd_of(pid)) & OB_OP_WRITE ) != OB_OP_WRITE ) {
+		return E_OACV;
 	}
 	dd = tk_opn_dev(nm, TD_UPDATE);
 	if ( dd < E_OK ) return dd;

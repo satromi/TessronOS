@@ -1764,32 +1764,58 @@ LOCAL void num_word( INT v, INT thousandths, UB *out )
 	out[k] = 0;
 }
 
-/* Words as a number in thousandths; -1 when they are not one */
+/*
+ * The letter at *p as the ASCII one it stands for, *p moved past it: the
+ * full-width digits, stop and space (what かな漢字変換 puts in a box
+ * typed into in 日本語) as the narrow ones; 0 at the end
+ */
+LOCAL UB word_ch( CONST UB **p )
+{
+	CONST UB	*s = *p;
+
+	if ( s[0] == 0xEF && s[1] == 0xBC && ( ( s[2] >= 0x90 && s[2] <= 0x99 ) || s[2] == 0x8E ) ) {
+		*p = s + 3;
+		return ( s[2] == 0x8E ) ? (UB)'.' : (UB)( '0' + ( s[2] - 0x90 ) );
+	}
+	if ( s[0] == 0xE3 && s[1] == 0x80 && s[2] == 0x80 ) {
+		*p = s + 3;
+		return ' ';
+	}
+	if ( s[0] != 0 ) {
+		*p = s + 1;
+	}
+	return s[0];
+}
+
+/* Words as a number in thousandths (full-width digits as well); -1 when they are not one */
 LOCAL INT word_num( CONST UB *s )
 {
-	INT	whole = 0, frac = 0, digits = 0;
-	BOOL	any = FALSE;
+	INT		whole = 0, frac = 0, digits = 0;
+	BOOL		any = FALSE;
+	CONST UB	*q = s;
+	UB		c = word_ch(&q);
 
-	while ( *s == ' ' ) {
-		s++;
+	while ( c == ' ' ) {
+		c = word_ch(&q);
 	}
-	while ( *s >= '0' && *s <= '9' ) {
-		whole = whole * 10 + ( *s++ - '0' );
+	while ( c >= '0' && c <= '9' ) {
+		whole = whole * 10 + ( c - '0' );
 		any = TRUE;
+		c = word_ch(&q);
 	}
-	if ( *s == '.' ) {
-		for ( s++; *s >= '0' && *s <= '9'; s++ ) {
+	if ( c == '.' ) {
+		for ( c = word_ch(&q); c >= '0' && c <= '9'; c = word_ch(&q) ) {
 			if ( digits < 3 ) {
-				frac = frac * 10 + ( *s - '0' );
+				frac = frac * 10 + ( c - '0' );
 				digits++;
 			}
 			any = TRUE;
 		}
 	}
-	while ( *s == ' ' ) {
-		s++;
+	while ( c == ' ' ) {
+		c = word_ch(&q);
 	}
-	if ( !any || *s != 0 ) {
+	if ( !any || c != 0 ) {
 		return -1;
 	}
 	while ( digits < 3 ) {
@@ -1818,6 +1844,47 @@ LOCAL INT to_units( CONST T_DDED *d, INT px )
  * caret inside a paragraph, the paragraph is cut there first and the
  * new format starts the second half.
  */
+/* A box's words kept whole: in memory of its own, the one before let go; FALSE for no memory (the box as it was) */
+LOCAL BOOL field_set( UB **slot, CONST UB *s )
+{
+	SZ	n = 0, i;
+	UB	*c;
+
+	while ( s[n] != 0 ) n++;
+	c = (UB *)Kmalloc(n + 1);
+	if ( c == NULL ) {
+		return FALSE;
+	}
+	for ( i = 0; i <= n; i++ ) c[i] = s[i];
+	if ( *slot != NULL ) Kfree(*slot);
+	*slot = c;
+	return TRUE;
+}
+
+/* A box's number written (num_word) into its words */
+LOCAL BOOL field_num( UB **slot, INT v, INT frac )
+{
+	UB	t[32];
+
+	num_word(v, frac, t);
+	return field_set(slot, t);
+}
+
+LOCAL void fields_free( UB **v, INT n )
+{
+	INT	i;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( v[i] != NULL ) Kfree(v[i]);
+		v[i] = NULL;
+	}
+}
+
+LOCAL CONST UB *field_of( CONST UB *v )
+{
+	return ( v != NULL ) ? v : (CONST UB *)"";
+}
+
 LOCAL void tab_format( T_DDED *d )
 {
 	LOCAL CONST char *CONST labels[] = {
@@ -1828,7 +1895,7 @@ LOCAL void tab_format( T_DDED *d )
 		"字 (2行目以降)", "字", "字 (1行目)", "0=標準(1.5倍)", "倍率",
 		"字 (0=指定なし)"
 	};
-	UB		vals[6][DE_FIELD_MAX], num[16];
+	UB		*vals[6] = { NULL, NULL, NULL, NULL, NULL, NULL }, num[16];
 	T_TAD		*rec = rec_of(d);
 	CONST T_TVPARA	*p;
 	T_TADNODE	*pn, *c;
@@ -1836,17 +1903,25 @@ LOCAL void tab_format( T_DDED *d )
 
 	sel_order(d, &pa, &a, &pb, &b);
 	p = &(*d->doc)->para[pa];
-	num_word(p->left / CHAR_PX, 0, vals[0]);
-	num_word(p->right / CHAR_PX, 0, vals[1]);
-	num_word(p->indent / CHAR_PX, 0, vals[2]);
-	num_word(( p->gap_abs || p->gap == 500 ) ? 0 : p->gap, 1, vals[3]);
-	num_word(p->pargap_abs ? 0 : p->pargap, 1, vals[4]);
-	num_word(( p->ntabs > 0 ) ? p->tabs[0] / CHAR_PX : 4, 0, vals[5]);
+	if ( !field_num(&vals[0], p->left / CHAR_PX, 0)
+	  || !field_num(&vals[1], p->right / CHAR_PX, 0)
+	  || !field_num(&vals[2], p->indent / CHAR_PX, 0)
+	  || !field_num(&vals[3], ( p->gap_abs || p->gap == 500 ) ? 0 : p->gap, 1)
+	  || !field_num(&vals[4], p->pargap_abs ? 0 : p->pargap, 1)
+	  || !field_num(&vals[5], ( p->ntabs > 0 ) ? p->tabs[0] / CHAR_PX : 4, 0) ) {
+		fields_free(vals, 6);
+		d->host->no_memory(d);
+		return;
+	}
 	if ( !d->host->fields_form(d, "タブ書式設定", 6, labels, hints, vals) ) {
+		fields_free(vals, 6);
 		return;
 	}
 	for ( i = 0; i < 6; i++ ) {
-		v[i] = word_num(vals[i]);
+		v[i] = word_num(field_of(vals[i]));
+	}
+	fields_free(vals, 6);
+	for ( i = 0; i < 6; i++ ) {
 		if ( v[i] < 0 ) {
 			d->host->tell(d, "タブ書式を設定できません", "数値を入力してください");
 			return;
@@ -2129,15 +2204,47 @@ LOCAL T_TADNODE *overlay_def( T_TAD *rec, INT n )
 }
 
 /* What an overlay holds, read back: the words of each place, the height */
-LOCAL void overlay_read( T_TADNODE *def, UB (*place)[DE_FIELD_MAX],
+/* The words of a place being made: grown as they come */
+typedef struct {
+	UB	*p;
+	INT	n, cap;
+	BOOL	bad;
+} FBUF;
+
+LOCAL void fb_put( FBUF *b, UB c )
+{
+	if ( b->bad ) {
+		return;
+	}
+	if ( b->n + 2 > b->cap ) {
+		INT	cap = ( b->cap > 0 ) ? b->cap * 2 : 64;
+		UB	*np = (UB *)Kmalloc((SZ)cap), *o;
+		INT	i;
+
+		if ( np == NULL ) {
+			b->bad = TRUE;
+			return;
+		}
+		for ( i = 0; i < b->n; i++ ) np[i] = b->p[i];
+		o = b->p;
+		b->p = np;
+		b->cap = cap;
+		if ( o != NULL ) Kfree(o);
+	}
+	b->p[b->n++] = c;
+	b->p[b->n] = 0;
+}
+
+/* FALSE for no memory */
+LOCAL BOOL overlay_read( T_TADNODE *def, UB **place,
 			 INT *p_mm, INT *p_start )
 {
 	T_TADNODE	*p, *c;
 
 	*p_mm = 0;
 	for ( p = ( def != NULL ) ? def->first : NULL; p != NULL; p = p->next ) {
-		INT	which = 0, k = 0;
-		UB	buf[DE_FIELD_MAX];
+		INT	which = 0;
+		FBUF	fb = { NULL, 0, 0, FALSE };
 
 		if ( p->kind != TAD_ND_ELEM ) {
 			continue;
@@ -2157,18 +2264,15 @@ LOCAL void overlay_read( T_TADNODE *def, UB (*place)[DE_FIELD_MAX],
 			if ( c->kind == TAD_ND_TEXT ) {
 				INT	i;
 
-				for ( i = 0; c->text != NULL && c->text[i] != 0
-					     && k < DE_FIELD_MAX - 2; i++ ) {
+				for ( i = 0; c->text != NULL && c->text[i] != 0; i++ ) {
 					if ( c->text[i] == '%' ) {
-						buf[k++] = '%';		/* a '%' of its own */
+						fb_put(&fb, '%');	/* a '%' of its own */
 					}
-					buf[k++] = c->text[i];
+					fb_put(&fb, c->text[i]);
 				}
 			} else if ( same_word(c->name, "page-number") ) {
-				if ( k < DE_FIELD_MAX - 2 ) {
-					buf[k++] = '%';
-					buf[k++] = 'P';
-				}
+				fb_put(&fb, '%');
+				fb_put(&fb, 'P');
 				if ( tad_attr(c, "num") != NULL ) {
 					*p_start = word_num(tad_attr(c, "num")) / 1000;
 				}
@@ -2176,9 +2280,9 @@ LOCAL void overlay_read( T_TADNODE *def, UB (*place)[DE_FIELD_MAX],
 				INT	id = word_num(tad_attr(c, "id")) / 1000, v;
 
 				for ( v = 0; v < N_HFVAR && hf_vars[v].id != id; v++ ) ;
-				if ( v < N_HFVAR && k < DE_FIELD_MAX - 2 ) {
-					buf[k++] = '%';
-					buf[k++] = hf_vars[v].letter;
+				if ( v < N_HFVAR ) {
+					fb_put(&fb, '%');
+					fb_put(&fb, hf_vars[v].letter);
 				}
 			} else if ( same_word(c->name, "text")
 				 && tad_attr(c, "align") != NULL ) {
@@ -2187,17 +2291,19 @@ LOCAL void overlay_read( T_TADNODE *def, UB (*place)[DE_FIELD_MAX],
 				which = ( a[0] == 'c' ) ? 1 : ( a[0] == 'r' ) ? 2 : 0;
 			}
 		}
-		buf[k] = 0;
-		for ( k = 0; buf[k] != 0; k++ ) {
-			place[which][k] = buf[k];
+		if ( fb.bad || ( fb.p == NULL && !field_set(&fb.p, (CONST UB *)"") ) ) {
+			if ( fb.p != NULL ) Kfree(fb.p);
+			return FALSE;
 		}
-		place[which][k] = 0;
+		if ( place[which] != NULL ) Kfree(place[which]);
+		place[which] = fb.p;		/* the last paragraph of a place is the one it has */
 	}
+	return TRUE;
 }
 
 /* An overlay written: a paragraph for each place that has words */
 LOCAL BOOL overlay_write( T_TAD *rec, T_TADNODE *before, INT n,
-			  UB (*place)[DE_FIELD_MAX], INT mm, INT start )
+			  UB **place, INT mm, INT start )
 {
 	LOCAL CONST char *CONST aligns[3] = { "left", "center", "right" };
 	T_TADNODE	*body = tad_body(rec), *def, *p, *e;
@@ -2289,7 +2395,7 @@ LOCAL void header_footer( T_DDED *d )
 	};
 	T_TAD		*rec = rec_of(d);
 	T_TADNODE	*body = tad_body(rec), *c, *next, *at, *h0, *h1;
-	UB		vals[9][DE_FIELD_MAX];
+	UB		*vals[9] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 	INT		hmm = 0, fmm = 0, start = 1, i;
 	UINT		on = 0;
 
@@ -2297,22 +2403,36 @@ LOCAL void header_footer( T_DDED *d )
 		return;
 	}
 	for ( i = 0; i < 9; i++ ) {
-		vals[i][0] = 0;
+		if ( !field_set(&vals[i], (CONST UB *)"") ) {
+			fields_free(vals, 9);
+			d->host->no_memory(d);
+			return;
+		}
 	}
 	h0 = overlay_def(rec, 0);
 	h1 = overlay_def(rec, 1);
-	overlay_read(h0, vals, &hmm, &start);
-	overlay_read(h1, vals + 4, &fmm, &start);
-	num_word(hmm, 0, vals[3]);
-	num_word(fmm, 0, vals[7]);
-	num_word(start, 0, vals[8]);
-	if ( !d->host->fields_form(d, "ヘッダ/フッタ", 9, labels, hints, vals) ) {
+	if ( !overlay_read(h0, vals, &hmm, &start) || !overlay_read(h1, vals + 4, &fmm, &start)
+	  || !field_num(&vals[3], hmm, 0) || !field_num(&vals[7], fmm, 0) || !field_num(&vals[8], start, 0) ) {
+		fields_free(vals, 9);
+		d->host->no_memory(d);
 		return;
+	}
+	if ( !d->host->fields_form(d, "ヘッダ/フッタ", 9, labels, hints, vals) ) {
+		fields_free(vals, 9);
+		return;
+	}
+	for ( i = 0; i < 9; i++ ) {
+		if ( vals[i] == NULL && !field_set(&vals[i], (CONST UB *)"") ) {
+			fields_free(vals, 9);
+			d->host->no_memory(d);
+			return;
+		}
 	}
 	hmm = word_num(vals[3]);
 	fmm = word_num(vals[7]);
 	start = word_num(vals[8]);
 	if ( hmm < 0 || fmm < 0 || start < 0 ) {
+		fields_free(vals, 9);
 		d->host->tell(d, "ヘッダ/フッタを設定できません", "数値を入力してください");
 		return;
 	}
@@ -2342,6 +2462,7 @@ LOCAL void header_footer( T_DDED *d )
 	if ( overlay_write(rec, at, 1, vals + 4, fmm / 1000, start / 1000) ) {
 		on |= 2U;
 	}
+	fields_free(vals, 9);
 	if ( on != 0 && ( c = tad_elem_new(rec, "docoverlay", body, at, TRUE) ) != NULL ) {
 		(void)tad_set_attr(rec, c, "active",
 				   (CONST UB *)( ( on == 3U ) ? "0, 1" : ( on == 1U ) ? "0" : "1" ));
@@ -4620,27 +4741,40 @@ LOCAL void colour_word( UW col, UB *out )
 	out[7] = 0;
 }
 
-/* The faces there are, by their family names */
-#define FACE_MAX	8
-
+/* The faces there are, by their family names: all of them, as many as the host says there are */
 LOCAL void face_list( T_DDED *d )
 {
-	UB		names[FACE_MAX][64];
-	CONST char	*list[FACE_MAX];
+	UB		(*names)[64];
+	CONST char	**list;
 	INT		i, n, pick;
 
-	n = d->host->faces(d, names, FACE_MAX);
+	n = d->host->faces(d, NULL, 0);
+	if ( n <= 0 ) {
+		d->host->tell(d, "書体がありません", NULL);
+		return;
+	}
+	names = (UB (*)[64])Kmalloc((SZ)n * 64);
+	list = (CONST char **)Kmalloc(sizeof(CONST char *) * (SZ)n);
+	if ( names == NULL || list == NULL ) {
+		if ( names != NULL ) Kfree(names);
+		if ( list != NULL ) Kfree(list);
+		d->host->no_memory(d);
+		return;
+	}
+	n = d->host->faces(d, names, n);
 	for ( i = 0; i < n; i++ ) {
 		list[i] = (CONST char *)names[i];
 	}
 	if ( n == 0 ) {
 		d->host->tell(d, "書体がありません", NULL);
-		return;
+	} else {
+		pick = d->host->list_form(d, "書体を選択してください", list, n, 0);
+		if ( pick >= 0 && pick < n ) {
+			font_sel(d, "face", names[pick]);
+		}
 	}
-	pick = d->host->list_form(d, "書体を選択してください", list, n, 0);
-	if ( pick >= 0 ) {
-		font_sel(d, "face", names[pick]);
-	}
+	Kfree(names);
+	Kfree(list);
 }
 
 /*

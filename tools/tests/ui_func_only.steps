@@ -1,0 +1,49 @@
+# A program of functions alone opened without a call (design 11.34.3), for tools/ui_run.py
+# on a kernel built with DESKTOP=1 UITEST=1 and the disk of a KTEST build (文字種の変換 on it).
+# 文字種の変換 says "window": false: opened from the 小物箱 (scrolled to its end, its row at
+# y 736, x 235, grey as 小物 does not list it), it is not started; the desktop's panel 2 of
+# SYSDEF_BOX_FUNCSET stands over the middle of the screen (the 小物箱 is a process, so the desktop
+# has no window of its own to put it over), listing its two functions, with
+# 機能の設定... at 416,485 to 616,511 and 閉じる at 744,485 to 864,511. 閉じる puts it away.
+# Opened again, 機能の設定... puts it away and puts up the panel of 機能の設定 in the middle of
+# the screen, which Enter puts away. The program is never started.
+open 01a0d6d1-08d0-7fbe-b385-b6d0c36f2308
+waitwin 小物箱 60
+wait 1500
+accpos tessronos-fnconv
+want ok 26 27 -
+move 500 500
+wheel -10
+wait 800
+logmark
+dclick 235 736
+expectsince desktop: tessronos-fnconv has functions alone, not started
+expectsince desktop: funconly tessronos-fnconv 2 functions
+expectsince desktop: funconly 1 全角英数を半角に
+expectsince desktop: funconly 2 文字数を数える
+expectsince desktop: funconly part 15 744 485 864 511
+wait 800
+shot fo_panel
+logmark
+click 804 498
+expectsince desktop: funconly closed
+wait 800
+absent fnconv: started without a call
+shot fo_closed
+# again: 機能の設定...
+logmark
+dclick 235 736
+expectsince desktop: funconly part 11 416 485 616 511
+wait 800
+logmark
+click 516 498
+expectsince desktop: funconly closed, 機能の設定
+expectsince desktop: funcset part 15
+wait 800
+shot fo_funcset
+logmark
+key 28
+expectsince desktop: funcset closed
+wait 500
+absent fnconv: started without a call
+absent !OACV!

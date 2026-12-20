@@ -1245,7 +1245,12 @@ LOCAL UB *element( CONST UB *x, INT n, CONST char *name )
 
 EXPORT ER cx_read( CXSHEET *s, CONST UB *x, INT n )
 {
-	INT	i = 0, count = 0, k;
+	return cx_read_go(s, x, n, NULL, NULL);
+}
+
+EXPORT ER cx_read_go( CXSHEET *s, CONST UB *x, INT n, CX_GO go, void *arg )
+{
+	INT	i = 0, count = 0, k, seen = 0;
 	ER	er;
 
 	s->paper = element(x, n, "<paper");
@@ -1255,6 +1260,10 @@ EXPORT ER cx_read( CXSHEET *s, CONST UB *x, INT n )
 	while ( ( i = find(x, n, i, "<calcPos cell=\"") ) >= 0 ) {
 		INT	at = i + 15, col, row, len;
 
+		if ( go != NULL && ++seen >= CX_GO_EVERY ) {
+			seen = 0;
+			if ( !go(i, n, arg) ) return E_ABORT;
+		}
 		i++;
 		if ( !cell_at(x, n, &at, &col, &row) || at >= n || x[at] != '"' ) continue;
 		at++;
@@ -1406,17 +1415,25 @@ LOCAL void put_words( CTBUF *b, CONST UB *text, CONST CXSTYLE *st )
 	}
 }
 
-EXPORT void cx_write( CTBUF *b, CONST CXSHEET *s, CONST UB *name, CX_CHARTFN fn, void *arg )
+/*
+ * The record in its pieces (calc_tad.h): each written by itself, so that
+ * a piece changed is written again alone, and all of them in their
+ * order are cx_write's bytes
+ */
+EXPORT void cx_w_head( CTBUF *b, CONST UB *name )
 {
-	INT	i, row, col, maxrow = 1, maxcol = 1, at = 0;
-	char	nm[16];
-
 	ct_put(b, "<tad version=\"1.0\" filename=\"");
 	ct_put(b, ( name != NULL && name[0] != 0 ) ? (CONST char *)name : "表計算");
 	ct_put(b, "\" encoding=\"UTF-8\">\n<document>\n");
+}
+
+EXPORT void cx_w_sizes( CTBUF *b, CONST CXSHEET *s )
+{
+	INT	i, row, col;
+	char	nm[16];
 
 	/* the rows' heights, then the columns' widths, that are not the usual */
-	for ( row = 1; row <= s->maxrow; row++ ) {
+	for ( row = 1; s->nh > 0 && row <= s->maxrow; row++ ) {
 		INT	h = size_of(s->h, s->nh, row, CX_CELL_H);
 
 		if ( h == CX_CELL_H ) continue;
@@ -1426,7 +1443,7 @@ EXPORT void cx_write( CTBUF *b, CONST CXSHEET *s, CONST UB *name, CX_CHARTFN fn,
 		ct_num(b, h);
 		ct_put(b, "\"/>\n");
 	}
-	for ( col = 1; col <= s->maxcol; col++ ) {
+	for ( col = 1; s->nw > 0 && col <= s->maxcol; col++ ) {
 		INT	w = size_of(s->w, s->nw, col, CX_CELL_W);
 
 		if ( w == CX_CELL_W ) continue;
@@ -1446,7 +1463,17 @@ EXPORT void cx_write( CTBUF *b, CONST CXSHEET *s, CONST UB *name, CX_CHARTFN fn,
 		ct_put(b, nm);
 		ct_put(b, "\"/>\n");
 	}
-	ct_put(b, "<p>\n");
+}
+
+EXPORT void cx_w_row( CTBUF *b, INT row, INT rows )
+{
+	if ( row <= 1 ) ct_put(b, "<p>\n");
+	else if ( row <= rows ) ct_put(b, "</p>\n<p>");
+	else ct_put(b, "</p>\n");
+}
+
+EXPORT void cx_w_page( CTBUF *b, CONST CXSHEET *s )
+{
 	if ( s->paper != NULL ) {
 		ct_put(b, (CONST char *)s->paper);
 		ct_put(b, "\n");
@@ -1460,56 +1487,89 @@ EXPORT void cx_write( CTBUF *b, CONST CXSHEET *s, CONST UB *name, CX_CHARTFN fn,
 		ct_put(b, (CONST char *)s->margin);
 		ct_put(b, "\n");
 	}
+}
+
+EXPORT void cx_w_cell( CTBUF *b, INT col, INT row, CONST CXCELL *c )
+{
+	char	nm[16];
+
+	/* the tab before it, so that what a cell writes is its own alone */
+	if ( col > 1 ) ct_put(b, "\t");
+	ct_put(b, "<calcPos cell=\"");
+	(void)cx_cell_name(col, row, nm);
+	ct_put(b, nm);
+	ct_put(b, "\"/>");
+	if ( c != NULL ) {
+		CONST CXSTYLE	*st = c->st;
+
+		put_calc_cell(b, st);
+		if ( ( st->has & CX_S_ALIGN ) && st->align[0] != 0 && !s_eq(st->align, "left") ) {
+			ct_put(b, "<text align=\"");
+			ct_put(b, st->align);
+			ct_put(b, "\"/>");
+		}
+		if ( ( st->has & CX_S_VALIGN ) && st->valign[0] != 0 && !s_eq(st->valign, "middle") ) {
+			ct_put(b, "<cell valign=\"");
+			ct_put(b, st->valign);
+			ct_put(b, "\"/>");
+		}
+		if ( c->kind != CX_TEXT && c->el != NULL ) {
+			ct_putn(b, c->el, c->ellen);
+		} else {
+			put_words(b, c->text, st);
+		}
+	}
+}
+
+EXPORT void cx_w_chart( CTBUF *b, CONST CXSHEET *s, INT i, CX_CHARTFN fn, void *arg )
+{
+	if ( fn != NULL && s->ch[i].kind >= 0 ) {
+		fn(b, s, i, arg);
+	} else if ( s->ch[i].el != NULL ) {
+		ct_putn(b, s->ch[i].el, s->ch[i].ellen);
+		ct_put(b, "\n");
+	}
+}
+
+EXPORT void cx_w_tail( CTBUF *b )
+{
+	ct_put(b, "</document>\n</tad>\n");
+}
+
+EXPORT void cx_extent( CONST CXSHEET *s, INT *p_cols, INT *p_rows )
+{
+	INT	i, maxrow = 1, maxcol = 1;
 
 	for ( i = 0; i < s->n; i++ ) {
 		if ( s->c[i]->row > maxrow ) maxrow = s->c[i]->row;
 		if ( s->c[i]->col > maxcol ) maxcol = s->c[i]->col;
 	}
+	*p_cols = maxcol;
+	*p_rows = maxrow;
+}
+
+EXPORT void cx_write( CTBUF *b, CONST CXSHEET *s, CONST UB *name, CX_CHARTFN fn, void *arg )
+{
+	INT	i, row, col, maxrow, maxcol, at = 0;
+
+	cx_extent(s, &maxcol, &maxrow);
+	cx_w_head(b, name);
+	cx_w_sizes(b, s);
+	cx_w_row(b, 1, maxrow);
+	cx_w_page(b, s);
 	for ( row = 1; row <= maxrow; row++ ) {
-		if ( row > 1 ) ct_put(b, "<p>");
+		if ( row > 1 ) cx_w_row(b, row, maxrow);
 		for ( col = 1; col <= maxcol; col++ ) {
 			CONST CXCELL	*c = NULL;
 
 			while ( at < s->n && ( s->c[at]->row < row || ( s->c[at]->row == row && s->c[at]->col < col ) ) ) at++;
 			if ( at < s->n && s->c[at]->row == row && s->c[at]->col == col ) c = s->c[at];
-			ct_put(b, "<calcPos cell=\"");
-			(void)cx_cell_name(col, row, nm);
-			ct_put(b, nm);
-			ct_put(b, "\"/>");
-			if ( c != NULL ) {
-				CONST CXSTYLE	*st = c->st;
-
-				put_calc_cell(b, st);
-				if ( ( st->has & CX_S_ALIGN ) && st->align[0] != 0 && !s_eq(st->align, "left") ) {
-					ct_put(b, "<text align=\"");
-					ct_put(b, st->align);
-					ct_put(b, "\"/>");
-				}
-				if ( ( st->has & CX_S_VALIGN ) && st->valign[0] != 0 && !s_eq(st->valign, "middle") ) {
-					ct_put(b, "<cell valign=\"");
-					ct_put(b, st->valign);
-					ct_put(b, "\"/>");
-				}
-				if ( c->kind != CX_TEXT && c->el != NULL ) {
-					ct_putn(b, c->el, c->ellen);
-				} else {
-					put_words(b, c->text, st);
-				}
-			}
-			if ( col < maxcol ) ct_put(b, "\t");
-		}
-		ct_put(b, "</p>\n");
-	}
-
-	for ( i = 0; i < s->nch; i++ ) {
-		if ( fn != NULL && s->ch[i].kind >= 0 ) {
-			fn(b, s, i, arg);
-		} else if ( s->ch[i].el != NULL ) {
-			ct_putn(b, s->ch[i].el, s->ch[i].ellen);
-			ct_put(b, "\n");
+			cx_w_cell(b, col, row, c);
 		}
 	}
-	ct_put(b, "</document>\n</tad>\n");
+	cx_w_row(b, maxrow + 1, maxrow);
+	for ( i = 0; i < s->nch; i++ ) cx_w_chart(b, s, i, fn, arg);
+	cx_w_tail(b);
 }
 
 /* ---------------------------------------------------------------- formulas */

@@ -25,6 +25,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef QEMU_VIRT
 
@@ -71,6 +72,11 @@
 #define VIRTIO_F_VERSION_1		32	/* feature bit */
 #define VIRTIO_BLK_F_RO			5
 #define VIRTIO_BLK_F_FLUSH		9	/* the device takes VIRTIO_BLK_T_FLUSH */
+#define VIRTIO_BLK_F_DISCARD		13	/* the device takes VIRTIO_BLK_T_DISCARD */
+
+/* The block configuration space, past the capacity */
+#define VBLK_CFG_MAX_DISCARD_SECT	36	/* sectors of one discard segment at most */
+#define VBLK_CFG_DISCARD_ALIGN		44	/* sectors the device forgets as one */
 
 /* Descriptor flags */
 #define VRING_DESC_F_NEXT		1
@@ -111,6 +117,7 @@ typedef struct {
 #define VIRTIO_BLK_T_IN			0
 #define VIRTIO_BLK_T_OUT		1
 #define VIRTIO_BLK_T_FLUSH		4
+#define VIRTIO_BLK_T_DISCARD		11
 #define VIRTIO_BLK_S_OK			0
 
 typedef struct {
@@ -119,15 +126,23 @@ typedef struct {
 	UD	sector;
 } VBLK_REQ_HDR;
 
+/* One range of a discard request, which the device reads */
+typedef struct {
+	UD	sector;
+	UW	num_sectors;
+	UW	flags;		/* 0: the unmap flag is for write zeroes only */
+} VBLK_DSCSEG;
+
 /*
- * The header and the status of one slot, in a cache line of their own:
- * cleaning the line of one slot must not write back over a status the
- * device has just put in another.
+ * The header, the discard segment and the status of one slot, in a
+ * cache line of their own: cleaning the line of one slot must not write
+ * back over a status the device has just put in another.
  */
 typedef struct {
 	VBLK_REQ_HDR	hdr;
+	VBLK_DSCSEG	seg;
 	UB		status;
-	UB		pad[64 - sizeof(VBLK_REQ_HDR) - 1];
+	UB		pad[64 - sizeof(VBLK_REQ_HDR) - sizeof(VBLK_DSCSEG) - 1];
 } VBLK_SLOTAREA;
 
 /*
@@ -155,10 +170,14 @@ typedef struct {
 	UD		capacity;		/* sectors */
 	BOOL		readonly;
 	BOOL		flush;			/* it keeps a cache that can be emptied */
+	BOOL		discard;		/* it takes VIRTIO_BLK_T_DISCARD */
+	UW		dsc_max;		/* sectors of one discard request */
+	UW		dsc_gran;		/* sectors it forgets as one, at least 1 */
 	ID		mtxid;			/* the slots and the avail ring */
 	ID		semid;			/* free slots */
 	ID		flgid;			/* completion: one bit a slot */
 	BOOL		busy[VBLK_SLOTS];
+	UINT		fate[VBLK_SLOTS];	/* VS_*: who takes the slot back (atomic) */
 	ID		devid;
 	T_PARTTBL	tbl;
 	UB		devnm[8];
@@ -211,6 +230,17 @@ LOCAL void vblk_name( UB *nm, INT n )
 
 
 #define VBLK_FLG_DONE		0x0001
+
+/*
+ * The fate of a request handed to the device: its task waiting for it,
+ * the device having given it back, or its task gone (it gave up waiting)
+ * so that the interrupt handler frees the slot when the device gives it
+ * back. The task and the handler each move it out of VS_WAIT with a
+ * compare-and-swap, so exactly one of them owns what follows.
+ */
+#define VS_WAIT			0
+#define VS_DONE			1
+#define VS_GONE			2
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -270,7 +300,24 @@ LOCAL void vblk_inthdr( UINT intno, UW iar )
 		vblk_out(d, VIRTIO_MMIO_INTERRUPT_ACK, vblk_in(d, VIRTIO_MMIO_INTERRUPT_STATUS));
 		done = vblk_reap(d);
 		if ( done != 0 ) {
-			tk_set_flg(d->flgid, done);
+			UINT	wake = 0, k;
+
+			for ( k = 0; k < VBLK_SLOTS; k++ ) {
+				UINT	w = VS_WAIT;
+
+				if ( ( done & ( 1U << k ) ) == 0 ) continue;
+				if ( __atomic_compare_exchange_n(&d->fate[k], &w, VS_DONE, FALSE,
+								 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ) {
+					wake |= 1U << k;
+				} else if ( w == VS_GONE ) {
+					/* its task left: the device is done with the slot, so it is free */
+					__atomic_store_n(&d->busy[k], FALSE, __ATOMIC_RELEASE);
+					tk_sig_sem(d->semid, 1);
+				}
+			}
+			if ( wake != 0 ) {
+				tk_set_flg(d->flgid, wake);
+			}
 		}
 	}
 	EndOfInt(intno);
@@ -306,8 +353,11 @@ LOCAL void vblk_slot_put( VBLK_DEV *d, INT k )
 
 /*
  * The request of slot k, `ndesc` descriptors long, handed to the device
- * and waited for. A request that does not come back in time keeps its
- * slot, which the device may still write into.
+ * and waited for. A wait released from outside (E_RLWAI: the task's
+ * process being ended) is waited again, as the device still reads and
+ * writes the caller's buffer. A request that does not come back in time
+ * is left to the device (*p_lost): the slot is not the caller's to give
+ * back, and the interrupt handler frees it once the device returns it.
  */
 LOCAL ER vblk_run( VBLK_DEV *d, INT k, INT ndesc, TMO tmout, BOOL *p_lost )
 {
@@ -319,6 +369,7 @@ LOCAL ER vblk_run( VBLK_DEV *d, INT k, INT ndesc, TMO tmout, BOOL *p_lost )
 	dcache_flush(&sh->desc[k * VBLK_SLOT_DESC], sizeof(VRING_DESC) * (UD)ndesc);
 	dcache_flush(&sh->slot[k], sizeof(VBLK_SLOTAREA));
 
+	__atomic_store_n(&d->fate[k], VS_WAIT, __ATOMIC_RELEASE);
 	tk_loc_mtx(d->mtxid, TMO_FEVR);
 	idx = sh->avail.idx;
 	sh->avail.ring[idx % VBLK_QSIZE] = (UH)( k * VBLK_SLOT_DESC );	/* head descriptor */
@@ -328,10 +379,23 @@ LOCAL ER vblk_run( VBLK_DEV *d, INT k, INT ndesc, TMO tmout, BOOL *p_lost )
 	vblk_out(d, VIRTIO_MMIO_QUEUE_NOTIFY, 0);
 	tk_unl_mtx(d->mtxid);
 
-	er = tk_wai_flg(d->flgid, 1U << k, TWF_ORW | TWF_BITCLR, &flgptn, tmout);
+	do {
+		er = tk_wai_flg(d->flgid, 1U << k, TWF_ORW | TWF_BITCLR, &flgptn, tmout);
+	} while ( er == E_RLWAI );
 	if ( er < E_OK ) {
-		*p_lost = TRUE;
-		return er;
+		UINT	w = VS_WAIT;
+
+		if ( __atomic_compare_exchange_n(&d->fate[k], &w, VS_GONE, FALSE,
+						 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ) {
+			DLOG(FS, (UB *)"%s: request of slot %d not answered (%d): left to the device\n",
+			     d->devnm, k, er);
+			*p_lost = TRUE;
+			return er;
+		}
+		/* it came back as the wait ended: the handler sets the bit, if not yet */
+		do {
+			er = tk_wai_flg(d->flgid, 1U << k, TWF_ORW | TWF_BITCLR, &flgptn, TMO_FEVR);
+		} while ( er == E_RLWAI );
 	}
 	dcache_flush(&sh->slot[k], sizeof(VBLK_SLOTAREA));
 	return ( sh->slot[k].status == VIRTIO_BLK_S_OK ) ? E_OK : E_IO;
@@ -477,6 +541,57 @@ LOCAL ER vblk_flush( VBLK_DEV *d, TMO tmout )
 }
 
 /*
+ * Sectors the file system no longer uses, in requests of one segment of
+ * at most dsc_max sectors each, one slot held throughout. A request is
+ * a header, the segment the device reads and the status.
+ */
+LOCAL ER vblk_discard( VBLK_DEV *d, UD sector, UD nsect, TMO tmout )
+{
+	VBLK_SHARED	*sh = d->sh;
+	VRING_DESC	*dsc;
+	BOOL		lost = FALSE;
+	INT		k;
+	ER		er = E_OK;
+
+	k = vblk_slot_get(d, tmout);
+	if ( k < 0 ) {
+		return (ER)k;
+	}
+	dsc = &sh->desc[k * VBLK_SLOT_DESC];
+	while ( nsect > 0 && er == E_OK ) {
+		UW	n = ( nsect < d->dsc_max ) ? (UW)nsect : d->dsc_max;
+
+		sh->slot[k].hdr.type        = VIRTIO_BLK_T_DISCARD;
+		sh->slot[k].hdr.reserved    = 0;
+		sh->slot[k].hdr.sector      = 0;
+		sh->slot[k].seg.sector      = sector;
+		sh->slot[k].seg.num_sectors = n;
+		sh->slot[k].seg.flags       = 0;
+		sh->slot[k].status          = 0xff;
+		dsc[0].addr  = d->sh_pa + ((UBINT)&sh->slot[k].hdr - (UBINT)sh);
+		dsc[0].len   = sizeof(VBLK_REQ_HDR);
+		dsc[0].flags = VRING_DESC_F_NEXT;
+		dsc[0].next  = (UH)( k * VBLK_SLOT_DESC + 1 );
+		dsc[1].addr  = d->sh_pa + ((UBINT)&sh->slot[k].seg - (UBINT)sh);
+		dsc[1].len   = sizeof(VBLK_DSCSEG);
+		dsc[1].flags = VRING_DESC_F_NEXT;
+		dsc[1].next  = (UH)( k * VBLK_SLOT_DESC + 2 );
+		dsc[2].addr  = d->sh_pa + ((UBINT)&sh->slot[k].status - (UBINT)sh);
+		dsc[2].len   = 1;
+		dsc[2].flags = VRING_DESC_F_WRITE;
+		dsc[2].next  = 0;
+
+		er = vblk_run(d, k, 3, tmout, &lost);
+		sector += n;
+		nsect -= n;
+	}
+	if ( !lost ) {
+		vblk_slot_put(d, k);
+	}
+	return er;
+}
+
+/*
  * The sectors from 'sector' on, in as many requests as the buffer's
  * pieces need, one slot held throughout
  */
@@ -585,6 +700,55 @@ LOCAL ER vblk_attr( VBLK_DEV *d, INT unitno, T_DEVREQ *req )
 	return E_OK;
 }
 
+/*
+ * TDN_DISCARD: read, how much one request takes and what the device
+ * forgets as one; written, the blocks of the unit to forget. A device
+ * that did not offer the feature answers E_PAR to both.
+ */
+LOCAL ER vblk_dscreq( VBLK_DEV *d, INT unitno, T_DEVREQ *req, TMO tmout )
+{
+	UD	start, nsect;
+	ER	er;
+
+	if ( !d->discard ) {
+		return E_PAR;
+	}
+	if ( req->cmd == TDC_READ ) {
+		T_DEVDSCINFO	*di = (T_DEVDSCINFO *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSCINFO) ) {
+			return E_PAR;
+		}
+		di->maxblk = d->dsc_max;
+		di->gran   = d->dsc_gran;
+		di->resv   = 0;
+		req->asize = sizeof(T_DEVDSCINFO);
+		return E_OK;
+	}
+	{
+		CONST T_DEVDSC	*ds = (CONST T_DEVDSC *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSC) || ds->start < 0 || ds->count <= 0 ) {
+			return E_PAR;
+		}
+		er = vblk_unit_range(d, unitno, &start, &nsect);
+		if ( er < E_OK ) {
+			return er;
+		}
+		if ( (UD)ds->start >= nsect || (UD)ds->count > nsect - (UD)ds->start ) {
+			return E_PAR;
+		}
+		if ( d->readonly ) {
+			return E_RONLY;
+		}
+		er = vblk_discard(d, start + (UD)ds->start, (UD)ds->count, tmout);
+		if ( er == E_OK ) {
+			req->asize = req->size;
+		}
+		return er;
+	}
+}
+
 LOCAL ER vblk_define( VBLK_DEV *d );
 
 LOCAL ER vblk_exec( T_DEVREQ *req, TMO tmout, void *exinf )
@@ -599,6 +763,10 @@ LOCAL ER vblk_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 
 	if ( req->start == TDN_FLUSH && req->cmd == TDC_WRITE ) {
 		req->error = vblk_flush(d, tmout);
+		return E_OK;
+	}
+	if ( req->start == TDN_DISCARD ) {
+		req->error = vblk_dscreq(d, unitno, req, tmout);
 		return E_OK;
 	}
 	/* the partition table read again after it was written (gpt.c) */
@@ -716,10 +884,12 @@ LOCAL ER vblk_setup( VBLK_DEV *d )
 	}
 	d->readonly = ( features & (1ULL << VIRTIO_BLK_F_RO) ) ? TRUE : FALSE;
 	d->flush = ( features & (1ULL << VIRTIO_BLK_F_FLUSH) ) ? TRUE : FALSE;
+	d->discard = ( features & (1ULL << VIRTIO_BLK_F_DISCARD) ) ? TRUE : FALSE;
 
 	vblk_out(d, VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
 	vblk_out(d, VIRTIO_MMIO_DRIVER_FEATURES, ( d->readonly ? (1U << VIRTIO_BLK_F_RO) : 0 )
-					       | ( d->flush ? (1U << VIRTIO_BLK_F_FLUSH) : 0 ));
+					       | ( d->flush ? (1U << VIRTIO_BLK_F_FLUSH) : 0 )
+					       | ( d->discard ? (1U << VIRTIO_BLK_F_DISCARD) : 0 ));
 	vblk_out(d, VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
 	vblk_out(d, VIRTIO_MMIO_DRIVER_FEATURES, 1U << (VIRTIO_F_VERSION_1 - 32));
 
@@ -759,6 +929,20 @@ LOCAL ER vblk_setup( VBLK_DEV *d )
 	d->capacity = (UD)vblk_in(d, VIRTIO_MMIO_CONFIG)
 		    | ((UD)vblk_in(d, VIRTIO_MMIO_CONFIG + 4) << 32);
 
+	/*
+	 * Discard: one segment a request, of at most max_discard_sectors
+	 * (no limit when it says 0); the device forgets runs of
+	 * discard_sector_alignment sectors, one sector when it says 0
+	 */
+	if ( d->discard ) {
+		d->dsc_max  = vblk_in(d, VIRTIO_MMIO_CONFIG + VBLK_CFG_MAX_DISCARD_SECT);
+		d->dsc_gran = vblk_in(d, VIRTIO_MMIO_CONFIG + VBLK_CFG_DISCARD_ALIGN);
+		if ( d->dsc_max == 0 ) d->dsc_max = 0xFFFFFFFFU;
+		if ( d->dsc_gran == 0 ) d->dsc_gran = 1;
+		DLOG(FS, (UB *)"vblk: discard of %u sectors at most, %u sectors as one\n",
+		     d->dsc_max, d->dsc_gran);
+	}
+
 	status |= VIRTIO_STATUS_DRIVER_OK;
 	vblk_out(d, VIRTIO_MMIO_STATUS, status);
 
@@ -780,7 +964,7 @@ EXPORT INT knl_vblk_init( void )
 		VBLK_DEV *d = vblk_new();
 
 		if ( d == NULL ) {
-			tm_printf((UB *)"vblk: no memory for one more disk\n");
+			DLOG(FS, (UB *)"vblk: no memory for one more disk\n");
 			break;
 		}
 		if ( d->mtxid > 0 ) {
@@ -838,12 +1022,12 @@ EXPORT INT knl_vblk_init( void )
 			return er;
 		}
 
-		tm_printf((UB*)"TessronOS: %s %ld sectors (%d MB)%s, %d partitions (%s)\n",
+		DLOG(FS, (UB*)"TessronOS: %s %ld sectors (%d MB)%s, %d partitions (%s)\n",
 			d->devnm, (D)d->capacity, (UW)(d->capacity >> 11),
 			d->readonly ? ", read only" : "",
 			d->tbl.n, d->tbl.gpt ? "GPT" : "MBR");
 		for ( i = 0; i < d->tbl.n; i++ ) {
-			tm_printf((UB*)"TessronOS:   %s%d %d+%d\n", d->devnm, i,
+			DLOG(FS, (UB*)"TessronOS:   %s%d %d+%d\n", d->devnm, i,
 				(UW)d->tbl.part[i].start, (UW)d->tbl.part[i].nsect);
 		}
 	}

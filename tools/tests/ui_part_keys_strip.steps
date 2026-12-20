@@ -1,0 +1,25 @@
+# Ctrl+Tab to a panel a program keeps beside its window (design 11.34.2), for tools/ui_run.py:
+# 基本表計算's 操作パネル is a subordinate window of the sheet's (ui_strip), so the keys go to
+# the sheet and Tab is the sheet's. Ctrl+Tab gives the keys to the panel and chooses its first
+# part (書体▼), Tab moves on to the next (文字サイズ▼), and Ctrl+Tab again gives the keys back
+# to the sheet. The shots (ks_*) show the part chosen framed; focus says which window has the
+# keys. The template's window is at 100,100, its panel at 100,0.
+# Keys: Tab 2B, Ctrl 01.
+open 019b54a4-6ccf-72f7-e320-c98e4a0bab4e
+expect calc: ready
+expect calc: panel at 100 0 712 96
+wait 800
+click 200 163
+wait 300
+focus ks_sheet 基本表計算
+key 2B 01
+wait 500
+shot ks_ctrltab
+key 2B
+wait 500
+shot ks_tab
+key 2B 01
+wait 500
+focus ks_back 基本表計算
+shot ks_back
+absent !OACV!

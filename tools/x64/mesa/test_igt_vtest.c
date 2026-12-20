@@ -13,7 +13,7 @@
  *	start (device/gpu/intel/igt_vtest.c) decoded by FFmpeg's decoder:
  *	the parameter sets, then each job's slices with start codes, and
  *	every sample of every picture has to be the one the check expects
- *	(docs/tessronos/13-gpu.md 13.12). So a picture the engine gets wrong
+ *	(docs/design/13-gpu.md 13.12). So a picture the engine gets wrong
  *	is the engine's doing, not the stream's. Built and run by
  *	igt_mfx_test.sh with FFmpeg's libraries for the host.
  */

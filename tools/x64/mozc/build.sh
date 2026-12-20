@@ -6,7 +6,7 @@
 # This software is distributed under the T-License 2.2.
 #
 # What tools/mozc/build.sh does for the Arm machines, for the x64 PC
-# (docs/tessronos/03-platform.md 3.10): the same sources, the shim and the
+# (docs/design/03-platform.md 3.10): the same sources, the shim and the
 # adapter of tools/mozc, compiled with the bare x86_64 toolchain for the
 # kernel's code model and without a red zone (the engine runs in a task of
 # the kernel's, which takes interrupts on its stack), and linked with the
@@ -206,6 +206,14 @@ mozc_src() {
 		python3 "$PORTB/patch_process_mutex.py" "$SRC/$p" "$out" > /dev/null ;;
 	storage/lru_storage.cc)
 		python3 "$PORTB/patch_lru_storage.py" "$SRC/$p" "$out" > /dev/null ;;
+	rewriter/user_segment_history_rewriter.cc)
+		# A profile that does not open (the screens of the login and the lock have no
+		# 学習箱) leaves an empty, never opened storage in place of the one before rather
+		# than none, so that the next Reload, when someone logs in, opens the file into
+		# it; the rewriter's Reload, Revert and ClearHistoryEntry call through storage_
+		sed 's#^    storage_\.reset();#    storage_ = std::make_unique<LruStorage>();#' "$SRC/$p" > "$out"
+		grep -q '^    storage_ = std::make_unique<LruStorage>();' "$out" \
+			|| { echo "mozc_src: $p: storage_.reset() not found" >&2; return 1; } ;;
 	base/system_util.cc)
 		sed 's#  struct passwd pw, \*ppw;#  return "mozc";\n  struct passwd pw, *ppw;#' \
 			"$SRC/$p" > "$out" ;;

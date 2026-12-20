@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# tools/wpa/proc.sh — wpa_supplicant as a process of its own (docs/tessronos/09-network.md
+# tools/wpa/proc.sh — wpa_supplicant as a process of its own (docs/design/09-network.md
 # 9.6.11, WPA_MODE=proc): the same handshakes and SAE as the kernel's (tools/wpa/build.sh), with
 # their cryptography from OpenSSL's libcrypto through wpa_supplicant's own crypto_openssl.c,
 # built as a program is built, for the process "wpasupp" (application/wpasupp/):

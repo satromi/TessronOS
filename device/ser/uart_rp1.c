@@ -20,7 +20,7 @@
  *	The console is moved here by tm_com_set_base() once the port is set
  *	up. Until then everything goes to the debug UART.
  *
- *	NOT VERIFIED ON HARDWARE (docs/private/checklists/phase7.md item 32).
+ *	NOT VERIFIED ON HARDWARE.
  */
 
 #include <sys/machine.h>

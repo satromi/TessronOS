@@ -5,8 +5,8 @@
 
 Each object goes out as the TADjs Desktop keeps it (design 11.3):
 {uuid}.json as ts_obj_get_meta gives it, the reference count, the record
-count and the dates put in first (a text that is not a JSON object as it
-is), the record at position N as {uuid}_N.xtad or {uuid}_N.bin,
+count and the dates (ISO 8601 UTC to the second) put in first (a text
+that is not a JSON object as it is), the record at position N as {uuid}_N.xtad or {uuid}_N.bin,
 the icon as {uuid}.ico and every other resource as {uuid}_N_M.ext.
 tsfs-volume.json beside them keeps the label, the volume UUID and the
 roots. The volume is only read; a journal that was not replayed is read

@@ -29,6 +29,9 @@
 #include <ts/gpt.h>
 #include <ts/tsfs.h>
 #include <ts/tsfsblk.h>
+#include <ts/dlog.h>
+#include <ts/ob.h>
+#include <ts/sysnote.h>
 
 #ifndef CNF_SYSVOL_GROW_MB
 #define CNF_SYSVOL_GROW_MB	8192
@@ -60,6 +63,18 @@ LOCAL ER dev_blocks( CONST char *part, UD *p_blocks )
 	return E_OK;
 }
 
+/*
+ * The person told that a volume was not grown, the partition's device
+ * the object the notice opens. Called with no lock of a volume held.
+ */
+LOCAL void grow_note( CONST char *part, CONST char *text )
+{
+	TS_UUID	u;
+	BOOL	dev = ( knl_obdev_uuid((CONST UB *)part, &u) >= E_OK );
+
+	knl_sys_note(SN_WARN, "fs.grow", NULL, dev ? &u : NULL, "ボリュームを拡張できませんでした", text);
+}
+
 /* The volume on a partition grown to the partition: open, or opened for this */
 LOCAL ER vol_grow( CONST char *part, UD *p_from, UD *p_to )
 {
@@ -84,11 +99,14 @@ LOCAL ER vol_grow( CONST char *part, UD *p_from, UD *p_to )
 	er = ts_ref_vol_blk(vol, &sb);
 	*p_from = *p_to = sb.total_blocks;
 	if ( er >= E_OK && blocks >= sb.total_blocks + SLACK_BLOCKS ) {
-		tm_printf((UB *)"tsfs: %s: the volume of %ld blocks (state %x, incompat %lx) to its device's %ld\n",
+		DLOG(FS, (UB *)"tsfs: %s: the volume of %ld blocks (state %x, incompat %lx) to its device's %ld\n",
 			  part, (D)sb.total_blocks, (UINT)sb.state, (UD)sb.incompat, (D)blocks);
 		er = ts_grow_vol_blk(vol, blocks, p_from, p_to);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"tsfs: %s: not grown (%d)\n", part, (INT)er);
+			DLOG(FS, (UB *)"tsfs: %s: not grown (%d)\n", part, (INT)er);
+			grow_note(part, "ボリュームを区画の大きさまで拡張できませんでした。\n"
+				  "ボリュームは元の大きさのまま使えます。\n"
+				  "ディスク修復でボリュームを検査してから、もう一度拡張してください。");
 		}
 	}
 	if ( mine ) {
@@ -281,7 +299,7 @@ EXPORT ER knl_tsfs_format( CONST char *part, CONST char *label )
 	if ( er >= E_OK ) {
 		er = top_make(part, (CONST UB *)( ( label != NULL ) ? label : "" ));
 		if ( er < E_OK ) {
-			tm_printf((UB *)"tsfs: %s: the top object that holds the label not made (%d)\n",
+			DLOG(FS, (UB *)"tsfs: %s: the top object that holds the label not made (%d)\n",
 				  part, (INT)er);
 		}
 	}
@@ -339,7 +357,7 @@ EXPORT ER knl_tsfs_part_make( CONST char *disk, UD first, UD bytes, CONST char *
 		return er;
 	}
 	er = knl_tsfs_format((CONST char *)p_part, label);
-	tm_printf((UB *)"tsfs: %s made, %d MB \"%s\" (%d)\n", p_part,
+	DLOG(FS, (UB *)"tsfs: %s made, %d MB \"%s\" (%d)\n", p_part,
 		  (INT)( ( last - first + 1 ) / MB_SECT ), ( label != NULL ) ? label : "", (INT)er);
 	return er;
 }
@@ -353,7 +371,13 @@ EXPORT void knl_sysvol_grow( CONST char *part )
 
 	er = knl_gpt_part(part, &gp);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"sysvol: %s not grown (no GPT entry: %d)\n", part, (INT)er);
+		DLOG(FS, (UB *)"sysvol: %s not grown (no GPT entry: %d)\n", part, (INT)er);
+		if ( er == E_OBJ || er == E_IO ) {
+			/* the table damaged or not read; an MBR disk (E_NOSPT) or no system volume is no failure */
+			grow_note(part, "ディスクの区画表を読み出せなかったため、システムのボリュームを拡張しませんでした。\n"
+				  "ボリュームは今の大きさのまま使えます。\n"
+				  "ディスク修復でディスクを検査してください。");
+		}
 		return;
 	}
 	size = gp.last - gp.first + 1;
@@ -365,12 +389,12 @@ EXPORT void knl_sysvol_grow( CONST char *part )
 
 		/* where it starts from: the table, the partition's device, and its volume when it is open */
 		(void)dev_blocks(part, &dev);
-		tm_printf((UB *)"sysvol: %s: sectors %ld to %ld of %ld in the table, %ld blocks on its device",
+		DLOG(FS, (UB *)"sysvol: %s: sectors %ld to %ld of %ld in the table, %ld blocks on its device",
 			  part, (D)gp.first, (D)gp.last, (D)gp.nsect, (D)dev);
 		if ( vol > 0 && ts_ref_vol_blk(vol, &sb) >= E_OK ) {
-			tm_printf((UB *)", its volume %ld blocks", (D)sb.total_blocks);
+			DLOG(FS, (UB *)", its volume %ld blocks", (D)sb.total_blocks);
 		}
-		tm_printf((UB *)"\n");
+		DLOG(FS, (UB *)"\n");
 	}
 	if ( !gp.tsfs ) {
 		why = "not a TSFS partition";
@@ -389,22 +413,32 @@ EXPORT void knl_sysvol_grow( CONST char *part )
 		bytes = size * 512;
 	} else {
 		/* said before it starts: a grow that does not come back is seen on the screen console */
-		tm_printf((UB *)"sysvol: %s growing from %d MB to %d MB\n", part, (INT)( size / MB_SECT ),
+		DLOG(FS, (UB *)"sysvol: %s growing from %d MB to %d MB\n", part, (INT)( size / MB_SECT ),
 			  (INT)( limit / MB_SECT ));
 	}
 	er = ( gp.tsfs ) ? knl_tsfs_part_grow(part, bytes, &from, &to) : E_OBJ;
 	sysvol_from = from;
 	sysvol_to = to;
 	if ( er >= E_OK && to > from ) {
-		tm_printf((UB *)"sysvol: grown %d MB -> %d MB\n", (INT)( from >> 20 ), (INT)( to >> 20 ));
+		DLOG(FS, (UB *)"sysvol: grown %d MB -> %d MB\n", (INT)( from >> 20 ), (INT)( to >> 20 ));
 	} else if ( why != NULL && er < E_OK && er != E_LIMIT ) {
 		/* the partition may not grow, and bringing its volume up to it failed */
-		tm_printf((UB *)"sysvol: %d MB, not grown (%s); its volume of %d MB not brought up to it (%d)\n",
+		DLOG(FS, (UB *)"sysvol: %d MB, not grown (%s); its volume of %d MB not brought up to it (%d)\n",
 			  (INT)( size / MB_SECT ), why, (INT)( from >> 20 ), (INT)er);
+		if ( gp.tsfs ) {
+			grow_note(part, "システムのボリュームを、区画の大きさまで広げられませんでした。\n"
+				  "ボリュームは今の大きさのまま使えます。\n"
+				  "ディスク修復でボリュームを検査してください。");
+		}
 	} else if ( why != NULL ) {
-		tm_printf((UB *)"sysvol: %d MB, not grown (%s)\n", (INT)( size / MB_SECT ), why);
+		DLOG(FS, (UB *)"sysvol: %d MB, not grown (%s)\n", (INT)( size / MB_SECT ), why);
 	} else {
-		tm_printf((UB *)"sysvol: %d MB, not grown (%d)\n", (INT)( size / MB_SECT ), (INT)er);
+		DLOG(FS, (UB *)"sysvol: %d MB, not grown (%d)\n", (INT)( size / MB_SECT ), (INT)er);
+		if ( er < E_OK && er != E_LIMIT ) {
+			grow_note(part, "システムのボリュームを、ディスクの空きへ拡張できませんでした。\n"
+				  "ボリュームは今の大きさのまま使えます。\n"
+				  "ディスク修復でボリュームを検査してください。");
+		}
 	}
 }
 

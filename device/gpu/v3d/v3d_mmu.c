@@ -9,7 +9,7 @@
 
 /*
  *	v3d_mmu.c
- *	The V3D's address space (docs/tessronos/13-gpu.md 13.3.3).
+ *	The V3D's address space (docs/design/13-gpu.md 13.3.3).
  *
  *	The V3D reads memory through a one level page table: one 32 bit
  *	entry per 4KB page of its 32 bit address space, found by the

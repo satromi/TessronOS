@@ -23,7 +23,9 @@
  *	  and is refused each; as the administrator it is by its parent it
  *	  ends a third process and sends the first a message; logged in as
  *	  a user who is not an administrator it may not end the first, send
- *	  to it, collect it or hand it a key. The first is untouched.
+ *	  to it, collect it or hand it a key, and does not see it: proc
+ *	  neither lists nor links it, its object is not found by its UUID,
+ *	  and asking of it by its number is E_NOEXS. The first is untouched.
  *	- kill draw, kill menu: a process drawing without end in a window
  *	  of its own, or waiting in its menu, is ended again and again; the
  *	  screen and the panels hold together after, and another window
@@ -45,6 +47,8 @@
 #include <ts/part.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
+#include "../../peripheral_kernel/obj/obj.h"
+#include "lx/lx.h"
 
 IMPORT UW	knl_prc_ter_inside;
 
@@ -585,6 +589,382 @@ LOCAL void test_many_listed( void )
 }
 
 /*
+ * proc, the list of the processes (design 8.5): a process started is
+ * told to its watcher naming it and is in record 0 and in the table of
+ * record 1; what is below it (status, maps, fd ...) and the files of the
+ * system read as Linux's do, through the objects and through the paths
+ * of objfs; the owner alone reads the map; a layer's descriptors and
+ * arguments are shown through its hook, a name it shows through the
+ * hook of objfs; the end is told naming it, and what was below it goes.
+ */
+LOCAL BOOL t_has( CONST UB *t, INT n, CONST char *s )
+{
+	INT	i, k, l = (INT)knl_strlen(s);
+
+	for ( i = 0; i + l <= n; i++ ) {
+		for ( k = 0; k < l && t[i + k] == (UB)s[k]; k++ ) ;
+		if ( k == l ) return TRUE;
+	}
+	return FALSE;
+}
+
+/* A record read whole into t of max bytes, ended by a nought: its length, or an error */
+LOCAL INT rec_text( CONST TS_UUID *u, INT rec, UB *t, INT max )
+{
+	SZ	asz = 0;
+	ID	key = ob_opn_obj(u, OB_OP_READ);
+	ER	er;
+
+	if ( key <= 0 ) return (INT)key;
+	er = ob_rea_rec(key, rec, 0, t, max - 1, &asz);
+	ob_cls_obj(key);
+	if ( er < E_OK ) return er;
+	t[asz] = 0;
+	return (INT)asz;
+}
+
+/* A file of objfs read whole */
+LOCAL INT path_text( CONST char *path, UB *t, INT max )
+{
+	INT	fd = fs_open(path, O_RDONLY), n = 0, k;
+
+	if ( fd < 0 ) return fd;
+	while ( n < max - 1 && ( k = fs_read(fd, t + n, max - 1 - n) ) > 0 ) n += k;
+	fs_close(fd);
+	t[n] = 0;
+	return n;
+}
+
+/* Whether a notice of the event naming u came on port within a second */
+LOCAL BOOL told_of( ID port, CONST TS_UUID *u, UINT event )
+{
+	T_OBNTM	msg;
+	SZ	asz;
+	INT	i;
+
+	for ( i = 0; i < 100; i++ ) {
+		asz = 0;
+		while ( ob_rea_rec(port, 0, 0, &msg, sizeof(msg), &asz) >= E_OK && asz == (SZ)sizeof(msg) ) {
+			if ( ts_uuid_cmp(&msg.uuid, u) == 0 && ( msg.event & event ) != 0 ) return TRUE;
+			asz = 0;
+		}
+		tk_dly_tsk(10);
+	}
+	return FALSE;
+}
+
+LOCAL ID	view_pid = 0;
+
+LOCAL INT view_fds( ID pid, INT *nums, TS_UUID *objs, INT max )
+{
+	if ( pid != view_pid ) return E_NOEXS;
+	if ( max >= 1 ) {
+		nums[0] = 7;
+		objs[0] = ob_uuid_proc;
+	}
+	return 1;
+}
+
+LOCAL INT view_cmdline( ID pid, UB *buf, INT max )
+{
+	if ( pid != view_pid ) return E_NOEXS;
+	if ( max < 9 ) return 9;
+	knl_memcpy(buf, "prog\0-v\0", 8);
+	buf[8] = 0;
+	return 8;
+}
+
+LOCAL CONST T_PRCVIEW	view = { view_fds, view_cmdline };
+
+LOCAL INT name_alias( CONST char *path, char *out, INT max )
+{
+	CONST char	*from = "/proc/kt-alias", *to = "/proc/meminfo";
+	INT		i;
+
+	for ( i = 0; from[i] != 0 && path[i] == from[i]; i++ ) ;
+	if ( from[i] != 0 || path[i] != 0 || (INT)knl_strlen(to) >= max ) return 0;
+	knl_strcpy(out, to);
+	return (INT)knl_strlen(to);
+}
+
+LOCAL void test_proc_list( void )
+{
+	T_OBREF		r;
+	T_OBPRT		*prt;
+	T_OBCRE		c;
+	T_OBNTF		req;
+	T_PSTS		psts;
+	TS_UUID		pu, cu, su, mu, fu, eu;
+	UB		*t, path[48], num[12];
+	SZ		asz;
+	INT		n, max = 16384;
+	ID		pid = 0, kp, port = 0, ch;
+
+	if ( !have_prog ) KT_SKIP("no program");
+	t = (UB *)Kmalloc((SZ)max);
+	KT_ASSERT(t != NULL);
+	if ( t == NULL ) return;
+
+	/* the list itself: the system's, read only */
+	KT_ASSERT_ER(ob_ref_obj(&ob_uuid_proc, &r), E_OK);
+	KT_ASSERT_EQ(r.type, OB_T_PROCESS);
+	KT_ASSERT_EQ(r.sub, OB_S_PRCLIST);
+	prt = (T_OBPRT *)Kmalloc(OB_PRT_SIZE(8, 8));
+	asz = 0;
+	if ( prt != NULL && ob_get_prt(&ob_uuid_proc, prt, OB_PRT_SIZE(8, 8), &asz) >= E_OK ) {
+		KT_ASSERT_EQ(ts_uuid_cmp(&prt->owner, &ob_user_system), 0);
+		KT_ASSERT_EQ(prt->mode & 0777, 0555);		/* a box: x looks names up in it */
+	}
+	if ( prt != NULL ) Kfree(prt);
+	KT_ASSERT_EQ(knl_ob_permit_on(&ob_uuid_proc, &knl_ob_crd_users) & OB_OP_WRITE, 0);
+	KT_ASSERT(knl_ob_permit_on(&ob_uuid_proc, &knl_ob_crd_users) & OB_OP_READ);
+
+	/* watched: a process started is told naming it */
+	kp = ob_opn_obj(&ob_uuid_proc, OB_OP_R);
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &cu) >= E_OK ) port = ob_opn_obj(&cu, OB_OP_READ | OB_OP_WRITE | OB_O_NOWAIT);
+	knl_memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE | OB_E_EXIT;
+	ch = ( kp > 0 && port > 0 ) ? ob_ntf_evt(kp, OB_PRC_LIST, &req, port) : 0;
+	KT_ASSERT(kp > 0 && port > 0 && ch > 0);
+	pid = start_prog(SP_BGWAIT);
+	KT_ASSERT(pid > 0);
+	if ( pid <= 0 || knl_prc_uuid(pid, &pu, NULL) < E_OK ) goto out;
+	if ( port > 0 ) KT_ASSERT(told_of(port, &pu, OB_E_CHANGE));
+
+	/* in record 0 by its UUID, named by its number; a line of its own in the table */
+	(void)knl_oj_put_num(num, 0, sizeof(num), pid);
+	n = rec_text(&ob_uuid_proc, OB_PRC_LIST, t, max);
+	{
+		char	us[TS_UUID_STRLEN + 1];
+
+		(void)ts_uuid_to_str(&pu, us, sizeof(us));
+		KT_ASSERT(n > 0 && t_has(t, n, us));
+		KT_ASSERT(t_has(t, n, ">meminfo<") && t_has(t, n, ">loadavg<"));
+	}
+	n = rec_text(&ob_uuid_proc, OB_PRC_TABLE, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "pid\tppid\tstate") && t_has(t, n, "\tuid\tsession\trole\tname\n"));
+	(void)tm_sprintf(path, (CONST UB *)"\n%d\t", pid);
+	KT_ASSERT(t_has(t, n, (CONST char *)path));
+	/* its session: the system's, as the kernel started it (design 8.7.8) */
+	KT_ASSERT_EQ(knl_ses_of(pid), OB_SES_SYSTEM);
+	{
+		UB	j[512];
+		SZ	jl = 0;
+		ID	k = ob_opn_obj(&pu, OB_OP_ATRRD);
+
+		KT_ASSERT(k > 0);
+		if ( k > 0 ) {
+			KT_ASSERT_ER(ob_get_atr(k, j, sizeof(j) - 1, &jl), E_OK);
+			KT_ASSERT(t_has(j, (INT)jl, "\"session\":0"));
+			(void)ob_cls_obj(k);
+		}
+	}
+	asz = 0;
+	KT_ASSERT_ER(ob_ref_nam(&pu, t, 32, &asz), E_OK);
+	KT_ASSERT(t_has(t, (INT)knl_strlen((CONST char *)t), (CONST char *)num));
+
+	/* what is below it, by name */
+	KT_ASSERT_ER(ob_fnd_lnk(&pu, (CONST UB *)"status", &su), E_OK);
+	KT_ASSERT_ER(ob_ref_obj(&su, &r), E_OK);
+	KT_ASSERT_EQ(r.sub, OB_S_PRCFILE);
+	n = rec_text(&su, OB_PRC_TEXT, t, max);
+	(void)tm_sprintf(path, (CONST UB *)"Pid:\t%d\n", pid);
+	KT_ASSERT(n > 0 && t_has(t, n, (CONST char *)path) && t_has(t, n, "VmSize:"));
+	n = rec_text(&su, 0, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "<tad") && t_has(t, n, "Pid:"));
+	KT_ASSERT_ER(ob_fnd_lnk(&pu, (CONST UB *)"maps", &mu), E_OK);
+	n = rec_text(&mu, OB_PRC_TEXT, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "-") && t_has(t, n, " r") && t_has(t, n, "xp"));
+	tm_printf((UB *)"  maps of pid %d: %d bytes\n", pid, n);
+	KT_ASSERT_ER(ob_fnd_lnk(&pu, (CONST UB *)"fd", &fu), E_OK);
+	KT_ASSERT_ER(ob_ref_obj(&fu, &r), E_OK);
+	KT_ASSERT_EQ(r.sub, OB_S_PRCDIR);
+	KT_ASSERT_ER(ob_fnd_lnk(&pu, (CONST UB *)"exe", &eu), E_NOEXS);	/* started from a file */
+	/* the process and all below it are the owner's (the system here) alone */
+	KT_ASSERT_EQ(knl_ob_permit_on(&pu, &knl_ob_crd_users) & OB_OP_READ, 0);
+	KT_ASSERT_EQ(knl_ob_permit_on(&su, &knl_ob_crd_users) & OB_OP_READ, 0);
+	KT_ASSERT_EQ(knl_ob_permit_on(&mu, &knl_ob_crd_users) & OB_OP_READ, 0);
+	KT_ASSERT_EQ(knl_ob_permit_on(&fu, &knl_ob_crd_users) & OB_OP_READ, 0);
+	KT_ASSERT_EQ(knl_ob_permit_on(&su, &knl_ob_crd_users) & OB_OP_WRITE, 0);
+	{
+		/* read only even to the system, which may open anything */
+		ID	wk = ob_opn_obj(&su, OB_OP_READ | OB_OP_WRITE);
+
+		if ( wk > 0 ) {
+			asz = 0;
+			KT_ASSERT(ob_wri_rec(wk, OB_PRC_TEXT, 0, "x", 1, &asz) < E_OK);
+			(void)ob_cls_obj(wk);
+		}
+	}
+
+	/* the files of the system */
+	KT_ASSERT_ER(ob_fnd_lnk(&ob_uuid_proc, (CONST UB *)"meminfo", &eu), E_OK);
+	n = rec_text(&eu, OB_PRC_TEXT, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "MemTotal:") && t_has(t, n, " kB\n"));
+	KT_ASSERT_ER(ob_fnd_lnk(&ob_uuid_proc, (CONST UB *)"loadavg", &eu), E_OK);
+	n = rec_text(&eu, OB_PRC_TEXT, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "/"));
+
+	/* through the paths of objfs */
+	(void)tm_sprintf(path, (CONST UB *)"/proc/%d/status", pid);
+	n = path_text((CONST char *)path, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "Pid:"));
+	(void)tm_sprintf(path, (CONST UB *)"/proc/%d/stat", pid);
+	n = path_text((CONST char *)path, t, max);
+	KT_ASSERT(n > 0 && t[0] >= '1' && t[0] <= '9' && t_has(t, n, ") R "));
+	n = path_text("/proc/uptime", t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "."));
+	n = path_text("/proc/cpuinfo", t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "processor\t: 0"));
+	{
+		T_DIRENT	*d = (T_DIRENT *)Kmalloc(sizeof(T_DIRENT) * 64);
+		INT		fd = fs_open("/proc", O_RDONLY | O_DIRECTORY), k, i;
+		BOOL		mine = FALSE, mem = FALSE;
+
+		KT_ASSERT(fd >= 0 && d != NULL);
+		while ( fd >= 0 && d != NULL && ( k = fs_getdents(fd, d, 64) ) > 0 ) {
+			for ( i = 0; i < k; i++ ) {
+				if ( knl_strcmp((CONST char *)d[i].name, (CONST char *)num) == 0 ) mine = TRUE;
+				if ( knl_strcmp((CONST char *)d[i].name, "meminfo") == 0 ) mem = TRUE;
+			}
+		}
+		KT_ASSERT(mine && mem);
+		if ( fd >= 0 ) fs_close(fd);
+		if ( d != NULL ) Kfree(d);
+	}
+
+	/* a layer's descriptors and arguments, and a name it shows */
+	view_pid = pid;
+	knl_prc_view_hook(&view);
+	(void)tm_sprintf(path, (CONST UB *)"/proc/%d/cmdline", pid);
+	n = path_text((CONST char *)path, t, max);
+	KT_ASSERT(n == 8 && t[4] == 0 && t[5] == '-');
+	(void)tm_sprintf(path, (CONST UB *)"/proc/%d/fd/7/meminfo", pid);
+	n = path_text((CONST char *)path, t, max);		/* fd 7 stands for proc */
+	KT_ASSERT(n > 0 && t_has(t, n, "MemTotal:"));
+	knl_prc_view_hook(NULL);
+	(void)tm_sprintf(path, (CONST UB *)"/proc/%d/fd/7", pid);
+	KT_ASSERT(fs_open((CONST char *)path, O_RDONLY) < 0);	/* the hook gone: no such descriptor */
+	knl_objfs_name_hook(name_alias);
+	n = path_text("/proc/kt-alias", t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "MemTotal:"));
+	knl_objfs_name_hook(NULL);
+	KT_ASSERT(fs_open("/proc/kt-alias", O_RDONLY) < 0);
+
+	/* ended: told naming it, off the list before it is collected, and what was below it gone */
+	KT_ASSERT_ER(ts_ter_prc(pid, -1), E_OK);
+	if ( port > 0 ) KT_ASSERT(told_of(port, &pu, OB_E_EXIT));
+	n = rec_text(&ob_uuid_proc, OB_PRC_TABLE, t, max);
+	(void)tm_sprintf(path, (CONST UB *)"\n%d\t", pid);
+	KT_ASSERT(n > 0 && !t_has(t, n, (CONST char *)path));
+	(void)ts_wai_prc(pid, &psts, 5000);
+	pid = 0;
+	KT_ASSERT_ER(ob_ref_obj(&su, &r), E_NOEXS);
+	KT_ASSERT_ER(ob_ref_obj(&pu, &r), E_NOEXS);
+    out:
+	if ( pid > 0 && ts_ter_prc(pid, -1) >= E_OK ) (void)ts_wai_prc(pid, &psts, 5000);
+	knl_prc_view_hook(NULL);
+	knl_objfs_name_hook(NULL);
+	if ( kp > 0 ) ob_cls_obj(kp);
+	if ( port > 0 ) {
+		ob_cls_obj(port);
+		(void)ob_del_obj(&cu);
+	}
+	Kfree(t);
+}
+
+/*
+ * The boxes sys and sys/vm of proc, nested as Linux's /proc/sys/vm:
+ * mmap_min_addr says the lowest address a Linux program may map
+ * (LX_MIN_VA) as Linux writes it, overcommit_memory 1. Both are the
+ * system's, rw-r--r-- as on Linux, and written by no one; the boxes are
+ * r-xr-xr-x. proc links to sys alone, and objfs walks the path.
+ */
+LOCAL void test_proc_sys( void )
+{
+	T_OBREF	r;
+	T_OBPRT	*prt;
+	T_FSTAT	st;
+	TS_UUID	su, vu, mu, ou;
+	UB	*t, want[24];
+	SZ	asz;
+	INT	n, max = 16384;
+	ID	wk;
+
+	t = (UB *)Kmalloc((SZ)max);
+	KT_ASSERT(t != NULL);
+	if ( t == NULL ) return;
+	(void)tm_sprintf(want, (CONST UB *)"%d\n", (INT)LX_MIN_VA);
+	KT_ASSERT_EQ(knl_strcmp((CONST char *)want, "65536\n"), 0);	/* what Linux's x86-64 says by default */
+
+	/* the boxes, linked from proc and from each other */
+	n = rec_text(&ob_uuid_proc, OB_PRC_LIST, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, ">sys<") && !t_has(t, n, ">mmap_min_addr<"));
+	KT_ASSERT_ER(ob_fnd_lnk(&ob_uuid_proc, (CONST UB *)"sys", &su), E_OK);
+	KT_ASSERT_ER(ob_fnd_lnk(&ob_uuid_proc, (CONST UB *)"mmap_min_addr", &mu), E_NOEXS);
+	KT_ASSERT_ER(ob_ref_obj(&su, &r), E_OK);
+	KT_ASSERT_EQ(r.type, OB_T_PROCESS);
+	KT_ASSERT_EQ(r.sub, OB_S_PRCDIR);
+	KT_ASSERT_ER(ob_fnd_lnk(&su, (CONST UB *)"vm", &vu), E_OK);
+	KT_ASSERT_ER(ob_ref_obj(&vu, &r), E_OK);
+	KT_ASSERT_EQ(r.sub, OB_S_PRCDIR);
+	n = rec_text(&vu, 0, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "<tad") && t_has(t, n, ">mmap_min_addr<") && t_has(t, n, ">overcommit_memory<"));
+
+	/* the files: Linux's text in record 1, the same as xmlTAD in record 0 */
+	KT_ASSERT_ER(ob_fnd_lnk(&vu, (CONST UB *)"mmap_min_addr", &mu), E_OK);
+	KT_ASSERT_ER(ob_ref_obj(&mu, &r), E_OK);
+	KT_ASSERT_EQ(r.sub, OB_S_PRCFILE);
+	n = rec_text(&mu, OB_PRC_TEXT, t, max);
+	KT_ASSERT(n == (INT)knl_strlen((CONST char *)want) && knl_strcmp((CONST char *)t, (CONST char *)want) == 0);
+	n = rec_text(&mu, 0, t, max);
+	KT_ASSERT(n > 0 && t_has(t, n, "<tad") && t_has(t, n, "65536"));
+	KT_ASSERT_ER(ob_fnd_lnk(&vu, (CONST UB *)"overcommit_memory", &ou), E_OK);
+	n = rec_text(&ou, OB_PRC_TEXT, t, max);
+	KT_ASSERT(n == 2 && t[0] == '1' && t[1] == '\n');
+
+	/* the protection: the system's, rw-r--r-- and r-xr-xr-x; read by anyone, written by no one */
+	prt = (T_OBPRT *)Kmalloc(OB_PRT_SIZE(8, 8));
+	if ( prt != NULL ) {
+		asz = 0;
+		KT_ASSERT_ER(ob_get_prt(&mu, prt, OB_PRT_SIZE(8, 8), &asz), E_OK);
+		KT_ASSERT_EQ(ts_uuid_cmp(&prt->owner, &ob_user_system), 0);
+		KT_ASSERT_EQ(prt->mode & 0777, 0644);
+		asz = 0;
+		KT_ASSERT_ER(ob_get_prt(&vu, prt, OB_PRT_SIZE(8, 8), &asz), E_OK);
+		KT_ASSERT_EQ(prt->mode & 0777, 0555);
+		Kfree(prt);
+	}
+	KT_ASSERT(knl_ob_permit_on(&mu, &knl_ob_crd_users) & OB_OP_READ);
+	KT_ASSERT(knl_ob_permit_on(&vu, &knl_ob_crd_users) & OB_OP_READ);
+	wk = ob_opn_obj(&mu, OB_OP_READ | OB_OP_WRITE);
+	if ( wk > 0 ) {
+		asz = 0;
+		KT_ASSERT(ob_wri_rec(wk, OB_PRC_TEXT, 0, "0\n", 2, &asz) < E_OK);
+		(void)ob_cls_obj(wk);
+	}
+	n = rec_text(&mu, OB_PRC_TEXT, t, max);
+	KT_ASSERT(n > 0 && knl_strcmp((CONST char *)t, (CONST char *)want) == 0);
+
+	/* through the paths of objfs, as a Linux program opens them */
+	n = path_text("/proc/sys/vm/mmap_min_addr", t, max);
+	KT_ASSERT(n > 0 && knl_strcmp((CONST char *)t, (CONST char *)want) == 0);
+	n = path_text("/proc/sys/vm/overcommit_memory", t, max);
+	KT_ASSERT(n == 2 && t[0] == '1');
+	KT_ASSERT_ER(fs_stat("/proc/sys/vm/mmap_min_addr", &st), EX_OK);
+	KT_ASSERT_EQ(st.mode, FS_IFREG | 0644);
+	KT_ASSERT_ER(fs_stat("/proc/sys/vm", &st), EX_OK);
+	KT_ASSERT_EQ(st.mode, FS_IFDIR | 0555);
+	KT_ASSERT_ER(fs_stat("/proc/sys", &st), EX_OK);
+	KT_ASSERT_EQ(st.mode, FS_IFDIR | 0555);
+	KT_ASSERT(fs_open("/proc/mmap_min_addr", O_RDONLY) < 0);
+	tm_printf((UB *)"  /proc/sys/vm/mmap_min_addr: %s", want);
+	Kfree(t);
+}
+
+/*
  * A process's own tasks are spread over the processors: four of them,
  * each busy for 300 ms, run side by side on a machine of several and
  * one after another on a machine of one.
@@ -856,6 +1236,8 @@ EXPORT void ktest_prcobj( void )
 	KT_RUN_SCREEN(test_surf);
 	KT_RUN(test_dt_ptr);
 	KT_RUN(test_many_listed);
+	KT_RUN(test_proc_list);
+	KT_RUN(test_proc_sys);
 	KT_RUN(test_parallel);
 	KT_RUN(test_task_churn);
 	KT_RUN(test_slice);

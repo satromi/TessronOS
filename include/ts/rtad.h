@@ -193,8 +193,6 @@ typedef struct {
 #define RT_SND_MIDI	2
 #define RT_SND_PCM	3		/* <pcm> carrying its data: nd is the element */
 
-#define RT_MIDI_MAX	16
-
 typedef struct {
 	UINT		kind;
 	RT_TIME		at;		/* when it is to sound, on the engine's clock */
@@ -203,8 +201,8 @@ typedef struct {
 	INT		velocity;
 	INT		channel;	/* 1 .. 16, 0 the stream's */
 	RT_TIME		dur;
-	INT		nmsg;		/* MIDI: messages, status and two data each */
-	UB		msg[RT_MIDI_MAX][3];
+	INT		nmsg;		/* MIDI: messages, every one the element has */
+	CONST UB	*msg;		/* ... status and two data each, 3 * nmsg bytes, the program's own */
 	CONST T_TADNODE	*nd;
 } RT_SND;
 
@@ -362,10 +360,11 @@ IMPORT void rt_set_var( RT *rt, INT id, INT v );
 /*
  * An expression of <expr> run on its own: 'code' as the binary TAD
  * writes it (rt_expr_code), the variables those of rt. 16-bit arithmetic
- * as the format says; a division by 0 gives 0.
+ * as the format says; a division by 0 gives 0. rt_expr_code answers the
+ * whole length of the code (writing what fits of max words), -1 for a
+ * word that is none; an expression has no limit of its length.
  */
 #define RT_EX_CONST	0x8100		/* followed by the value */
-#define RT_EX_MAX	64
 IMPORT INT rt_expr_code( CONST T_TADNODE *expr, UH *code, INT max );
 IMPORT INT rt_expr_eval( RT *rt, CONST UH *code, INT n );
 IMPORT UINT rt_op_code( CONST UB *name );		/* "add" -> 0x8000, 0 none */

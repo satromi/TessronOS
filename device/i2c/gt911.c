@@ -61,13 +61,12 @@
 #include <tm/tmonitor.h>
 #include <ts/disp.h>
 #include "gt911.h"
+#include <ts/dlog.h>
 
 IMPORT INT	knl_hid_mt_attach( CONST UB *name, INT xmax, INT ymax );
 IMPORT ER	knl_hid_mt_size( INT hd, INT diag10 );
 IMPORT void	knl_hid_mt_contact( INT hd, INT id, INT x, INT y );
 IMPORT void	knl_hid_mt_sync( INT hd );
-IMPORT void	knl_usb_lock( void );
-IMPORT void	knl_usb_unlock( void );
 IMPORT void	knl_obinput_sync( void ) __attribute__((weak));
 IMPORT ER	ts_disp_ref( T_DISPSPEC *spec ) __attribute__((weak));
 
@@ -163,7 +162,7 @@ LOCAL BOOL probe( GT911 *g, UH addr )
 		return FALSE;
 	}
 	if ( b[0] != '9' ) {
-		tm_printf((UB *)"gt911: %s %02x: product %02x %02x %02x %02x, not of the family\n",
+		DLOG(SYS, (UB *)"gt911: %s %02x: product %02x %02x %02x %02x, not of the family\n",
 			  g->c.bus->name, addr, b[0], b[1], b[2], b[3]);
 		return FALSE;
 	}
@@ -196,7 +195,7 @@ LOCAL void read_config( GT911 *g )
 		g->i.touches = GT_CONTACTS;
 	}
 	if ( g->i.x_max <= 0 || g->i.x_max > GT_RANGE_MAX || g->i.y_max <= 0 || g->i.y_max > GT_RANGE_MAX ) {
-		tm_printf((UB *)"gt911: %s: no range in the configuration (%d by %d): the screen's\n",
+		DLOG(SYS, (UB *)"gt911: %s: no range in the configuration (%d by %d): the screen's\n",
 			  g->name, g->i.x_max, g->i.y_max);
 		g->i.x_max = ( sw > 0 ) ? sw : 640;
 		g->i.y_max = ( sh > 0 ) ? sh : 480;
@@ -263,7 +262,6 @@ LOCAL INT read_frame( GT911 *g, BOOL told )
 	}
 	(void)reg_write1(g, REG_COORD, 0);
 	g->i.frames++;
-	knl_usb_lock();
 	for ( k = 0; k < n; k++ ) {
 		CONST UB	*p = b + 1 + k * GT_CONTACT_SIZE;
 
@@ -273,7 +271,6 @@ LOCAL INT read_frame( GT911 *g, BOOL told )
 		knl_hid_mt_contact(g->i.hd, p[0] & 0x0F, x, y);
 	}
 	knl_hid_mt_sync(g->i.hd);
-	knl_usb_unlock();
 	return 1;
 }
 
@@ -308,7 +305,7 @@ LOCAL void gt_task( INT stacd, void *exinf )
 		g->missed = ( er == E_TMOUT && got > 0 ) ? g->missed + 1 : 0;
 		if ( g->missed >= GT_MISSED || !arm(g) ) {
 			g->i.polled = TRUE;
-			tm_printf((UB *)"gt911: %s: frames wait with no interrupt coming (%d so far): read every %d ms\n",
+			DLOG(SYS, (UB *)"gt911: %s: frames wait with no interrupt coming (%d so far): read every %d ms\n",
 				  g->name, (INT)g->i.ints, g->c.period);
 		}
 	}
@@ -352,10 +349,8 @@ EXPORT INT knl_gt911_attach( CONST T_GT911CONF *c )
 		g->sem = 0;
 		return E_LIMIT;
 	}
-	knl_usb_lock();
-	g->i.hd = knl_hid_mt_attach(g->name, g->xr - 1, g->yr - 1);
+	g->i.hd = knl_hid_mt_attach(g->name, g->xr - 1, g->yr - 1);	/* under the input layer's own lock */
 	if ( g->i.hd > 0 && c->diag10 > 0 ) (void)knl_hid_mt_size(g->i.hd, c->diag10);
-	knl_usb_unlock();
 	if ( g->i.hd <= 0 ) {
 		return g->i.hd;
 	}
@@ -375,7 +370,7 @@ EXPORT INT knl_gt911_attach( CONST T_GT911CONF *c )
 	}
 	(void)tk_sta_tsk(t, 0);
 	if ( knl_obinput_sync != NULL ) knl_obinput_sync();	/* its object, when the object layer is up already */
-	tm_printf((UB *)"TessronOS: %s: Goodix GT%s (firmware %04x, configuration %d) on %s at %02x, %d by %d%s%s%s, "
+	DLOG(SYS, (UB *)"TessronOS: %s: Goodix GT%s (firmware %04x, configuration %d) on %s at %02x, %d by %d%s%s%s, "
 		  "%d contacts, INT %s, %s %d%s\n",
 		  g->name, g->i.id, g->i.fw, g->i.cfg_ver, c->bus->name, g->i.addr, g->i.x_max, g->i.y_max,
 		  c->invert_x ? ", X reversed" : "", c->invert_y ? ", Y reversed" : "",

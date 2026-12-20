@@ -30,12 +30,16 @@ IMPORT CONST T_OBCRD *knl_ob_crd_of( ID pid );
 #if TS_NETSTACK_NETBSD
 IMPORT UD knl_rump_pages( void );
 #endif
+IMPORT UD knl_sstk_kept_pages( void );
 
 /*
  * The free pages, with those the network stack has taken for its own
  * counted as free: it keeps every single page it takes (rumpuser.c), and
  * its pools grow now and then while a test runs, for nothing the test
- * did.
+ * did. The stacks of kernel tasks that have ended count as free too:
+ * they wait on a list, mapped, for the next task of the same size
+ * (knl_sstk_free, design 4.7.7), and a test that starts a kernel task of a
+ * size no stack there has leaves one more there when the task ends.
  */
 IMPORT BOOL knl_pt_reclaim( void );
 
@@ -65,17 +69,20 @@ LOCAL UD free_quiet( void )
 
 LOCAL UD free_pages( void )
 {
-#if TS_NETSTACK_NETBSD
-	UD	r, f;
+	UD	r = 0, k, f;
 
 	do {
+#if TS_NETSTACK_NETBSD
 		r = knl_rump_pages();
-		f = knl_pf_free_count(-1);
-	} while ( knl_rump_pages() != r );
-	return f + r;
-#else
-	return knl_pf_free_count(-1);
 #endif
+		k = knl_sstk_kept_pages();
+		f = knl_pf_free_count(-1);
+	} while (
+#if TS_NETSTACK_NETBSD
+		  knl_rump_pages() != r ||
+#endif
+		  knl_sstk_kept_pages() != k );
+	return f + r + k;
 }
 
 #define PROG		"/boot/HELLO.ELF"
@@ -190,6 +197,72 @@ LOCAL void test_bad_image( void )
 
 	KT_ASSERT_EQ(ts_cre_prc("/boot/HELLO.TXT", &cprc), E_OBJ);
 	KT_ASSERT_EQ(ts_cre_prc("/boot/NOSUCH.ELF", &cprc), E_NOEXS);
+}
+
+/*
+ * A program with 12 program headers, more than the 8 once read: the
+ * program as it is, its headers copied to the end of the file after
+ * PT_NULL ones (they load nothing), so that the ones that load are past
+ * the eighth, runs as before
+ */
+#define PROG_PH		"/boot/HELLOPH.ELF"
+#define PH_SIZE		56		/* sizeof(Elf64_Phdr) */
+#define PH_WANT		12
+
+LOCAL void test_many_phdrs( void )
+{
+	T_FSTAT	st;
+	T_CPRC	cprc;
+	T_PSTS	psts;
+	UB	*b;
+	UD	phoff, at;
+	UH	phnum;
+	SZ	size, k;
+	UW	arg = 42;
+	INT	fd, n;
+	ID	pid;
+
+	if ( !have_prog ) KT_SKIP("no program");
+	if ( fs_stat(PROG, &st) < EX_OK ) KT_SKIP("no program");
+	size = (SZ)st.size;
+	b = (UB *)Kmalloc(size + PH_SIZE * PH_WANT + 8);
+	KT_ASSERT(b != NULL);
+	if ( b == NULL ) return;
+	fd = fs_open(PROG, O_RDONLY);
+	n = ( fd >= 0 ) ? fs_read(fd, b, size) : -1;
+	if ( fd >= 0 ) fs_close(fd);
+	KT_ASSERT_EQ(n, (INT)size);
+	knl_memcpy(&phoff, b + 0x20, 8);
+	knl_memcpy(&phnum, b + 0x38, 2);
+	KT_ASSERT(phnum > 0 && phnum < PH_WANT);
+	/* the headers again at the end, 8 aligned, and PT_NULL ones up to PH_WANT */
+	at = ( (UD)size + 7 ) & ~(UD)7;
+	for ( k = (SZ)size; k < (SZ)at; k++ ) b[k] = 0;
+	knl_memset(b + at, 0, (SZ)( PH_WANT - phnum ) * PH_SIZE);
+	knl_memcpy(b + at + (SZ)( PH_WANT - phnum ) * PH_SIZE, b + phoff, (SZ)phnum * PH_SIZE);
+	knl_memcpy(b + 0x20, &at, 8);
+	phnum = PH_WANT;
+	knl_memcpy(b + 0x38, &phnum, 2);
+	size = (SZ)at + PH_SIZE * PH_WANT;
+	fd = fs_open(PROG_PH, O_WRONLY | O_CREAT | O_TRUNC);
+	n = ( fd >= 0 ) ? fs_write(fd, b, size) : -1;
+	if ( fd >= 0 ) fs_close(fd);
+	Kfree(b);
+	KT_ASSERT_EQ(n, (INT)size);
+
+	cprc.pri    = KT_PRI_HIGH;
+	cprc.prcatr = 0;
+	cprc.stksz  = 0;
+	cprc.arg    = &arg;
+	cprc.argsz  = sizeof(arg);
+	pid = ts_cre_prc(PROG_PH, &cprc);
+	KT_ASSERT(pid > 0);
+	if ( pid > 0 ) {
+		psts.exitcd = -1;
+		KT_ASSERT_ER(ts_wai_prc(pid, &psts, 5000), E_OK);
+		KT_ASSERT_EQ(psts.exitcd, (INT)arg);
+	}
+	(void)fs_unlink(PROG_PH);
 }
 
 /* every page a process used comes back when it is collected */
@@ -688,7 +761,7 @@ LOCAL void test_big( void )
 {
 	T_CTSK	ctsk;
 	T_PSTS	psts;
-	UD	before, after;
+	UD	before, after, kept;
 	UW	t0, d, worst = 0, start;
 	INT	asks = 0;
 	ID	tid;
@@ -698,7 +771,8 @@ LOCAL void test_big( void )
 		(void)fs_unlink(BIG_PROG);
 		KT_SKIP("no room for a large program on /boot");
 	}
-	before = free_pages();
+	before = free_quiet();
+	kept = knl_sstk_kept_pages();
 	big.done = FALSE;
 	big.pid = 0;
 	big.code = 57;
@@ -732,7 +806,10 @@ LOCAL void test_big( void )
 		KT_ASSERT_ER(ts_wai_prc(big.pid, &psts, 10000), E_OK);
 		KT_ASSERT_EQ(psts.exitcd, 57);
 	}
-	after = free_pages();
+	/* the starting task's stack is on the list of stacks once its processor has left it */
+	after = free_quiet();
+	tm_printf((UB*)"  free pages %ld -> %ld; pages of the stacks kept %ld -> %ld\n",
+		  (D)before, (D)after, (D)kept, (D)knl_sstk_kept_pages());
 	KT_ASSERT_EQ(before, after);
 out:
 	(void)fs_unlink(BIG_PROG);
@@ -744,6 +821,7 @@ EXPORT void ktest_proc( void )
 	KT_RUN(test_run);
 	KT_RUN(test_two);
 	KT_RUN(test_bad_image);
+	KT_RUN(test_many_phdrs);
 	KT_RUN(test_message);
 	KT_RUN(test_resources);
 	KT_RUN(test_many);

@@ -9,7 +9,7 @@
 
 /*
  *	ktest_gpu.c
- *	The GPU layer without a GPU (docs/tessronos/13-gpu.md 13.7).
+ *	The GPU layer without a GPU (docs/design/13-gpu.md 13.7).
  *
  *	What does not need the hardware is tested on any machine: the V3D's
  *	page table and address allocator, buffer objects and their mapping
@@ -665,8 +665,32 @@ out:
 	if ( t != NULL ) Kfree(t);
 }
 
+/*
+ * The V3D's texture formatting unit against the processor (on the board
+ * only): each conversion of the check at start once more, every pixel
+ * the same as the processor makes it. Skipped where there is no V3D,
+ * no TFU, or the check at start did not offer it.
+ */
+LOCAL void gpu_tfu( void )
+{
+#ifdef RPI5
+	T_GPUINFO	info;
+	INT		i;
+
+	if ( knl_gpu_ref(&info) < E_OK || info.kind != GPU_KIND_V3D ) KT_SKIP("no V3D");
+	if ( !v3d_tfu_present() ) KT_SKIP("no TFU at the 7.1 offsets");
+	if ( ( info.feature & GPU_FEAT_TFU ) == 0 ) KT_SKIP("TFU not offered (the check at start failed)");
+	for ( i = 0; i < V3D_TFU_T_N; i++ ) {
+		KT_ASSERT_EQ(v3d_tfu_run(i), 0);
+	}
+#else
+	KT_SKIP("no V3D");
+#endif
+}
+
 EXPORT void ktest_gpu( void )
 {
+	KT_RUN(gpu_tfu);
 	KT_RUN(gpu_mmu_table);
 	KT_RUN(gpu_bo_pages);
 	KT_RUN(gpu_bo_map);

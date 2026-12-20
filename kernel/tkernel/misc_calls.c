@@ -19,6 +19,26 @@
 #include "kernel.h"
 #include "check.h"
 
+#if defined(USE_FUNC_TK_REF_SYS) || ( USE_DBGSPT && defined(USE_FUNC_TD_REF_SYS) )
+/*
+ * The tasks this processor runs and is to run. Read once each with the
+ * interrupts masked: otherwise the caller could be moved to another
+ * processor between finding the processor and reading its tasks, or
+ * between testing a task for NULL and reading its ID.
+ */
+LOCAL void knl_ref_sys_tsk( ID *run, ID *sched )
+{
+	TCB	*r, *s;
+
+	BEGIN_DISABLE_INTERRUPT;
+	r = knl_ctxtsk;
+	s = knl_schedtsk;
+	END_DISABLE_INTERRUPT;
+	*run = ( r != NULL )? r->tskid: 0;
+	*sched = ( s != NULL )? s->tskid: 0;
+}
+#endif
+
 
 #ifdef USE_FUNC_TK_REF_SYS
 /*
@@ -47,8 +67,7 @@ SYSCALL ER tk_ref_sys( T_RSYS *pk_rsys )
 			pk_rsys->sysstat |= TSS_DDSP;
 		}
 	}
-	pk_rsys->runtskid = ( knl_ctxtsk != NULL )? knl_ctxtsk->tskid: 0;
-	pk_rsys->schedtskid = ( knl_schedtsk != NULL )? knl_schedtsk->tskid: 0;
+	knl_ref_sys_tsk(&pk_rsys->runtskid, &pk_rsys->schedtskid);
 
 	return E_OK;
 }
@@ -108,8 +127,7 @@ SYSCALL ER td_ref_sys( TD_RSYS *pk_rsys )
 			pk_rsys->sysstat |= TSS_DDSP;
 		}
 	}
-	pk_rsys->runtskid = ( knl_ctxtsk != NULL )? knl_ctxtsk->tskid: 0;
-	pk_rsys->schedtskid = ( knl_schedtsk != NULL )? knl_schedtsk->tskid: 0;
+	knl_ref_sys_tsk(&pk_rsys->runtskid, &pk_rsys->schedtskid);
 
 	return E_OK;
 }

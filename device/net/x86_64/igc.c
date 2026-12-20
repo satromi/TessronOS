@@ -28,6 +28,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "nicring.h"
 #include "lanpci.h"
 
@@ -237,7 +238,7 @@ LOCAL void phy_start( void )
 	WR(CTRL, ( RD(CTRL) | CTRL_SLU ) & ~( CTRL_FRCSPD | CTRL_FRCDPX ));
 	WR(I225_PHPM, RD(I225_PHPM) & ~PHPM_GO_LINKD);
 	if ( !phy_take() ) {
-		tm_printf((UB *)"net: igc: the PHY's semaphore not had\n");
+		DLOG(NET, (UB *)"net: igc: the PHY's semaphore not had\n");
 		return;
 	}
 	v = mdic(MDIC_OP_READ, 4, 0);

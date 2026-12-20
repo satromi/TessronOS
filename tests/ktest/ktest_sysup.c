@@ -24,9 +24,16 @@
  *	the start as after a cut in the power, it comes out the same. A
  *	package for another machine or processor, one that is not newer
  *	without being told, and one that is not a system's, are refused.
+ *	Taken up at the start is only what the system box notes: a SYSUP
+ *	line of the machine's settings is taken off and not acted on, and a
+ *	package written over after it was agreed to is not put on; while
+ *	an update is under way nobody writes its package.
  *	A program of the system's, the clock, packed with a newer version
  *	in its metadata and a record more, is updated in place: the
  *	registry knows it by the new version under the same object.
+ *	A box's link to an object the package does not hold and the system
+ *	does not have is passed over by the update and given at the first
+ *	start of the new version, once (dt_sysup_fill).
  */
 
 #include "ktest.h"
@@ -272,28 +279,89 @@ LOCAL BOOL has_link( TS_UUID *ids, INT n, CONST char *us )
 	return FALSE;
 }
 
-LOCAL void del_us( CONST char *us )
+/*
+ * The system box's list of the system's objects (record SU_MAN_REC) as it
+ * was when this group began: the packages put on here write theirs there.
+ */
+LOCAL UB	*man_was;
+LOCAL SZ	man_wasn;
+
+LOCAL void man_save( void )
+{
+	TS_UUID	box;
+
+	man_was = NULL;
+	man_wasn = 0;
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) >= E_OK ) man_was = om_obj_record(&box, 1, &man_wasn);
+}
+
+/* The list put back as it was, the record taken off when there was none */
+LOCAL void man_back( void )
+{
+	TS_UUID	box;
+	T_OBREC	*rec = NULL;
+	ID	k;
+
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) return;
+	if ( man_was != NULL ) {
+		(void)om_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, man_was, man_wasn);
+	} else if ( om_obj_records_all(&box, &rec) > 1 ) {
+		k = ob_opn_obj(&box, OB_OP_WRITE | OB_OP_RECORD);
+		if ( k > 0 ) {
+			(void)ob_del_rec(k, 1);
+			ob_cls_obj(k);
+		}
+	}
+	if ( rec != NULL ) Kfree(rec);
+}
+
+/*
+ * An object of the test deleted. An update holds once (ob_lnk_obj) each
+ * object of its package no link reaches, so that it is not a 屑実身; with
+ * 'unhold', every count left on it is taken for such a hold and let go
+ * first, as an object holding a count is not deleted (E_OBJ).
+ */
+LOCAL ER del_us( CONST char *us, BOOL unhold )
 {
 	TS_UUID	u;
 	T_OBPRT	*prt;
+	INT	n;
 
-	if ( ts_str_to_uuid(us, &u) < E_OK ) return;
+	if ( ts_str_to_uuid(us, &u) < E_OK ) return E_PAR;
 	prt = knl_ob_prt_get(&u);
 	if ( prt != NULL && ( prt->attr & ( OB_A_PERM | OB_A_RONLY ) ) ) {
 		prt->attr &= ~( OB_A_PERM | OB_A_RONLY );
 		(void)ob_set_prt(&u, prt);
 	}
 	if ( prt != NULL ) Kfree(prt);
-	(void)ob_del_obj(&u);
+	if ( unhold ) {
+		for ( n = om_store_refs(&u); n > 0; n-- ) {
+			if ( ob_unl_obj(&u) < E_OK ) break;
+		}
+	}
+	return ob_del_obj(&u);
 }
 
+/*
+ * What the tests made taken away, and the system box's list put back.
+ * Nothing links to the box, so every count on it is a hold; the box gone,
+ * its links to the others go with it, and what is left on them is an
+ * update's hold. While the box is there, the others' counts are its
+ * links and are kept.
+ */
 LOCAL void clean( void )
 {
-	del_us(SU_BOX);
-	del_us(SU_SYS);
-	del_us(SU_KEEP);
-	del_us(SU_NEW);
-	del_us(SU_MINE);
+	TS_UUID	box;
+	T_OBREF	r;
+	BOOL	gone;
+
+	man_back();
+	(void)del_us(SU_BOX, TRUE);
+	gone = (BOOL)( ts_str_to_uuid(SU_BOX, &box) >= E_OK && ob_ref_obj(&box, &r) < E_OK );
+	(void)del_us(SU_SYS, gone);
+	(void)del_us(SU_KEEP, TRUE);
+	(void)del_us(SU_NEW, gone);
+	(void)del_us(SU_MINE, gone);
 	(void)fs_unlink(SU_IMG);
 	(void)fs_unlink(SU_IMG ".old");
 	(void)fs_unlink(SU_IMG ".new");
@@ -328,6 +396,36 @@ LOCAL void manifest( char *m, CONST char *ver, CONST char *mach, CONST char *arc
 	"<link id=\"" SU_NEW "_0.xtad\" vobjid=\"01a0d8c4-5fa1-7a03-8b03-00000005fa13\" vobjleft=\"8\" vobjtop=\"40\" vobjright=\"248\" vobjbottom=\"65\" height=\"25\" chsz=\"14\"/>" \
 	"</figure></tad>"
 #define DOC(s)	"<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>" s "</p></document></tad>"
+
+/* Whether the system box notes an update begun and not ended */
+LOCAL BOOL noted( void )
+{
+	TS_UUID	u;
+
+	return dt_sysup_noted(&u);
+}
+
+/* The package's file with the bytes of from (once) made to, as one writing it over would: whether written */
+LOCAL BOOL pkg_poke( CONST TS_UUID *pkg, CONST char *from, CONST char *to )
+{
+	UB	*raw;
+	SZ	len = 0, i, n = s_len(from);
+	INT	k;
+	BOOL	done = FALSE;
+
+	raw = om_obj_record(pkg, 1, &len);
+	if ( raw == NULL ) return FALSE;
+	for ( i = 0; i + n <= len; i++ ) {
+		for ( k = 0; k < (INT)n && raw[i + k] == (UB)from[k]; k++ ) ;
+		if ( k == (INT)n ) {
+			knl_memcpy(raw + i, to, n);
+			done = (BOOL)( om_obj_record_put(pkg, 1, OB_RT_SYSDATA, 0, raw, len) >= E_OK );
+			break;
+		}
+	}
+	Kfree(raw);
+	return done;
+}
 
 LOCAL void test_sysup( void )
 {
@@ -419,7 +517,7 @@ LOCAL void test_sysup( void )
 
 	/* put on */
 	KT_ASSERT_ER(dt_sysup_run(&pkg, FALSE), E_OK);
-	KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);
+	KT_ASSERT(!noted());
 	KT_ASSERT(rec_is(SU_SYS, 0, DOC("new system")));
 	KT_ASSERT(rec_is(SU_SYS, 1, "NEW-SYSTEM-RECORD, LONGER"));
 	/* the list of the system's objects the volume keeps is the package's */
@@ -475,25 +573,61 @@ LOCAL void test_sysup( void )
 	KT_ASSERT(rec_is(SU_KEEP, 1, "PERSON'S SETTINGS"));
 
 	/*
-	 * cut in the power after the objects: the boot file and the person's
-	 * object set back, the update said begun, and done again at the start
+	 * cut in the power after the objects, at the boot file's rename: the
+	 * boot file and the system's object set back, the update noted in the
+	 * system box, and done again at the start
 	 */
+	KT_ASSERT_ER(file_put(SU_IMG, "old kernel"), E_OK);	/* a boot file to be renamed, for the cut */
+	dt_sysup_test(NULL, 0);
+	KT_ASSERT_ER(dt_sysup_run(&pkg, TRUE), E_IO);
+	dt_sysup_test(NULL, -1);
+	{
+		TS_UUID	np;
+
+		KT_ASSERT(dt_sysup_noted(&np) && ts_uuid_cmp(&np, &pkg) == 0);
+	}
+	KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);	/* not where anyone writes */
 	KT_ASSERT_ER(file_put(SU_IMG, "old kernel"), E_OK);
 	KT_ASSERT_ER(file_put(SU_IMG ".new", "new ker"), E_OK);	/* written short */
 	(void)ts_str_to_uuid(SU_SYS, &u);
 	KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
-	{
-		char	us[TS_UUID_STRLEN + 1];
-
-		(void)ts_uuid_to_str(&pkg, us, sizeof(us));
-		KT_ASSERT_ER(wm_dev_conf_put("SYSUP", us), E_OK);
-	}
 	dt_sysup_resume(NULL);
-	KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);
+	KT_ASSERT(!noted());
 	KT_ASSERT(rec_is(SU_SYS, 1, "NEW-SYSTEM-RECORD, LONGER"));
 	KT_ASSERT(file_is(SU_IMG, "new kernel, a longer one"));
 	KT_ASSERT(file_is(SU_IMG ".old", "old kernel"));
 	KT_ASSERT(file_is(SU_TXT, "the person's settings"));
+
+	/* a SYSUP line of the machine's settings, which any person may write: taken off, not acted on */
+	{
+		char	us[TS_UUID_STRLEN + 1];
+
+		(void)ts_uuid_to_str(&pkg, us, sizeof(us));
+		KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
+		KT_ASSERT_ER(wm_dev_conf_put("SYSUP", us), E_OK);
+		dt_sysup_resume(NULL);
+		KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);
+		KT_ASSERT(rec_is(SU_SYS, 1, "OLD-SYSTEM-RECORD"));
+		KT_ASSERT(!noted());
+	}
+
+	/*
+	 * the package written over after the update was agreed to and cut:
+	 * the note's hash is not the package's, and nothing of it is put on
+	 */
+	KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"NEW-SYSTEM-RECORD, LONGER", 25), E_OK);
+	KT_ASSERT_ER(file_put(SU_IMG, "old kernel"), E_OK);	/* a boot file to be renamed, for the cut */
+	dt_sysup_test(NULL, 0);
+	KT_ASSERT_ER(dt_sysup_run(&pkg, TRUE), E_IO);
+	dt_sysup_test(NULL, -1);
+	KT_ASSERT(noted());
+	KT_ASSERT(pkg_poke(&pkg, "NEW OBJECT", "BAD OBJECT"));
+	KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
+	dt_sysup_resume(NULL);
+	KT_ASSERT(!noted());
+	KT_ASSERT(rec_is(SU_SYS, 1, "OLD-SYSTEM-RECORD"));
+	KT_ASSERT(rec_is(SU_NEW, 1, "NEW OBJECT"));
+	KT_ASSERT(pkg_poke(&pkg, "BAD OBJECT", "NEW OBJECT"));
 
 	/* the steps one request at a time, as システム環境設定 asks for them, and only by who began */
 	{
@@ -501,6 +635,8 @@ LOCAL void test_sysup( void )
 
 		KT_ASSERT_ER(dt_sysup_begin(&pkg, TRUE, 7, &total), E_OK);
 		KT_ASSERT(total > 0);
+		/* while it is under way, nobody writes the package */
+		KT_ASSERT(!pkg_poke(&pkg, "NEW OBJECT", "BAD OBJECT"));
 		KT_ASSERT_ER(dt_sysup_step(8, &done, &total), E_OACV);
 		while ( done < total ) {
 			ER	er = dt_sysup_step(7, &done, &total);
@@ -509,7 +645,8 @@ LOCAL void test_sysup( void )
 			if ( er < E_OK ) break;
 		}
 		KT_ASSERT_ER(dt_sysup_step(7, &done, &total), E_NOEXS);
-		KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);
+		KT_ASSERT(!noted());
+		KT_ASSERT(rec_is(SU_SYS, 1, "NEW-SYSTEM-RECORD, LONGER"));
 	}
 
 	(void)ob_del_obj(&pkg);
@@ -784,6 +921,60 @@ LOCAL void test_sysup_installed( void )
 }
 
 /*
+ * A root of 120 bytes, past the 40 once taken, with paths below it past
+ * the 96 they were once cut to: the boot files go where they belong,
+ * whole. A root so long that its paths cannot be paths is said and not
+ * written below.
+ */
+#define LR		"/boot/sutest_long_root_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+#define LR_TS		LR "/EFI/TESSRON"
+
+LOCAL void test_sysup_long_root( void )
+{
+	static char	man[512];
+	TS_UUID		pkg;
+	ER		er;
+
+	KT_ASSERT(sizeof(LR) - 1 >= 120);
+	KT_ASSERT(sizeof(LR_TS "/tessronos.elf") - 1 > 96);
+	(void)fs_mkdir(LR);
+	(void)fs_mkdir(LR "/EFI");
+	(void)fs_mkdir(LR_TS);
+	(void)fs_mkdir(LR "/EFI/BOOT");
+	er = file_put(LR_TS "/INSTALL.TXT", "TessronOS installed by システム登録\r\nmode=coexist\r\n");
+	if ( er >= E_OK ) er = file_put(LR_TS "/BOOTX64.EFI", OLD_LOADER);
+	if ( er >= E_OK ) er = file_put(LR_TS "/tessronos.elf", OLD_KERNEL);
+	if ( er >= E_OK ) er = file_put(LR "/EFI/BOOT/BOOTX64.EFI", WIN_LOADER);
+	KT_ASSERT_ER(er, E_OK);
+	(void)wm_dev_conf_put("SYSUP", "");
+	nent = 0;
+	ent("boot/", "EFI/BOOT/BOOTX64.EFI", NEW_LOADER, OB_RT_SYSDATA);
+	ent("boot/", "tessronos.elf", NEW_KERNEL, OB_RT_SYSDATA);
+	manifest_boot(man);
+	KT_ASSERT_ER(pk_object(man, &pkg), E_OK);
+
+	dt_sysup_test(LR, -1);
+	KT_ASSERT_ER(dt_sysup_run(&pkg, FALSE), E_OK);
+	KT_ASSERT(file_is(LR_TS "/tessronos.elf", NEW_KERNEL));
+	KT_ASSERT(file_is(LR_TS "/tessronos.elf.old", OLD_KERNEL));
+	KT_ASSERT(file_is(LR_TS "/BOOTX64.EFI", NEW_LOADER));
+	KT_ASSERT(file_is(LR "/EFI/BOOT/BOOTX64.EFI", WIN_LOADER));
+	dt_sysup_test(NULL, -1);
+	(void)ob_del_obj(&pkg);
+
+	(void)fs_unlink(LR_TS "/tessronos.elf");
+	(void)fs_unlink(LR_TS "/tessronos.elf.old");
+	(void)fs_unlink(LR_TS "/BOOTX64.EFI");
+	(void)fs_unlink(LR_TS "/BOOTX64.EFI.old");
+	(void)fs_unlink(LR_TS "/INSTALL.TXT");
+	(void)fs_unlink(LR "/EFI/BOOT/BOOTX64.EFI");
+	(void)fs_rmdir(LR "/EFI/BOOT");
+	(void)fs_rmdir(LR_TS);
+	(void)fs_rmdir(LR "/EFI");
+	(void)fs_rmdir(LR);
+}
+
+/*
  * A cut in the power at each rename of the commit: the loader is always
  * there for the firmware, the kernel always readable by the loader (the
  * old one or the new, between the kernel's two renames the new from
@@ -793,7 +984,6 @@ LOCAL void test_sysup_cut( void )
 {
 	static char	man[512];
 	TS_UUID		pkg;
-	char		us[TS_UUID_STRLEN + 1], v[64];
 	INT		cut;
 
 	nent = 0;
@@ -803,14 +993,13 @@ LOCAL void test_sysup_cut( void )
 	ent("boot/", "cmdline.txt", "video=default", OB_RT_SYSDATA);
 	manifest_boot(man);
 	KT_ASSERT_ER(pk_object(man, &pkg), E_OK);
-	(void)ts_uuid_to_str(&pkg, us, sizeof(us));
 
 	for ( cut = 0; cut < 3; cut++ ) {		/* the loader's one rename, the kernel's two */
 		KT_ASSERT_ER(r_setup(0), E_OK);
 		(void)wm_dev_conf_put("SYSUP", "");
 		dt_sysup_test(R, cut);
 		KT_ASSERT_ER(dt_sysup_run(&pkg, FALSE), E_IO);
-		KT_ASSERT(wm_dev_conf_get("SYSUP", v, sizeof(v)) && v[0] != 0);
+		KT_ASSERT(noted());
 		KT_ASSERT(file_is(R_LOADER, ( cut == 0 ) ? OLD_LOADER : NEW_LOADER));
 		KT_ASSERT(loader_reads("tessronos.elf", ( cut < 2 ) ? OLD_KERNEL : NEW_KERNEL));
 		if ( cut == 2 ) {
@@ -821,7 +1010,7 @@ LOCAL void test_sysup_cut( void )
 
 		dt_sysup_test(R, -1);
 		dt_sysup_resume(NULL);
-		KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);
+		KT_ASSERT(!noted());
 		KT_ASSERT(file_is(R_LOADER, NEW_LOADER));
 		KT_ASSERT(file_is(R_LOADER ".old", OLD_LOADER));
 		KT_ASSERT(file_is(R_KERNEL, NEW_KERNEL));
@@ -908,32 +1097,161 @@ LOCAL void test_sysup_room( void )
 	r_clean();
 }
 
-EXPORT void ktest_sysup( void )
+/*
+ * The links an update could not give (dt_sysup_fill). The update is done
+ * by the system before it: a box of "links" is given a link only to an
+ * object that system has, and one the package does not hold -- as one
+ * the new kernel keeps, proc -- is passed over. The first start of the
+ * new version gives the box the links of the list's "outer_links" it
+ * lacks, once: a start after it, and after the person took one away,
+ * changes nothing.
+ */
+#define SU_OUT		"01a0d8c4-5fa0-7a06-8b06-00000005fa06"	/* one the package links to and does not hold */
+#define SU_FILL_SUB	0x5346		/* dtsysup.c: the system box's note of the links filled */
+
+#define BOX_OUT	"<tad version=\"1.0\" encoding=\"UTF-8\"><figure>" \
+	"<link id=\"" SU_SYS "_0.xtad\" vobjid=\"01a0d8c4-5fa1-7a01-8b01-00000005fa11\" vobjleft=\"8\" vobjtop=\"8\" vobjright=\"248\" vobjbottom=\"33\" height=\"25\" chsz=\"14\"/>" \
+	"<link id=\"" SU_OUT "_0.xtad\" vobjid=\"01a0d8c4-5fa1-7a06-8b06-00000005fa16\" vobjleft=\"8\" vobjtop=\"40\" vobjright=\"248\" vobjbottom=\"65\" height=\"25\" chsz=\"14\"/>" \
+	"</figure></tad>"
+
+/* package.json of a system's package whose box links to SU_OUT, which it does not hold */
+LOCAL void manifest_out( char *m, CONST char *ver )
+{
+	knl_strcpy(m, "{\"format\":1,\"kind\":\"system\",\"id\":\"tessronos\",\"name\":\"TessronOS\",\"version\":\"");
+	knl_strcat(m, ver);
+	knl_strcat(m, "\",\"machine\":\"" SU_MACH "\",\"arch\":\"" SU_ARCH "\","
+		   "\"objects\":[\"" SU_SYS "\",\"" SU_BOX "\"],\"keep\":[],\"links\":[\"" SU_BOX "\"],"
+		   "\"outer_links\":{\"" SU_BOX "\":[\"" SU_OUT "\"]},\"boot\":[],\"bootkeep\":[]}");
+}
+
+/* The system box's note of the links filled: its record, -1 none */
+LOCAL INT fill_rec( void )
 {
 	TS_UUID	box;
 	T_OBREC	*rec = NULL;
-	UB	*list;
-	SZ	ln = 0;
-	INT	n;
+	INT	n, i, at = -1;
 
-	/* the list of the system's objects the volume keeps, put back after the packages made here */
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) return -1;
+	n = om_obj_records_all(&box, &rec);
+	for ( i = 0; i < n; i++ ) {
+		if ( rec[i].rt == OB_RT_SYSDATA && rec[i].sub == SU_FILL_SUB && rec[i].recno > 1 ) at = rec[i].recno;
+	}
+	if ( rec != NULL ) Kfree(rec);
+	return at;
+}
+
+/* The note taken off, as on a system the new version has not started on yet */
+LOCAL void fill_drop( void )
+{
+	TS_UUID	box;
+	INT	at = fill_rec();
+	ID	k;
+
+	if ( at < 0 || ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) return;
+	k = ob_opn_obj(&box, OB_OP_WRITE | OB_OP_RECORD);
+	if ( k > 0 ) {
+		(void)ob_del_rec(k, at);
+		ob_cls_obj(k);
+	}
+}
+
+LOCAL void test_sysup_fill( void )
+{
+	static char	man[1024], ver[24];
+	TS_UUID		pkg, box, out, sb;
+	UB		text[DT_TEXT_MAX], *note = NULL;
+	SZ		notesz = 0;
+	INT		n, at;
+	TS_UUID		ids[8];
+
+	clean();
+	(void)del_us(SU_OUT, TRUE);
 	(void)ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box);
-	list = om_obj_record(&box, 1, &ln);
+	(void)ts_str_to_uuid(SU_OUT, &out);
+	at = fill_rec();
+	if ( at >= 0 ) note = om_obj_record(&box, at, &notesz);	/* this start's, put back after */
+
+	/* the system as it was: the box links to its object and to the person's */
+	KT_ASSERT_ER(mk_object(SU_SYS, "更新の試験・システム", DOC("old system"), NULL), E_OK);
+	KT_ASSERT_ER(mk_object(SU_MINE, "更新の試験・利用者の実身", DOC("mine too"), NULL), E_OK);
+	KT_ASSERT_ER(mk_object(SU_BOX, "更新の試験・箱", BOX_OLD, NULL), E_OK);
+
+	/* the package: its box links to SU_OUT too, which neither it holds nor the system has */
+	nent = 0;
+	ent(SU_SYS, ".json", "{\"name\":\"更新の試験・新しいシステム\"}", OB_RT_SYSDATA);
+	ent(SU_SYS, "_0.xtad", DOC("new system"), OB_RT_TAD);
+	ent(SU_BOX, ".json", "{\"name\":\"更新の試験・新しい箱\",\"tessronos\":{\"update\":\"links\"}}", OB_RT_SYSDATA);
+	ent(SU_BOX, "_0.xtad", BOX_OUT, OB_RT_TAD);
+	manifest_out(man, "R9.999");
+	KT_ASSERT_ER(pk_object(man, &pkg), E_OK);
+	KT_ASSERT_ER(dt_sysup_check(&pkg, text, sizeof(text)), E_OK);
+	for ( n = 0; text[7 + n] != 0 && text[7 + n] != '\t' && n < (INT)sizeof(ver) - 1; n++ ) ver[n] = (char)text[7 + n];
+	ver[n] = 0;
+
+	/* put on: the link to what the system does not have is passed over */
+	KT_ASSERT_ER(dt_sysup_run(&pkg, FALSE), E_OK);
+	KT_ASSERT(rec_is(SYSDEF_SYSTEM_BOX, 1, man));
+	n = links_of(SU_BOX, ids, 8);
+	KT_ASSERT_EQ(n, 2);
+	KT_ASSERT(has_link(ids, n, SU_SYS) && has_link(ids, n, SU_MINE) && !has_link(ids, n, SU_OUT));
+
+	/* the new version has the object (the new kernel keeps it); the list is still of another version */
+	KT_ASSERT_ER(mk_object(SU_OUT, "更新の試験・カーネルの実身", DOC("kept by the kernel"), NULL), E_OK);
+	fill_drop();
+	KT_ASSERT_EQ(dt_sysup_fill(), 0);
+	KT_ASSERT_EQ(links_of(SU_BOX, ids, 8), 2);
+
+	/* the first start of the version the list is of: the link given, and the version noted */
+	manifest_out(man, ver);
+	KT_ASSERT_ER(om_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, (CONST UB *)man, s_len(man)), E_OK);
+	KT_ASSERT_EQ(dt_sysup_fill(), 1);
+	n = links_of(SU_BOX, ids, 8);
+	KT_ASSERT_EQ(n, 3);
+	KT_ASSERT(has_link(ids, n, SU_SYS) && has_link(ids, n, SU_MINE) && has_link(ids, n, SU_OUT));
+	KT_ASSERT(fill_rec() > 1);
+	tm_printf((UB *)"ktest sysup: the links of the first start of %s given\n", ver);
+
+	/* a start after it: nothing changes */
+	KT_ASSERT_EQ(dt_sysup_fill(), 0);
+	KT_ASSERT_EQ(links_of(SU_BOX, ids, 8), 3);
+
+	/* the person takes the link away: no start puts it back */
+	(void)ts_str_to_uuid(SU_BOX, &sb);
+	KT_ASSERT_ER(om_obj_link_del(&sb, &out), E_OK);
+	KT_ASSERT_EQ(dt_sysup_fill(), 0);
+	n = links_of(SU_BOX, ids, 8);
+	KT_ASSERT_EQ(n, 2);
+	KT_ASSERT(!has_link(ids, n, SU_OUT));
+
+	/* put back: the list (by man_back) and this start's note */
+	(void)ob_del_obj(&pkg);
+	man_back();
+	fill_drop();
+	if ( note != NULL ) {
+		T_OBREC	*rec = NULL;
+
+		at = om_obj_records_all(&box, &rec);
+		if ( rec != NULL ) Kfree(rec);
+		(void)om_obj_record_put(&box, at, OB_RT_SYSDATA, SU_FILL_SUB, note, notesz);
+		Kfree(note);
+	}
+	clean();
+	(void)del_us(SU_OUT, TRUE);
+}
+
+EXPORT void ktest_sysup( void )
+{
+	/* the list of the system's objects the volume keeps, put back after the packages made here */
+	man_save();
 	KT_RUN(test_sysup);
 	KT_RUN(test_sysup_program);
 	KT_RUN(test_sysup_installed);
 	KT_RUN(test_sysup_cut);
 	KT_RUN(test_sysup_room);
-	if ( list != NULL ) {
-		(void)om_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, list, ln);
-		Kfree(list);
-	} else if ( ( n = om_obj_records_all(&box, &rec) ) > 1 ) {
-		ID	k = ob_opn_obj(&box, OB_OP_WRITE | OB_OP_RECORD);
-
-		if ( k > 0 ) {
-			(void)ob_del_rec(k, 1);
-			ob_cls_obj(k);
-		}
-	}
-	if ( rec != NULL ) Kfree(rec);
+	KT_RUN(test_sysup_long_root);
+	KT_RUN(test_sysup_fill);
+	man_back();
+	if ( man_was != NULL ) Kfree(man_was);
+	man_was = NULL;
+	man_wasn = 0;
 }

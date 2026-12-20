@@ -9,7 +9,7 @@
 
 /*
  *	so_wg.c
- *	The VPN (make WG=1, docs/tessronos/09-network.md): the device object
+ *	The VPN (make WG=1, docs/design/09-network.md): the device object
  *	"wg0", whose record 1 says the state and takes what is asked:
  *
  *	  UP <private key> <port> <address> <mask> <peer's key> <preshared key or ->
@@ -32,6 +32,7 @@
 #include <ts/ob.h>
 #include <ts/conf.h>
 #include "so_nb.h"
+#include <ts/dlog.h>
 
 #define WG_KEY		32
 #define WG_NET_TEXT	10		/* the shortest network: "xxxxxxxx/0" */
@@ -121,7 +122,7 @@ LOCAL ER wg_do_up( CONST char *p )
 	room = (INT)( knl_strlen(p) / WG_NET_TEXT ) + 1;
 	nets = (T_WGNET *)Kmalloc(sizeof(T_WGNET) * (size_t)room);
 	if ( nets == NULL ) {
-		tm_printf((UB *)"wg: no memory for %d networks\n", room);
+		DLOG(NET, (UB *)"wg: no memory for %d networks\n", room);
 		return E_NOMEM;
 	}
 
@@ -162,7 +163,7 @@ LOCAL ER wg_do_up( CONST char *p )
 	Kfree(nets);
 	knl_memset(priv, 0, sizeof(priv));
 	knl_memset(psk, 0, sizeof(psk));
-	tm_printf((UB *)"wg: wg0 %s (%d)\n", ( e == 0 ) ? "up" : "not up", e);
+	DLOG(NET, (UB *)"wg: wg0 %s (%d)\n", ( e == 0 ) ? "up" : "not up", e);
 	if ( e != 0 ) return knl_so_nb_er(e);
 	wg_up = TRUE;
 	return E_OK;
@@ -203,7 +204,7 @@ LOCAL ER wg_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size,
 	if ( size <= 0 ) return E_PAR;
 	line = (char *)Kmalloc((size_t)size + 1);
 	if ( line == NULL ) {
-		tm_printf((UB *)"wg: no memory for a line of %d bytes\n", (INT)size);
+		DLOG(NET, (UB *)"wg: no memory for a line of %d bytes\n", (INT)size);
 		return E_NOMEM;
 	}
 	tk_loc_mtx(wg_mtx, TMO_FEVR);
@@ -218,7 +219,7 @@ LOCAL ER wg_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size,
 
 		wg_up = FALSE;
 		er = ( e == 0 ) ? E_OK : knl_so_nb_er(e);
-		tm_printf((UB *)"wg: wg0 down (%d)\n", e);
+		DLOG(NET, (UB *)"wg: wg0 down (%d)\n", e);
 	} else {
 		er = E_PAR;
 	}
@@ -252,7 +253,7 @@ LOCAL void wg_adder( INT stacd, void *exinf )
 		}
 		tk_dly_tsk(100);
 	}
-	tm_putstring((CONST UB *)"wg: the device object wg0 could not be made\n");
+	DLOG(NET, (CONST UB *)"wg: the device object wg0 could not be made\n");
 	tk_exd_tsk();
 }
 

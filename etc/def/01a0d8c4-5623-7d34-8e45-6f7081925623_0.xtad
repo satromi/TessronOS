@@ -1,0 +1,77 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集のデータボックス">
+<document>
+<p>コード編集のデータボックス</p>
+<p>パネル1はコード編集のウインドウの編集の欄の上に置く帯の定義。帯のタブは開いているファイルを1つずつ示し、名前はコード編集が書き換える。パネル2は閉じるときの保存の確認、パネル3は保存できなかったことなどを知らせるパネル。パネル4は編集中のファイルをほかのプログラムが書き換えたときの選択、パネル5は読んだあとに書き換えられたファイルを上書きする前の確認、パネル6は実身が削除されたファイルを保存するときの確認。パネル7は検索/置換で、主のウインドウの従属ウインドウとして開き、14の文字に見つかったところや置換した数を書く。パネル8は行へ移動、パネル9は大きいファイルを読み取り専用で開くかの確認、パネル10は大きいファイルを読み込んでいる間の進み具合と〈中止〉。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,2560,30" title="コード編集" kind="bare">
+<tags num="1" rect="0,2,2560,30" inner="0,29,2560,30" value="1"><tag>なし</tag></tags>
+</panel>
+<panel num="2" rect="0,0,400,128" title="コード編集">
+<text num="1" x="20" y="36"> </text>
+<text x="20" y="60">変更を保存してから閉じますか？</text>
+<button num="101" rect="16,88,92,114" answer="cancel">取消</button>
+<button num="103" rect="160,88,272,114">保存しない</button>
+<button num="102" rect="280,88,384,114" emph="true">保存</button>
+</panel>
+<panel num="3" rect="0,0,440,128" title="コード編集">
+<text num="1" x="24" y="40"> </text>
+<text num="2" x="24" y="62"> </text>
+<button num="101" rect="328,88,416,114" answer="ok" emph="true">了解</button>
+</panel>
+<panel num="4" rect="0,0,480,150" title="コード編集">
+<text num="1" x="24" y="36"> </text>
+<text x="24" y="60">ほかのプログラムがこのファイルを書き換えました。</text>
+<text x="24" y="84">編集中の内容はまだ保存していません。</text>
+<button num="104" rect="120,110,312,136">編集中のものを残す</button>
+<button num="105" rect="320,110,456,136" emph="true">読み直す</button>
+</panel>
+<panel num="5" rect="0,0,480,150" title="コード編集">
+<text num="1" x="24" y="36"> </text>
+<text x="24" y="60">読んだあとに、ほかのプログラムがこのファイルを</text>
+<text x="24" y="84">書き換えています。上書きしますか？</text>
+<button num="101" rect="16,110,92,136" answer="cancel">取消</button>
+<button num="106" rect="344,110,456,136" emph="true">上書き</button>
+</panel>
+<panel num="6" rect="0,0,480,150" title="コード編集">
+<text num="1" x="24" y="36"> </text>
+<text x="24" y="60">このファイルの実身は削除されています。</text>
+<text x="24" y="84">作業の場所に新しい実身として作りますか？</text>
+<button num="101" rect="16,110,92,136" answer="cancel">取消</button>
+<button num="107" rect="344,110,456,136" emph="true">作る</button>
+</panel>
+<panel num="7" rect="0,0,440,226" title="検索/置換">
+<text x="16" y="40">検索：</text>
+<box num="11" rect="80,20,424,50" max="200" jp="true"/>
+<text x="16" y="80">置換：</text>
+<box num="12" rect="80,60,424,90" max="200" jp="true"/>
+<switch num="13" rect="80,98,300,122">大文字と小文字を区別</switch>
+<switch num="15" rect="80,126,300,150">単語だけ</switch>
+<text num="14" x="16" y="176"> </text>
+<button num="102" rect="16,188,96,214">前へ</button>
+<button num="101" rect="102,188,182,214" emph="true">次へ</button>
+<button num="103" rect="188,188,256,214">置換</button>
+<button num="104" rect="262,188,362,214">すべて置換</button>
+<button num="105" rect="368,188,424,214" answer="cancel">閉じる</button>
+</panel>
+<panel num="8" rect="0,0,320,116" title="行へ移動">
+<text x="20" y="42">行番号：</text>
+<serial num="11" rect="100,20,220,50"><f w="8" lo="1" hi="99999999" value="1"/></serial>
+<text num="12" x="228" y="42"> </text>
+<button num="101" rect="16,76,92,102" answer="cancel">取消</button>
+<button num="102" rect="216,76,304,102" answer="ok" emph="true">移動</button>
+</panel>
+<panel num="9" rect="0,0,480,150" title="コード編集">
+<text num="1" x="24" y="36"> </text>
+<text x="24" y="60">このファイルは大きいので、編集できません。</text>
+<text x="24" y="84">読み取り専用で開きますか？</text>
+<button num="101" rect="16,110,92,136" answer="cancel">取消</button>
+<button num="108" rect="256,110,456,136" emph="true">読み取り専用で開く</button>
+</panel>
+<panel num="10" rect="0,0,400,112" title="コード編集">
+<text num="1" x="24" y="40"> </text>
+<text num="2" x="24" y="62"> </text>
+<button num="101" rect="288,72,376,98" answer="cancel">中止</button>
+</panel>
+</databox>
+</tad>

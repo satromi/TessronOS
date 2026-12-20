@@ -405,7 +405,8 @@ SYSCALL INT td_mbx_que( ID mbxid, ID list[], INT nent )
 
 	mbxcb = get_mbxcb(mbxid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&mbxcb->klk);
 	if ( mbxcb->mbxid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -417,7 +418,8 @@ SYSCALL INT td_mbx_que( ID mbxid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&mbxcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

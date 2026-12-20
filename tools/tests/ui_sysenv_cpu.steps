@@ -1,4 +1,4 @@
-# システム環境設定's 〈機器〉〈機器情報〉「プロセッサ」 on QEMU virt (docs/tessronos/04-kernel.md 4.5.1,
+# システム環境設定's 〈機器〉〈機器情報〉「プロセッサ」 on QEMU virt (docs/design/04-kernel.md 4.5.1,
 # 08-object.md 8.12), for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1
 # and the test disk of a KTEST=1 build, run with 4 processors: PRC 2 made one for real time, PRC 3 and
 # PRC 4 for the chores, and all back. The lists are written as runs ("1,3-4") and each change starts

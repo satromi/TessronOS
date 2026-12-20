@@ -24,10 +24,17 @@
  * A watcher of an object for a poll set (obpoll.c), on a list the object
  * keeps. The lists are the poll sets' own, under their lock: an object
  * only holds the head.
+ *
+ * A watcher with tell is not a poll set's: at every change of the object,
+ * and as the object goes (taken off the list first), tell is called with
+ * the lock of the lists held. It only wakes whoever waits (it takes no
+ * other lock, never waits, and calls no manager); once knl_obpoll_unlink
+ * is back, it is not called again and the watcher may be let go.
  */
 typedef struct OBPWAIT {
 	struct OBPWAIT	*next, *prev;
 	struct OBPLIST	*on;		/* the list it is on; NULL none */
+	void		(*tell)( struct OBPWAIT *w );	/* NULL: a poll set's item */
 } OBPWAIT;
 
 typedef struct OBPLIST {
@@ -118,11 +125,44 @@ typedef struct {
 	 * name ref gives is the whole name
 	 */
 	ER	(*refnam)( CONST TS_UUID *uuid, UB *buf, SZ size, SZ *p_asize );
+
+	/*
+	 * a record written after its end, the end taken in the same hold
+	 * of the manager's lock as the write, so that writers at once never
+	 * write over one another (O_APPEND); the end after the write in
+	 * *p_end; NULL: no such write (E_NOSPT)
+	 */
+	ER	(*wre)( INT h, INT recno, CONST void *buf, SZ size, SZ *p_asize, UD *p_end );
+
+	/*
+	 * the attributes changed in place in one hold of the manager's lock:
+	 * read whole into a buffer (*p_buf, len bytes, room for *p_cap and a
+	 * nought), given to fn, which may make the buffer anew (Kfree the old,
+	 * set *p_cap) and answers the new length or an error, and written back,
+	 * so that no other change of them comes between (ob_set_atr). fn takes
+	 * no lock and may be called again on what is read afresh. NULL, or
+	 * E_NOSPT: ob_set_atr reads them (gat) and writes them whole (sat)
+	 */
+	ER	(*eat)( INT h, INT (*fn)( UB **p_buf, INT len, INT *p_cap, void *arg ), void *arg );
+
+	/*
+	 * a part of an xmlTAD record changed in place, the links with it
+	 * (ob_pat_rec); NULL, or E_NOSPT: the record is to be written whole
+	 */
+	ER	(*pat)( INT h, INT recno, UD expect, UD off, CONST void *buf, SZ size, BOOL end );
 } T_OBMGR;
 
 /* The name manager (obname.c) */
 IMPORT INT  knl_ob_regist( CONST T_OBMGR *mgr );	/* the manager's number */
 IMPORT CONST T_OBMGR *knl_ob_mgr_of( CONST TS_UUID *uuid );
+/*
+ * Every link of a box, as ob_lst_lnk lists them, read with the kernel's
+ * rights: for the file layer, which judges the caller's itself (x of a
+ * box to look a name up in it, r to list it)
+ */
+IMPORT ER   knl_ob_lnk_all( CONST TS_UUID *box, TS_UUID *buf, INT n, INT *p_cnt );
+/* Whether the caller may look a name up in the box (its OB_OP_EXEC): objfs and ob_sch_lnk alike */
+IMPORT BOOL knl_ob_may_search( CONST TS_UUID *box );
 
 /*
  * A number that moves on whenever the object -- its records or its
@@ -133,6 +173,17 @@ IMPORT CONST T_OBMGR *knl_ob_mgr_of( CONST TS_UUID *uuid );
  * them, so it can differ without a change, never stay without one.
  */
 IMPORT UW   knl_ob_chg_serial( CONST TS_UUID *uuid );
+
+/*
+ * The requests for notices process pid holds, read a few at a time:
+ * from *p_at on (0 the first), up to max of them, each its number (as
+ * ob_ntf_evt answered it), the object it watches and its events; *p_at
+ * is moved on past them. How many were read. knl_ob_ntf_take takes
+ * request nid off when it is still pid's and still watches uuid -- the
+ * leave it was made with was taken back (knl_wmobj_peek_forget_prog).
+ */
+IMPORT INT  knl_ob_ntf_list( ID pid, INT *p_at, ID *nid, TS_UUID *uuid, UINT *events, INT max );
+IMPORT BOOL knl_ob_ntf_take( ID nid, ID pid, CONST TS_UUID *uuid );
 
 /*
  * A name of the manager's own put as ob_ref_nam puts one: at most size
@@ -155,6 +206,60 @@ IMPORT ER   knl_ob_set_crd( ID pid, CONST T_OBCRD *crd );
 #define OBP_CHILD	0x0002		/* the caller is the other's child */
 IMPORT ER   knl_obprc_may( ID pid, UINT ops, UINT kin );
 
+/*
+ * Whether the calling process sees process pid (design 8.5): itself and
+ * those that act for the same user; an administrator and the system's
+ * tasks see every one. One it does not see is not there for it: proc
+ * leaves it out, and asking for it by its number is E_NOEXS.
+ */
+IMPORT BOOL knl_obprc_sees( ID pid );
+
+/*
+ * A link of the process tree that Linux shows as a symbolic link -- a
+ * process's descriptor (fd/N) or working directory (cwd) -- of a
+ * process the caller sees: what readlink of it says into buf of max
+ * bytes, ended by a nought, and its length; with buf NULL only whether
+ * u is one (0). E_NOEXS for any other object.
+ */
+IMPORT INT  knl_obprc_link_text( CONST TS_UUID *u, char *buf, INT max );
+
+/*
+ * Whether the list of 強制終了 shows process pid (design 5.5.3): one
+ * the owner of the active session sees (knl_ses_front), or one of the
+ * system's. Another user's is not shown.
+ */
+IMPORT BOOL knl_obprc_at_machine( ID pid );
+
+/*
+ * The sessions' side of a process (obsess.c): knl_ses_join as it is
+ * made, before the object layer's lock is taken (its session, and in
+ * *p_crd what one the kernel starts acts as), knl_ses_leave once it is
+ * gone. knl_ses_init makes the table at the start. knl_ob_crd_keep: the
+ * kept set equal to crd (obname.c), never freed; NULL for no memory.
+ */
+IMPORT ID   knl_ses_join( ID pid, ID ppid, BOOL person, CONST T_OBCRD **p_crd );
+IMPORT void knl_ses_leave( ID pid );
+IMPORT ER   knl_ses_init( void );
+/* knl_ses_shared: what the scripts of session sid share (SYSROLE_MS_SHARED); E_NOEXS for none */
+IMPORT ER   knl_ses_shared( ID sid, TS_UUID *p_uuid );
+IMPORT CONST T_OBCRD *knl_ob_crd_keep( CONST T_OBCRD *crd );
+
+/*
+ * knl_ob_post_as told only to the requests of processes that act for
+ * user (and to administrators and the system's tasks): a notice that
+ * names what not every watcher may know of
+ */
+IMPORT void knl_ob_post_for( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno,
+			     UINT event, CONST TS_UUID *user );
+
+/*
+ * A process made, and one whose end was told (proc.c, out of the
+ * process table's lock): told to whoever watches proc, the list of the
+ * processes (OB_E_CHANGE, OB_E_EXIT on record 0, naming the process)
+ */
+IMPORT void knl_obprc_born( ID pid );
+IMPORT void knl_obprc_told( ID pid );
+
 /* Users (obuser.c): the credentials a user's password opens, checked */
 IMPORT ER   knl_ob_login_check( CONST TS_UUID *user, CONST UB *password, T_OBCRD *crd );
 IMPORT CONST T_OBCRD knl_ob_crd_system;
@@ -169,6 +274,27 @@ IMPORT ER knl_obsock_init( void );		/* obsock.c: the sockets of the network */
 IMPORT ER knl_obstrm_init( void );		/* obstrm.c: the pairs of streams */
 IMPORT ER knl_obpoll_init( void );		/* obpoll.c: the poll sets */
 IMPORT ER knl_gpbo_init( void );		/* device/gpu/gpu_obj.c: the BOs of the GPU as objects */
+IMPORT ER knl_ob_seal_init( void );		/* obuser.c: the lock of the users' seal keys */
+IMPORT ER knl_ob_seal_ready( void );		/* obuser.c: 管理者, which keeps them, made once the system volume is there */
+
+/*
+ * The persons' accounts the system made, as 管理者 keeps the list of them
+ * (obuser.c): knl_ob_accounts gives those that are still accounts
+ * (knl_ob_is_user) in memory of its own (Kfree *p_list; NULL when none),
+ * how many, or E_NOEXS when no list has been kept yet; knl_ob_accounts_seed
+ * keeps list as the first one, when there is none yet (USRES's, from a
+ * system before the list).
+ */
+IMPORT INT knl_ob_accounts( TS_UUID **p_list );
+IMPORT ER  knl_ob_accounts_seed( CONST TS_UUID *list, INT n );
+
+/*
+ * The holds of the calls on keys tasks tids were stopped in, given back
+ * (obname.c): each task dormant and not yet deleted. 強制終了 calls it
+ * for the desktop's tasks (knl_ob_tsk_end) and for a process's
+ * (knl_prc_kill).
+ */
+IMPORT INT knl_ob_tsk_stopped( CONST ID *tids, INT ntid );
 
 /*
  * The ends of streams and the BO objects a process made and never
@@ -195,9 +321,53 @@ typedef struct {
 	UINT	type, sub;		/* its manager's */
 } T_OBKHOLD;
 
+/* The kind of object a key of the caller's is to (OB_T_*, 0 no such key) and its UUID, nothing held */
+IMPORT UINT knl_ob_key_type( ID key, TS_UUID *p_uuid );
 IMPORT ER   knl_ob_key_hold( ID key, T_OBKHOLD *h, TS_UUID *p_uuid );
 IMPORT ID   knl_ob_key_give( T_OBKHOLD *h, ID pid );
 IMPORT void knl_ob_key_drop( T_OBKHOLD *h );
+
+/*
+ * What is held used as a key would be, by the kernel for whoever shares
+ * it (a socket of a Linux process): its manager's rtm, wri and pol on the
+ * opened object, with the operations the key had (E_OACV otherwise).
+ */
+IMPORT ER   knl_ob_hold_rtm( CONST T_OBKHOLD *h, INT recno, void *buf, SZ size, SZ *p_asize, TMO tmo );
+IMPORT ER   knl_ob_hold_wri( CONST T_OBKHOLD *h, INT recno, CONST void *buf, SZ size, SZ *p_asize, BOOL nowait );
+IMPORT INT  knl_ob_hold_pol( CONST T_OBKHOLD *h, OBPWAIT *w );
+
+/*
+ * A record of what is held read, written, cut and made sure of, as
+ * ob_rea_rec, ob_wri_rec, ob_trn_rec and ob_syn_obj would through the
+ * key: the limits of the record's protection apply, and a change is
+ * told (OB_E_CHANGE). For an open file of the POSIX layer (objfs.c),
+ * shared by the processes its descriptor is handed to.
+ */
+IMPORT ER   knl_ob_hold_rea_rec( CONST T_OBKHOLD *h, INT recno, D off, void *buf, SZ size, SZ *p_asize );
+IMPORT ER   knl_ob_hold_wri_rec( CONST T_OBKHOLD *h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize );
+IMPORT ER   knl_ob_hold_trn_rec( CONST T_OBKHOLD *h, INT recno, UD size );
+IMPORT ER   knl_ob_hold_syn( CONST T_OBKHOLD *h );
+IMPORT ER   knl_ob_hold_wre_rec( CONST T_OBKHOLD *h, INT recno, CONST void *buf, SZ size,
+				 SZ *p_asize, UD *p_end );
+IMPORT ER   knl_ob_wre_rec( ID key, INT recno, CONST void *buf, SZ size, SZ *p_asize, UD *p_end );
+
+/*
+ * An object opened by the kernel for its own work with the system's
+ * rights, whichever task asks, as a hold no process has (let go with
+ * knl_ob_key_drop in the function that opened it); its records listed
+ * and one replaced in one change through the hold
+ */
+IMPORT ER   knl_ob_opn_sys( CONST TS_UUID *uuid, UINT ops, T_OBKHOLD *h );
+
+/*
+ * An object deleted by the kernel with the system's rights, whichever
+ * task asks: one the POSIX layer took the last name of, which the
+ * caller's right to change the box allowed (objfs.c), whatever its own
+ * protection says. Its attributes (OB_A_PERM) still keep it.
+ */
+IMPORT ER   knl_ob_del_sys( CONST TS_UUID *uuid );
+IMPORT ER   knl_ob_hold_lst_rec( CONST T_OBKHOLD *h, T_OBREC *buf, INT n, INT *p_cnt );
+IMPORT ER   knl_ob_hold_rpl_rec( CONST T_OBKHOLD *h, INT recno, CONST void *buf, SZ size );
 
 /*
  * Poll sets (obpoll.c). knl_ob_key_watch takes a key of the caller's
@@ -210,9 +380,12 @@ IMPORT INT  knl_ob_key_watch( ID key, OBPWAIT *w, CONST T_OBMGR **p_mgr, INT *p_
 IMPORT void knl_obpoll_link( OBPLIST *l, OBPWAIT *w );
 IMPORT void knl_obpoll_tell( OBPLIST *l );	/* the object changed: its watchers made ready */
 IMPORT void knl_obpoll_gone( OBPLIST *l, BOOL tell );	/* the object goes: its watchers let go, told an error when keys to it are left */
+IMPORT void knl_obpoll_unlink( OBPWAIT *w );	/* a watcher with tell taken off its list */
 
 /* The objects of a manager's kind process pid holds keys to: their UUIDs, at most max; how many */
 IMPORT INT  knl_ob_key_objs( ID pid, UINT type, UINT sub, TS_UUID *buf, INT max );
+/* Whether process pid holds a key to uuid that may be used for every one of ops */
+IMPORT BOOL knl_ob_key_held( ID pid, CONST TS_UUID *uuid, UINT ops );
 
 /*
  * Where a USB device is plugged in, as its objects are named (obusb.c
@@ -233,6 +406,7 @@ IMPORT INT  knl_usb_dev_product( INT dev, UB *buf, INT max );	/* device/usb/usbm
 IMPORT ER   knl_obfile_attach( CONST char *path, UINT flags );
 IMPORT ER   knl_obfile_detach( CONST char *path );
 IMPORT ER   knl_obfile_trx( CONST TS_UUID *on, BOOL begin, BOOL commit );
+IMPORT ER   knl_obfile_trx_own( CONST TS_UUID *on, BOOL begin, BOOL commit );	/* ts_own_trx */
 IMPORT INT  knl_obfile_revoke( CONST UB *devnm );	/* a device's medium went: its volumes are gone */
 IMPORT void knl_ob_watch_keys_drop_of( CONST TS_UUID *uuids, INT n );	/* their keys only for notices closed */
 IMPORT INT  knl_obfile_shut( BOOL finish );		/* the machine going off */
@@ -244,12 +418,16 @@ IMPORT ER   knl_obfile_set_dom( CONST char *path, CONST T_OBPRT *prt );
 
 /* What one manager asks of another */
 IMPORT ID   knl_obfile_vol_of( CONST TS_UUID *uuid );	/* the TSFS volume, or an error */
+IMPORT ER   knl_obfile_rec_info( CONST TS_UUID *uuid, INT rec, UD *p_size, UINT *p_rt );	/* not opened: stat */
+IMPORT BOOL knl_obfile_on_sys( CONST TS_UUID *uuid );	/* on this machine's system volume */
 IMPORT ID   knl_obfile_first_vol( void );
 IMPORT ID   knl_obfile_vol_path( CONST char *path );	/* the TSFS volume attached with a path */
 IMPORT void knl_obdev_volume_up( void );	/* a volume came: the device box can be kept */
 IMPORT BOOL knl_obmem_name_taken( CONST UB *name );
 IMPORT BOOL knl_obchan_name_taken( CONST UB *name );
 IMPORT BOOL knl_obchan_merge_move( CONST TS_UUID *port, CONST T_OBNTM *msg );	/* a waiting move brought up to date */
+IMPORT void knl_obchan_edge_on( CONST TS_UUID *uuid );	/* a queue watched: the first message after an empty read told */
+IMPORT ER   knl_obchan_wri_mark( INT h, CONST void *buf, SZ size, UW mark );	/* put on marked, not waited for (knl_ob_post_mark) */
 
 /* The devices outside the device management, each serving its own (obdev.c knl_obdev_start) */
 IMPORT void knl_obrand_start( void );		/* obrand.c */
@@ -263,6 +441,9 @@ IMPORT void knl_obinput_sync( void );		/* the keyboards and pointers there are n
 /* ---------------------------------------------------------------- the system object (obsys.c) */
 
 IMPORT INT  knl_obsys_text( INT recno, UB *t, INT max );
+/* システムの知らせ (obnote.c): record OB_SYS_NOTE as the caller sees it; the task that tells its changes */
+IMPORT INT  knl_sysnote_text( UB *t, INT max );
+IMPORT ER   knl_sysnote_init( void );
 IMPORT ER   knl_obsys_write( INT recno, CONST UB *buf, SZ size );
 IMPORT void knl_obsys_power( FP fn );			/* ER fn( INT how ): 0 off, 1 restart */
 IMPORT void knl_obsys_wall( CONST TS_UUID *u, INT mode );
@@ -289,6 +470,8 @@ IMPORT INT  knl_oj_set( UB *j, INT len, INT max, INT obj, CONST char *key,
 IMPORT INT  knl_oj_path( CONST UB *j, INT len, CONST char *k1, CONST char *k2 );
 IMPORT INT  knl_oj_set_path( UB *j, INT len, INT max, CONST char *k1,
 			     CONST char *k2, CONST UB *val, INT vlen );
+/* A member of the object at obj taken out, with its comma: the new length (len when not there), or -1 */
+IMPORT INT  knl_oj_drop( UB *j, INT len, INT obj, CONST char *key );
 
 /* Building text */
 IMPORT INT  knl_oj_put( UB *out, INT pos, INT max, CONST char *s );
@@ -330,6 +513,13 @@ IMPORT INT  knl_meta_all( FP_META_GET get, void *ctx, INT room, UB **p_buf, INT 
 IMPORT void knl_ob_prt_legacy( T_OBPRT *prt, BOOL readable, BOOL editable,
 			       BOOL deletable );
 IMPORT void knl_ob_prt_default( T_OBPRT *prt, CONST T_OBCRD *crd );
+/*
+ * Whether metadata is a box's (an object opening in a box program, not
+ * a file or a program): on a box x is looking names up, r listing them
+ */
+IMPORT BOOL knl_ob_json_box( CONST UB *json, INT len );
+/* x given where r is, as a box made with the default protection has it */
+IMPORT void knl_ob_prt_box( T_OBPRT *prt );
 /* the protection the metadata keeps, in memory of its own (*p_prt, Kfree it) */
 IMPORT ER   knl_ob_prt_parse( CONST UB *json, INT len, T_OBPRT **p_prt );
 /*
@@ -347,5 +537,72 @@ IMPORT BOOL knl_ob_uuid_zero( CONST TS_UUID *u );
 IMPORT void knl_ob_sha256( CONST UB *data, SZ len, UB out[OB_SHA256_LEN] );
 IMPORT void knl_ob_pbkdf2( CONST UB *pw, SZ pwlen, CONST UB *salt, SZ saltlen,
 			   INT iter, UB out[OB_SHA256_LEN] );
+IMPORT void knl_ob_hmac256( CONST UB *key, SZ klen, CONST UB *msg, SZ len, UB out[OB_SHA256_LEN] );
+
+/*
+ * The SHA-256 of a record of the object a key of the kernel's opens,
+ * read a piece at a time however long it is (the system's package,
+ * dtsysup.c): E_OK and the hash in out, or what reading answered.
+ */
+IMPORT ER   knl_ob_rec_sha256( ID key, INT recno, UB out[OB_SHA256_LEN] );
+
+/* ---------------------------------------------------------------- the hash of a password (obpwh.c) */
+
+/*
+ * A method and its costs, as a user's object keeps them (obuser.c): alg
+ * the method's name; for yescrypt n the count of blocks (N, a power of
+ * two) and r their size in 128 bytes, so that the memory is 128 * r * n
+ * bytes, t the time and p the parallelism; for PBKDF2 t the iterations
+ * and the rest 0. knl_ob_pwh_make: the hash of pw with salt, one at a
+ * time (a caller waits for its turn); knl_ob_pwh_current: what a new
+ * password is hashed with; knl_ob_pwh_stale: whether a hash made with a
+ * is to be made again at the next login. knl_ob_wipe: bytes set to 0 so
+ * that the stores are not left out.
+ */
+#define OB_PWH_LEN	32		/* the hash */
+#define OB_PWH_SALT	16		/* the salt of a new password */
+#define OB_PWH_SALT_MIN	16
+#define OB_PWH_SALT_MAX	64
+#define OB_PWH_ALGLEN	16
+#define OB_PWH_YESCRYPT	"yescrypt"
+#define OB_PWH_PBKDF2	"pbkdf2-sha256"
+
+typedef struct {
+	char	alg[OB_PWH_ALGLEN];
+	UW	n;
+	UW	r;
+	UW	t;
+	UW	p;
+} T_OBPWH;
+
+IMPORT ER   knl_ob_pwh_init( void );
+IMPORT ER   knl_ob_pwh_make( CONST T_OBPWH *a, CONST UB *pw, SZ pwlen, CONST UB *salt, SZ saltlen,
+			     UB out[OB_PWH_LEN] );
+IMPORT void knl_ob_pwh_current( T_OBPWH *a );
+IMPORT BOOL knl_ob_pwh_stale( CONST T_OBPWH *a );
+IMPORT void knl_ob_wipe( void *p, SZ n );
+
+/* ---------------------------------------------------------------- /etc/passwd and /etc/group (obpasswd.c) */
+
+/*
+ * The files a C library reads the accounts from (design 8.7.10), kept by
+ * a task of the kernel. knl_ob_passwd_start: the task started once the
+ * system volume is there (again: the files written again);
+ * knl_ob_passwd_kick: an account, an own object or the programs in /bin
+ * changed, the files to be written again (never waits);
+ * knl_ob_passwd_renamed: the name of u changed, the files written again
+ * when they name it.
+ */
+IMPORT ER   knl_ob_passwd_start( void );
+IMPORT void knl_ob_passwd_kick( void );
+IMPORT void knl_ob_passwd_renamed( CONST TS_UUID *u );
+
+/* ---------------------------------------------------------------- /etc/claude-code/CLAUDE.md (obclaude.c) */
+
+/*
+ * The instructions Claude Code reads on Linux (design 5.10.16), put by a
+ * task of the kernel once the system volume is there
+ */
+IMPORT ER   knl_ob_claude_start( void );
 
 #endif /* __OBJ_H__ */

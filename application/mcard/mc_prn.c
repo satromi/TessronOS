@@ -77,11 +77,22 @@ LOCAL void ps_page( void *arg, CONST UB *body, INT n )
 	MCPSINK	*ps = (MCPSINK *)arg;
 	CTBUF	b;
 	ER	er;
+	UB	*own = NULL;
 
 	if ( ps->er < E_OK ) {
 		return;
 	}
-	ct_buf(&b, ps->mem, ps->max);
+	/* the record is the page and its paper: a page longer than mem is written in memory of its own */
+	if ( n > ps->max - 4096 ) {
+		own = ( n < 0x7FFFFFFF - 8192 ) ? (UB *)mc_alloc(n + 8192) : NULL;
+		if ( own == NULL ) {
+			ps->er = E_NOMEM;
+			return;
+		}
+		ct_buf(&b, own, n + 8192);
+	} else {
+		ct_buf(&b, ps->mem, ps->max);
+	}
 	ct_put(&b, "<tad version=\"1.0\" encoding=\"UTF-8\">\n");
 	if ( ps->kind == MC_PG_FIG ) {
 		paper_put(&b, ps, FALSE);
@@ -110,10 +121,12 @@ LOCAL void ps_page( void *arg, CONST UB *body, INT n )
 		ct_put(&b, "</document>\n</tad>\n");
 	}
 	if ( b.fail ) {
-		ps->er = E_LIMIT;
+		mc_free(own);
+		ps->er = E_NOMEM;
 		return;
 	}
 	er = ps->put(ps->arg, b.p, b.n);
+	mc_free(own);
 	if ( er < E_OK ) {
 		ps->er = er;
 		return;

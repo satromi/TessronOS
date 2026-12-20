@@ -14,7 +14,7 @@
 # The desktop's own editor this was once compared with is gone: what it saved and showed
 # (record 0, its pictures) is what is wanted of the process here (want, shotsum).
 waitwin 原紙箱
-# the 原紙箱 in front of the text TADjsについて, which lies over it
+# the 原紙箱 in front of the text 操作説明, which lies over it
 click 1000 48
 wait 300
 mkbig doc 1

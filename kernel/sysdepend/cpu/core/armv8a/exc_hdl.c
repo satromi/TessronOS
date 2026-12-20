@@ -23,6 +23,7 @@
 #include "cpu_task.h"
 #include <ts/proc.h>
 #include <ts/lockup.h>
+#include <ts/dlog.h>
 
 /*
  * What is said of an exception goes to the UART at once, without the
@@ -319,6 +320,7 @@ EXPORT void knl_kernel_fault( void *frame, UD esr, UD far )
 #define EC_DABT_EL0	0x24
 
 IMPORT BOOL knl_prc_ufault( UBINT va, UD esr );
+IMPORT BOOL knl_lx_fault( T_EXCFRAME *f, UD esr, UD far, INT *p_abort );	/* peripheral_kernel/lx */
 
 EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 {
@@ -327,6 +329,7 @@ EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 	UW		ec = (UW)(esr >> 26) & 0x3f;
 	TCB		*me = knl_ctxtsk;
 	BOOL		fixed;
+	INT		lxabort = 0;
 
 	if ( ( ec == EC_IABT_EL0 || ec == EC_DABT_EL0 ) && me != NULL && knl_taskindp == 0 ) {
 		me->svcdepth++;
@@ -336,6 +339,18 @@ EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 			/* the program's own entry for it (ts_def_flt) takes it */
 			fixed = knl_prc_flt_give(frame, esr, far);
 		}
+		disint();
+		me->svcdepth--;
+		if ( fixed ) {
+			return;
+		}
+	}
+
+	/* a Linux program's task: the fault's signal to the handler it set (design 5.10.10) */
+	if ( me != NULL && knl_taskindp == 0 && ( me->tskctxb.lx & 1 ) != 0 ) {
+		me->svcdepth++;
+		enaint(0);
+		fixed = knl_lx_fault(f, esr, far, &lxabort);
 		disint();
 		me->svcdepth--;
 		if ( fixed ) {
@@ -367,7 +382,8 @@ EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 	info.lr = f->lr;
 	/* a task of a process takes the whole process down (design 9.11) */
 	knl_prc_abort(knl_ctxtsk->tskctxb.ttbr0,
-		( ec == EC_UNKNOWN || ec == EC_ILLSTATE ) ? TS_ABORT_ILL : TS_ABORT_FAULT, &info);
+		( lxabort != 0 ) ? lxabort
+		: ( ec == EC_UNKNOWN || ec == EC_ILLSTATE ) ? TS_ABORT_ILL : TS_ABORT_FAULT, &info);
 	tk_ext_tsk();		/* no return */
 	halt();
 }
@@ -414,10 +430,51 @@ WEAK_FUNC EXPORT void SError_Handler( void *frame )
 	halt();
 }
 
-WEAK_FUNC EXPORT void Default_Handler( UINT intno )
+/*
+ * An interrupt acknowledged at the GIC whose number has no handler
+ * (vector.S): its handler taken away while it was on the way, or a
+ * device that raised it before its driver defined the handler. It is
+ * ended at the GIC (iar, which carries an SGI's source), counted and
+ * dropped, and the processor goes on from where it was; stopping here
+ * would take every task of the processor with it. A shared peripheral
+ * interrupt that is not a message is disabled as well, since a level
+ * nobody clears would come again at once; its driver enables it with
+ * EnableInt. The first one of a number and each tenfold are said on the
+ * console. The numbers 1020 to 1023 are not interrupts and are not ended.
+ */
+IMPORT BOOL	knl_int_is_dev( UINT intno );	/* interrupt.c */
+IMPORT BOOL	knl_int_is_msi( UINT intno );
+
+LOCAL volatile UW	int_unhandled[N_INTVEC];
+
+/* How many interrupts of intno arrived with no handler */
+EXPORT UW knl_int_unhandled( UINT intno )
 {
-	EXCEPTION_DBG_MSG("\n!Undefined interrupt! CPU%d interrupt %d\n", exc_cpu(), intno);
-	halt();
+	return ( intno < N_INTVEC ) ? int_unhandled[intno] : 0;
+}
+
+WEAK_FUNC EXPORT void Default_Handler( UINT intno, UW iar )
+{
+	UW	n, m;
+	BOOL	line;
+
+	if ( intno >= 1020 ) {
+		return;
+	}
+	out_w(GICC_EOIR, iar);
+	if ( intno >= N_INTVEC ) {
+		return;
+	}
+	n = __atomic_add_fetch(&int_unhandled[intno], 1, __ATOMIC_RELAXED);
+	line = knl_int_is_dev(intno) && !knl_int_is_msi(intno);
+	if ( line ) {
+		DisableInt(intno);
+	}
+	for ( m = 1; m < n && m < 1000000000U; m *= 10 ) ;
+	if ( m == n ) {
+		DLOG(KNL, (UB *)"TessronOS: interrupt %d on CPU%d with no handler: ended and dropped%s (%u so far)\n",
+			  intno, exc_cpu(), line ? ", disabled at the distributor" : "", n);
+	}
 }
 
 WEAK_FUNC EXPORT void SVC_default_Handler( UINT svcno )

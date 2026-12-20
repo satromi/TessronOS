@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <ts/dt.h>
+#include <ts/obatr.h>
 #include <ts/proc.h>
 #include <ts/ser.h>
 #include <ts/ui.h>
@@ -1134,16 +1135,17 @@ static INT st_fwrite( MSTH *t, MSN *s, MSSCOPE *sc )
 /*
  * DOPEN and the others: a device by its name, its data (record 1 of its
  * object: a disk's bytes at their places, a stream's bytes as they
- * come). A device not opened is opened for the statement.
+ * come). A device not opened is opened for the statement. The devices
+ * open are a table twice as long when it is full, as many as the
+ * system lets the script open.
  */
-#define DEV_MAX		8
-
 typedef struct {
 	MSSTR	*name;
 	ID	key;
 } DEVOPEN;
 
-static DEVOPEN	devs[DEV_MAX];
+static DEVOPEN	*devs;
+static INT	ndevs, devcap;
 
 /*
  * Every object of a kind, however many: asked a page at a time, each
@@ -1204,7 +1206,7 @@ static DEVOPEN *dev_find( MSSTR *name )
 {
 	INT	i;
 
-	for ( i = 0; i < DEV_MAX; i++ ) if ( devs[i].key > 0 && devs[i].name == name ) return &devs[i];
+	for ( i = 0; i < ndevs; i++ ) if ( devs[i].key > 0 && devs[i].name == name ) return &devs[i];
 	return NULL;
 }
 
@@ -1217,15 +1219,24 @@ static ID dev_open( MSSTR *name, UINT ops )
 	if ( !dev_uuid(name, &u) ) return E_NOEXS;
 	k = ob_opn_obj(&u, ops);
 	if ( k <= 0 ) return k;
-	for ( i = 0; i < DEV_MAX; i++ ) {
-		if ( devs[i].key <= 0 ) {
-			devs[i].name = name;
-			devs[i].key = k;
-			return k;
+	for ( i = 0; i < ndevs && devs[i].key > 0; i++ ) ;
+	if ( i == ndevs ) {
+		if ( ndevs == devcap ) {
+			INT	ncap = ( devcap < 8 ) ? 8 : devcap * 2;
+			DEVOPEN	*nd = (DEVOPEN *)realloc(devs, sizeof(DEVOPEN) * (size_t)ncap);
+
+			if ( nd == NULL ) {
+				ob_cls_obj(k);
+				return E_NOMEM;
+			}
+			devs = nd;
+			devcap = ncap;
 		}
+		ndevs++;
 	}
-	ob_cls_obj(k);
-	return E_LIMIT;
+	devs[i].name = name;
+	devs[i].key = k;
+	return k;
 }
 
 static INT st_dev( MSTH *t, MSN *s, MSSCOPE *sc )
@@ -1361,26 +1372,46 @@ static INT st_pwait( MSTH *t, MSN *s, MSSCOPE *sc )
 
 /* ---------------------------------------------------------------- virtual objects */
 
-#define VARG_MAX	32
-
 typedef struct {
-	TS_UUID	target[VARG_MAX];
-	MSSEG	*seg[VARG_MAX];		/* the virtual object segment it came from, or NULL */
+	TS_UUID	*target;
+	MSSEG	**seg;			/* the virtual object segment it came from, or NULL */
 	INT	nt;
-	char	name[VARG_MAX][64];	/* accessories by name */
+	char	**name;			/* accessories by name, whole */
 	INT	nn;
 } VARGS;
 
-/*
- * What VOPEN, VCLOSE and VWAIT name: virtual object segments, and
- * strings -- the name of an accessory, or a path. Nothing named in a
- * procedure a virtual object segment's event started: that segment.
- */
-static void vargs( MSTH *t, MSN *s, MSSCOPE *sc, VARGS *a, BOOL own )
+static void vargs_free( VARGS *a )
 {
 	INT	i;
 
-	memset(a, 0, sizeof(*a));
+	for ( i = 0; i < a->nn; i++ ) free(a->name[i]);
+	free(a->target);
+	free(a->seg);
+	free(a->name);
+	free(a);
+}
+
+/*
+ * What VOPEN, VCLOSE and VWAIT name: virtual object segments, and
+ * strings -- the name of an accessory, or a path -- as many as the
+ * statement has, the tables made for that many. Nothing named in a
+ * procedure a virtual object segment's event started: that segment.
+ * NULL when there is no memory for them.
+ */
+static VARGS *vargs( MSTH *t, MSN *s, MSSCOPE *sc, BOOL own )
+{
+	VARGS	*a = (VARGS *)calloc(1, sizeof(VARGS));
+	size_t	m = (size_t)s->nv + 1;
+	INT	i;
+
+	if ( a == NULL ) return NULL;
+	a->target = (TS_UUID *)calloc(m, sizeof(TS_UUID));
+	a->seg = (MSSEG **)calloc(m, sizeof(MSSEG *));
+	a->name = (char **)calloc(m, sizeof(char *));
+	if ( a->target == NULL || a->seg == NULL || a->name == NULL ) {
+		vargs_free(a);
+		return NULL;
+	}
 	if ( s->nv == 0 && own && t->evkey != NULL ) {
 		MSSEG	*g = st_seg(t->evkey);
 
@@ -1388,7 +1419,7 @@ static void vargs( MSTH *t, MSN *s, MSSCOPE *sc, VARGS *a, BOOL own )
 			a->seg[0] = g;
 			a->target[a->nt++] = g->fs->target;
 		}
-		return;
+		return a;
 	}
 	for ( i = 0; i < s->nv; i++ ) {
 		MSN	*x = s->v[i];
@@ -1397,7 +1428,7 @@ static void vargs( MSTH *t, MSN *s, MSSCOPE *sc, VARGS *a, BOOL own )
 		TS_UUID	u;
 
 		if ( g != NULL ) {
-			if ( g->fs != NULL && g->fs->isvobj && a->nt < VARG_MAX ) {
+			if ( g->fs != NULL && g->fs->isvobj ) {
 				a->seg[a->nt] = g;
 				a->target[a->nt++] = g->fs->target;
 			}
@@ -1406,54 +1437,68 @@ static void vargs( MSTH *t, MSN *s, MSSCOPE *sc, VARGS *a, BOOL own )
 		p = path_arg(t, x, sc);
 		if ( p == NULL || p->len == 0 ) continue;
 		if ( ms_path_resolve(p->s, &u) ) {
-			if ( a->nt < VARG_MAX ) a->target[a->nt++] = u;
-		} else if ( a->nn < VARG_MAX ) {
-			strncpy(a->name[a->nn++], p->s, 63);
+			a->target[a->nt++] = u;
+		} else {
+			char	*nm = (char *)malloc((size_t)p->len + 1);
+
+			if ( nm == NULL ) {
+				vargs_free(a);
+				return NULL;
+			}
+			memcpy(nm, p->s, (size_t)p->len);
+			nm[p->len] = 0;
+			a->name[a->nn++] = nm;
 		}
 	}
+	return a;
 }
 
-/* VOPEN: each opened as a double click opens it; what it started is the segment's PID */
+/*
+ * VOPEN: each opened as a double click opens it; what it started is the
+ * segment's PID. VOPEN ...:1 opens the objects off the screen, for the
+ * script to work them by their parts (PARTFIND): their windows are
+ * not shown and do not take the keys.
+ */
 static INT st_vopen( MSTH *t, MSN *s, MSSCOPE *sc )
 {
-	VARGS	*a = ms_alloc(sizeof(VARGS));
+	VARGS	*a = vargs(t, s, sc, TRUE);
+	BOOL	unseen = (BOOL)( s->a != NULL && num_arg(t, s->a, sc) != 0 );
 	INT	i, pid;
 
-	vargs(t, s, sc, a, TRUE);
+	if ( a == NULL ) { rt.lasterr = 48; return FL_NONE; }
 	rt.lasterr = 0;
 	for ( i = 0; i < a->nt; i++ ) {
-		if ( ms_vopen_obj(&a->target[i], &pid) < E_OK ) { rt.lasterr = 48; continue; }
+		if ( ms_vopen_obj(&a->target[i], unseen, &pid) < E_OK ) { rt.lasterr = 48; continue; }
 		if ( a->seg[i] != NULL && pid > 0 ) a->seg[i]->pid = pid;
 	}
 	for ( i = 0; i < a->nn; i++ ) {
 		if ( ms_vopen_tool(a->name[i], &pid) < E_OK ) rt.lasterr = 48;
 	}
-	ms_free(a);
+	vargs_free(a);
 	return FL_NONE;
 }
 
 static INT st_vclose( MSTH *t, MSN *s, MSSCOPE *sc )
 {
-	VARGS	*a = ms_alloc(sizeof(VARGS));
+	VARGS	*a = vargs(t, s, sc, FALSE);
 
-	vargs(t, s, sc, a, FALSE);
-	ms_vclose(a->target, a->nt, (const char (*)[64])a->name, a->nn);
-	ms_free(a);
-	rt.lasterr = 0;
+	if ( a == NULL ) { rt.lasterr = 48; return FL_NONE; }
+	rt.lasterr = ( ms_vclose(a->target, a->nt, (const char *const *)a->name, a->nn) < E_OK ) ? 48 : 0;
+	vargs_free(a);
 	return FL_NONE;
 }
 
 /* VWAIT: until every window opened from them has closed; a time limit in seconds */
 static INT st_vwait( MSTH *t, MSN *s, MSSCOPE *sc )
 {
-	VARGS	*a = ms_alloc(sizeof(VARGS));
+	VARGS	*a = vargs(t, s, sc, FALSE);
 	double	tmo = ( s->a != NULL ) ? num_arg(t, s->a, sc) : -1;
 	UD	begin = ms_now_ms();
 
-	vargs(t, s, sc, a, FALSE);
+	if ( a == NULL ) { rt.lasterr = 48; return FL_NONE; }
 	rt.lasterr = 0;
 	t->waiting = TRUE;
-	for ( BOOL again = FALSE; !th_stop(t) && ms_vopen_any(a->target, a->nt, (const char (*)[64])a->name, a->nn);
+	for ( BOOL again = FALSE; !th_stop(t) && ms_vopen_any(a->target, a->nt, (const char *const *)a->name, a->nn);
 	      again = TRUE ) {
 		if ( t->brk ) { t->brk = FALSE; rt.lasterr = 2; break; }
 		if ( tmo == 0 || ( tmo > 0 && (double)( ms_now_ms() - begin ) >= tmo * 1000 ) ) {
@@ -1463,7 +1508,7 @@ static INT st_vwait( MSTH *t, MSN *s, MSSCOPE *sc )
 		th_look(t, th_until(begin, tmo), again);	/* the windows' closing is not told here */
 	}
 	t->waiting = FALSE;
-	ms_free(a);
+	vargs_free(a);
 	return FL_NONE;
 }
 
@@ -1854,6 +1899,10 @@ INT exec_other( MSTH *t, MSN *s, MSSCOPE *sc )
 	case S_JSONLEN: case S_TCPOPEN: case S_TCPSEND: case S_TCPWAIT: case S_TCPRECV:
 	case S_TCPCLOSE:
 		return ms_net_exec(t, s, sc);
+	case S_WFIND: case S_PARTFIND: case S_PARTGET: case S_PARTPUSH: case S_PARTCHOOSE:
+	case S_PARTTEXT: case S_PARTWAIT: case S_FUNCADD: case S_FUNCDEL: case S_FUNCWAIT:
+	case S_FUNCTEXT: case S_FUNCEND:
+		return ms_win_exec(t, s, sc);
 	}
 	return FL_NONE;
 }
@@ -2325,12 +2374,11 @@ static MSV fn_strnum( MSTH *t, MSN *n, MSSCOPE *sc, MSV *a, INT na )
 /*
  * The segments newimgseg made, each without a name of its own. One that
  * no segment shows any longer (SETSEG gave another the look) goes, and
- * its pixels with it, the next time a picture is made.
+ * its pixels with it, the next time a picture is made. The table is
+ * twice as long when it is full.
  */
-#define IMGSEG_MAX	256
-
-static MSSEG	*imgsegs[IMGSEG_MAX];
-static INT	nimgsegs, imgseq;
+static MSSEG	**imgsegs;
+static INT	nimgsegs, imgcap, imgseq;
 
 static BOOL img_used( const MSSEG *g )
 {
@@ -2361,17 +2409,22 @@ static void img_sweep( void )
 	nimgsegs = k;
 }
 
-/* The first record of an object that is a picture, read whole */
+/*
+ * The first record of an object that is a picture, read whole. Every
+ * record is looked at: the list is read as long as it is (ob_rec_read),
+ * NULL when there is no memory for it.
+ */
 static UB *picture_of( const TS_UUID *u, SZ *p_len )
 {
-	T_OBREC	r[16];
+	T_OBREC	*r;
 	INT	cnt = 0, i;
 	ID	k = ob_opn_obj(u, OB_OP_R);
 	UB	*b = NULL;
 
 	*p_len = 0;
 	if ( k <= 0 ) return NULL;
-	if ( ob_lst_rec(k, r, 16, &cnt) >= E_OK ) {
+	r = ob_rec_read(k, &cnt);
+	if ( r != NULL ) {
 		for ( i = 0; i < cnt && b == NULL; i++ ) {
 			SZ	asz = 0;
 			INT	w, h;
@@ -2386,6 +2439,7 @@ static UB *picture_of( const TS_UUID *u, SZ *p_len )
 			}
 			*p_len = asz;
 		}
+		free(r);
 	}
 	ob_cls_obj(k);
 	return b;
@@ -2433,7 +2487,14 @@ static MSV fn_newimgseg( MSV *a, INT na )
 		if ( wi <= 0 || hi <= 0 ) { ms_free(px); return mv_num(MS_INVALID); }
 	}
 	img_sweep();
-	if ( nimgsegs >= IMGSEG_MAX ) { ms_free(px); return mv_num(MS_INVALID); }
+	if ( nimgsegs == imgcap ) {
+		INT	ncap = ( imgcap < 64 ) ? 64 : imgcap * 2;
+		MSSEG	**ni = (MSSEG **)realloc(imgsegs, sizeof(MSSEG *) * (size_t)ncap);
+
+		if ( ni == NULL ) { ms_free(px); return mv_num(MS_INVALID); }	/* no memory */
+		imgsegs = ni;
+		imgcap = ncap;
+	}
 	fs = ms_alloc(sizeof(MSFSEG));
 	fs->imgbuf = px;
 	fs->img = px + (SZ)yi * w + xi;
@@ -2465,14 +2526,8 @@ static MSV fn_filelist( MSTH *t, MSN *n, MSSCOPE *sc, MSV *a, INT na )
 	MSVAR	*v = ( n->nv > 1 ) ? place_of(t, n->v[1], sc, &start) : NULL;
 
 	if ( path == NULL || v == NULL || !ms_path_resolve(path->s, &u) ) return mv_num(MS_INVALID);
-	ids = ms_alloc(sizeof(TS_UUID) * 256);
-	nm = ms_alloc(sizeof(*nm) * 256);
-	cnt = ms_links_of(&u, ids, nm, 256);
-	if ( cnt < 0 ) {
-		ms_free(ids);
-		ms_free(nm);
-		return mv_num(MS_INVALID);
-	}
+	cnt = ms_links_of(&u, &ids, &nm);
+	if ( cnt < 0 ) return mv_num(MS_INVALID);
 	for ( i = ( from > 0 ) ? from : 0; i < cnt; i++ ) {
 		UW	cps[MS_NAME];
 		INT	k = 0, b = 0, len = (INT)strlen(nm[i]);

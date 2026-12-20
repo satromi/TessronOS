@@ -57,12 +57,29 @@
  *	cut in the power leaves every record whole (the native store
  *	replaces a record in one change), and on the boot partition each
  *	file readable, the old or the new. Before the first step the
- *	machine's settings are given SYSUP, the package's UUID, and it is
- *	taken off after the last; a start that finds it does the steps again
- *	from the first (dt_sysup_resume). Every step can be done again: a
- *	record already the package's is passed over, a box gets only the
- *	links it lacks, a boot file already the new one is left, and one
- *	left between its two renames is finished.
+ *	system box is given a note of the update (a record of its own,
+ *	SU_NOTE_SUB): the package's UUID and the SHA-256 of the package as
+ *	it was agreed to; it is taken off after the last. A start that finds
+ *	it does the steps again from the first (dt_sysup_resume). Every step
+ *	can be done again: a record already the package's is passed over, a
+ *	box gets only the links it lacks, a boot file already the new one is
+ *	left, and one left between its two renames is finished.
+ *
+ *	What is put on is what the administrator agreed to. The package is
+ *	held open keeping every writer out (OB_O_WEXCL) from before the
+ *	administrator is asked until the last step, its hash is taken while
+ *	it is held, and a package not the system's or an administrator's is
+ *	made the system's then, as it is now part of what the system is
+ *	made from. A start takes up an update only from a note in the system
+ *	box -- which only the system and the administrators may write
+ *	(sys_only) -- of a package that is the system's or an
+ *	administrator's and whose hash is still the one noted; anything
+ *	else is said, the note taken off, and nothing put on. The machine's
+ *	settings, which any person may write, held the note before R1.600
+ *	(SYSUP): a line left there is taken off and never acted on. A boot
+ *	file's name is taken only in a plain form -- no empty part, no "."
+ *	or "..", no backslash -- and EFI/ is told without regard to case, as
+ *	the FAT store names it.
  *
  *	A boot file is put where the running system keeps it. The package
  *	names it as a medium made by tools/mksd.py has it (the loader in
@@ -105,6 +122,23 @@
  *	do them again: a cut leaves the target's objects partly new, each of
  *	them whole, its boot files the old ones, and the next 上書き does
  *	what is left.
+ *
+ *	An update is done by the system that runs before it, and a box is
+ *	given a link only to an object that system has. An object the
+ *	kernel keeps (proc, the list of the devices) is never on the
+ *	volume: one the old kernel does not have yet is passed over, and
+ *	so is every one on another disk (dt_sysup_onto). The list says, as
+ *	"outer_links", the links of each box of "links" to objects the
+ *	package does not hold; the first start of the version the list is
+ *	of (dt_sysup_fill, after an update under way is ended) gives each
+ *	such box those of them it lacks whose objects there are now, and
+ *	notes the version in a record of the system box of its own
+ *	(SU_FILL_SUB), so that a start after it does nothing: a link the
+ *	person takes away later is not put back. Only the next update
+ *	puts it back, as it does with every link of a box of "links". The
+ *	note goes with neither an update nor 上書き: the system box is a
+ *	box of "links", whose records the target has are kept, and those
+ *	after the list are not taken onto another disk.
  */
 
 #include <sys/machine.h>
@@ -126,7 +160,9 @@
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
 #include <ts/lockup.h>
+#include "obj/obj.h"
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define PKG_HEAD	16
 #define PKG_ENTRY	64
@@ -137,9 +173,20 @@
 #define SU_CHUNK	( 4 * 1024 * 1024 )	/* bytes read and compared at a time */
 #define SU_WHOLE	( 16 * 1024 * 1024 )	/* a record up to this written in one change */
 #define SU_STEP_NS	300000000ULL	/* how long one DT_SYSUP_STEP works */
-#define SU_PATH_MAX	96
-#define SU_ROOT_MAX	40
-#define SU_KEY		"SYSUP"		/* the machine's settings: the package being put on */
+/*
+ * A path of the boot partition, and the root the boot files are below:
+ * as long as the file layer takes a path (FS_PATH_MAX, which says
+ * E_LIMIT past it). One longer is not cut: it is said and not used.
+ */
+#define SU_PATH_MAX	FS_PATH_MAX
+#define SU_ROOT_MAX	FS_PATH_MAX
+#define SU_KEY		"SYSUP"		/* the machine's settings: where the note was before R1.600, never acted on */
+#define SU_NOTE_SUB	0x5355		/* the subtype of the system box's record that is the note of an update */
+#define SU_NOTE_PKG	"PACKAGE"	/* the note's lines: the package's UUID */
+#define SU_NOTE_HASH	"SHA256"	/* and the SHA-256 of its record 1, 64 hexadecimal digits */
+#define SU_FILL_SUB	0x5346		/* the subtype of the system box's record that notes the links filled */
+#define SU_FILL_VER	"FILLED"	/* its line: the version whose first start filled them */
+#define SU_OUTER	"outer_links"	/* the list's links of its boxes to objects it does not hold */
 #define SU_TS_DIR	"EFI/TESSRON/"	/* where システム登録 puts the PC's boot files */
 #define SU_INSTALL	SU_TS_DIR "INSTALL.TXT"	/* its note: this ESP is a PC's own disk's */
 #define LOADER_MARK	"TessronOS loader"	/* a text TessronOS's UEFI loader holds */
@@ -218,6 +265,7 @@ LOCAL struct {
 	INT	bvd;
 	UB	*man;			/* the list of the system's objects written last, the session's */
 	SZ	mansz;
+	UB	sha[OB_SHA256_LEN];	/* the package's hash, taken as the update was agreed to */
 	char	**bsrc;			/* the boot files of the tree, nbsrc of them, each whole (Kmalloc) */
 	INT	nbsrc;
 } su;
@@ -294,6 +342,51 @@ LOCAL BOOL name_is( CONST UB *name, CONST char *s )
 	}
 	return (BOOL)( name[i] == 0 );
 }
+
+/* A letter as the FAT store compares it: the ASCII letters without their case */
+LOCAL UB fold( UB c )
+{
+	return ( c >= 'A' && c <= 'Z' ) ? (UB)( c - 'A' + 'a' ) : c;
+}
+
+/* Whether name begins with s (whole: and is no more), the letters compared as FAT does */
+LOCAL BOOL fat_prefix( CONST char *name, CONST char *s, BOOL whole )
+{
+	INT	i;
+
+	for ( i = 0; s[i] != 0; i++ ) {
+		if ( fold((UB)name[i]) != fold((UB)s[i]) ) return FALSE;
+	}
+	return (BOOL)( !whole || name[i] == 0 );
+}
+
+/*
+ * Whether the name of a boot file, below the boot partition's root, is
+ * a plain one: parts that are not empty, ".", or "..", and no backslash,
+ * which the FAT store and the UEFI firmware take for a slash. What it
+ * names is then what it says, and whether it is below EFI/ is told by
+ * its first part alone.
+ */
+LOCAL BOOL boot_rel_ok( CONST UB *rel )
+{
+	INT	i, part = 0;
+
+	for ( i = 0; ; i++ ) {
+		if ( rel[i] == '/' || rel[i] == 0 ) {
+			if ( part == 0 ) return FALSE;
+			if ( part == 1 && rel[i - 1] == '.' ) return FALSE;
+			if ( part == 2 && rel[i - 1] == '.' && rel[i - 2] == '.' ) return FALSE;
+			if ( rel[i] == 0 ) return TRUE;
+			part = 0;
+		} else if ( rel[i] == '\\' ) {
+			return FALSE;
+		} else {
+			part++;
+		}
+	}
+}
+
+LOCAL void note_drop( void );
 
 /* ---------------------------------------------------------------- reading the package */
 
@@ -540,8 +633,10 @@ LOCAL BOOL listed( CONST T_JSON *root, CONST char *list, CONST UB *what )
  * package's version, a tab, the system's, a tab and 1 when the update
  * converts the system volume's format at the next start, else 0
  * (E_NOSPT: its machine and processor). The session is left open only for E_OK and E_LIMIT.
+ * excl: the package held with every writer kept out (an update), E_BUSY
+ * while one has it open to write.
  */
-LOCAL ER su_open( CONST TS_UUID *pkg, UB *text, INT max )
+LOCAL ER su_open( CONST TS_UUID *pkg, UB *text, INT max, BOOL excl )
 {
 	UB	head[PKG_HEAD], *tab = NULL, *man = NULL, s[48], now[DT_VER_MAX];
 	T_JSON	root, list, it;
@@ -550,10 +645,11 @@ LOCAL ER su_open( CONST TS_UUID *pkg, UB *text, INT max )
 
 	su_end();
 	if ( text != NULL && max > 0 ) text[0] = 0;
-	su.key = ob_opn_obj(pkg, OB_OP_READ | OB_OP_ATRRD);
+	su.key = ob_opn_obj(pkg, OB_OP_READ | OB_OP_ATRRD | ( excl ? OB_O_WEXCL : 0 ));
 	if ( su.key <= 0 ) {
+		er = ( excl && su.key == E_BUSY ) ? E_BUSY : E_OBJ;
 		su.key = 0;
-		return E_OBJ;
+		return er;
 	}
 	su.pkg = *pkg;
 	if ( pkg_read(su.key, 0, head, PKG_HEAD) < E_OK
@@ -589,6 +685,12 @@ LOCAL ER su_open( CONST TS_UUID *pkg, UB *text, INT max )
 			goto bad;
 		}
 		ent_kind(&su.e[i]);
+		if ( su.e[i].what == E_BOOT && !boot_rel_ok(su.e[i].name + 5) ) {
+			DLOG(APP, (UB *)"TessronOS desktop: system update: the boot file %s is not a plain name: not a package to put on\n",
+				  su.e[i].name);
+			er = E_OBJ;
+			goto bad;
+		}
 	}
 	Kfree(tab);
 	tab = NULL;
@@ -718,6 +820,14 @@ LOCAL UB *v_record( ID vol, CONST TS_UUID *u, INT recno, SZ *p_size )
 	}
 	if ( r != NULL ) Kfree(r);
 	return b;
+}
+
+/* Whether u is the system box (SYSDEF_SYSTEM_BOX) */
+LOCAL BOOL sys_box( CONST TS_UUID *u )
+{
+	TS_UUID	box;
+
+	return (BOOL)( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) >= E_OK && ts_uuid_cmp(u, &box) == 0 );
 }
 
 LOCAL BOOL d_has( CONST TS_UUID *u )
@@ -1044,7 +1154,7 @@ LOCAL ER box_merge( CONST TS_UUID *box, CONST SUENT *e )
 	}
 	if ( doc != NULL ) tad_free(doc);
 	if ( added > 0 ) {
-		tm_printf((UB *)"TessronOS desktop: system update: %d links added to a box\n", added);
+		DLOG(APP, (UB *)"TessronOS desktop: system update: %d links added to a box\n", added);
 	}
 	if ( ids != NULL ) Kfree(ids);
 	if ( has != NULL ) Kfree(has);
@@ -1149,16 +1259,25 @@ LOCAL ER b_mkdir( CONST char *path )
 	return su.onto ? fs_mkdirat(su.bvd, b_rel(path)) : fs_mkdir(path);
 }
 
-/* A path of the boot partition: the root, rel below it, and tail */
+/*
+ * A path of the boot partition: the root, rel below it, and tail. One
+ * longer than a path can be is said on the console and left empty, which
+ * names no file, rather than cut into the name of another.
+ */
 LOCAL void bpath( char *out, CONST char *rel, CONST char *tail )
 {
-	INT	n;
+	CONST char	*root = su.onto ? "" : su_root;
+	SZ		need = knl_strlen(root) + 1 + knl_strlen(rel) + knl_strlen(tail) + 1;
 
-	knl_strcpy(out, su.onto ? "" : su_root);
-	n = (INT)knl_strlen(out);
-	out[n++] = '/';
-	for ( ; *rel != 0 && n < SU_PATH_MAX - 6; rel++ ) out[n++] = *rel;
-	out[n] = 0;
+	if ( need + 4 > SU_PATH_MAX ) {		/* and room for .new or .old after it */
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the path of %s is longer than %d bytes: not used\n",
+			  rel, SU_PATH_MAX - 5);
+		out[0] = 0;
+		return;
+	}
+	knl_strcpy(out, root);
+	knl_strcat(out, "/");
+	knl_strcat(out, rel);
 	knl_strcat(out, tail);
 }
 
@@ -1261,25 +1380,25 @@ LOCAL ER su_place( void )
 			for ( k = 0; rel[k] != 0; k++ ) {
 				if ( rel[k] == '/' ) base = rel + k + 1;
 			}
-			for ( k = 0; su_near[k] != NULL && !name_is((CONST UB *)rel, su_near[k]); k++ ) ;
+			for ( k = 0; su_near[k] != NULL && !fat_prefix(rel, su_near[k], TRUE); k++ ) ;
 			near = (BOOL)( su_near[k] != NULL );
 			if ( near != (BOOL)( pass == 1 ) ) continue;
 			knl_strcpy(ts, SU_TS_DIR);
 			knl_strcat(ts, base);		/* a name of the table: shorter than PKG_NAME */
 
-			if ( rel[0] == 'E' && rel[1] == 'F' && rel[2] == 'I' && rel[3] == '/' ) {
+			if ( fat_prefix(rel, "EFI/", FALSE) ) {
 				/* the loader: each place that has TessronOS's, never another's */
 				any = FALSE;
 				for ( k = 0; k < 2; k++ ) {
 					CONST char	*at = ( k == 0 ) ? ts : rel;
 
-					if ( k == 1 && name_is((CONST UB *)rel, ts) ) break;
+					if ( k == 1 && fat_prefix(rel, ts, TRUE) ) break;
 					if ( !f_any(at) ) continue;
 					any = TRUE;
 					if ( f_ours(at) ) {
 						place(i, at, FALSE);
 					} else {
-						tm_printf((UB *)"TessronOS desktop: system update: %s/%s is not TessronOS's: left as it is\n",
+						DLOG(APP, (UB *)"TessronOS desktop: system update: %s/%s is not TessronOS's: left as it is\n",
 							  su_root, at);
 					}
 				}
@@ -1371,7 +1490,7 @@ LOCAL void dirs_for( CONST char *path )
 	char	d[SU_PATH_MAX];
 	INT	i;
 
-	for ( i = (INT)knl_strlen(su.onto ? "" : su_root) + 1; path[i] != 0 && i < SU_PATH_MAX - 1; i++ ) {
+	for ( i = (INT)knl_strlen(su.onto ? "" : su_root) + 1; path[i] != 0; i++ ) {
 		if ( path[i] == '/' ) {
 			knl_memcpy(d, path, (SZ)i);
 			d[i] = 0;
@@ -1505,7 +1624,7 @@ LOCAL ER boot_commit( void )
 		if ( er >= E_OK ) moved++;
 	}
 	(void)fs_sync();
-	tm_printf((UB *)"TessronOS desktop: system update: %d boot files put in place (%d)\n", moved, (INT)er);
+	DLOG(APP, (UB *)"TessronOS desktop: system update: %d boot files put in place (%d)\n", moved, (INT)er);
 	return er;
 }
 
@@ -1539,7 +1658,7 @@ LOCAL ER su_do( INT k )
 		er = ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box);
 		if ( er >= E_OK ) er = d_rec_whole(&box, SU_MAN_REC, OB_RT_SYSDATA, 0, su.man, su.mansz);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"TessronOS desktop: system update: the list of the system's objects not written (%d)\n",
+			DLOG(APP, (UB *)"TessronOS desktop: system update: the list of the system's objects not written (%d)\n",
 				  (INT)er);
 		}
 		return er;
@@ -1553,13 +1672,13 @@ LOCAL ER su_do( INT k )
 		/* the system volume converted at the next start, which the new kernel does before it attaches it */
 		ER	ec = ob_cnv_request(sys_vol(), TRUE);
 
-		tm_printf((UB *)"TessronOS desktop: system update: the system volume to be converted to version %d (%d)\n",
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the system volume to be converted to version %d (%d)\n",
 			  (INT)su.tsfs, (INT)ec);
 	}
 	if ( er >= E_OK && !su.onto ) {
-		(void)wm_dev_conf_put(SU_KEY, "");
+		note_drop();
 		dt_prog_reread();
-		tm_printf((UB *)"TessronOS desktop: system update to %s done\n", su.ver);
+		DLOG(APP, (UB *)"TessronOS desktop: system update to %s done\n", su.ver);
 	}
 	return er;
 }
@@ -1571,21 +1690,21 @@ EXPORT ER dt_sysup_check( CONST TS_UUID *pkg, UB *text, INT max )
 	if ( su.on || !su_try() ) {
 		return E_BUSY;
 	}
-	er = su_open(pkg, text, max);
+	er = su_open(pkg, text, max, FALSE);
 	su_end();
 	su_drop();
 	return er;
 }
 
-/* The package opened and the places of its boot files found; *p_need, *p_free the room of /boot */
-LOCAL ER su_ready( CONST TS_UUID *pkg, BOOL force, UD *p_need, UD *p_free )
+/* The package opened (excl: for the update, writers kept out) and the places of its boot files found; *p_need, *p_free the room of /boot */
+LOCAL ER su_ready( CONST TS_UUID *pkg, BOOL force, BOOL excl, UD *p_need, UD *p_free )
 {
 	T_FSSTAT vs;
 	ER	er;
 
 	*p_need = 0;
 	*p_free = ~(UD)0;
-	er = su_open(pkg, NULL, 0);
+	er = su_open(pkg, NULL, 0, excl);
 	if ( er == E_LIMIT && force ) er = E_OK;
 	if ( er >= E_OK ) er = su_place();
 	if ( er < E_OK ) {
@@ -1606,7 +1725,7 @@ EXPORT ER dt_sysup_need( CONST TS_UUID *pkg, UD *p_need, UD *p_free )
 	if ( su.on || !su_try() ) {
 		return E_BUSY;
 	}
-	er = su_ready(pkg, TRUE, p_need, p_free);
+	er = su_ready(pkg, TRUE, FALSE, p_need, p_free);
 	su_end();
 	su_drop();
 	return er;
@@ -1618,7 +1737,7 @@ EXPORT void dt_sysup_test( CONST char *root, INT cut )
 
 	/* a root for the tests: one longer than the paths built below it allow for is not taken */
 	if ( knl_strlen(r) >= SU_ROOT_MAX ) {
-		tm_printf((UB *)"TessronOS desktop: system update: the root %s is longer than %d bytes: not taken\n",
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the root %s is longer than %d bytes: not taken\n",
 			  r, SU_ROOT_MAX - 1);
 		r = "/boot";
 	}
@@ -1626,34 +1745,262 @@ EXPORT void dt_sysup_test( CONST char *root, INT cut )
 	su_cut = cut;
 }
 
-LOCAL ER su_begin( CONST TS_UUID *pkg, BOOL force, ID pid, INT *p_total )
+/* ---------------------------------------------------------------- whose things are trusted, and the note of an update */
+
+/* Whether user is the system or a person of the administrators' group */
+LOCAL BOOL who_trusted( CONST TS_UUID *user )
 {
-	UB	us[TS_UUID_STRLEN + 1];
+	BOOL	admin = FALSE;
+
+	if ( ts_uuid_cmp(user, &ob_user_system) == 0 ) {
+		return TRUE;
+	}
+	return (BOOL)( knl_ob_is_user(user, &admin) && admin );
+}
+
+#define SU_CHANGE	( OB_OP_WRITE | OB_OP_RECORD | OB_OP_ATRWR | OB_OP_PROT | OB_OP_DELETE )
+
+/*
+ * Whether only the system and the administrators may change an object:
+ * its owner one of them, its group's writing given only when the group
+ * is the administrators', none given to the others, and no entry of its
+ * list giving a change to anyone else. One without the protection (no
+ * owner, as the TADjs Desktop writes them) is everyone's.
+ */
+LOCAL BOOL sys_only( CONST TS_UUID *u )
+{
+	T_OBPRT	*prt = knl_ob_prt_get(u);
+	BOOL	ok;
+	INT	i;
+
+	if ( prt == NULL ) {
+		return FALSE;
+	}
+	ok = (BOOL)( !knl_ob_uuid_zero(&prt->owner) && who_trusted(&prt->owner)
+		     && ( prt->mode & 0002 ) == 0
+		     && ( ( prt->mode & 0020 ) == 0 || ts_uuid_cmp(&prt->group, &ob_group_admin) == 0 ) );
+	for ( i = 0; ok && i < prt->nacl; i++ ) {
+		CONST T_OBACE	*a = &prt->acl[i];
+
+		if ( ( a->ops & SU_CHANGE ) == 0 ) continue;
+		ok = (BOOL)( ( a->kind == OB_ACE_GROUP && ts_uuid_cmp(&a->who, &ob_group_admin) == 0 )
+			     || ( a->kind == OB_ACE_USER && who_trusted(&a->who) ) );
+	}
+	Kfree(prt);
+	return ok;
+}
+
+/* Whether the package's owner is the system or an administrator */
+LOCAL BOOL pkg_trusted( CONST TS_UUID *pkg )
+{
+	T_OBPRT	*prt = knl_ob_prt_get(pkg);
+	BOOL	ok = (BOOL)( prt != NULL && !knl_ob_uuid_zero(&prt->owner) && who_trusted(&prt->owner) );
+
+	if ( prt != NULL ) Kfree(prt);
+	return ok;
+}
+
+/*
+ * The package agreed to made the system's, when it is a person's: the
+ * system is made from it now, so the person who brought it no longer
+ * changes it, and the next start may take the update up from it. Read
+ * by everyone, as the system's objects are; its list and its records'
+ * limits go with the rest of what the person gave it.
+ */
+LOCAL void pkg_take( CONST TS_UUID *pkg )
+{
+	T_OBPRT	*prt, *np;
+	ER	er = E_NOMEM;
+
+	if ( pkg_trusted(pkg) ) {
+		return;
+	}
+	prt = knl_ob_prt_get(pkg);
+	np = knl_ob_prt_new(0, 0);
+	if ( np != NULL ) {
+		np->owner = ob_user_system;
+		np->group = ob_group_admin;
+		np->mode = 0644;
+		np->attr = ( prt != NULL ) ? prt->attr : 0;
+		er = ob_set_prt(pkg, np);
+		Kfree(np);
+	}
+	if ( prt != NULL ) Kfree(prt);
+	DLOG(APP, (UB *)"TessronOS desktop: system update: the package made the system's (%d)\n", (INT)er);
+}
+
+LOCAL CONST char	su_hex[] = "0123456789abcdef";
+
+/* The record of the system box of the subtype sub, -1 none; *p_n how many records the box has */
+LOCAL INT sys_rec( CONST TS_UUID *box, UINT sub, INT *p_n )
+{
+	T_OBREC	*rec = NULL;
+	INT	n = om_obj_records_all(box, &rec), i, at = -1;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( rec[i].rt == OB_RT_SYSDATA && rec[i].sub == sub && rec[i].recno > SU_MAN_REC ) {
+			at = rec[i].recno;
+			break;
+		}
+	}
+	if ( rec != NULL ) Kfree(rec);
+	if ( p_n != NULL ) *p_n = ( n > 0 ) ? n : 0;
+	return at;
+}
+
+/* The record of the system box that is the note, -1 none; *p_n how many records the box has */
+LOCAL INT note_rec( CONST TS_UUID *box, INT *p_n )
+{
+	return sys_rec(box, SU_NOTE_SUB, p_n);
+}
+
+/*
+ * The note of an update written: the package and its hash. It comes
+ * after the list of the system's objects (SU_MAN_REC), which an update
+ * writes in its own place, so a box without the list is given an empty
+ * one first.
+ */
+LOCAL ER note_put( CONST TS_UUID *pkg, CONST UB *sha )
+{
+	char	t[sizeof(SU_NOTE_PKG) + TS_UUID_STRLEN + sizeof(SU_NOTE_HASH) + 2 * OB_SHA256_LEN + 8];
+	TS_UUID	box;
+	INT	at, n = 0, k, i;
+	ER	er;
+
+	er = ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box);
+	if ( er < E_OK ) return er;
+	knl_strcpy(t, SU_NOTE_PKG "\t");
+	k = (INT)knl_strlen(t);
+	er = ts_uuid_to_str(pkg, t + k, TS_UUID_STRLEN + 1);
+	if ( er < E_OK ) return er;
+	knl_strcat(t, "\n" SU_NOTE_HASH "\t");
+	k = (INT)knl_strlen(t);
+	for ( i = 0; i < OB_SHA256_LEN; i++ ) {
+		t[k++] = su_hex[sha[i] >> 4];
+		t[k++] = su_hex[sha[i] & 15];
+	}
+	t[k++] = '\n';
+	t[k] = 0;
+	at = note_rec(&box, &n);
+	if ( at < 0 ) {
+		for ( er = E_OK; er >= E_OK && n <= SU_MAN_REC; n++ ) {
+			er = om_obj_record_put(&box, n, OB_RT_SYSDATA, 0, (CONST UB *)"", 0);
+		}
+		if ( er < E_OK ) return er;
+		at = n;
+	}
+	return om_obj_record_put(&box, at, OB_RT_SYSDATA, SU_NOTE_SUB, (CONST UB *)t, (SZ)k);
+}
+
+/* The note taken off: the update is done, or not to be taken up */
+LOCAL void note_drop( void )
+{
+	TS_UUID	box;
+	INT	at;
+	ID	key;
+
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK || ( at = note_rec(&box, NULL) ) < 0 ) {
+		return;
+	}
+	key = ob_opn_obj(&box, OB_OP_WRITE | OB_OP_RECORD | OB_O_EXCL);
+	if ( key > 0 ) {
+		(void)ob_del_rec(key, at);
+		ob_cls_obj(key);
+	}
+}
+
+/* A digit of a hash, -1 when it is none */
+LOCAL INT hexval( char c )
+{
+	return ( c >= '0' && c <= '9' ) ? c - '0' : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
+	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
+}
+
+/*
+ * The note read: TRUE with the package and its hash. *p_any: whether
+ * the box has a note at all, one that does not read among them.
+ */
+LOCAL BOOL note_get( TS_UUID *pkg, UB *sha, BOOL *p_any )
+{
+	char	v[2 * OB_SHA256_LEN + 8];
+	TS_UUID	box;
+	UB	*t;
+	SZ	size = 0;
+	INT	at, i, hi, lo;
+	BOOL	ok;
+
+	*p_any = FALSE;
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK || ( at = note_rec(&box, NULL) ) < 0 ) {
+		return FALSE;
+	}
+	*p_any = TRUE;
+	t = om_obj_record(&box, at, &size);
+	if ( t == NULL ) return FALSE;
+	ok = (BOOL)( cf_get(t, (INT)size, SU_NOTE_PKG, 0, v, sizeof(v)) && ts_str_to_uuid(v, pkg) >= E_OK
+		     && cf_get(t, (INT)size, SU_NOTE_HASH, 0, v, sizeof(v))
+		     && knl_strlen(v) == 2 * OB_SHA256_LEN );
+	for ( i = 0; ok && i < OB_SHA256_LEN; i++ ) {
+		hi = hexval(v[2 * i]);
+		lo = hexval(v[2 * i + 1]);
+		ok = (BOOL)( hi >= 0 && lo >= 0 );
+		if ( ok ) sha[i] = (UB)( ( hi << 4 ) | lo );
+	}
+	Kfree(t);
+	return ok;
+}
+
+EXPORT BOOL dt_sysup_noted( TS_UUID *p_pkg )
+{
+	UB	sha[OB_SHA256_LEN];
+	TS_UUID	pkg;
+	BOOL	any;
+
+	if ( !note_get(&pkg, sha, &any) ) {
+		return any;
+	}
+	if ( p_pkg != NULL ) *p_pkg = pkg;
+	return TRUE;
+}
+
+/*
+ * agreed: NULL to begin an update, the hash of the note to take one up
+ * again (E_ILUSE when the package is not what it was)
+ */
+LOCAL ER su_begin( CONST TS_UUID *pkg, BOOL force, ID pid, INT *p_total, CONST UB *agreed )
+{
 	UD	need, room;
 	ER	er;
 
 	if ( su.on ) {
 		return E_BUSY;
 	}
-	er = su_ready(pkg, force, &need, &room);
+	er = su_ready(pkg, force, TRUE, &need, &room);
 	if ( er < E_OK ) {
 		return er;
 	}
 	if ( room < need ) {
-		tm_printf((UB *)"TessronOS desktop: system update: %s has %d KB free, %d KB needed\n",
+		DLOG(APP, (UB *)"TessronOS desktop: system update: %s has %d KB free, %d KB needed\n",
 			  su_root, (INT)( room / 1024 ), (INT)( need / 1024 ));
 		su_end();
 		return E_NOMEM;
 	}
-	(void)ts_uuid_to_str(pkg, (char *)us, sizeof(us));
-	er = wm_dev_conf_put(SU_KEY, (CONST char *)us);
+	/* what is put on, held with the writers kept out from here to the last step */
+	er = knl_ob_rec_sha256(su.key, SU_PKG_REC, su.sha);
+	if ( er >= E_OK && agreed != NULL && !same_bytes(agreed, su.sha, OB_SHA256_LEN) ) {
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the package is not the one agreed to: not taken up\n");
+		er = E_ILUSE;
+	}
+	if ( er >= E_OK && agreed == NULL ) {
+		pkg_take(pkg);
+		er = note_put(pkg, su.sha);
+	}
 	if ( er < E_OK ) {
 		su_end();
 		return er;
 	}
 	su.on = TRUE;
 	su.pid = pid;
-	tm_printf((UB *)"TessronOS desktop: system update to %s begun, %d objects, %d boot files\n",
+	DLOG(APP, (UB *)"TessronOS desktop: system update to %s begun, %d objects, %d boot files\n",
 		  su.ver, su.nobj, su.nboot);
 	if ( p_total != NULL ) *p_total = su.total;
 	return E_OK;
@@ -1674,7 +2021,7 @@ LOCAL ER su_step( ID pid, INT *p_done, INT *p_total )
 	do {
 		er = su_do(su.done);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"TessronOS desktop: system update: step %d of %d failed (%d)\n",
+			DLOG(APP, (UB *)"TessronOS desktop: system update: step %d of %d failed (%d)\n",
 				  su.done, su.total, (INT)er);
 			break;
 		}
@@ -1684,21 +2031,26 @@ LOCAL ER su_step( ID pid, INT *p_done, INT *p_total )
 	if ( p_done != NULL ) *p_done = su.done;
 	if ( p_total != NULL ) *p_total = su.total;
 	if ( er < E_OK || su.done >= su.total ) {
-		su_end();			/* failed: SYSUP stays, and the next start does it again */
+		su_end();			/* failed: the note stays, and the next start does it again */
 	}
 	return er;
 }
 
-EXPORT ER dt_sysup_begin( CONST TS_UUID *pkg, BOOL force, ID pid, INT *p_total )
+LOCAL ER sysup_begin( CONST TS_UUID *pkg, BOOL force, ID pid, INT *p_total, CONST UB *agreed )
 {
 	ER	er;
 
 	if ( !su_try() ) {
 		return E_BUSY;			/* dt_sysup_onto is under way */
 	}
-	er = su_begin(pkg, force, pid, p_total);
+	er = su_begin(pkg, force, pid, p_total, agreed);
 	su_drop();
 	return er;
+}
+
+EXPORT ER dt_sysup_begin( CONST TS_UUID *pkg, BOOL force, ID pid, INT *p_total )
+{
+	return sysup_begin(pkg, force, pid, p_total, NULL);
 }
 
 EXPORT ER dt_sysup_step( ID pid, INT *p_done, INT *p_total )
@@ -1724,6 +2076,46 @@ EXPORT ER dt_sysup_run( CONST TS_UUID *pkg, BOOL force )
 	return er;
 }
 
+/*
+ * The system is updated with nobody else logged in (design 8.7.8): the
+ * persons logged in beside the asking process's are named, the person
+ * told that what they have not saved is lost, and once agreed their
+ * sessions are logged out of, as ほかの利用者をログアウト does it, before
+ * anything is put on. The request waits for its session to be the one on
+ * the screen, so the question is over its first window. E_ABORT when it
+ * is not agreed to.
+ */
+LOCAL ER su_others( ID pid )
+{
+	ID	sid = knl_ses_of(( pid > 0 ) ? pid : 0);
+	DTWIN	*host = dt_first_win();
+	UB	*names, *l1;
+	INT	n;
+	BOOL	yes;
+
+	names = dt_ses_others_names(sid, &n);
+	if ( n == 0 ) {
+		return E_OK;
+	}
+	if ( names == NULL || host == NULL ) {
+		DLOG(APP, (UB *)"TessronOS desktop: system update: %d others logged in, no %s to ask with\n",
+			  n, ( names == NULL ) ? "memory" : "window");
+		if ( names != NULL ) Kfree(names);
+		return ( names == NULL ) ? E_NOMEM : E_OBJ;
+	}
+	l1 = dt_cat("ほかに", (CONST char *)names, "がログインしています。", NULL);
+	Kfree(names);
+	yes = dt_confirm(host, ( l1 != NULL ) ? (CONST char *)l1 : "ほかの利用者がログインしています。",
+			 "更新の前にログアウトさせます。保存していないデータは失われます。", "取消", "ログアウト");
+	if ( l1 != NULL ) Kfree(l1);
+	if ( !yes ) {
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the others logged in stay: not begun\n");
+		return E_ABORT;
+	}
+	dt_ses_others_end(sid);
+	return E_OK;
+}
+
 EXPORT ER dt_sysup_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 {
 	INT	done = 0, total = 0;
@@ -1731,25 +2123,35 @@ EXPORT ER dt_sysup_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 
 	switch ( rq->recno ) {
 	case DT_SYSUP_CHECK: {
-		/* two versions and the convert flag, tab-separated: what the check writes is that short */
-		UB	t[DT_TEXT_MAX];
+		/* two versions (DT_VER_MAX each at most) and the convert flag, tab-separated */
+		UB	t[DT_VER_MAX * 2 + 4];
 
 		t[0] = 0;
 		er = dt_sysup_check(&rq->target, t, sizeof(t));
 		if ( t[0] != 0 ) (void)dt_ans_cat(an, t, -1);
 		return er;
 	}
-	case DT_SYSUP_BEGIN:
+	case DT_SYSUP_BEGIN: {
+		ID	guard;
+
 		if ( su.on ) {
 			return E_BUSY;
 		}
+		/* the package as it is when the administrator agrees: no writer comes in from here */
+		guard = ob_opn_obj(&rq->target, OB_OP_READ | OB_O_WEXCL);
+		if ( guard <= 0 ) {
+			return ( guard == E_BUSY ) ? E_BUSY : E_OBJ;
+		}
+		er = E_OK;
 		if ( !knl_ob_pid_admin(pid) ) {
 			er = dt_admin_ask(pid, (CONST UB *)"システムの更新", &rq->win);
-			if ( er < E_OK ) return er;
 		}
-		er = dt_sysup_begin(&rq->target, (BOOL)( rq->flags & 1 ), pid, &total);
+		if ( er >= E_OK ) er = su_others(pid);
+		if ( er >= E_OK ) er = dt_sysup_begin(&rq->target, (BOOL)( rq->flags & 1 ), pid, &total);
+		ob_cls_obj(guard);
 		an->how = (UINT)total;
 		return er;
+	}
 	case DT_SYSUP_STEP:
 		er = dt_sysup_step(pid, &done, &total);
 		an->how = (UINT)done;
@@ -1760,41 +2162,79 @@ EXPORT ER dt_sysup_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	}
 }
 
+/* The update not taken up at the start: the note off, said, and the person told why */
+LOCAL void resume_refused( DTWIN *d, CONST char *why, CONST char *line1 )
+{
+	note_drop();
+	DLOG(APP, (UB *)"TessronOS desktop: system update: not taken up: %s\n", why);
+	if ( d != NULL ) {
+		dt_tell(d, line1, "システムのパッケージを〈バージョン〉にもう一度ドロップしてください。");
+	}
+}
+
 /*
- * At the start: an update the machine's settings say was begun and not
+ * At the start: an update the system box's note says was begun and not
  * ended (the power went, or the system stopped) is done again from its
- * first step, and the person is told to start the system again.
+ * first step, and the person is told to start the system again. Only
+ * what the administrator agreed to is taken up: the note where only the
+ * system and the administrators write, the package theirs, and its hash
+ * the one noted. A SYSUP line of the machine's settings, which any
+ * person may write, is taken off and not acted on.
  */
 EXPORT void dt_sysup_resume( DTWIN *d )
 {
 	char	v[TS_UUID_STRLEN + 8];
-	TS_UUID	pkg;
+	UB	sha[OB_SHA256_LEN];
+	TS_UUID	pkg, box;
 	T_OBREF	r;
 	INT	done = 0, total = 0;
+	BOOL	any;
 	ER	er;
 
-	if ( !wm_dev_conf_get(SU_KEY, v, sizeof(v)) || v[0] == 0 ) {
-		return;
-	}
-	if ( ts_str_to_uuid(v, &pkg) < E_OK || ob_ref_obj(&pkg, &r) < E_OK ) {
-		tm_printf((UB *)"TessronOS desktop: system update: the package %s is gone\n", v);
+	if ( wm_dev_conf_get(SU_KEY, v, sizeof(v)) && v[0] != 0 ) {
+		DLOG(APP, (UB *)"TessronOS desktop: system update: SYSUP %s of the machine's settings not taken: any person may write there\n",
+			  v);
 		(void)wm_dev_conf_put(SU_KEY, "");
 		if ( d != NULL ) {
-			dt_tell(d, "システムの更新が途中で止まっていますが、パッケージが見つかりません。",
-				"システムのパッケージを〈バージョン〉にもう一度ドロップしてください。");
+			dt_tell(d, "システムの更新の記録がだれでも書ける所にあったので、更新を続けませんでした。",
+				"更新が途中だったときは、システムのパッケージを〈バージョン〉にもう一度ドロップしてください。");
 		}
+	}
+	if ( !note_get(&pkg, sha, &any) ) {
+		if ( any ) {
+			resume_refused(d, "the note does not read", "システムの更新が途中で止まっていますが、更新の記録を読めません。");
+			return;
+		}
+		(void)dt_sysup_fill();		/* the first start of a version: the links its update could not give */
 		return;
 	}
-	tm_printf((UB *)"TessronOS desktop: system update: resumed\n");
-	er = dt_sysup_begin(&pkg, TRUE, 0, &total);
+	(void)ts_uuid_to_str(&pkg, v, sizeof(v));
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK || !sys_only(&box) ) {
+		resume_refused(d, "the system box may be written by others than the administrators",
+			       "システムの更新の記録を、管理者でない人も書き換えられるので、更新を続けませんでした。");
+		return;
+	}
+	if ( ob_ref_obj(&pkg, &r) < E_OK ) {
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the package %s is gone\n", v);
+		resume_refused(d, "no package", "システムの更新が途中で止まっていますが、パッケージが見つかりません。");
+		return;
+	}
+	if ( !pkg_trusted(&pkg) ) {
+		resume_refused(d, "the package is neither the system's nor an administrator's",
+			       "システムのパッケージの持ち主がシステムでも管理者でもないので、更新を続けませんでした。");
+		return;
+	}
+	DLOG(APP, (UB *)"TessronOS desktop: system update: resumed\n");
+	er = sysup_begin(&pkg, TRUE, 0, &total, sha);
+	if ( er == E_ILUSE ) {
+		resume_refused(d, "the package changed since it was agreed to",
+			       "システムのパッケージが更新を承認したときと変わっているので、更新を続けませんでした。");
+		return;
+	}
 	if ( er == E_OBJ || er == E_NOSPT ) {
 		/* not a package to be put on here (broken, or another machine's): no start does better */
-		tm_printf((UB *)"TessronOS desktop: system update: the package %s cannot be put on (%d)\n", v, (INT)er);
-		(void)wm_dev_conf_put(SU_KEY, "");
-		if ( d != NULL ) {
-			dt_tell(d, "システムの更新が途中で止まっていますが、パッケージを読めません。",
-				"システムのパッケージを〈バージョン〉にもう一度ドロップしてください。");
-		}
+		DLOG(APP, (UB *)"TessronOS desktop: system update: the package %s cannot be put on (%d)\n", v, (INT)er);
+		resume_refused(d, "the package cannot be put on", "システムの更新が途中で止まっていますが、パッケージを読めません。");
 		return;
 	}
 	while ( er >= E_OK && done < total ) {
@@ -1835,6 +2275,119 @@ LOCAL BOOL man_parse( CONST UB *man, SZ size, T_JSON *root, UB *ver, INT max )
 		    && js_get_str(root, "version", ver, max) > 0 && dt_ver_num(ver) >= 0
 		    && js_get_str(root, "machine", s, sizeof(s)) > 0 && name_is(s, SU_MACHINE)
 		    && js_get_str(root, "arch", s, sizeof(s)) > 0 && name_is(s, SU_ARCH) );
+}
+
+/* ---------------------------------------------------------------- the links an update could not give */
+
+/* The version the note of the links filled says, in ver (max bytes): FALSE when there is none */
+LOCAL BOOL fill_get( CONST TS_UUID *box, UB *ver, INT max )
+{
+	UB	*t;
+	SZ	size = 0;
+	INT	at = sys_rec(box, SU_FILL_SUB, NULL);
+	BOOL	ok;
+
+	ver[0] = 0;
+	if ( at < 0 ) return FALSE;
+	t = om_obj_record(box, at, &size);
+	if ( t == NULL ) return FALSE;
+	ok = cf_get(t, (INT)size, SU_FILL_VER, 0, (char *)ver, max);
+	Kfree(t);
+	return ok;
+}
+
+/* The note of the links filled made to say ver, written over the one there or put after the others */
+LOCAL ER fill_put( CONST TS_UUID *box, CONST UB *ver )
+{
+	char	t[sizeof(SU_FILL_VER) + DT_VER_MAX + 4];
+	INT	at, n = 0, k, i;
+
+	knl_strcpy(t, SU_FILL_VER "\t");
+	k = (INT)knl_strlen(t);
+	for ( i = 0; i < DT_VER_MAX - 1 && ver[i] != 0; i++ ) t[k++] = (char)ver[i];
+	t[k++] = '\n';
+	t[k] = 0;
+	at = sys_rec(box, SU_FILL_SUB, &n);
+	if ( at < 0 ) {
+		if ( n <= SU_MAN_REC ) return E_OBJ;	/* no list: nothing was filled from it */
+		at = n;
+	}
+	return om_obj_record_put(box, at, OB_RT_SYSDATA, SU_FILL_SUB, (CONST UB *)t, (SZ)knl_strlen(t));
+}
+
+/* The links of box to the objects of arr (the list's "outer_links" of it) it lacks and whose objects there are: how many were added */
+LOCAL INT fill_box( CONST TS_UUID *box, CONST T_JSON *arr )
+{
+	UB	*cur, us[TS_UUID_STRLEN + 1];
+	TS_UUID	*has = NULL, t;
+	T_JSON	it;
+	T_OBREF	r;
+	SZ	csz = 0;
+	INT	nh = 0, k, added = 0;
+	ER	er;
+
+	if ( ob_ref_obj(box, &r) < E_OK ) return 0;	/* a box the person deleted: not made again here */
+	cur = om_obj_record(box, 0, &csz);
+	if ( cur != NULL ) {
+		nh = om_store_links(cur, csz, NULL, 0);
+		has = ( nh > 0 ) ? (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)nh) : NULL;
+		nh = ( has != NULL ) ? om_store_links(cur, csz, has, nh) : 0;
+		Kfree(cur);
+	}
+	for ( it.s = NULL; js_next(arr, &it); ) {
+		if ( js_str(&it, us, sizeof(us)) != TS_UUID_STRLEN || ts_str_to_uuid((CONST char *)us, &t) < E_OK
+		  || ts_uuid_cmp(&t, box) == 0 || ob_ref_obj(&t, &r) < E_OK ) {
+			continue;			/* an object there is not, now either */
+		}
+		for ( k = 0; k < nh && ts_uuid_cmp(&has[k], &t) != 0; k++ ) ;
+		if ( k < nh ) continue;			/* linked already */
+		er = om_obj_link_add(box, &t);
+		if ( er >= E_OK ) {
+			added++;
+		} else {
+			DLOG(APP, (UB *)"TessronOS desktop: system update: a link to %s not given (%d)\n", us, (INT)er);
+		}
+	}
+	if ( has != NULL ) Kfree(has);
+	return added;
+}
+
+EXPORT INT dt_sysup_fill( void )
+{
+	UB	*man, ver[DT_VER_MAX], now[DT_VER_MAX], done[DT_VER_MAX], us[TS_UUID_STRLEN + 1];
+	TS_UUID	box, b;
+	T_JSON	root, links, outer, it, arr;
+	SZ	msz = 0;
+	INT	added = 0, nbox = 0, k;
+	ER	er;
+
+	if ( su.on || ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK || note_rec(&box, NULL) >= 0 ) {
+		return 0;				/* an update under way: its end first */
+	}
+	man = om_obj_record(&box, SU_MAN_REC, &msz);
+	if ( man == NULL ) return 0;
+	sys_version(now, sizeof(now));
+	if ( !man_parse(man, msz, &root, ver, sizeof(ver)) || now[0] == 0 || !name_is(ver, (CONST char *)now)
+	  || ( fill_get(&box, done, sizeof(done)) && name_is(done, (CONST char *)now) ) ) {
+		Kfree(man);
+		return 0;				/* the list of another version, or filled once */
+	}
+	if ( js_get(&root, SU_OUTER, &outer) >= E_OK && js_get(&root, "links", &links) >= E_OK ) {
+		for ( it.s = NULL; js_next(&links, &it); ) {
+			if ( js_str(&it, us, sizeof(us)) != TS_UUID_STRLEN || ts_str_to_uuid((CONST char *)us, &b) < E_OK
+			  || js_get(&outer, (CONST char *)us, &arr) < E_OK ) {
+				continue;
+			}
+			k = fill_box(&b, &arr);
+			if ( k > 0 ) nbox++;
+			added += k;
+		}
+	}
+	Kfree(man);
+	er = fill_put(&box, now);
+	DLOG(APP, (UB *)"TessronOS desktop: system update: %s's first start: %d links given to %d boxes (%d)\n",
+		  now, added, nbox, (INT)er);
+	return ( er < E_OK ) ? (INT)er : added;
 }
 
 LOCAL INT	su_ecap = 0;		/* room of su.e while it is made from a volume */
@@ -1903,6 +2456,9 @@ LOCAL ER ents_of( CONST TS_UUID *u )
 	}
 	n = v_records(su.svol, u, &r);
 	for ( i = 0; i < n; i++ ) {
+		if ( r[i].recno > SU_MAN_REC && ( r[i].sub == SU_NOTE_SUB || r[i].sub == SU_FILL_SUB ) && sys_box(u) ) {
+			continue;		/* the running system's notes, not the system's objects */
+		}
 		(void)tm_sprintf((UB *)rn, (UB *)"_%d.bin", r[i].recno);
 		e = ent_new(u, rn, r[i].recno, r[i].size);
 		if ( e == NULL ) {
@@ -1964,12 +2520,12 @@ LOCAL ER su_open_vol( CONST T_SUBOOTF *bf, INT nbf, T_SUONTO *res )
 		for ( k = 0; k < su.nobj && ts_uuid_cmp(&su.obj[k].u, &u) != 0; k++ ) ;
 		if ( k < su.nobj ) continue;
 		if ( knl_tsfs_exists(su.svol, &u) < E_OK ) {
-			tm_printf((UB *)"TessronOS desktop: system update: %s of the list is not on the system volume\n", us);
+			DLOG(APP, (UB *)"TessronOS desktop: system update: %s of the list is not on the system volume\n", us);
 			continue;
 		}
 		er = ents_of(&u);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"TessronOS desktop: system update: %s cannot be read (%d)\n", us, (INT)er);
+			DLOG(APP, (UB *)"TessronOS desktop: system update: %s cannot be read (%d)\n", us, (INT)er);
 			return er;
 		}
 		su.obj[su.nobj].u = u;
@@ -1990,7 +2546,7 @@ LOCAL ER su_open_vol( CONST T_SUBOOTF *bf, INT nbf, T_SUONTO *res )
 		if ( fs_stat(bf[i].src, &st) < E_OK || ( st.mode & FS_IFMT ) != FS_IFREG ) continue;
 		if ( sl > PKG_NAME - 6 ) {
 			/* the name an entry of the package's table holds (PKG_NAME): said, not cut */
-			tm_printf((UB *)"TessronOS desktop: system update: the boot file %s has a name longer than %d bytes\n",
+			DLOG(APP, (UB *)"TessronOS desktop: system update: the boot file %s has a name longer than %d bytes\n",
 				  bf[i].name, PKG_NAME - 6);
 			return E_PAR;
 		}
@@ -2075,7 +2631,7 @@ EXPORT ER dt_sysup_onto( CONST char *tsdev, CONST char *espdev, CONST T_SUBOOTF 
 	/* the target: a system volume, of a system not newer than this one, of this machine */
 	su.dvol = ts_opn_vol(tsdev, TSFS_STORE_BLK);
 	if ( su.dvol <= 0 ) {
-		tm_printf((UB *)"TessronOS desktop: system update onto %s: the volume cannot be opened (%d)\n",
+		DLOG(APP, (UB *)"TessronOS desktop: system update onto %s: the volume cannot be opened (%d)\n",
 			  tsdev, (INT)su.dvol);
 		su.dvol = 0;
 		res->why = DT_SU_R_NOVOL;
@@ -2120,7 +2676,7 @@ EXPORT ER dt_sysup_onto( CONST char *tsdev, CONST char *espdev, CONST T_SUBOOTF 
 	}
 	res->nobj = su.nobj;
 	res->total = su.total;
-	tm_printf((UB *)"TessronOS desktop: system update onto %s and %s: %s over %s, %d objects, %d boot files,"
+	DLOG(APP, (UB *)"TessronOS desktop: system update onto %s and %s: %s over %s, %d objects, %d boot files,"
 		  " %ld KB of %ld KB, ESP %ld KB of %ld KB\n", tsdev, espdev, su.ver,
 		  ( res->tver[0] != 0 ) ? (CONST char *)res->tver : "(no list)", su.nobj, su.nboot,
 		  (D)( res->vol_need >> 10 ), (D)( res->vol_free >> 10 ), (D)( res->esp_need >> 10 ),
@@ -2131,7 +2687,7 @@ EXPORT ER dt_sysup_onto( CONST char *tsdev, CONST char *espdev, CONST T_SUBOOTF 
 	for ( su.done = 0; su.done < su.total; su.done++ ) {
 		er = su_do(su.done);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"TessronOS desktop: system update onto %s: step %d of %d failed (%d)\n",
+			DLOG(APP, (UB *)"TessronOS desktop: system update onto %s: step %d of %d failed (%d)\n",
 				  tsdev, su.done, su.total, (INT)er);
 			break;
 		}
@@ -2139,7 +2695,7 @@ EXPORT ER dt_sysup_onto( CONST char *tsdev, CONST char *espdev, CONST T_SUBOOTF 
 	}
 	if ( er >= E_OK ) er = ts_syn_vol(su.dvol);
 	if ( er >= E_OK ) {
-		tm_printf((UB *)"TessronOS desktop: system update onto %s to %s done\n", tsdev, su.ver);
+		DLOG(APP, (UB *)"TessronOS desktop: system update onto %s to %s done\n", tsdev, su.ver);
 	}
 out:
 	if ( su.bvd >= 0 ) fs_close(su.bvd);

@@ -44,9 +44,10 @@
  *	program's 付箋 is a link to the program object: コピー in the
  *	window's 編集 menu puts such a link in the tray, and 貼り付け takes
  *	the programs of the links in the tray into this list. Whether the
- *	link keeps to its program (起動アプリの固定) is set here too (起動固定),
- *	by the desktop in the window the link was chosen in, while that
- *	window stays open (DT_RQ_INFO_KEEP).
+ *	link keeps to its program is set here, and only here (起動固定): the
+ *	desktop gives the link the applist it is to have and tells the
+ *	program whose window holds the link, which writes it into its
+ *	record (DT_RQ_INFO_KEEP, DT_HOW_LINK_KEEP).
  *
  *	The buttons that change a list leave the window open, nothing is
  *	written until 適用, and 適用 and 取消 close it. What it does is said
@@ -74,10 +75,13 @@
 #include <ts/sysdef.h>
 #include <ts/uuid.h>
 #include "../dtask.h"
+#include "../tacl/tacl_ids.h"
+#include "../tacl/tacl_seal.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define IF_TEXT		128		/* one line of a list */
 #define IF_CHSZ		14		/* a 付箋's letters */
-#define IF_ID		64		/* a program's id */
 #define IF_LOG		256		/* a line said on the console: a long name is cut there, at a whole letter */
 
 /* The panels of the data box */
@@ -108,6 +112,18 @@
 #define N_B_APP_ADD	64
 #define N_B_APP_DEL	65
 #define N_NOPRT		66		/* the protection could not be read */
+#define N_NEEDS		53		/* what the TACL 付箋 chosen lets its script do */
+#define N_ON		54		/* what it works on: この実身, この仮身を含む文書 */
+#define N_OWN		55		/* この仮身だけに付ける */
+#define N_B_APP_UP	67
+#define N_B_APP_DOWN	68
+
+/* Where the list of 機能付箋 stands in the panel (the data box's rect), for what is dropped on it */
+#define LIST_L		22
+#define LIST_T		100
+#define LIST_R		454
+#define LIST_B		214
+#define SHEET_APPS	3
 #define N_CANCEL	90
 #define N_OK		91
 
@@ -123,15 +139,23 @@ typedef struct {
 } WHO;
 
 typedef struct {
-	UB	id[IF_ID];
+	UB	*id;			/* whole, of its own; never NULL */
 	UB	*name;			/* whole, of its own (it goes into the applist written back); never NULL */
 	BOOL	listed;			/* in the applist; FALSE: offered for the object's kind */
+	char	*data;			/* its 固有データ, of its own; NULL none */
+	/* a TACL 付箋 (11.35.3): the script it runs, its leave, where it is */
+	BOOL	tacl;
+	TS_UUID	script;
+	char	*needs;			/* tessronos.tacl.needs of the script, parted by commas; of its own */
+	BOOL	own;			/* in the link's own applist (この仮身だけに付ける) */
+	INT	on;			/* 1 the object, 2 the document holding the link ("on":"container") */
+	BOOL	fresh;			/* to be sealed as 適用 writes it: dropped, pasted from a link, changed */
 } APP;
 
 /* A program of the program box, as 追加 offers it */
 typedef struct {
 	TS_UUID	uuid;
-	UB	id[IF_ID];
+	UB	*id;			/* whole, of its own */
 	UB	*name;			/* whole, of its own; NULL none */
 	UB	kind[16];
 	TS_UUID	*base;			/* its templates */
@@ -149,6 +173,16 @@ static APP		*g_app;
 static INT		g_napp, g_appcap, g_dflt = -1;
 static BOOL		g_apps_changed;
 static BOOL		g_lockable, g_lock_was;
+
+/* The link 管理情報 was started on, and the applist it has of its own (JSON, its &quot; made '"') */
+static BOOL		g_from_link;
+static char		*g_link_apl;
+static BOOL		g_link_tacl;		/* it had a TACL 付箋 of its own when the window opened */
+static BOOL		g_obj_script;		/* the object is a TACL script */
+static UB		*g_dflt0;		/* the id the object opened with when the window opened; NULL none */
+
+static void show_sel( void );
+static void link_read( void );
 
 static CONST TS_UUID	nobody;
 static CONST TS_UUID	u_system = OB_USER_SYSTEM_INIT;
@@ -168,7 +202,7 @@ static void say( CONST char *s )
 	}
 	line[n++] = '\n';
 	line[n] = 0;
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
@@ -247,20 +281,22 @@ static UB *meta_of( CONST TS_UUID *u, INT *p_n )
 	return m;
 }
 
-/* An object's name; 0 bytes when it has none that can be read */
+/*
+ * An object's name; 0 bytes when it has none. Asked by ob_ref_nam, which
+ * needs no right to the object: a user's account, whose metadata holds
+ * the password and is the system's alone, is still named by it.
+ */
 static INT name_of( CONST TS_UUID *u, UB *b, INT max )
 {
-	T_JSON	root;
-	UB	*m;
-	INT	n = 0, r = 0;
+	SZ	need = 0;
 
+	if ( max <= 0 ) return 0;
 	b[0] = 0;
-	if ( ( m = meta_of(u, &n) ) == NULL ) return 0;
-	if ( js_parse(m, n, &root) >= E_OK ) {
-		r = js_get_str(&root, "name", b, max);
+	if ( ob_ref_nam(u, b, (SZ)max, &need) < E_OK ) {
+		b[0] = 0;
+		return 0;
 	}
-	free(m);
-	return ( r > 0 ) ? r : 0;
+	return (INT)strlen((CONST char *)b);
 }
 
 /* The name a user or group is shown by */
@@ -562,7 +598,13 @@ static void show_apps( void )
 	for ( i = 0; i < g_napp; i++ ) {
 		k = put(txt[i], 0, IF_TEXT - 44, (CONST char *)g_app[i].name);
 		k = put(txt[i], k, IF_TEXT, "（");
-		k = put(txt[i], k, IF_TEXT - 40, (CONST char *)g_app[i].id);
+		if ( g_app[i].tacl ) {
+			/* a TACL 付箋: its name, the script's */
+			k = put(txt[i], k, IF_TEXT - 24, "TACL台本");
+			if ( g_app[i].own ) k = put(txt[i], k, IF_TEXT - 4, "、この仮身だけ");
+		} else {
+			k = put(txt[i], k, IF_TEXT - 40, (CONST char *)g_app[i].id);
+		}
 		if ( !g_app[i].listed ) k = put(txt[i], k, IF_TEXT - 4, "、実身の種類から");
 		(void)put(txt[i], k, IF_TEXT, "）");
 		names[i] = (CONST char *)txt[i];
@@ -575,6 +617,7 @@ static void show_apps( void )
 done:
 	free(txt);
 	free((void *)names);
+	show_sel();
 }
 
 /* A program chosen in the list: the object opens with it from now */
@@ -588,6 +631,7 @@ static void apps_follow( void )
 		ui_set_now(&ui, N_APPS, v + 1, v + 1);
 		ui_set_text(&ui, N_DFLT, (CONST char *)g_app[v].name);
 	}
+	show_sel();
 }
 
 /* ---------------------------------------------------------------- the programs */
@@ -621,12 +665,243 @@ static void app_add( CONST UB *id, CONST UB *name )
 	}
 	if ( !app_room(g_napp + 1) ) return;
 	g_app[g_napp].name = (UB *)strdup((CONST char *)name);
-	if ( g_app[g_napp].name == NULL ) return;
-	(void)put(g_app[g_napp].id, 0, IF_ID, (CONST char *)id);
+	g_app[g_napp].id = (UB *)strdup((CONST char *)id);
+	if ( g_app[g_napp].name == NULL || g_app[g_napp].id == NULL ) {
+		free(g_app[g_napp].name);
+		free(g_app[g_napp].id);
+		return;
+	}
 	g_app[g_napp].listed = TRUE;
+	g_app[g_napp].data = NULL;
+	g_app[g_napp].tacl = FALSE;
+	g_app[g_napp].needs = NULL;
+	g_app[g_napp].own = FALSE;
+	g_app[g_napp].on = 1;
+	g_app[g_napp].fresh = FALSE;
 	if ( g_dflt < 0 ) g_dflt = g_napp;
 	g_napp++;
 	g_apps_changed = TRUE;
+}
+
+static void app_clear( APP *a )
+{
+	free(a->name);
+	free(a->id);
+	free(a->data);
+	free(a->needs);
+	a->name = a->id = NULL;
+	a->data = a->needs = NULL;
+}
+
+/* ---------------------------------------------------------------- TACL 付箋 */
+
+/* The data of the entry "tacl" of an applist (JSON), unescaped, of its own; NULL none */
+static char *apl_tacl( CONST char *apl )
+{
+	T_JSON	root, e, d;
+	UB	*o;
+
+	if ( apl == NULL || apl[0] == 0 || js_parse((CONST UB *)apl, (INT)strlen(apl), &root) < E_OK
+	  || js_get(&root, TACL_APP_ID, &e) < E_OK || js_get(&e, "data", &d) < E_OK || js_type(&d) != JS_STRING ) {
+		return NULL;
+	}
+	o = (UB *)malloc((size_t)d.len + 1);
+	if ( o != NULL && js_str(&d, o, d.len + 1) < 0 ) {
+		free(o);
+		o = NULL;
+	}
+	return (char *)o;
+}
+
+/* The names of tessronos.tacl.needs of a script, parted by commas, of its own ("" none) */
+static char *needs_of( CONST TS_UUID *u )
+{
+	T_JSON	root, t, a, n, it;
+	UB	*m, w[32];
+	INT	len = 0;
+	char	*out = (char *)calloc(1, 256);
+
+	if ( out == NULL || ( m = meta_of(u, &len) ) == NULL ) return out;
+	if ( js_parse(m, len, &root) >= E_OK && js_get(&root, "tessronos", &t) >= E_OK && js_get(&t, "tacl", &a) >= E_OK
+	  && js_get(&a, "needs", &n) >= E_OK ) {
+		for ( it.s = NULL; js_next(&n, &it); ) {
+			if ( js_str(&it, w, sizeof(w)) <= 0 || strlen(out) + strlen((CONST char *)w) + 2 >= 256 ) continue;
+			if ( out[0] != 0 ) strcat(out, ",");
+			strcat(out, (CONST char *)w);
+		}
+	}
+	free(m);
+	return out;
+}
+
+/*
+ * Whether an object is a TACL script: the program it opens with is tacl,
+ * and that entry is no 付箋 of another script (its data has no link)
+ */
+static BOOL is_script( CONST TS_UUID *u )
+{
+	T_JSON	root, apl, it, d;
+	UB	*m;
+	INT	len = 0, at = 1;
+	BOOL	yes = FALSE;
+
+	if ( ( m = meta_of(u, &len) ) == NULL ) return FALSE;
+	if ( js_parse(m, len, &root) >= E_OK && js_get(&root, "applist", &apl) >= E_OK && js_type(&apl) == JS_OBJECT ) {
+		for ( it.s = NULL; js_next(&apl, &it); ) {
+			if ( js_type(&it) != JS_OBJECT || !js_get_bool(&it, "defaultOpen", FALSE) ) continue;
+			/* the key of this entry: the string just before its ':' */
+			{
+				CONST UB	*k = it.s - 1;
+
+				while ( k > apl.s && *k != '"' ) k--;
+				at = (INT)( k - apl.s );
+				while ( at > 0 && apl.s[at - 1] != '"' ) at--;
+				yes = (BOOL)( (INT)( k - apl.s ) - at == (INT)strlen(TACL_APP_ID)
+					      && strncmp((CONST char *)apl.s + at, TACL_APP_ID, strlen(TACL_APP_ID)) == 0 );
+			}
+			if ( yes && js_get(&it, "data", &d) >= E_OK ) {
+				UB	*s = (UB *)malloc((size_t)d.len + 1);
+
+				if ( s != NULL && js_str(&d, s, d.len + 1) >= 0 && strstr((CONST char *)s, "<link") != NULL ) yes = FALSE;
+				free(s);
+			}
+			break;
+		}
+	}
+	free(m);
+	return yes;
+}
+
+/* The words of a leave for the panel: 読む・操作 ...; "宣言なし" none */
+static void needs_words( CONST char *needs, UB *b, INT max )
+{
+	static CONST struct { CONST char *n, *w; } all[] = {
+		{ "read", "読む" }, { "operate", "操作" }, { "object", "実身" }, { "network", "ネットワーク" },
+		{ "person", "人に回す" }, { "device", "デバイス" }, { "objread", "ほかの実身を読む" },
+		{ "edit", "中身の書換え" }, { "network:local", "家庭・会社のネットワーク" },
+	};
+	CONST char	*p;
+	INT		i, k = 0;
+
+	b[0] = 0;
+	for ( i = 0; i < (INT)( sizeof(all) / sizeof(all[0]) ); i++ ) {
+		if ( needs == NULL || !tsl_scope_has(needs, all[i].n) ) continue;
+		if ( k > 0 ) k = put(b, k, max, "・");
+		k = put(b, k, max, all[i].w);
+	}
+	/* network:<host>: the host itself, as the panel that asks names it */
+	for ( p = needs; p != NULL && *p != 0; ) {
+		CONST char	*e = strchr(p, ',');
+		size_t		l = ( e != NULL ) ? (size_t)( e - p ) : strlen(p);
+
+		if ( l > 8 && strncmp(p, "network:", 8) == 0 && !( l == 13 && strncmp(p, "network:local", 13) == 0 ) ) {
+			char	*one = (char *)malloc(l - 8 + 1);
+
+			if ( one != NULL ) {
+				memcpy(one, p + 8, l - 8);
+				one[l - 8] = 0;
+				if ( k > 0 ) k = put(b, k, max, "・");
+				k = put(b, k, max, one);
+				free(one);
+			}
+		}
+		p = ( e != NULL ) ? e + 1 : NULL;
+	}
+	if ( k == 0 ) (void)put(b, 0, max, "宣言なし（尋ねずに動きます）");
+}
+
+/*
+ * A TACL 付箋 put in the list: of the script given, its 固有データ as
+ * copied (NULL: one made at 適用, sealed then); in the link's own
+ * applist with own. One there already in the same applist gives way to
+ * it, as an applist holds one entry of tacl.
+ */
+static INT tacl_add( CONST TS_UUID *script, CONST char *data, BOOL own )
+{
+	UB	nm[IF_TEXT];
+	INT	i, at = -1;
+
+	if ( name_of(script, nm, sizeof(nm)) <= 0 ) (void)put(nm, 0, sizeof(nm), "TACL");
+	for ( i = 0; i < g_napp; i++ ) {
+		if ( g_app[i].tacl && g_app[i].own == own ) at = i;
+	}
+	if ( at < 0 ) {
+		if ( !app_room(g_napp + 1) ) return -1;
+		at = g_napp++;
+		memset(&g_app[at], 0, sizeof(g_app[at]));
+	} else {
+		app_clear(&g_app[at]);
+	}
+	g_app[at].id = (UB *)strdup(TACL_APP_ID);
+	g_app[at].name = (UB *)strdup((CONST char *)nm);
+	g_app[at].data = ( data != NULL ) ? strdup(data) : NULL;
+	g_app[at].needs = needs_of(script);
+	g_app[at].listed = TRUE;
+	g_app[at].tacl = TRUE;
+	g_app[at].script = *script;
+	g_app[at].own = own;
+	g_app[at].on = ( data != NULL && strstr(data, "\"on\":\"container\"") != NULL ) ? 2 : 1;
+	g_app[at].fresh = (BOOL)( data == NULL );
+	if ( g_dflt < 0 ) g_dflt = at;
+	g_apps_changed = TRUE;
+	say("tacl added");
+	return at;
+}
+
+/* The parts under the list as the entry chosen says: its leave, what it works on, whose it is */
+static void show_sel( void )
+{
+	INT	s = ui_value(&ui, N_APPS) - 1;
+	BOOL	t = (BOOL)( s >= 0 && s < g_napp && g_app[s].tacl );
+	UB	b[IF_TEXT];
+
+	if ( t ) {
+		needs_words(g_app[s].needs, b, sizeof(b));
+	} else {
+		b[0] = 0;
+	}
+	ui_set_text(&ui, N_NEEDS, (CONST char *)b);
+	ui_set_value(&ui, N_ON, t ? g_app[s].on : 1);
+	ui_set_value(&ui, N_OWN, ( t && g_app[s].own ) ? 1 : 0);
+	/* the document holding the link: for a script's own 付箋 on its link in a document */
+	ui_off(&ui, N_ON, (BOOL)!( t && g_from_link && g_obj_script ));
+	ui_off(&ui, N_OWN, (BOOL)!( t && g_from_link && g_app[s].on != 2 ));
+	ui_show(&ui, N_OWN, g_from_link);
+}
+
+/* What is worked on, or whose it is, changed for the TACL 付箋 chosen */
+static void sel_change( INT num )
+{
+	INT	s = ui_value(&ui, N_APPS) - 1, i;
+
+	if ( s < 0 || s >= g_napp || !g_app[s].tacl ) return;
+	if ( num == N_ON ) {
+		g_app[s].on = ( ui_value(&ui, N_ON) == 2 ) ? 2 : 1;
+		if ( g_app[s].on == 2 ) g_app[s].own = TRUE;	/* only a link has a document holding it */
+	} else if ( num == N_OWN ) {
+		BOOL	own = (BOOL)( ui_value(&ui, N_OWN) != 0 );
+
+		/* the other applist's TACL 付箋, if any, gives way */
+		for ( i = 0; i < g_napp; i++ ) {
+			if ( i != s && g_app[i].tacl && g_app[i].own == own ) break;
+		}
+		if ( i < g_napp ) {
+			INT	r = i;
+
+			app_clear(&g_app[r]);
+			for ( ; i < g_napp - 1; i++ ) g_app[i] = g_app[i + 1];
+			g_napp--;
+			if ( g_dflt == r ) g_dflt = ( s > r ) ? s - 1 : s;
+			else if ( g_dflt > r ) g_dflt--;
+			if ( s > r ) s--;
+		}
+		g_app[s].own = own;
+	}
+	g_app[s].fresh = TRUE;
+	g_apps_changed = TRUE;
+	show_apps();
+	ui_set_value(&ui, N_APPS, s + 1);
+	show_sel();
 }
 
 /* The programs of the program box, with their kinds and templates: how many, *p_all to free with progs_free */
@@ -652,8 +927,10 @@ static INT progs_read( PROG **p_all )
 		INT	len = 0, b;
 
 		if ( ( m = meta_of(&lk[i], &len) ) == NULL ) continue;
-		if ( js_parse(m, len, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
-		  && js_get(&tf, "program", &g) >= E_OK && js_get_str(&g, "id", all[k].id, IF_ID) > 0 ) {
+		/* the id whole: never longer than the metadata it is in */
+		all[k].id = (UB *)malloc((size_t)len + 1);
+		if ( all[k].id != NULL && js_parse(m, len, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
+		  && js_get(&tf, "program", &g) >= E_OK && js_get_str(&g, "id", all[k].id, len + 1) > 0 ) {
 			all[k].uuid = lk[i];
 			/* the name whole: never longer than the metadata it is in */
 			all[k].name = (UB *)malloc((size_t)len + 1);
@@ -678,6 +955,9 @@ static INT progs_read( PROG **p_all )
 				}
 			}
 			k++;
+		} else {
+			free(all[k].id);
+			all[k].id = NULL;
 		}
 		free(m);
 	}
@@ -693,6 +973,7 @@ static void progs_free( PROG *all, INT n )
 	for ( i = 0; all != NULL && i < n; i++ ) {
 		free(all[i].base);
 		free(all[i].name);
+		free(all[i].id);
 	}
 	free(all);
 }
@@ -744,11 +1025,16 @@ static void copy_tag( INT sel )
 		return;
 	}
 	n = progs_read(&all);
-	for ( i = 0; i < n && strcmp((CONST char *)all[i].id, (CONST char *)g_app[sel].id) != 0; i++ ) ;
-	if ( i == n ) {
-		progs_free(all, n);
-		tell("このプログラムはシステムにありません", (CONST char *)g_app[sel].id);
-		return;
+	if ( g_app[sel].tacl ) {
+		/* a TACL 付箋: the link to its script, carrying the 付箋 (its leave as sealed here) */
+		i = n;
+	} else {
+		for ( i = 0; i < n && strcmp((CONST char *)all[i].id, (CONST char *)g_app[sel].id) != 0; i++ ) ;
+		if ( i == n ) {
+			progs_free(all, n);
+			tell("このプログラムはシステムにありません", (CONST char *)g_app[sel].id);
+			return;
+		}
 	}
 	lv = (T_VOBJ *)calloc(1, sizeof(T_VOBJ));
 	if ( lv != NULL && tad_parse((CONST UB *)head, (SZ)strlen(head), NULL, &frag) >= E_OK && frag != NULL ) {
@@ -756,10 +1042,21 @@ static void copy_tag( INT sel )
 		INT	band = tad_closed_h(IF_CHSZ, TAD_D_DEFAULT);
 		UB	*buf = NULL;
 		SZ	size = 0;
+		CONST UB *lname = ( i < n ) ? all[i].name : g_app[sel].name;
 
-		lv->target = all[i].uuid;
+		lv->target = ( i < n ) ? all[i].uuid : g_app[sel].script;
 		lv->recno = 0;
-		if ( tad_vobj_set(lv, TAD_W_NAME, all[i].name, -1) < E_OK ) {
+		if ( i == n && g_app[sel].data != NULL ) {
+			INT	al = js_apl_put(NULL, 0, TACL_APP_ID, g_app[sel].name, (CONST UB *)g_app[sel].data, 0, NULL, 0);
+			UB	*apl = ( al > 0 ) ? (UB *)malloc((size_t)al + 1) : NULL;
+
+			if ( apl != NULL && js_apl_put(NULL, 0, TACL_APP_ID, g_app[sel].name, (CONST UB *)g_app[sel].data, 0,
+						       apl, al + 1) > 0 ) {
+				(void)tad_vobj_set(lv, TAD_W_APPLIST, apl, al);
+			}
+			free(apl);
+		}
+		if ( tad_vobj_set(lv, TAD_W_NAME, lname, -1) < E_OK ) {
 			tell("メモリが足りないため、複写できませんでした", NULL);
 			tad_free(frag);
 			free(lv);
@@ -807,8 +1104,8 @@ static T_TAD *tray_frag( void )
 	SZ	asz = 0;
 	INT	i;
 
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
-		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) break;
+	for ( i = 0; ; i++ ) {
+		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) break;	/* past the last record of the set */
 		if ( inf.kind != TR_TAD || inf.size <= 0 ) continue;
 		b = (UB *)malloc((size_t)inf.size + 1);
 		if ( b == NULL ) break;
@@ -821,12 +1118,32 @@ static T_TAD *tray_frag( void )
 	return NULL;
 }
 
+/*
+ * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
+ * said it takes, again while a set put in meanwhile makes it more
+ */
+static T_TRSTSV *tray_stsv( void )
+{
+	T_TRSTSV	*s;
+	ER		n = tr_get_stsv(NULL, 0), got;
+
+	while ( n > 0 ) {
+		s = (T_TRSTSV *)malloc((size_t)n);
+		if ( s == NULL ) return NULL;
+		got = tr_get_stsv(s, n);
+		if ( got >= E_OK && got <= n ) return s;
+		free(s);
+		n = got;
+	}
+	return NULL;
+}
+
 static BOOL tray_has( void )
 {
-	T_TRSTS	*s = (T_TRSTS *)malloc(sizeof(T_TRSTS));
+	T_TRSTSV *s = tray_stsv();
 	BOOL	has = FALSE;
 
-	if ( s != NULL && tr_get_sts(s) >= E_OK && s->hand > 0 && s->hand <= TR_LEVELS
+	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel
 	  && s->set[s->hand].nrec > 0 ) {
 		has = TRUE;
 	}
@@ -857,6 +1174,28 @@ static void paste_tags( void )
 					break;
 				}
 			}
+			if ( k < np ) continue;
+			/* a TACL 付箋 copied (a link carrying one), or a script's link: as when it is dropped */
+			{
+				char	*apl = NULL, *d = NULL;
+				TS_UUID	scr;
+
+				if ( lv->vapplist != NULL && lv->vapplist_len > 0 ) {
+					apl = (char *)malloc((size_t)lv->vapplist_len + 1);
+					if ( apl != NULL ) {
+						memcpy(apl, lv->vapplist, (size_t)lv->vapplist_len);
+						apl[lv->vapplist_len] = 0;
+						d = apl_tacl(apl);
+					}
+				}
+				if ( d != NULL && tsl_data_script(d, &scr) ) {
+					if ( tacl_add(&scr, d, FALSE) >= 0 ) got++;
+				} else if ( is_script(&lv->target) ) {
+					if ( tacl_add(&lv->target, NULL, FALSE) >= 0 ) got++;
+				}
+				free(d);
+				free(apl);
+			}
 		}
 	}
 	if ( frag != NULL ) tad_free(frag);
@@ -864,7 +1203,65 @@ static void paste_tags( void )
 	free(lv);
 	progs_free(all, np);
 	if ( got == 0 ) {
-		tell("トレーにプログラムの付箋がありません", NULL);
+		tell("トレーに台本かプログラムの付箋がありません", NULL);
+	}
+}
+
+/*
+ * Links dropped on the window: on the list of 機能付箋 (付箋指定 shown),
+ * a script's link adds a TACL 付箋 and a program's link its 機能付箋;
+ * any other link is refused with a word on the message line. Let go
+ * elsewhere, nothing is taken.
+ */
+static void drop_in( void )
+{
+	T_OBDROP	*d = ui_drop(&ui);
+	PROG		*all = NULL;
+	INT		np, i, k, b, got = 0, bad = 0, at = -1;
+
+	if ( d == NULL ) return;
+	if ( ui_sheet(&ui) != SHEET_APPS || d->n <= 0 || d->x < LIST_L || d->x >= LIST_R || d->y < LIST_T || d->y >= LIST_B ) {
+		ui_drop_answer(&ui, d, OB_DR_REFUSE, "");
+		say("drop refused: not on the list");
+		return;
+	}
+	np = progs_read(&all);
+	for ( i = 0; i < d->n; i++ ) {
+		for ( k = 0; k < np; k++ ) {
+			BOOL	is = same_uuid(&all[k].uuid, &d->v[i].target);
+
+			for ( b = 0; !is && b < all[k].nbase; b++ ) is = same_uuid(&all[k].base[b], &d->v[i].target);
+			if ( is ) break;
+		}
+		if ( k < np ) {
+			app_add(all[k].id, all[k].name);
+			for ( at = 0; at < g_napp && strcmp((CONST char *)g_app[at].id, (CONST char *)all[k].id) != 0; at++ ) ;
+			got++;
+		} else if ( is_script(&d->v[i].target) ) {
+			at = tacl_add(&d->v[i].target, NULL, FALSE);
+			if ( at >= 0 ) got++;
+		} else {
+			bad++;
+		}
+	}
+	progs_free(all, np);
+	if ( got == 0 ) {
+		ui_drop_answer(&ui, d, OB_DR_REFUSE, "台本かプログラムの仮身をドロップしてください");
+		say("drop refused: no script or program");
+		return;
+	}
+	ui_drop_answer(&ui, d, OB_DR_ACCEPT, bad > 0 ? "台本かプログラムの仮身だけを加えました" : "機能付箋を加えました");
+	show_apps();
+	if ( at >= 0 && at < g_napp ) ui_set_value(&ui, N_APPS, at + 1);
+	show_sel();
+	if ( at >= 0 && at < g_napp && g_app[at].tacl ) {
+		char	line[IF_LOG];
+
+		snprintf(line, sizeof(line), "dropped tacl needs %s", ( g_app[at].needs != NULL && g_app[at].needs[0] != 0 )
+			 ? g_app[at].needs : "-");
+		say(line);
+	} else {
+		say("dropped program");
 	}
 }
 
@@ -933,7 +1330,7 @@ static void button( INT num )
 		if ( sel >= 0 && sel < g_napp && !g_app[sel].listed ) {
 			tell("実身の種類で選べるプログラムは削除できません", (CONST char *)g_app[sel].name);
 		} else if ( sel >= 0 && sel < g_napp ) {
-			free(g_app[sel].name);
+			app_clear(&g_app[sel]);
 			for ( i = sel; i < g_napp - 1; i++ ) g_app[i] = g_app[i + 1];
 			g_napp--;
 			if ( g_dflt == sel ) g_dflt = ( g_napp > 0 ) ? 0 : -1;
@@ -942,6 +1339,25 @@ static void button( INT num )
 			show_apps();
 		}
 		break;
+	case N_B_APP_UP:
+	case N_B_APP_DOWN: {
+		/* the 機能付箋 chosen moved a place up or down the list */
+		INT	to = ( num == N_B_APP_UP ) ? sel - 1 : sel + 1;
+		APP	t;
+
+		if ( sel < 0 || sel >= g_napp || to < 0 || to >= g_napp ) break;
+		t = g_app[sel];
+		g_app[sel] = g_app[to];
+		g_app[to] = t;
+		if ( g_dflt == sel ) g_dflt = to;
+		else if ( g_dflt == to ) g_dflt = sel;
+		g_apps_changed = TRUE;
+		show_apps();
+		ui_set_value(&ui, N_APPS, to + 1);
+		show_sel();
+		say(( num == N_B_APP_UP ) ? "moved up" : "moved down");
+		break;
+	}
 	default:
 		break;
 	}
@@ -1047,8 +1463,12 @@ static void load( void )
 	g_prt0 = ( g_prt != NULL ) ? prt_dup(g_prt) : NULL;
 	if ( g_prt == NULL || g_prt0 == NULL ) g_prt_ok = FALSE;
 
-	while ( g_napp > 0 ) free(g_app[--g_napp].name);
+	while ( g_napp > 0 ) {
+		g_napp--;
+		app_clear(&g_app[g_napp]);
+	}
 	g_dflt = -1;
+	link_read();
 	for ( i = 0; i < n; i++ ) {
 		req_init(&rq, DT_RQ_APPS);
 		rq.recno = i;
@@ -1058,20 +1478,124 @@ static void load( void )
 		n = (INT)an.how;
 		{
 			CONST UB	*t = dq_ans_text(&g_dq, DT_TAIL_TEXT);
-			char		id[IF_ID];
 
 			for ( k = 0; t[k] != 0 && t[k] != '\t'; k++ ) ;
-			if ( t[k] != '\t' || k >= IF_ID ) continue;	/* no program's id */
-			memcpy(id, t, (size_t)k);
-			id[k] = 0;
+			if ( t[k] != '\t' ) continue;	/* no program's id */
+			/* the id and the name, each whole */
+			g_app[g_napp].id = (UB *)malloc((size_t)k + 1);
 			g_app[g_napp].name = (UB *)strdup((CONST char *)t + k + 1);
-			if ( g_app[g_napp].name == NULL ) break;
-			(void)put(g_app[g_napp].id, 0, IF_ID, id);
+			if ( g_app[g_napp].name == NULL || g_app[g_napp].id == NULL ) {
+				free(g_app[g_napp].name);
+				free(g_app[g_napp].id);
+				break;
+			}
+			memcpy(g_app[g_napp].id, t, (size_t)k);
+			g_app[g_napp].id[k] = 0;
+		}
+		{
+			/* its 固有データ: the object's applist's, or the link's own for the link's TACL 付箋 */
+			APP		*a = &g_app[g_napp];
+			SZ		dl = 0;
+			CONST UB	*d = dq_ans_part(&g_dq, DT_TAIL_DATA, &dl);
+
+			a->data = NULL;
+			a->needs = NULL;
+			a->tacl = FALSE;
+			a->own = (BOOL)( ( an.flags & DT_F_LINK ) != 0 );
+			a->on = 1;
+			a->fresh = FALSE;
+			if ( a->own ) {
+				a->data = apl_tacl(g_link_apl);
+			} else if ( d != NULL && dl > 0 ) {
+				a->data = (char *)malloc((size_t)dl + 1);
+				if ( a->data != NULL ) {
+					memcpy(a->data, d, (size_t)dl);
+					a->data[dl] = 0;
+				}
+			}
+			if ( strcmp((CONST char *)a->id, TACL_APP_ID) == 0 && a->data != NULL
+			  && tsl_data_script(a->data, &a->script) ) {
+				a->tacl = TRUE;
+				a->needs = needs_of(&a->script);
+				a->on = ( strstr(a->data, "\"on\":\"container\"") != NULL ) ? 2 : 1;
+			}
 		}
 		g_app[g_napp].listed = (BOOL)( ( an.flags & DT_F_KIND ) == 0 );
 		if ( ( an.flags & DT_F_DEFAULT ) != 0 ) g_dflt = g_napp;
 		g_napp++;
 	}
+	/* the link's own TACL 付箋 when the object's applist has one too: listed after the object's */
+	if ( g_link_tacl ) {
+		char	*d = apl_tacl(g_link_apl);
+		TS_UUID	scr;
+		BOOL	there = FALSE;
+
+		for ( i = 0; i < g_napp; i++ ) there = there || ( g_app[i].tacl && g_app[i].own );
+		if ( !there && d != NULL && tsl_data_script(d, &scr) ) {
+			INT	at = tacl_add(&scr, d, TRUE);
+
+			if ( at >= 0 ) {
+				T_JSON	root, e;
+				UB	nm[IF_TEXT];
+
+				/* its name as the link's applist says it */
+				if ( js_parse((CONST UB *)g_link_apl, (INT)strlen(g_link_apl), &root) >= E_OK
+				  && js_get(&root, TACL_APP_ID, &e) >= E_OK && js_get_str(&e, "name", nm, sizeof(nm)) > 0 ) {
+					free(g_app[at].name);
+					g_app[at].name = (UB *)strdup((CONST char *)nm);
+				}
+			}
+		}
+		free(d);
+	}
+	g_dflt0 = ( g_dflt >= 0 && g_dflt < g_napp && !g_app[g_dflt].own ) ? (UB *)strdup((CONST char *)g_app[g_dflt].id) : NULL;
+	g_apps_changed = FALSE;
+}
+
+/* The link 管理情報 was started on: the applist it has of its own, read from its record */
+static void link_read( void )
+{
+	UB	*r = NULL;
+	T_TAD	*doc = NULL;
+	T_VOBJ	*lv;
+	INT	len;
+
+	free(g_link_apl);
+	g_link_apl = NULL;
+	g_link_tacl = FALSE;
+	g_from_link = (BOOL)( !same_uuid(&arg.parent, &nobody) && !same_uuid(&arg.vobjid, &nobody) );
+	g_obj_script = is_script(&g_obj);
+	if ( !g_from_link ) return;
+	lv = (T_VOBJ *)calloc(1, sizeof(T_VOBJ));
+	len = ui_rec_all(&arg.parent, 0, 0, &r);
+	if ( lv != NULL && len > 0 && tad_parse(r, len, NULL, &doc) >= E_OK && doc != NULL
+	  && tad_lnk_find(doc, &arg.vobjid, lv) >= E_OK && lv->vapplist != NULL && lv->vapplist_len > 0 ) {
+		SZ	i, k = 0, n = (SZ)lv->vapplist_len;
+
+		g_link_apl = (char *)malloc((size_t)n + 1);
+		for ( i = 0; g_link_apl != NULL && i < n; ) {
+			if ( i + 5 < n && memcmp(lv->vapplist + i, "&quot;", 6) == 0 ) {
+				g_link_apl[k++] = '"';
+				i += 6;
+			} else {
+				g_link_apl[k++] = (char)lv->vapplist[i++];
+			}
+		}
+		if ( g_link_apl != NULL ) g_link_apl[k] = 0;
+		{
+			char	*d = apl_tacl(g_link_apl);
+			TS_UUID	s;
+
+			g_link_tacl = (BOOL)( d != NULL && tsl_data_script(d, &s) );
+			free(d);
+		}
+	}
+	if ( doc != NULL ) tad_free(doc);
+	if ( lv != NULL ) {
+		tad_vobj_clear(lv);
+		free(lv);
+	}
+	free(r);
 }
 
 /* What the desktop says of 起動固定, and where the window the link was chosen in stands */
@@ -1089,8 +1613,154 @@ static void lock_state( INT *p_x, INT *p_y )
 		g_lockable = (BOOL)( ( an.flags & DT_F_LOCKABLE ) != 0 );
 		g_lock_was = (BOOL)( ( an.flags & DT_F_KEEP ) != 0 );
 	}
+	say(!g_lockable ? "keep cannot be set" : g_lock_was ? "keep on" : "keep off");
 	*p_x = ( an.look.w >= 0 ) ? an.look.w + 40 : 80;
 	*p_y = ( an.look.h >= 0 ) ? an.look.h + 40 : 80;
+}
+
+/* The arguments of a TACL 付箋 as they are written, with "on":"container" put in or taken out */
+static char *args_on( CONST char *data, INT on )
+{
+	CONST char	*a = NULL;
+	size_t		al = 0;
+	char		*o, *p;
+	CONST char	*key = "\"on\":\"container\"";
+
+	(void)tsl_part(data, "args", &a, &al);
+	o = (char *)malloc(al + 32);
+	if ( o == NULL ) return NULL;
+	memcpy(o, ( a != NULL ) ? a : "", al);
+	o[al] = 0;
+	p = strstr(o, key);
+	if ( on == 2 && p == NULL ) {
+		if ( al == 0 || strcmp(o, "{}") == 0 ) {
+			strcpy(o, "{\"on\":\"container\"}");
+		} else if ( o[0] == '{' ) {
+			memmove(o + 1 + strlen(key) + 1, o + 1, strlen(o + 1) + 1);
+			memcpy(o + 1, key, strlen(key));
+			o[1 + strlen(key)] = ',';
+		}
+	} else if ( on != 2 && p != NULL ) {
+		size_t	kl = strlen(key);
+
+		if ( p[kl] == ',' ) kl++;
+		else if ( p > o && p[-1] == ',' ) {
+			p--;
+			kl++;
+		}
+		memmove(p, p + kl, strlen(p + kl) + 1);
+		if ( strcmp(o, "{}") == 0 ) o[0] = 0;
+	}
+	return o;
+}
+
+/*
+ * A TACL 付箋 sealed for the leave its script declares, by the person who
+ * gives it with 適用 (11.35.3): its 固有データ made anew with the
+ * script's link, its arguments and the seal of where it is kept (the
+ * object's applist, or the link's own)
+ */
+static BOOL tacl_seal( APP *a )
+{
+	T_OBCRD		*crd = (T_OBCRD *)malloc(sizeof(T_OBCRD));
+	char		scope[TSL_SCOPE_MAX], hash[TSL_HASH_HEX], *seal = (char *)malloc(TSL_SEAL_TEXT);
+	char		*args = args_on(a->data, a->on), *d0, *d1 = NULL;
+	TS_UUID		user = nobody;
+	CONST TS_UUID	*holder = a->own ? &arg.parent : &g_obj;
+	CONST TS_UUID	*vobjid = a->own ? &arg.vobjid : &nobody;
+	ER		er = E_NOMEM;
+
+	if ( crd != NULL && ob_get_crd(crd) >= E_OK ) user = crd->user;
+	free(crd);
+	/* the script with every module it imports, as the run hashes them (tacl_host.c seal_now) */
+	er = tsl_digest(&a->script, tsl_read_rec0, NULL, hash);
+	if ( er >= E_OK && tsl_scope_of(( a->needs != NULL ) ? a->needs : "", scope, sizeof(scope)) < 0 ) er = E_LIMIT;
+	d0 = ( er >= E_OK ) ? tsl_data_make(&a->script, (CONST char *)a->name, args, NULL) : NULL;
+	if ( er >= E_OK ) er = E_NOMEM;
+	if ( d0 != NULL && seal != NULL ) {
+		er = tsl_seal_make(seal, scope, &user, hash, &a->script, d0, holder, vobjid);
+		if ( er >= E_OK ) {
+			d1 = tsl_data_sealed(d0, seal);
+			if ( d1 == NULL ) er = E_NOMEM;
+		}
+	}
+	if ( er >= E_OK ) {
+		free(a->data);
+		a->data = d1;
+		a->fresh = FALSE;
+	}
+	{
+		char	line[80];
+
+		snprintf(line, sizeof(line), "tacl sealed %s (%d)", a->own ? "for the link" : "for the object", (INT)er);
+		say(line);
+	}
+	free(d0);
+	free(args);
+	free(seal);
+	return (BOOL)( er >= E_OK );
+}
+
+/*
+ * The applist of the link 管理情報 was started on, its TACL 付箋 as the
+ * list says now: put (the one it opens with, and fixed to it, when it is
+ * the one chosen), or taken off; the desktop has it written
+ * (DT_RQ_INFO_LINK). Nothing is asked when the link had none and has none.
+ */
+static BOOL link_write( BOOL own_dflt )
+{
+	T_DTREQ	rq;
+	T_DTANS	an;
+	APP	*o = NULL;
+	INT	i, n, n2;
+	UB	*apl, *apl2 = NULL;
+	CONST UB *src = (CONST UB *)( g_link_apl != NULL ? g_link_apl : "" );
+	ER	er;
+
+	for ( i = 0; i < g_napp; i++ ) {
+		if ( g_app[i].tacl && g_app[i].own ) o = &g_app[i];
+	}
+	if ( o == NULL && !g_link_tacl ) return TRUE;
+	/* taken off first, so that one put again does not keep being the one it opens with */
+	n = js_apl_put(src, (INT)strlen((CONST char *)src), TACL_APP_ID, NULL, NULL, JS_APL_DEL, NULL, 0);
+	apl = ( n >= 0 ) ? (UB *)malloc((size_t)n + 1) : NULL;
+	if ( apl == NULL || js_apl_put(src, (INT)strlen((CONST char *)src), TACL_APP_ID, NULL, NULL, JS_APL_DEL, apl, n + 1) < 0 ) {
+		free(apl);
+		return FALSE;
+	}
+	if ( o != NULL ) {
+		UINT	f = own_dflt ? ( JS_APL_DFLT | JS_APL_LOCK ) : 0;
+
+		n2 = js_apl_put(apl, n, TACL_APP_ID, o->name, (CONST UB *)( o->data != NULL ? o->data : "" ), f, NULL, 0);
+		apl2 = ( n2 > 0 ) ? (UB *)malloc((size_t)n2 + 1) : NULL;
+		if ( apl2 == NULL || js_apl_put(apl, n, TACL_APP_ID, o->name, (CONST UB *)( o->data != NULL ? o->data : "" ), f,
+						apl2, n2 + 1) < 0 ) {
+			free(apl);
+			free(apl2);
+			return FALSE;
+		}
+		free(apl);
+		apl = apl2;
+		n = n2;
+	}
+	req_init(&rq, DT_RQ_INFO_LINK);
+	/* an applist with nothing in it: the link has none */
+	(void)dq_part(&g_dq, DT_TAIL_DATA, apl, ( n == 2 && apl[0] == '{' && apl[1] == '}' ) ? 0 : n);
+	er = ask_desktop(&rq, &an, 5000);
+	{
+		char	line[80];
+
+		snprintf(line, sizeof(line), "link tacl %s (%d)", ( o != NULL ) ? "set" : "taken off", (INT)er);
+		say(line);
+	}
+	if ( er >= E_OK ) {
+		free(g_link_apl);
+		g_link_apl = (char *)apl;
+		g_link_tacl = (BOOL)( o != NULL );
+		return TRUE;
+	}
+	free(apl);
+	return FALSE;
 }
 
 /* What was set, written: FALSE when the protection could not be */
@@ -1098,7 +1768,7 @@ static BOOL apply( void )
 {
 	T_DTREQ	rq;
 	T_DTANS	an;
-	BOOL	ok = TRUE, lock;
+	BOOL	ok = TRUE, lock, own_dflt;
 	INT	r, c, i, n, at;
 
 	if ( g_prt_ok ) {
@@ -1116,12 +1786,25 @@ static BOOL apply( void )
 			ok = FALSE;
 		}
 	}
+	/* the TACL 付箋 put or changed here sealed as the person gives its leave by 適用 */
+	for ( i = 0; i < g_napp && g_apps_changed; i++ ) {
+		if ( g_app[i].tacl && g_app[i].fresh && !tacl_seal(&g_app[i]) ) ok = FALSE;
+	}
+	own_dflt = (BOOL)( g_dflt >= 0 && g_dflt < g_napp && g_app[g_dflt].own );
 	if ( g_apps_changed ) {
 		/* the applist's own, and the one it opens with when it is one of its kind */
+		INT	odflt = g_dflt;
+
+		if ( own_dflt ) {
+			/* the link's own 付箋 opens it, from the link only: the object keeps the one it had */
+			for ( odflt = -1, i = 0; g_dflt0 != NULL && i < g_napp; i++ ) {
+				if ( !g_app[i].own && strcmp((CONST char *)g_app[i].id, (CONST char *)g_dflt0) == 0 ) odflt = i;
+			}
+		}
 		req_init(&rq, DT_RQ_INFO_APPS);
 		for ( i = n = 0, at = -1; i < g_napp; i++ ) {
-			if ( !g_app[i].listed && i != g_dflt ) continue;
-			if ( i == g_dflt ) at = n;
+			if ( g_app[i].own || ( !g_app[i].listed && i != odflt ) ) continue;
+			if ( i == odflt ) at = n;
 			n++;
 		}
 		{
@@ -1130,7 +1813,8 @@ static BOOL apply( void )
 			char	*t;
 
 			for ( i = 0; i < g_napp; i++ ) {
-				cap += (SZ)strlen((CONST char *)g_app[i].id) + (SZ)strlen((CONST char *)g_app[i].name) + 2;
+				cap += (SZ)strlen((CONST char *)g_app[i].id) + (SZ)strlen((CONST char *)g_app[i].name) + 3
+				     + ( g_app[i].data != NULL ? (SZ)strlen(g_app[i].data) : 0 );
 			}
 			t = (char *)malloc((size_t)cap);
 			if ( t == NULL ) {
@@ -1138,22 +1822,35 @@ static BOOL apply( void )
 			} else {
 				at_c = snprintf(t, (size_t)cap, "%d", at);
 				for ( i = 0; i < g_napp; i++ ) {
-					if ( !g_app[i].listed && i != g_dflt ) continue;
+					if ( g_app[i].own || ( !g_app[i].listed && i != odflt ) ) continue;
 					at_c += snprintf(t + at_c, (size_t)( cap - at_c ), "\n%s\t%s",
 							 (CONST char *)g_app[i].id, (CONST char *)g_app[i].name);
+					/* its 固有データ, with no tab or line feed in it */
+					if ( g_app[i].data != NULL && g_app[i].data[0] != 0 && strchr(g_app[i].data, '\t') == NULL
+					  && strchr(g_app[i].data, '\n') == NULL ) {
+						at_c += snprintf(t + at_c, (size_t)( cap - at_c ), "\t%s", g_app[i].data);
+					}
 				}
 				(void)dq_part(&g_dq, DT_TAIL_TEXT, (CONST UB *)t, at_c);
 				free(t);
 				if ( ask_desktop(&rq, &an, 5000) < E_OK ) ok = FALSE;
 			}
 		}
+		/* the link's own applist: its TACL 付箋 put, changed or taken off */
+		if ( g_from_link && !link_write(own_dflt) ) ok = FALSE;
 	}
 	/* fixed or let go; still fixed with another default chosen, fixed to that one */
 	lock = (BOOL)( ui_value(&ui, N_LOCK) != 0 );
-	if ( g_lockable && ( lock != g_lock_was || ( lock && g_apps_changed ) ) ) {
+	if ( own_dflt ) {
+		/* the link opens with its own 付箋, which link_write fixed it to */
+	} else if ( g_lockable && ( lock != g_lock_was || ( lock && g_apps_changed ) ) ) {
 		req_init(&rq, DT_RQ_INFO_KEEP);
 		rq.flags = lock ? DT_F_KEEP : 0;
-		(void)ask_desktop(&rq, &an, 5000);
+		if ( ask_desktop(&rq, &an, 5000) < E_OK ) {
+			ok = FALSE;
+		} else {
+			say(lock ? "keep set on" : "keep set off");
+		}
 	}
 	return ok;
 }
@@ -1224,6 +1921,10 @@ static void event( CONST T_OBNTM *m )
 		break;
 	case UI_EV_CHANGE:
 		if ( num == N_APPS ) apps_follow();
+		else if ( num == N_ON || num == N_OWN ) sel_change(num);
+		break;
+	case UI_EV_DROP:
+		drop_in();
 		break;
 	case UI_EV_BUTTON:
 		if ( num == N_OK ) {
@@ -1335,7 +2036,13 @@ int main( void )
 	ui_close(&ui);
 	free(g_prt);
 	free(g_prt0);
+	while ( g_napp > 0 ) {
+		g_napp--;
+		app_clear(&g_app[g_napp]);
+	}
 	free(g_app);
+	free(g_link_apl);
+	free(g_dflt0);
 	say("closed");
 	return 0;
 }

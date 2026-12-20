@@ -11,7 +11,7 @@
  *	igt12.h
  *	The 12th generation of Intel's graphics: its state as the firmware
  *	left it, only read (igt12.c), and with IGT12=1 the formats of its
- *	execlists (igt12_fmt.c) (docs/tessronos/13-gpu.md 13.11.16).
+ *	execlists (igt12_fmt.c) (docs/design/13-gpu.md 13.11.16).
  */
 
 #ifndef _DEVICE_GPU_INTEL_IGT12_H_

@@ -117,6 +117,55 @@ LOCAL CONST XEXT *ext_of( CONST UB *name )
 	return NULL;
 }
 
+/*
+ * Whether the first bytes of a file with no extension are a text: UTF-8
+ * throughout (a letter the bytes looked at end in the middle of is let
+ * be), no NUL, and fewer than one in a hundred letters a control other
+ * than tab, LF, CR, ESC and FF. Only TEXT_LOOK bytes are looked at.
+ */
+#define TEXT_LOOK	( 8 * 1024 )
+
+LOCAL BOOL looks_text( CONST UB *s, INT n )
+{
+	INT	i = 0, k, j, ctl = 0, letters = 0;
+	UW	c;
+
+	if ( n > TEXT_LOOK ) n = TEXT_LOOK;
+	if ( n <= 0 ) return FALSE;
+	while ( i < n ) {
+		c = s[i];
+		if ( c == 0 ) return FALSE;
+		if ( c < 0x80 ) {
+			if ( ( c < 0x20 || c == 0x7F ) && c != '\t' && c != '\n' && c != '\r' && c != 0x1B && c != 0x0C ) ctl++;
+			letters++;
+			i++;
+			continue;
+		}
+		if ( c >= 0xC2 && c <= 0xDF ) {
+			k = 2;
+			c &= 0x1F;
+		} else if ( c >= 0xE0 && c <= 0xEF ) {
+			k = 3;
+			c &= 0x0F;
+		} else if ( c >= 0xF0 && c <= 0xF4 ) {
+			k = 4;
+			c &= 0x07;
+		} else {
+			return FALSE;
+		}
+		for ( j = 1; j < k; j++ ) {
+			if ( i + j >= n ) return (BOOL)( n == TEXT_LOOK && ctl * 100 < letters );
+			if ( ( s[i + j] & 0xC0 ) != 0x80 ) return FALSE;
+			c = ( c << 6 ) | ( s[i + j] & 0x3F );
+		}
+		if ( ( k == 3 && c < 0x800 ) || ( k == 4 && ( c < 0x10000 || c > 0x10FFFF ) )
+		  || ( c >= 0xD800 && c <= 0xDFFF ) ) return FALSE;
+		letters++;
+		i += k;
+	}
+	return (BOOL)( ctl * 100 < letters );
+}
+
 /* What a file is, from its first bytes and then its name */
 LOCAL UINT kind_of( CONST UB *name, CONST UB *head, INT n, CONST char **p_type )
 {
@@ -158,6 +207,11 @@ LOCAL UINT kind_of( CONST UB *name, CONST UB *head, INT n, CONST char **p_type )
 	if ( x != NULL && x->kind != K_TAD && x->kind != K_ELF && x->kind != K_FONT ) {
 		*p_type = x->mediatype;
 		return x->kind;
+	}
+	/* a name with no extension (Makefile, README, a script): a text when its bytes look like one */
+	if ( name[ext_at(name)] == 0 && looks_text(head, n) ) {
+		*p_type = "text/plain";
+		return K_TEXT;
 	}
 	*p_type = "application/octet-stream";
 	return K_BINARY;
@@ -286,6 +340,10 @@ LOCAL void put_apps( XFU *x, XBUF *w, INT app )
 	if ( app == XFU_APP_LIST ) {
 		list[n++] = XFU_APP_LIST;
 		list[n++] = XFU_APP_FIG;
+	} else if ( app == XFU_APP_CODE ) {
+		/* a text opens in コード編集; 基本文章編集 stays to be chosen by 〈実行〉 */
+		list[n++] = XFU_APP_CODE;
+		list[n++] = XFU_APP_TEXT;
 	} else if ( app != XFU_APP_NONE ) {
 		list[n++] = app;
 	}
@@ -747,7 +805,7 @@ LOCAL ER imp_file( XFU *x, CONST UB *path, CONST UB *file, D mtime, UINT as, TS_
 	f.size = 0;
 	f.mtime = mtime;
 	f.enc = TXC_AUTO;
-	er = make_obj(x, stem, ( kind == K_TEXT ) ? XFU_APP_TEXT : ( kind == K_IMAGE ) ? XFU_APP_FIG
+	er = make_obj(x, stem, ( kind == K_TEXT ) ? XFU_APP_CODE : ( kind == K_IMAGE ) ? XFU_APP_FIG
 			       : ( kind == K_ARCHIVE ) ? XFU_APP_ARCHIVE : XFU_APP_NONE, kind, &f, 2, p_uuid);
 	if ( er < E_OK ) {
 		(void)t->close(t->ctx, h);

@@ -1,4 +1,4 @@
-# 大きな図形 (docs/private/fixed-buffer-audit.md 10), for tools/ui_run.py:
+# 大きな図形, for tools/ui_run.py:
 # a figure of 10000 rectangles and two lines of 2000 points each (more than
 # the 256 shapes and 1024 points a shape the figure editor took before),
 # made as a copy of 画用紙 (mkbig) and opened by 基本図形編集 (a process);

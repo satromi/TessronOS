@@ -12,7 +12,7 @@
  *	マイクロカード: the cards, their record, searching, sorting, marks,
  *	writing out, reading in and merging (design 11.18)
  *
- *	A database is a list of fields (at most MC_FIELD_MAX, each named,
+ *	A database is a list of fields (as many as it has, each named,
  *	of a kind -- 文字, 数値 or 仮身 -- with its largest size and its width
  *	in the list) and a list of cards, each holding a value for every
  *	field: a text, a number's digits, or the <link> element of one link.
@@ -43,16 +43,22 @@
 #include "../calendar/cal_tad.h"
 #include "../calc/calc_tad.h"
 
-#define MC_FIELD_MAX	64		/* fields of a card */
 #define MC_NAME_LETTERS	8		/* letters of a field's name */
 #define MC_NAME_MAX	40		/* bytes of a field's name, with its terminator */
-#define MC_TEXT_MAX	500		/* letters of a text */
 #define MC_NUM_MAX	20		/* digits of a number, its point and sign among them */
 #define MC_LINK_LETTERS	30		/* the width a link is given, in letters */
-#define MC_LINK_MAX	2000		/* links in one object */
-#define MC_CARD_MAX	30000		/* cards of one object */
 #define MC_WIDTH_MAX	50		/* letters a field is shown in the list */
-#define MC_VALUE_MAX	( MC_TEXT_MAX * 4 + 1 )	/* bytes of a text, with its terminator */
+
+/*
+ * What the records of 超漢字 and B-right/V hold (version 0x100): a
+ * database inside these is written as they write it, one past them
+ * with the format's version 0x200 and the extension record (mc_bin.c)
+ */
+#define MC_V1_FIELDS	64		/* fields */
+#define MC_V1_TEXT	500		/* letters of a text field */
+#define MC_V1_CARDS	30000		/* cards */
+#define MC_V1_LINKS	2000		/* links */
+#define MC_V1_PRINT	63		/* bytes of a layout's name, ヘッダ and フッタ the 0x100 reader holds */
 
 /* The kinds of field */
 #define MC_T_TEXT	0
@@ -88,17 +94,15 @@ typedef struct {
 } MCVIEW;
 
 /* How the cards are put on paper with a layout: 印刷設定 */
-#define MC_PRINT_MAX	16
-#define MC_LAYOUT_NAME	64
 typedef struct {
-	UB	layout[MC_LAYOUT_NAME];	/* the layout's name; "" 一覧表(標準形式) */
+	UB	*layout;		/* the layout's name, any length; "" 一覧表(標準形式) (mc_print_text) */
 	INT	across, down;		/* cards on a page each way */
 	INT	gapx, gapy;		/* from one card's left (top) to the next's, in 0.1 mm */
 	BOOL	downfirst;		/* the cards go down a column first */
 	INT	paper;			/* MC_PAPER_* */
 	BOOL	turn;			/* the paper on its side */
 	INT	margin[4];		/* top, bottom, left, right, mm */
-	UB	head[64], foot[64];	/* ヘッダ and フッタ, with the % letters of the pages */
+	UB	*head, *foot;		/* ヘッダ and フッタ, with the % letters of the pages, any length */
 } MCPRINT;
 
 #define MC_PAPER_A4	0
@@ -110,15 +114,16 @@ typedef struct {
 #define MC_PAPERS	6
 
 typedef struct {
-	MCFIELD	f[MC_FIELD_MAX];
-	INT	nf;
+	MCFIELD	*f;			/* the fields, room for fcap */
+	INT	nf, fcap;
 	MCCARD	**c;
 	INT	n, cap;
 	MCVIEW	view;
 	UB	*layout;		/* 印刷書式: the <link> of the layout cabinet, NULL none */
 	INT	layoutlen;
-	MCPRINT	pr[MC_PRINT_MAX];
-	INT	npr;
+	MCPRINT	**pr;			/* a 印刷設定 for each layout, room for prcap */
+	INT	npr, prcap;
+	MCPRINT	spare;			/* what mc_print_of answers without memory for another */
 	BOOL	searching;		/* the search state */
 } MCDB;
 
@@ -154,7 +159,17 @@ IMPORT BOOL mc_wide( UINT c );				/* a letter of full width */
 IMPORT void mc_init( MCDB *db );
 IMPORT void mc_clear( MCDB *db );		/* everything given back; no fields, no cards */
 IMPORT void mc_view_default( MCVIEW *v );
-IMPORT void mc_print_default( MCPRINT *p, CONST UB *layout );
+/*
+ * A 印刷設定 holds its three texts in memory made for their length (an
+ * empty one is a shared "", never given back); mc_print_default makes
+ * the settings of a layout new without looking at what p held, and
+ * answers FALSE, the layout's name left empty, without memory for the
+ * name. mc_print_free gives the texts back and leaves p empty.
+ */
+IMPORT BOOL mc_print_default( MCPRINT *p, CONST UB *layout );
+IMPORT void mc_print_free( MCPRINT *p );
+/* *slot made a copy of the first n bytes of s (up to its 0); FALSE and unchanged without memory */
+IMPORT BOOL mc_print_text( UB **slot, CONST UB *s, INT n );
 IMPORT MCPRINT *mc_print_of( MCDB *db, CONST UB *layout );	/* made when there is none */
 
 /* ---------------------------------------------------------------- the records (mc_bin.c) */
@@ -164,7 +179,8 @@ IMPORT MCPRINT *mc_print_of( MCDB *db, CONST UB *layout );	/* made when there is
 #define MC_SUB_CARDS	2		/* カードデータレコード */
 #define MC_SUB_INDEX	3		/* インデックスデータレコード */
 #define MC_SUB_VOBJ	4		/* 仮身データレコード */
-#define MC_SUBS		5
+#define MC_SUB_EXT	5		/* the extension record of version 0x200 */
+#define MC_SUBS		6
 
 /* The records of a database object as they were read; NULL those it does not have */
 typedef struct {
@@ -211,6 +227,11 @@ IMPORT CONST UB *mc_get( CONST MCCARD *c, INT f );
 
 /* What a value shows, as text: a link its object's name; its length */
 IMPORT INT  mc_shown( CONST MCDB *db, CONST MCCARD *c, INT f, UB *out, INT max );
+/* The same whole, in memory of mc_alloc (mc_free it), its length in *p_n; NULL for none, and *p_n -1 without memory */
+IMPORT UB   *mc_shown_all( CONST MCDB *db, CONST MCCARD *c, INT f, INT *p_n );
+
+/* Room for n fields: FALSE without memory */
+IMPORT BOOL mc_fields_room( MCDB *db, INT n );
 
 /* A number's digits as they are kept ("-12.5"); its length, -1 when it is not a number */
 IMPORT INT  mc_num_norm( CONST UB *s, INT n, UB *out, INT max );
@@ -392,7 +413,8 @@ typedef struct {
 /*
  * The writer to 印刷 (mc_prn.c): each page made a record of xmlTAD of
  * its own on the 印刷設定's paper and handed to put, in mem (max bytes)
- * the caller gives. er is the first thing that went wrong.
+ * the caller gives, or for a longer page in memory of its own. er is
+ * the first thing that went wrong.
  */
 typedef struct {
 	ER	(*put)( void *arg, CONST UB *xml, INT n );
@@ -422,8 +444,9 @@ IMPORT INT  mc_pages( CONST MCDB *db, CONST MCPRINT *p, BOOL fig, BOOL list, INT
 
 /*
  * The cards idx[0..n) merged into the layout x (its record 0; NULL the
- * list as it is shown), page by page into the sink: E_OK, E_LIMIT past
- * 500 pages.
+ * list as it is shown), page by page into the sink: E_OK, E_NOMEM
+ * when memory runs out. A page is written in work (wmax bytes), or
+ * in memory of its own twice as large while it does not fit.
  */
 IMPORT ER   mc_merge( CONST MCDB *db, CONST MCPRINT *p, CONST UB *x, INT xn, CONST INT *idx, INT n,
 		      CONST MCMINFO *mi, CONST MCSINK *sink, UB *work, INT wmax );

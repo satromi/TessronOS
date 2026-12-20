@@ -48,9 +48,11 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include <ts/bt.h>
+#include <ts/sysnote.h>
 #include "../usb/usbdev.h"
 #include "btint.h"
 #include "bt_crypto.h"
@@ -237,7 +239,7 @@ LOCAL void smp_fail( BTC *c, PEER *p, LES *s, UB why )
 	b[0] = SMP_FAILED;
 	b[1] = why;
 	smp_send(c, p, b, 2);
-	tm_printf((UB *)"bt: \"%s\": LE pairing given up, reason %02x\n", p->name, why);
+	DLOG(BT, (UB *)"bt: \"%s\": LE pairing given up, reason %02x\n", p->name, why);
 	s->st = S_IDLE;
 	le_drop(c, p, 0x05);
 }
@@ -327,7 +329,7 @@ LOCAL void smp_done( BTC *c, PEER *p, LES *s )
 	s->st = S_DONE;
 	p->have_key = TRUE;
 	p->keep_wait = TRUE;
-	tm_printf((UB *)"bt: \"%s\": LE pairing done, %s, key of %d bytes; kept if a service of it is used\n", p->name,
+	DLOG(BT, (UB *)"bt: \"%s\": LE pairing done, %s, key of %d bytes; kept if a service of it is used\n", p->name,
 		  p->le_sc ? "Secure Connections" : "the older pairing", p->key_sz);
 	gatt_start(c, p);
 }
@@ -340,7 +342,11 @@ LOCAL void le_used( PEER *p, CONST char *what )
 	if ( !p->keep_wait ) return;
 	p->keep_wait = FALSE;
 	er = knl_btx_keep(p);
-	tm_printf((UB *)"bt: \"%s\": used as %s: kept (%d)\n", p->name, what, (INT)er);
+	DLOG(BT, (UB *)"bt: \"%s\": used as %s: kept (%d)\n", p->name, what, (INT)er);
+	if ( er < E_OK ) {
+		knl_btx_note(SN_WARN, "bt.keep", p, "Bluetoothの機器の登録を保存できません", "の登録を保存できませんでした。再起動すると、登録し直す必要があります。",
+			     "システムのディスクの空きを確かめてください。");
+	}
 }
 
 LOCAL void smp_in( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
@@ -355,7 +361,7 @@ LOCAL void smp_in( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 		if ( s->st == S_IDLE && !p->have_key ) smp_start(c, p, s);
 		break;
 	case SMP_FAILED:
-		tm_printf((UB *)"bt: \"%s\": the device gave up the pairing, reason %02x\n", p->name, ( n > 1 ) ? f[1] : 0);
+		DLOG(BT, (UB *)"bt: \"%s\": the device gave up the pairing, reason %02x\n", p->name, ( n > 1 ) ? f[1] : 0);
 		s->st = S_IDLE;
 		break;
 	case SMP_PAIR_RSP:
@@ -370,7 +376,7 @@ LOCAL void smp_in( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 		p->le_sc = s->sc;
 		/* in Secure Connections the key is not given but agreed */
 		s->want = (UB)( f[6] & ( s->sc ? SMP_DIST_ID : ( SMP_DIST_ENC | SMP_DIST_ID ) ) );
-		tm_printf((UB *)"bt: \"%s\": it can do %s, input and output %d, requirements %02x\n", p->name,
+		DLOG(BT, (UB *)"bt: \"%s\": it can do %s, input and output %d, requirements %02x\n", p->name,
 			  s->sc ? "Secure Connections" : "the older pairing", f[1], f[3]);
 		if ( s->sc ) sc_pubkey(c, p, s);
 		else legacy_confirm(c, p, s);
@@ -426,7 +432,7 @@ LOCAL void smp_in( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 			break;
 		}
 		if ( knl_bts_p256_dh(s->priv, s->ppub, s->dh) < E_OK ) {
-			tm_printf((UB *)"bt: \"%s\": a public key not on the curve\n", p->name);
+			DLOG(BT, (UB *)"bt: \"%s\": a public key not on the curve\n", p->name);
 			smp_fail(c, p, s, SMP_ERR_PARAM);
 			break;
 		}
@@ -490,7 +496,7 @@ LOCAL void smp_in( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 
 				p->atype = f[1];
 				knl_memcpy(p->addr, f + 2, 6);
-				tm_printf((UB *)"bt: \"%s\": its identity address %02x:%02x:%02x:%02x:%02x:%02x, %s\n", p->name,
+				DLOG(BT, (UB *)"bt: \"%s\": its identity address %02x:%02x:%02x:%02x:%02x:%02x, %s\n", p->name,
 					  f[7], f[6], f[5], f[4], f[3], f[2], ( f[1] == 0 ) ? "public" : "random static");
 				/* the same device listed before under another address: one entry, this one */
 				for ( k = 0; k < c->npeer; k++ ) {
@@ -515,7 +521,9 @@ EXPORT void knl_btl_enc_change( BTC *c, PEER *p, INT status, INT on )
 
 	if ( s == NULL ) return;
 	if ( status != 0 || on == 0 ) {
-		tm_printf((UB *)"bt: \"%s\": LE encryption refused (%02x); pair it again if its keys were lost\n", p->name, status);
+		DLOG(BT, (UB *)"bt: \"%s\": LE encryption refused (%02x); pair it again if its keys were lost\n", p->name, status);
+		knl_btx_note(SN_ERROR, "bt.repair", p, "Bluetoothの機器に接続できません", "が暗号化を断りました。機器が登録の鍵をなくした可能性があります。",
+			     "システム環境設定の〈Bluetooth〉で、機器を登録し直してください。");
 		le_drop(c, p, 0x05);
 		return;
 	}
@@ -588,7 +596,7 @@ LOCAL void gatt_ready( BTC *c, PEER *p, LES *s )
 		}
 		knl_usb_unlock();
 	}
-	tm_printf((UB *)"bt: \"%s\": HID over GATT: %d reports, a map of %d bytes: keyboard slot %d, ID %d; other slot %d\n",
+	DLOG(BT, (UB *)"bt: \"%s\": HID over GATT: %d reports, a map of %d bytes: keyboard slot %d, ID %d; other slot %d\n",
 		  p->name, s->nrep, p->rdlen, p->hd, p->lay.rid, p->hd2);
 	le_used(p, "an input device");
 }
@@ -614,7 +622,7 @@ LOCAL void read_map( BTC *c, PEER *p, LES *s )
 	s->at = A_MAP;
 	p->rdlen = 0;
 	if ( s->map == 0 ) {
-		tm_printf((UB *)"bt: \"%s\": its HID service has no report map\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": its HID service has no report map\n", p->name);
 		s->at = A_NONE;
 		return;
 	}
@@ -684,7 +692,7 @@ LOCAL void note_char( LES *s, UH decl, UH val, UH uuid )
 			LEREP	*nr = (LEREP *)Kmalloc(sizeof(LEREP) * (SZ)cap);
 
 			if ( nr == NULL ) {
-				tm_printf((UB *)"bt: no room for report %d of the HID service: it is not read\n", s->nrep + 1);
+				DLOG(BT, (UB *)"bt: no room for report %d of the HID service: it is not read\n", s->nrep + 1);
 				return;
 			}
 			if ( s->nrep > 0 ) knl_memcpy(nr, s->rep, (INT)( sizeof(LEREP) * (SZ)s->nrep ));
@@ -752,9 +760,9 @@ LOCAL void gatt_answer( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 			BOOL	lea = knl_btbap_has_lea(c, p);
 
 			if ( lea && !c->has_cis ) {
-				tm_printf((UB *)"bt: \"%s\": no HID service; LE Audio (PACS, ASCS), which this controller cannot carry (no CIS central)\n", p->name);
+				DLOG(BT, (UB *)"bt: \"%s\": no HID service; LE Audio (PACS, ASCS), which this controller cannot carry (no CIS central)\n", p->name);
 			} else {
-				tm_printf((UB *)"bt: \"%s\": no HID service%s: disconnected\n", p->name, lea ? ", and its LE Audio not taken" : "");
+				DLOG(BT, (UB *)"bt: \"%s\": no HID service%s: disconnected\n", p->name, lea ? ", and its LE Audio not taken" : "");
 			}
 			s->at = A_NONE;
 			s->at_due = 0;
@@ -826,13 +834,13 @@ LOCAL void gatt_answer( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 
 			/* the map is an attribute's value, ATT_VAL_MAX at most */
 			if ( m < 0 || p->rdlen + m > ATT_VAL_MAX ) {
-				tm_printf((UB *)"bt: \"%s\": a report map longer than %d bytes: the device is wrong, the map not used\n", p->name, ATT_VAL_MAX);
+				DLOG(BT, (UB *)"bt: \"%s\": a report map longer than %d bytes: the device is wrong, the map not used\n", p->name, ATT_VAL_MAX);
 				p->rdlen = 0;
 				map_done(c, p, s);
 				break;
 			}
 			if ( !knl_btx_rd_room(p, p->rdlen + m) ) {
-				tm_printf((UB *)"bt: \"%s\": no room for a report map of %d bytes\n", p->name, p->rdlen + m);
+				DLOG(BT, (UB *)"bt: \"%s\": no room for a report map of %d bytes\n", p->name, p->rdlen + m);
 				p->rdlen = 0;
 				map_done(c, p, s);
 				break;
@@ -848,7 +856,7 @@ LOCAL void gatt_answer( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 				break;
 			}
 		} else if ( op == ATT_ERROR && n >= 5 && f[4] != ATT_E_NOT_LONG && p->rdlen == 0 ) {
-			tm_printf((UB *)"bt: \"%s\": its report map not read, error %02x\n", p->name, f[4]);
+			DLOG(BT, (UB *)"bt: \"%s\": its report map not read, error %02x\n", p->name, f[4]);
 			s->at = A_NONE;
 			s->at_due = 0;
 			break;
@@ -857,7 +865,7 @@ LOCAL void gatt_answer( BTC *c, PEER *p, LES *s, CONST UB *f, INT n )
 		break;
 	case A_CCC:
 		if ( op == ATT_ERROR && n >= 5 ) {
-			tm_printf((UB *)"bt: \"%s\": a report's notifications refused, error %02x\n", p->name, f[4]);
+			DLOG(BT, (UB *)"bt: \"%s\": a report's notifications refused, error %02x\n", p->name, f[4]);
 		}
 		next_ccc(c, p, s);
 		break;
@@ -1068,7 +1076,7 @@ EXPORT void knl_btl_scan_end( BTC *c )
 	c->le_user_scan = FALSE;
 	scan_set(c, FALSE, FALSE);
 	if ( c->le_other > 0 ) {
-		tm_printf((UB *)"bt: LE scan: %d that take a connection and do not say they are input devices, listed\n", c->le_other);
+		DLOG(BT, (UB *)"bt: LE scan: %d that take a connection and do not say they are input devices, listed\n", c->le_other);
 	}
 }
 
@@ -1219,7 +1227,7 @@ LOCAL void ad_say( CONST UB *a, INT type, INT evt, CONST UB *ad, INT n )
 		(void)tm_sprintf((UB *)raw + 2 * i, (UB *)"%02x", ad[i]);
 	}
 	raw[2 * i] = '\0';
-	tm_printf((UB *)"bt: LE scan: %02x:%02x:%02x:%02x:%02x:%02x (address type %d, report %d): name \"%s\", appearance %d, services%s; %s\n",
+	DLOG(BT, (UB *)"bt: LE scan: %02x:%02x:%02x:%02x:%02x:%02x (address type %d, report %d): name \"%s\", appearance %d, services%s; %s\n",
 		  a[5], a[4], a[3], a[2], a[1], a[0], type, evt, name, appear, ( sn > 0 ) ? svc : " none", raw);
 }
 
@@ -1238,7 +1246,7 @@ LOCAL void adv_one( BTC *c, INT evt, INT type, CONST UB *a, CONST UB *ad, INT n 
 		p->hint |= hint;
 		knl_memcpy(p->cur_addr, a, 6);
 		p->cur_type = (UB)type;
-		tm_printf((UB *)"bt: \"%s\" is advertising: connecting\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\" is advertising: connecting\n", p->name);
 		knl_btl_connect(c, p);
 	} else if ( c->le_user_scan && p == NULL ) {
 		BOOL		input = ad_look(ad, n, &name, &nlen, &hint);
@@ -1283,7 +1291,7 @@ LOCAL void adv_one( BTC *c, INT evt, INT type, CONST UB *a, CONST UB *ad, INT n 
 		p->atype = (UB)type;
 		knl_memcpy(p->cur_addr, a, 6);
 		p->cur_type = (UB)type;
-		tm_printf((UB *)"bt: \"%s\": a member of a set of earphones here: connecting\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": a member of a set of earphones here: connecting\n", p->name);
 		knl_btl_connect(c, p);
 	}
 }
@@ -1342,7 +1350,7 @@ LOCAL void le_conn_done( BTC *c, CONST UB *d, INT len )
 	st = d[0];
 	c->le_conn = NULL;
 	h = (UH)( d[1] | ( d[2] << 8 ) );
-	tm_printf((UB *)"bt: LE connection %d to \"%s\" at %02x:%02x:%02x:%02x:%02x:%02x (type %d): status %02x, interval %d\n",
+	DLOG(BT, (UB *)"bt: LE connection %d to \"%s\" at %02x:%02x:%02x:%02x:%02x:%02x (type %d): status %02x, interval %d\n",
 		  h, p->name, d[10], d[9], d[8], d[7], d[6], d[5], d[4], st, d[11] | ( d[12] << 8 ));
 	if ( st != 0 ) return;
 	if ( p->les == NULL ) p->les = Kcalloc(1, sizeof(LES));
@@ -1381,7 +1389,7 @@ EXPORT void knl_btl_event( BTC *c, CONST UB *d, INT len )
 		knl_btiso_cis_est(c, d + 1, len - 1);
 		break;
 	case LE_UPDATE_DONE:
-		if ( len >= 4 ) tm_printf((UB *)"bt: LE connection %d: parameters changed, status %02x\n", d[2] | ( d[3] << 8 ), d[1]);
+		if ( len >= 4 ) DLOG(BT, (UB *)"bt: LE connection %d: parameters changed, status %02x\n", d[2] | ( d[3] << 8 ), d[1]);
 		break;
 	default:
 		break;
@@ -1419,12 +1427,12 @@ EXPORT void knl_btl_tick( BTC *c )
 		if ( p->used && p->le && p->have_key && !p->up ) absent = TRUE;
 		if ( s == NULL || !p->up ) continue;
 		if ( s->st != S_IDLE && s->st != S_DONE && (W)( now - s->due ) >= 0 ) {
-			tm_printf((UB *)"bt: \"%s\": LE pairing timed out at step %d\n", p->name, s->st);
+			DLOG(BT, (UB *)"bt: \"%s\": LE pairing timed out at step %d\n", p->name, s->st);
 			s->st = S_IDLE;
 			le_drop(c, p, 0x13);
 		}
 		if ( s->at_due != 0 && (W)( now - s->at_due ) >= 0 ) {
-			tm_printf((UB *)"bt: \"%s\": its services did not answer, step %d\n", p->name, s->at);
+			DLOG(BT, (UB *)"bt: \"%s\": its services did not answer, step %d\n", p->name, s->at);
 			s->at_due = 0;
 			le_drop(c, p, 0x13);
 		}

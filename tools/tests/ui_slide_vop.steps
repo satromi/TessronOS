@@ -1,13 +1,16 @@
 # スライド (design 11.11, 11.2.6), for tools/ui_run.py: 実行 for a link of a slide, done by
 # the shared part of lib/libtv (tv_vop.c). A slide document made from the template in the
-# 原紙箱, a link to a text (TADjsについて, copied out of 仮身サンプル) pasted into it, is
+# 原紙箱, a link to a text (操作説明, copied out of 仮身サンプル) pasted into it, is
 # shown with スライド (the steps of ui_slide_text.steps), and the menu opened on two links of
-# the text the slide lays out: 実身/仮身 at 100,139 and 基本文章編集 at 215,504 (閉じる under
+# the text the slide lays out: 実身/仮身 at 40,207 and 基本文章編集 at 45,291 (閉じる under
 # the pointer, 実行 the twelfth row, 240 below; 再表示, chosen to put the menu away, 120
 # below, and under the pointer the next time). 実行 is on and opens its list of programs (the
 # console says "exec menu on"): the menu's tail, ウインドウ, 小物 and 実行, is the common one
 # (SYSDEF_MENU_TAIL); its 実行 is left as the program set it (dt_tail_fill greys it only when
 # the program did not). The pictures were recorded with that list shown.
+# The pictures that take in the 原紙箱, the first window BTRON or the text 操作説明 were
+# recorded again when the 原紙箱 came to hold MPEG Player and PCM Player, BTRON's links to
+# stand 27 apart and 操作説明 to hold more.
 click 990 48
 wait 300
 linkdrag 原紙箱 スライド 250 60
@@ -16,17 +19,17 @@ key 28
 wait 800
 click 270 62 1
 wait 500
-move 275 290
+move 275 310
 wait 150
-move 280 302
+move 280 322
 wait 150
-move 300 302
+move 300 322
 wait 300
-move 360 302
+move 360 322
 wait 150
-move 395 322
+move 395 342
 wait 150
-click 395 322
+click 395 342
 wait 1000
 open 019a4370-3819-79a2-9758-881e1e0de90a
 wait 1000
@@ -44,56 +47,56 @@ wait 800
 shot slide_doc_edited
 key 08 01
 wait 800
-# the menu opens with 実行, chosen last, under the pointer
+# the menu opens with 実行, chosen last, under the pointer, held to the top of the screen: 実行 at 272
 click 270 62 1
 wait 500
-move 275 242
+move 275 262
 wait 150
-move 280 252
+move 280 272
 wait 150
-move 300 252
+move 300 272
 wait 300
-move 360 252
+move 360 272
 wait 150
-move 380 252
+move 380 272
 wait 150
-click 380 252
+click 380 272
 expect slide: 1 of 1
 wait 500
 shot slide_text
 logmark
-click 100 139 1
+click 40 207 1
 expectsince slide: exec menu on
 expectsince slide: menu
 wait 800
-move 110 379
+move 50 447
 wait 150
-move 160 379
+move 100 447
 wait 800
 shot sv_exec1
 shotsum sv_exec1 0 0 1280 800
-want ok 3ef703769e13b767
+want ok 1abafe4ac5141dea
 # put away by choosing 再表示 (120 below 閉じる): the next menu opens with it under the pointer
-move 130 259
+move 70 327
 wait 150
-click 130 259
+click 70 327
 expectsince slide: chosen slide.refresh
 wait 800
 logmark
-click 215 504 1
+click 45 291 1
 expectsince slide: exec menu on
 expectsince slide: menu
 wait 800
-move 220 624
+move 50 411
 wait 150
-move 270 624
+move 100 411
 wait 800
 shot sv_exec2
 shotsum sv_exec2 0 0 1280 800
-want ok b7311e0121c41bc1
-move 240 504
+want ok c848ac9209522bc8
+move 70 291
 wait 150
-click 240 504
+click 70 291
 expectsince slide: chosen slide.refresh
 wait 800
 key 29

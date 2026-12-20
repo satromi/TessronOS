@@ -11,7 +11,7 @@
  *	igt_rplan.h
  *	The plan of compositing on the render engine (igt_rplan.c): the
  *	rectangles each shader of mesa/igt_cp_shaders.h is run over, in
- *	order, with their push constants (docs/tessronos/13-gpu.md 13.11.14).
+ *	order, with their push constants (docs/design/13-gpu.md 13.11.14).
  *	Built into the kernel and, with tools/mesa/hostshim, into the host
  *	test of the shaders (tools/x64/mesa/test_igt_shaders.c).
  */
@@ -42,7 +42,9 @@ typedef struct {
 	UD	(*gpu)( void *ctx, CONST void *p, UD len );
 	void	*ctx;
 	UD	t1, t2;				/* the levels of the spread, cp_spread_bytes each; 0 none */
-	UD	cov[CP_ROUND_MAX + 1];		/* each radius's cover of the corners; [0] memory any may read */
+	UD	cov0;				/* memory any may read, for corners that are not round */
+	/* the GPU address of the cover of the corners of radius rad (cp_corner_cov), 0 when it cannot be had */
+	UD	(*cov)( void *ctx, INT rad );
 } IGT_RENV;
 
 /*

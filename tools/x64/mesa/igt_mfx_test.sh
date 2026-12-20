@@ -6,7 +6,7 @@
 #
 #  igt_mfx_test.sh: the batch of an H.264 picture for Intel's video
 #  engine (device/gpu/intel/igt_mfx.c) built on the host and set against
-#  Mesa's packing of the same commands (test_igt_mfx.c; docs/tessronos/
+#  Mesa's packing of the same commands (test_igt_mfx.c; docs/design/
 #  13-gpu.md 13.12). It needs the Mesa sources and a build of them that
 #  made genxml's headers (tools/x64/mesa/build.sh). Then the pictures of
 #  the check at start (device/gpu/intel/igt_vtest.c) decoded by FFmpeg's

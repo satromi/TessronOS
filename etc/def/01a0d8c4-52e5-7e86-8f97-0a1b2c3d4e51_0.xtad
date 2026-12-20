@@ -2,5 +2,6 @@
 <document>
 <p>基本表計算</p>
 <p>表計算の実身を編集する。セルの値と数式(関数、セル参照、範囲参照)、文字の書式、罫線と背景色、配置、行と列の挿入と削除、フィル、検索と置換、セルの結合、仮身と画像のセル、グラフ、用紙設定。プロセスとして動くアプリ。実行形式はレコード1</p>
+<p>操作説明：<link id="019af2ae-06b3-78a7-910a-bfb05789fd3c_0.xtad" vobjid="01a0d8c4-52e5-72f0-8c98-b02557e21e97" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

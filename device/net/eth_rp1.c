@@ -22,7 +22,7 @@
  *	descriptor. The controller owns a descriptor until it sets the
  *	ownership bit back, so the rings are read out of memory rather than
  *	waited on: this side is polled and takes no interrupt. Interrupts
- *	from the RP1 need the MSI-X block set up first (checklist item 33).
+ *	from the RP1 need the MSI-X block set up first.
  *
  *	The controller sits behind the PCIe bridge, so every address written
  *	into a descriptor is a bus address, which is the physical address
@@ -30,7 +30,7 @@
  *	controller sees them, which is why the 64 bit descriptor layout is
  *	used even though the memory itself is taken from below 4GB.
  *
- *	NOT VERIFIED ON HARDWARE (docs/private/checklists/phase7.md items 35-40).
+ *	NOT VERIFIED ON HARDWARE.
  */
 
 #include <sys/machine.h>
@@ -40,6 +40,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include <ts/time.h>
 #include <ts/gpio.h>
@@ -278,10 +279,10 @@ LOCAL BOOL	eth_found = FALSE;
 
 LOCAL void eth_dump( CONST char *why, UW st )
 {
-	tm_printf((UB *)"eth: %s (%08x): ncr %08x ncfgr %08x dmacfg %08x tsr %08x rsr %08x "
+	DLOG(NET, (UB *)"eth: %s (%08x): ncr %08x ncfgr %08x dmacfg %08x tsr %08x rsr %08x "
 		  "tx %d rx %d\n", why, st, in_w(GEM_NCR), in_w(GEM_NCFGR), in_w(GEM_DMACFG),
 		  in_w(GEM_TSR), in_w(GEM_RSR), in_w(GEM_FRAMES_TX), in_w(GEM_FRAMES_RX));
-	tm_printf((UB *)"eth: rings %08x%08x %08x%08x, eth_cfg %08x %08x %08x %08x %08x\n",
+	DLOG(NET, (UB *)"eth: rings %08x%08x %08x%08x, eth_cfg %08x %08x %08x %08x %08x\n",
 		  in_w(GEM_RBQPH), in_w(GEM_RBQP), in_w(GEM_TBQPH), in_w(GEM_TBQP),
 		  in_w(RP1_ETH_CFG + 0x0), in_w(RP1_ETH_CFG + 0x4), in_w(RP1_ETH_CFG + 0x8),
 		  in_w(RP1_ETH_CFG + 0xc), in_w(RP1_ETH_CFG + 0x10));
@@ -386,7 +387,7 @@ LOCAL ER phy_find( void )
 			seen2 = id2;
 		}
 		if ( id1 < 0 || id2 < 0 ) {
-			tm_printf((UB *)"eth: management bus timed out at address %d (nsr %08x)\n",
+			DLOG(NET, (UB *)"eth: management bus timed out at address %d (nsr %08x)\n",
 				  (INT)a, in_w(GEM_NSR));
 			return E_IO;
 		}
@@ -400,7 +401,7 @@ LOCAL ER phy_find( void )
 		UW	st[4] = { 0, 0, 0, 0 };
 
 		(void)rp1_gpio_state(ETH_PHY_RESET_PIN, st);
-		tm_printf((UB *)"eth: address %d reads %04x %04x, nsr %08x, reset pin %d "
+		DLOG(NET, (UB *)"eth: address %d reads %04x %04x, nsr %08x, reset pin %d "
 			  "(ctrl %08x pad %08x out %08x oe %08x)\n",
 			  ETH_PHY_ADDR, seen1, seen2, in_w(GEM_NSR),
 			  rp1_gpio_read(ETH_PHY_RESET_PIN), st[0], st[1], st[2], st[3]);
@@ -495,7 +496,7 @@ LOCAL void phy_link_said( void )
 	(void)phy_write(eth.phy, MII_MMD_DATA, MMD_AN_EEE_ADV);
 	(void)phy_write(eth.phy, MII_MMD_CTRL, MMD_AN | MMD_DATA_NOINC);
 	eee = phy_read(eth.phy, MII_MMD_DATA);
-	tm_printf((UB *)"eth: negotiated, more: interrupts %04x, expansion %04x, next page in %04x, extended status %04x,"
+	DLOG(NET, (UB *)"eth: negotiated, more: interrupts %04x, expansion %04x, next page in %04x, extended status %04x,"
 		  " misc %04x (Wirespeed %s), SCR2 %04x, EEE offered %04x\n",
 		  isr, aner, nprx, exts, misc, ( misc >= 0 && ( misc & MISC_WIRESPEED ) != 0 ) ? "on" : "off", scr2, eee);
 }
@@ -528,11 +529,11 @@ LOCAL ER phy_speed( void )
 	out_w(GEM_NCFGR, cfg);
 	if ( !eth.up ) knl_net_link_said();
 	eth.up = TRUE;
-	tm_printf((UB *)"eth: link up %s %s\n",
+	DLOG(NET, (UB *)"eth: link up %s %s\n",
 		  ( cfg & NCFGR_GBE ) ? "1000" : ( cfg & NCFGR_SPD100 ) ? "100" : "10",
 		  ( cfg & NCFGR_FD ) ? "full" : "half");
 	/* what each end offered and what the PHY settled on, for a link slower than both ends can go */
-	tm_printf((UB *)"eth: negotiated: offered %04x / %04x, the other end %04x / %04x, aux status %04x\n",
+	DLOG(NET, (UB *)"eth: negotiated: offered %04x / %04x, the other end %04x / %04x, aux status %04x\n",
 		  phy_read(eth.phy, MII_ANAR), phy_read(eth.phy, MII_GBCR), lpa, gbsr,
 		  phy_read(eth.phy, MII_AUXSTS));
 	phy_link_said();
@@ -559,7 +560,7 @@ LOCAL void link_check( void )
 		}
 	} else if ( eth.up ) {
 		eth.up = FALSE;
-		tm_printf((UB *)"eth: link down\n");
+		DLOG(NET, (UB *)"eth: link down\n");
 		knl_net_link_said();
 	}
 }
@@ -659,7 +660,7 @@ LOCAL void rx_restart( void )
 	out_w(GEM_NCR, in_w(GEM_NCR) | NCR_RE);
 	eth.rx_stalled = FALSE;
 	if ( eth.n_restart++ < 4 ) {
-		tm_printf((UB *)"eth: receiving started again (%d)\n", (INT)eth.n_restart);
+		DLOG(NET, (UB *)"eth: receiving started again (%d)\n", (INT)eth.n_restart);
 	}
 }
 
@@ -921,7 +922,7 @@ LOCAL void eth_clocks( void )
 	if ( ( in_w(ETH_CFG_CONTROL) & ETH_CFG_MEM_PD ) != 0 ) {
 		out_w(ETH_CFG_CONTROL, in_w(ETH_CFG_CONTROL) & ~ETH_CFG_MEM_PD);
 	}
-	tm_printf((UB *)"eth: clocks sel %08x %08x, pll_sys_sec %08x, eth_cfg control %08x "
+	DLOG(NET, (UB *)"eth: clocks sel %08x %08x, pll_sys_sec %08x, eth_cfg control %08x "
 		  "status %08x clkgen %08x\n", in_w(RP1_CLK_ETH_SEL), in_w(RP1_CLK_TSU_SEL),
 		  in_w(RP1_PLL_SYS_SEC), in_w(ETH_CFG_CONTROL), in_w(ETH_CFG_STATUS),
 		  in_w(ETH_CFG_CLKGEN));
@@ -1007,7 +1008,7 @@ EXPORT INT knl_eth_rp1_init( void )
 	/* the window has to be there before anything is read out of it */
 	if ( in_w(GEM_NCFGR) == 0xFFFFFFFF ) {
 		/* the link is down or not mapped, or the block has no clock */
-		tm_printf((UB *)"eth: the GEM does not answer at %08x%08x\n",
+		DLOG(NET, (UB *)"eth: the GEM does not answer at %08x%08x\n",
 			  (UW)((UD)RP1_ETH_PA >> 32), (UW)RP1_ETH_PA);
 		return 0;
 	}
@@ -1108,7 +1109,7 @@ EXPORT INT knl_eth_rp1_init( void )
 	out_w(GEM_NCR, NCR_MPE | NCR_CLRSTAT);
 	if ( phy_find() < E_OK ) {
 		out_w(GEM_NCR, 0);
-		tm_printf((UB *)"eth: no PHY answers on the management bus (ncfgr %08x)\n",
+		DLOG(NET, (UB *)"eth: no PHY answers on the management bus (ncfgr %08x)\n",
 			  in_w(GEM_NCFGR));
 		return 0;			/* no PHY: no socket to use */
 	}
@@ -1126,7 +1127,7 @@ EXPORT INT knl_eth_rp1_init( void )
 	}
 
 	eth_found = TRUE;
-	tm_printf((UB *)"eth: %02x:%02x:%02x:%02x:%02x:%02x phy %d %s\n",
+	DLOG(NET, (UB *)"eth: %02x:%02x:%02x:%02x:%02x:%02x phy %d %s\n",
 		  eth.mac[0], eth.mac[1], eth.mac[2],
 		  eth.mac[3], eth.mac[4], eth.mac[5],
 		  eth.phy, ( eth.up ) ? "up" : "down");

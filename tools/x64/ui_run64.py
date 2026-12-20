@@ -4,7 +4,7 @@
   tools/x64/ui_run64.py --disk obj/_X64_<id>/sd.img [ui_run.py's options] STEPS...
 
 The same runner as tools/ui_run.py, with the machine of the x64 image
-(docs/tessronos/03-platform.md 3.10): the disk image of `make TARGET=_X64_
+(docs/design/03-platform.md 3.10): the disk image of `make TARGET=_X64_
 DESKTOP=1 UITEST=1 BUILD_ID=<id> sdimg` as an NVMe SSD, from which the
 firmware starts the loader and the kernel, the console on COM1 and the
 steps on COM2 (serb). --elf need not be given: the kernel is on the disk,
@@ -16,7 +16,7 @@ machine the battery and the AC adapter of tools/x64/tests/acpi_battery.asl.
 
 UI_SCREENS=2 gives the machine a second display (QEMU's secondary-vga, id
 disp2), which the kernel puts right of the first, as ui_run.py does with
-a second bochs-display (docs/tessronos 10.4.8): the steps written for two
+a second bochs-display (docs/design 10.4.8): the steps written for two
 screens (ui_screens_*.steps, ui_place_kept.steps, ui_new_place.steps)
 need it.
 

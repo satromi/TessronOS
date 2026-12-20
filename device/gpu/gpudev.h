@@ -10,7 +10,7 @@
 /*
  *	gpudev.h
  *	What a GPU backend gives the common layer (device/gpu/gpu.c) and
- *	what it may call back (docs/tessronos/13-gpu.md 13.4).
+ *	what it may call back (docs/design/13-gpu.md 13.4).
  *
  *	The common layer runs one job at a time: it starts a job with
  *	kick() and waits until the backend says it is over with

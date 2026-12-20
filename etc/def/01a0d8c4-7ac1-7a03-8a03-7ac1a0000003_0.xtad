@@ -1,0 +1,90 @@
+<tad version="1.0" encoding="UTF-8" filename="TACLのデータボックス">
+<document>
+<p>TACLのデータボックス</p>
+<p>TACLの台本が標準のパネルで尋ねるときのパネルの定義(btron:desk の ask と tell)と、1回の実行の間に出す〈中止〉のパネル。3 と 4 は、台本が宣言した許可(tessronos.tacl.needs)とデバイスを尋ねるパネルで、4 はネットワークを含むときの〈拒否〉を選んだ形。6 と 7 は、ask と tell に4行以上を渡したときの、9行のパネル。8 は tellLog の9行のパネルで、〈実行記録を開く〉が「TACLの実行記録」を開く。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,440,152" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<button num="11" rect="216,112,316,136">はい</button>
+<button num="12" rect="324,112,424,136" answer="cancel" emph="true">いいえ</button>
+</panel>
+<panel num="2" rect="0,0,440,152" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<button num="11" rect="324,112,424,136" answer="cancel" emph="true">了解</button>
+</panel>
+<panel num="3" rect="0,0,560,296" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<text num="4" x="24" y="108"> </text>
+<text num="5" x="24" y="132"> </text>
+<text num="6" x="24" y="156"> </text>
+<text num="7" x="24" y="180"> </text>
+<text num="8" x="24" y="204"> </text>
+<text num="9" x="24" y="228"> </text>
+<button num="11" rect="336,252,436,276" answer="ok" emph="true">許可</button>
+<button num="12" rect="444,252,544,276" answer="cancel">拒否</button>
+</panel>
+<panel num="4" rect="0,0,560,296" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<text num="4" x="24" y="108"> </text>
+<text num="5" x="24" y="132"> </text>
+<text num="6" x="24" y="156"> </text>
+<text num="7" x="24" y="180"> </text>
+<text num="8" x="24" y="204"> </text>
+<text num="9" x="24" y="228"> </text>
+<button num="11" rect="336,252,436,276">許可</button>
+<button num="12" rect="444,252,544,276" answer="cancel" emph="true">拒否</button>
+</panel>
+<panel num="5" rect="0,0,360,104" title="TACL" kind="bare">
+<text num="2" x="24" y="32">台本を実行しています:</text>
+<text num="1" x="24" y="56"> </text>
+<button num="11" rect="244,68,344,92" answer="cancel" emph="true">中止</button>
+</panel>
+<panel num="6" rect="0,0,560,296" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<text num="4" x="24" y="108"> </text>
+<text num="5" x="24" y="132"> </text>
+<text num="6" x="24" y="156"> </text>
+<text num="7" x="24" y="180"> </text>
+<text num="8" x="24" y="204"> </text>
+<text num="9" x="24" y="228"> </text>
+<button num="11" rect="336,252,436,276">はい</button>
+<button num="12" rect="444,252,544,276" answer="cancel" emph="true">いいえ</button>
+</panel>
+<panel num="7" rect="0,0,560,296" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<text num="4" x="24" y="108"> </text>
+<text num="5" x="24" y="132"> </text>
+<text num="6" x="24" y="156"> </text>
+<text num="7" x="24" y="180"> </text>
+<text num="8" x="24" y="204"> </text>
+<text num="9" x="24" y="228"> </text>
+<button num="11" rect="444,252,544,276" answer="cancel" emph="true">了解</button>
+</panel>
+<panel num="8" rect="0,0,560,296" title="TACL">
+<text num="1" x="24" y="36"> </text>
+<text num="2" x="24" y="60"> </text>
+<text num="3" x="24" y="84"> </text>
+<text num="4" x="24" y="108"> </text>
+<text num="5" x="24" y="132"> </text>
+<text num="6" x="24" y="156"> </text>
+<text num="7" x="24" y="180"> </text>
+<text num="8" x="24" y="204"> </text>
+<text num="9" x="24" y="228"> </text>
+<button num="13" rect="276,252,436,276">実行記録を開く</button>
+<button num="11" rect="444,252,544,276" answer="cancel" emph="true">了解</button>
+</panel>
+</databox>
+</tad>

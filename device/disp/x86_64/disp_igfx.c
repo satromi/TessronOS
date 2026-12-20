@@ -69,6 +69,7 @@
 #include "disp_pc.h"
 #include "sysdepend/x64/igt_ggtt.h"
 #include <ts/board.h>
+#include <ts/dlog.h>
 
 IMPORT ER   knl_igt_pcode_rw( UW cmd, UW in, UW *out );	/* igt_pcode.c */
 IMPORT void knl_bootlog_soon( void );			/* bootlog.c */
@@ -198,7 +199,7 @@ LOCAL void say( CONST char *s )
 {
 	INT	i, n = (INT)knl_strlen(s);
 
-	tm_putstring((CONST UB *)s);
+	DLOG(DISP, (UB *)"%s", s);
 	if ( !log_room(n) ) {
 		ig_loglost += n;
 		return;
@@ -1417,7 +1418,7 @@ EXPORT void knl_igfx_dark( BOOL dark )
 	if ( dark ) knl_igfx_psr_hold(TRUE, "the backlight off");
 	v = rd(PP_CONTROL);
 	wr(PP_CONTROL, dark ? ( v & ~PP_BL_ENABLE ) : ( v | PP_BL_ENABLE ));
-	tm_printf((UB *)"igfx: the backlight %s: PP_CONTROL %08x -> %08x\n", dark ? "off" : "on", v, rd(PP_CONTROL));
+	DLOG(DISP, (UB *)"igfx: the backlight %s: PP_CONTROL %08x -> %08x\n", dark ? "off" : "on", v, rd(PP_CONTROL));
 	if ( !dark ) knl_igfx_psr_hold(FALSE, "the backlight on");
 }
 

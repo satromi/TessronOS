@@ -10,7 +10,7 @@
 /*
  *	fan.c
  *	The Raspberry Pi 5's fan, run by the processor's temperature
- *	(docs/tessronos/03-platform.md 3.7)
+ *	(docs/design/03-platform.md 3.7)
  *
  *	The fan connector's PWM line is driven from RP1 GPIO 45 through a
  *	transistor that inverts it: the pin low lets the fan run at full
@@ -51,6 +51,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI5
 
@@ -61,6 +62,7 @@
 #include <ts/gpio.h>
 #include <ts/board.h>
 #include <ts/cpuclk.h>
+#include <ts/sysnote.h>
 #include "sysdepend.h"
 
 #define FAN_PIN		45
@@ -142,7 +144,7 @@ LOCAL void throttled_look( void )
 		return;
 	}
 	fan.thr = v;
-	tm_printf((UB *)"power: %s%s%s%s(since the start:%s%s%s%s) %08x, %d.%d C\n",
+	DLOG(SYS, (UB *)"power: %s%s%s%s(since the start:%s%s%s%s) %08x, %d.%d C\n",
 		  ( v & 0x1 ) ? "the voltage is low, " : "", ( v & 0x2 ) ? "the clock is capped, " : "",
 		  ( v & 0x4 ) ? "the clock is slowed, " : "", ( v & 0x8 ) ? "at the soft limit of the temperature, " : "",
 		  ( v & 0x10000 ) ? " low voltage" : "", ( v & 0x20000 ) ? " capped" : "",
@@ -168,7 +170,7 @@ LOCAL void arm_for( INT t )
 	}
 	if ( knl_cpu_heat(( want == 2 ) ? SLOW2_HZ : ( want == 1 ) ? SLOW1_HZ : 0, &got) >= E_OK ) {
 		fan.slow = want;
-		tm_printf((UB *)"fan: %d.%d C, processors at %d MHz\n", t / 1000, ( t % 1000 ) / 100,
+		DLOG(SYS, (UB *)"fan: %d.%d C, processors at %d MHz\n", t / 1000, ( t % 1000 ) / 100,
 			  (INT)( got / 1000000 ));
 	}
 }
@@ -238,7 +240,7 @@ LOCAL BOOL pwm_find( void )
 	UD		us = 0;
 	UW		c = in_w(CLK_PWM1_CTRL), d = in_w(CLK_PWM1_DIV), fr = in_w(CLK_PWM1_FRAC);
 
-	tm_printf((UB *)"fan: pwm1 clock ctrl %08x div %08x frac %08x sel %08x\n",
+	DLOG(SYS, (UB *)"fan: pwm1 clock ctrl %08x div %08x frac %08x sel %08x\n",
 		  c, d, fr, in_w(CLK_PWM1_SEL));
 	fan.range = RANGE_FIRST;
 	fan.ctrl = CTRL_TRAILING | CTRL_INVERT;
@@ -263,11 +265,11 @@ LOCAL BOOL pwm_find( void )
 			}
 		}
 		if ( i < (INT)sizeof(funcs) ) {
-			tm_printf((UB *)"fan: clock source %d, function %d: high %d of %d, %d changes in %d us\n",
+			DLOG(SYS, (UB *)"fan: clock source %d, function %d: high %d of %d, %d changes in %d us\n",
 				  auxs[a], funcs[i], high, SAMPLES, edges, (INT)us);
 			break;
 		}
-		tm_printf((UB *)"fan: clock source %d: no PWM (most changes under function %d: high %d, %d changes)\n",
+		DLOG(SYS, (UB *)"fan: clock source %d: no PWM (most changes under function %d: high %d, %d changes)\n",
 			  auxs[a], best, bh, be);
 	}
 	if ( a == (INT)sizeof(auxs) ) {
@@ -288,7 +290,7 @@ LOCAL BOOL pwm_find( void )
 
 		if ( r < 100 ) r = 100;
 		if ( r > 0xFFFFU ) r = 0xFFFFU;
-		tm_printf((UB *)"fan: pwm at about %d Hz; range %d\n", (INT)f, (INT)r);
+		DLOG(SYS, (UB *)"fan: pwm at about %d Hz; range %d\n", (INT)f, (INT)r);
 		fan.range = (UW)r;
 		pwm_start();
 	}
@@ -301,7 +303,7 @@ LOCAL BOOL pwm_find( void )
 		fan.ctrl ^= CTRL_INVERT;
 		pwm_start();
 		pwm_put(fan.range * 3 / 4);
-		tm_printf((UB *)"fan: output the other way round (high %d of %d)\n", high, SAMPLES);
+		DLOG(SYS, (UB *)"fan: output the other way round (high %d of %d)\n", high, SAMPLES);
 	}
 	return TRUE;
 }
@@ -345,7 +347,7 @@ LOCAL void fan_task( INT stacd, void *exinf )
 		}
 		if ( step != fan.step ) {
 			fan_set(step);
-			tm_printf((UB *)"fan: %d.%d C, step %d (%d of 255), speed word %d\n",
+			DLOG(SYS, (UB *)"fan: %d.%d C, step %d (%d of 255), speed word %d\n",
 				  fan.temp_mc / 1000, ( fan.temp_mc % 1000 ) / 100, step,
 				  level_of[step], (INT)in_w(PWM_RPM));
 		}
@@ -374,7 +376,11 @@ EXPORT ER knl_fan_init( void )
 		return E_NOEXS;		/* the Compute Module's carrier has a fan header of its own kind */
 	}
 	if ( rp1_gpio_set_dir(FAN_PIN, GPIO_DIR_OUT) < E_OK ) {
-		tm_printf((UB *)"fan: the RP1's pins are not there; the fan is left at full speed\n");
+		DLOG(SYS, (UB *)"fan: the RP1's pins are not there; the fan is left at full speed\n");
+		knl_sys_note(SN_WARN, "fan.full", NULL, NULL, "ファンの回転数を調節できません",
+			     "ファンを制御できないため、ファンは全速で回ったままです。\n"
+			     "コンピュータはこのまま使えますが、音が大きくなります。\n"
+			     "続けて起きるときは、コンピュータを再起動してください。");
 		return E_NOEXS;
 	}
 	(void)rp1_gpio_set_pull(FAN_PIN, GPIO_PULL_DOWN);
@@ -384,9 +390,9 @@ EXPORT ER knl_fan_init( void )
 	if ( !fan.pwm ) {
 		(void)rp1_gpio_set_dir(FAN_PIN, GPIO_DIR_OUT);
 		(void)rp1_gpio_write(FAN_PIN, 0);
-		tm_printf((UB *)"fan: no PWM on GPIO %d; run on and off\n", FAN_PIN);
+		DLOG(SYS, (UB *)"fan: no PWM on GPIO %d; run on and off\n", FAN_PIN);
 	} else {
-		tm_printf((UB *)"fan: PWM on GPIO %d (function %d, range %d)\n",
+		DLOG(SYS, (UB *)"fan: PWM on GPIO %d (function %d, range %d)\n",
 			  FAN_PIN, fan.func, fan.range);
 	}
 	fan.thr = 0xFFFFFFFFU;		/* the first reading is told whatever it says */

@@ -1,7 +1,7 @@
 # 基本文章編集 (design 11.2.6, 11.26): ディスク操作 chosen in the text's menu is done by the program
 # ディスク操作, as the figure editor does it. The menu opens at 400,400 (閉じる under the pointer
-# the first time; ディスク操作 260 below, at 440,660; its submenu to the right, 接続, 切り離し and
-# 状態表示 20 pixels apart from 661), and 状態表示 shows the system's disk.
+# the first time; ディスク操作 280 below, at 440,680; its submenu to the right, 接続, 切り離し and
+# 状態表示 20 pixels apart from 681), and 状態表示 shows the system's disk.
 # Keys: Esc 29, Ctrl+E 08 01.
 waitwin 原紙箱
 click 1000 48
@@ -20,18 +20,18 @@ logmark
 click 400 400 1
 expectsince document: menu
 wait 500
-move 430 660
+move 430 680
 wait 150
-move 440 660
+move 440 680
 wait 300
 shot dd_menu
-move 510 660
+move 510 680
 wait 150
-move 530 661
+move 530 681
 wait 300
-move 530 701
+move 530 721
 wait 300
-click 530 701
+click 530 721
 expect disk: status "TessronOS system"
 expect diskop: up status
 wait 1000

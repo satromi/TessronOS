@@ -1,4 +1,4 @@
-# システム環境設定's upper tags pulled out (docs/tessronos 10.6, 11.6): an upper tag that has a lower
+# システム環境設定's upper tags pulled out (docs/design 10.6, 11.6): an upper tag that has a lower
 # row (〈画面〉, 〈機器〉) stands for the page last shown in that row, so pulling it carries the link
 # of that page, and the outline is the frame of the tag as drawn. For tools/ui_run.py with the kernel
 # of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 build. The window is

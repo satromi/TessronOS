@@ -29,6 +29,7 @@
 #include <ts/tsfsobj.h>
 #include <ts/tsfsck.h>
 #include <ts/proc.h>
+#include <ts/time.h>
 
 /* An object's name on a volume of the native store, read from its metadata for a test */
 LOCAL UB	rnam_meta[1024], rnam[64];
@@ -45,6 +46,23 @@ LOCAL CONST UB *blk_name( ID bvol, CONST TS_UUID *u )
 	return rnam;
 }
 #include <ts/fs.h>
+#include <ts/tsfsbtree.h>
+#include <ts/crc32c.h>
+#include "../../peripheral_kernel/fs/tsfsfmt.h"
+
+LOCAL UD rd64_le( CONST UB *p )
+{
+	UD	v = 0;
+	INT	i;
+
+	for ( i = 7; i >= 0; i-- ) v = ( v << 8 ) | p[i];
+	return v;
+}
+
+LOCAL UW rd16_le( CONST UB *p )
+{
+	return (UW)p[0] | ( (UW)p[1] << 8 );
+}
 
 #define ODEV		kt_scratch()
 #define BIG_REC		10000		/* bytes: more than two blocks */
@@ -1146,6 +1164,160 @@ LOCAL void test_api( void )
 	KT_ASSERT_ER(ts_cls_vol(vol), E_OK);
 }
 
+/*
+ * The times of an object (design 7.3): a write moves the time it was
+ * updated by nanoseconds, the time of a change is that time on a
+ * volume of version 5, the name and the flags do not move it, the
+ * times are set and read back to the nanosecond, a time before 1985
+ * is 0 and a nanosecond part of a second or more refused; the time it
+ * was read moves as the last key that read the records closes, only
+ * when it is not after the time it was updated.
+ */
+LOCAL UW rd32le( CONST UB *p );
+LOCAL UD rd64le( CONST UB *p );
+
+LOCAL BOOL ts_after( CONST T_TSFSTS *a, CONST T_TSFSTS *b )
+{
+	return (BOOL)( a->sec > b->sec || ( a->sec == b->sec && a->nsec > b->nsec ) );
+}
+
+LOCAL BOOL ts_same( CONST T_TSFSTS *a, CONST T_TSFSTS *b )
+{
+	return (BOOL)( a->sec == b->sec && a->nsec == b->nsec );
+}
+
+LOCAL void test_times( void )
+{
+	T_COBJ		cobj;
+	T_TSFSTIM	t1, t2, t3, set;
+	TS_UUID		uuid;
+	UB		data[16];
+	SZ		asize = 0;
+	D		now = 0;
+	ID		vol, od, od2;
+	INT		recno = -1;
+
+	vol = ts_opn_vol(ODEV, TSFS_STORE_BLK);
+	KT_ASSERT(vol > 0);
+	if ( vol <= 0 ) return;
+	cobj.json = NULL;
+	cobj.jsonsz = 0;
+	KT_ASSERT_ER(ts_cre_obj(vol, &cobj, &uuid), E_OK);
+	knl_memset(data, 0x41, sizeof(data));
+
+	od = ts_opn_obj(vol, &uuid, TFO_READ | TFO_WRITE);
+	KT_ASSERT(od > 0);
+	if ( od <= 0 ) { ts_cls_vol(vol); return; }
+	KT_ASSERT_ER(ts_apd_rec(od, TSFS_REC_BIN, &recno), E_OK);
+	KT_ASSERT_ER(ts_wri_rec(od, recno, 0, data, 8, &asize), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t1), E_OK);
+	/* two writes within the same second: the second is later by nanoseconds */
+	KT_ASSERT_ER(ts_wri_rec(od, recno, 0, data, 8, &asize), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t2), E_OK);
+	KT_ASSERT(ts_after(&t2.updated, &t1.updated));
+	KT_ASSERT(ts_same(&t2.changed, &t2.updated));
+	KT_ASSERT(!ts_after(&t2.made, &t2.updated));
+	KT_ASSERT(t2.updated.nsec < 1000000000U);
+	/* the same clock as the files: now is not before the time written */
+	KT_ASSERT_ER(ts_get_real(&now), E_OK);
+	KT_ASSERT(now / 1000000000LL > t2.updated.sec
+		  || ( now / 1000000000LL == t2.updated.sec && (UW)( now % 1000000000LL ) >= t2.updated.nsec ));
+	/* the name and the flags are not the contents */
+	KT_ASSERT_ER(ts_set_nam(od, (CONST UB *)"timed"), E_OK);
+	KT_ASSERT_ER(ts_set_flg_obj(od, 0, 0), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t3), E_OK);
+	KT_ASSERT(ts_same(&t3.updated, &t2.updated));
+	KT_ASSERT_ER(ts_cls_obj(od), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t3), E_OK);
+	KT_ASSERT(ts_same(&t3.updated, &t2.updated));		/* a close is no change */
+
+	/* read once: the time it was read passes the time it was updated, and then stays */
+	od = ts_opn_obj(vol, &uuid, TFO_READ);
+	KT_ASSERT(od > 0);
+	KT_ASSERT_ER(ts_rea_rec(od, recno, 0, data, 8, &asize), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t1), E_OK);
+	KT_ASSERT(ts_same(&t1.read, &t3.read));			/* not before the close */
+	KT_ASSERT_ER(ts_cls_obj(od), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t1), E_OK);
+	KT_ASSERT(ts_after(&t1.read, &t1.updated));
+	od = ts_opn_obj(vol, &uuid, TFO_READ);
+	KT_ASSERT_ER(ts_rea_rec(od, recno, 0, data, 8, &asize), E_OK);
+	KT_ASSERT_ER(ts_cls_obj(od), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.read, &t1.read));			/* newer than the update: kept */
+
+	/* written again, then read by two keys: the time moves as the last closes */
+	od = ts_opn_obj(vol, &uuid, TFO_READ | TFO_WRITE);
+	KT_ASSERT_ER(ts_wri_rec(od, recno, 0, data, 8, &asize), E_OK);
+	KT_ASSERT_ER(ts_cls_obj(od), E_OK);
+	od = ts_opn_obj(vol, &uuid, TFO_READ);
+	od2 = ts_opn_obj(vol, &uuid, TFO_READ);
+	KT_ASSERT(od > 0 && od2 > 0);
+	KT_ASSERT_ER(ts_rea_rec(od2, recno, 0, data, 8, &asize), E_OK);
+	KT_ASSERT_ER(ts_cls_obj(od2), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t1), E_OK);
+	KT_ASSERT(ts_same(&t1.read, &t2.read));
+	KT_ASSERT_ER(ts_cls_obj(od), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t1), E_OK);
+	KT_ASSERT(ts_after(&t1.read, &t1.updated));
+
+	/* set and read back to the nanosecond; those not in the mask stay */
+	set.made.sec     = 473385600LL + 100;	/* in 2000 */
+	set.made.nsec    = 1;
+	set.updated.sec  = 473385600LL + 200;
+	set.updated.nsec = 123456789;
+	set.read.sec     = 473385600LL + 300;
+	set.read.nsec    = 999999999;
+	KT_ASSERT_ER(knl_tsfs_set_tim(vol, &uuid, TSFS_TIM_UPDATED | TSFS_TIM_READ, &set), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.updated, &set.updated));
+	KT_ASSERT(ts_same(&t2.read, &set.read));
+	KT_ASSERT(ts_same(&t2.made, &t1.made));
+	KT_ASSERT_ER(knl_tsfs_set_tim(vol, &uuid, TSFS_TIM_MADE, &set), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.made, &set.made));
+	/* before 1985: 0; a nanosecond part of a second or more: refused */
+	set.updated.sec  = -5;
+	set.updated.nsec = 7;
+	KT_ASSERT_ER(knl_tsfs_set_tim(vol, &uuid, TSFS_TIM_UPDATED, &set), E_OK);
+	KT_ASSERT_ER(knl_tsfs_get_tim(vol, &uuid, &t2), E_OK);
+	KT_ASSERT(t2.updated.sec == 0 && t2.updated.nsec == 0);
+	set.updated.nsec = 1000000000U;
+	KT_ASSERT_ER(knl_tsfs_set_tim(vol, &uuid, TSFS_TIM_UPDATED, &set), E_PAR);
+
+	/* a volume of version 4: no table of times and no TSFSO_F_FMT6, the nanoseconds in the old fields */
+	{
+		UB	*b = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+		UD	blk = 0;
+		ID	bv = ts_vol_blk_of(ODEV);
+		INT	i, nz = 0;
+
+		KT_ASSERT(b != NULL && bv > 0);
+		if ( b != NULL && bv > 0 && ts_btree_lookup(bv, &uuid, &blk) >= E_OK
+		  && ts_read_blk(bv, blk, b) >= E_OK ) {
+			KT_ASSERT_EQ(rd32le(b + OB_FLAGS) & TSFSO_F_FMT6, 0);
+			for ( i = OB_TIMES; i < TSFSO_HEAD_SIZE; i++ ) nz += ( b[i] != 0 );
+			KT_ASSERT_EQ(nz, 0);
+			KT_ASSERT(rd64le(b + OB_MADE) % 1000000000ULL == set.made.nsec);
+		}
+		if ( b != NULL ) Kfree(b);
+	}
+
+	KT_ASSERT_ER(ts_cls_vol(vol), E_OK);
+}
+
+/* ---------------------------------------------------------------- the times of version 6 */
+
+LOCAL UW rd32le( CONST UB *p )
+{
+	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
+}
+
+LOCAL UD rd64le( CONST UB *p )
+{
+	return (UD)rd32le(p) | ( (UD)rd32le(p + 4) << 32 );
+}
+
 /* a small record is kept in the object block and takes no block of its own */
 LOCAL void test_inline( void )
 {
@@ -1188,6 +1360,95 @@ LOCAL void test_inline( void )
 	KT_ASSERT_ER(ts_obj_trn_rec(bvol, &uuid, recno, 0), E_OK);
 	KT_ASSERT_EQ(free_blocks(), before);			/* all given back */
 	KT_ASSERT_ER(ts_obj_delete(bvol, &uuid), E_OK);
+}
+
+/* A place of an object block set and the block sealed and written back */
+LOCAL ER bad_put( UD blk, UB *hdr, UB *pl, UB form, UD bytes, UD a )
+{
+	INT	i;
+
+	pl[PL_FORM] = form;
+	for ( i = 0; i < 8; i++ ) {
+		pl[PL_BYTES + i] = (UB)( bytes >> ( 8 * i ) );
+		pl[PL_A + i] = (UB)( a >> ( 8 * i ) );
+	}
+	(void)ts_blk_seal(bvol, hdr, TSFSBLK_MAGIC_OBJ, blk, rd64_le(hdr + OB_UUID + 8));
+	return ts_write_blk(bvol, blk, hdr);
+}
+
+/*
+ * Places of an object block that the medium may hold but the code may
+ * not follow, each refused with an error instead of read or written
+ * through: an inline place past the inline area, one whose bytes are
+ * more than its units, a run of more bytes than memory holds for the
+ * metadata, and the icon. A record's inline place past the area is
+ * neither read nor written. The block put back as it was, the object
+ * reads again and goes.
+ */
+LOCAL void test_bad_place( void )
+{
+	TS_UUID	uuid;
+	UB	*hdr, *keep, buf[300], *pl;
+	UD	blk = 0;
+	SZ	asize = 0;
+	INT	recno = -1, i, toff;
+
+	if ( bvol <= 0 ) KT_SKIP("no volume");
+
+	KT_ASSERT_ER(ts_obj_create(bvol, NULL, 0, &uuid), E_OK);
+	KT_ASSERT_ER(ts_obj_apd_rec(bvol, &uuid, TSFS_REC_XTAD, &recno), E_OK);
+	for ( i = 0; i < 200; i++ ) buf[i] = pat(i);
+	KT_ASSERT_ER(ts_obj_wri_rec(bvol, &uuid, recno, 0, buf, 200, &asize), E_OK);
+	KT_ASSERT_ER(ts_btree_lookup(bvol, &uuid, &blk), E_OK);
+	hdr = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	keep = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT(hdr != NULL && keep != NULL);
+	if ( hdr == NULL || keep == NULL || blk == 0 ) {
+		Kfree(hdr);
+		Kfree(keep);
+		return;
+	}
+	KT_ASSERT_ER(ts_read_blk(bvol, blk, keep), E_OK);
+	KT_ASSERT_EQ(keep[OB_META + PL_FORM], F_INLINE);
+	KT_ASSERT_EQ(keep[OB_PLACE + PL_FORM], F_INLINE);
+
+	/* the metadata: inline past the area, more bytes than its units, a run of 2^62 bytes */
+	knl_memcpy(hdr, keep, TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT_ER(bad_put(blk, hdr, hdr + OB_META, F_INLINE, 3000, 4032 | ( (UD)56 << 16 )), E_OK);
+	KT_ASSERT(ts_obj_get_meta(bvol, &uuid, buf, sizeof(buf), &asize) < E_OK);
+	knl_memcpy(hdr, keep, TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT_ER(bad_put(blk, hdr, hdr + OB_META, F_INLINE, 3000,
+			     rd16_le(keep + OB_META + PL_A) | ( (UD)1 << 16 )), E_OK);
+	KT_ASSERT(ts_obj_get_meta(bvol, &uuid, buf, sizeof(buf), &asize) < E_OK);
+	knl_memcpy(hdr, keep, TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT_ER(bad_put(blk, hdr, hdr + OB_META, F_RUN, (UD)1 << 62, blk), E_OK);
+	KT_ASSERT(ts_obj_get_meta(bvol, &uuid, buf, sizeof(buf), &asize) < E_OK);
+
+	/* the icon: a run of more bytes than the volume */
+	knl_memcpy(hdr, keep, TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT_ER(bad_put(blk, hdr, hdr + OB_ICON, F_RUN, (UD)1 << 40, blk), E_OK);
+	KT_ASSERT(ts_obj_get_icon_at(bvol, &uuid, 0, buf, sizeof(buf), &asize) < E_OK);
+
+	/* the record's place, in the placement table inline in the block */
+	knl_memcpy(hdr, keep, TSFSBLK_BLOCK_SIZE);
+	toff = (INT)rd16_le(keep + OB_PLACE + PL_A);
+	KT_ASSERT(toff >= OB_INLINE && toff < TSFSBLK_BLOCK_SIZE - PE_SIZE);
+	pl = hdr + toff + PE_PLACE;
+	KT_ASSERT_EQ(pl[PL_FORM], F_INLINE);
+	KT_ASSERT_ER(bad_put(blk, hdr, pl, F_INLINE, 3000, 4032 | ( (UD)56 << 16 )), E_OK);
+	KT_ASSERT(ts_obj_rea_rec(bvol, &uuid, recno, 0, buf, 200, &asize) < E_OK);
+	KT_ASSERT(ts_obj_wri_rec(bvol, &uuid, recno, 100, buf, 100, &asize) < E_OK);
+
+	/* as it was */
+	KT_ASSERT_ER(ts_write_blk(bvol, blk, keep), E_OK);
+	knl_memset(buf, 0, sizeof(buf));
+	KT_ASSERT_ER(ts_obj_rea_rec(bvol, &uuid, recno, 0, buf, 200, &asize), E_OK);
+	KT_ASSERT_EQ((INT)asize, 200);
+	KT_ASSERT_EQ(buf[199], pat(199));
+	KT_ASSERT_ER(ts_obj_get_meta(bvol, &uuid, buf, sizeof(buf), &asize), E_OK);
+	KT_ASSERT_ER(ts_obj_delete(bvol, &uuid), E_OK);
+	Kfree(hdr);
+	Kfree(keep);
 }
 
 /*
@@ -2179,7 +2440,7 @@ LOCAL BOOL is_v5( void )
 	return (BOOL)( ts_blk_lim(bvol, &l) >= E_OK && l.xt_form >= 5 && l.max_rec == 0 );
 }
 
-/* The volume made again, of version 5 */
+/* The volume made again, of version 6, which may hold every form of version 5 */
 LOCAL void test_v5_mount( void )
 {
 	if ( bvol > 0 ) {
@@ -2649,13 +2910,265 @@ LOCAL void test_v5_done( void )
 	KT_ASSERT(ts_format_blk(ODEV, "TessronOS test") >= E_OK);
 }
 
+/*
+ * Every object of the system volume, as earlier runs and earlier builds
+ * left it on the disk, read whole: its metadata, its icon and each of
+ * its records. The checks of the places and lengths taken from the
+ * medium must take every object a build has written; none answers
+ * E_OBJ. Run on a disk used before, it reads what those runs made.
+ */
+LOCAL void test_sysvol_places( void )
+{
+	static UB	buf[TSFSBLK_BLOCK_SIZE];
+	TS_UUID		key, cur;
+	T_ROBJ		ro;
+	UD		value = 0;
+	SZ		asz;
+	D		off;
+	ID		vol;
+	INT		nobj = 0, nbad = 0, r;
+	ER		er;
+
+	vol = ts_vol_blk_of(CNF_OB_SYSVOL);
+	if ( vol <= 0 ) KT_SKIP("no native system volume");
+	for ( er = ts_btree_first(vol, &key, &value); er >= E_OK; er = ts_btree_next(vol, &cur, &key, &value) ) {
+		cur = key;
+		nobj++;
+		if ( ts_obj_ref(vol, &cur, &ro) < E_OK ) continue;	/* gone meanwhile */
+		asz = 0;
+		er = ts_obj_get_meta(vol, &cur, buf, sizeof(buf), &asz);
+		if ( er == E_OBJ ) nbad++;
+		asz = 0;
+		er = ts_obj_get_icon(vol, &cur, buf, sizeof(buf), &asz);
+		if ( er == E_OBJ ) nbad++;
+		for ( r = 0; r < ro.nrec; r++ ) {
+			for ( off = 0; ; off += asz ) {
+				asz = 0;
+				er = ts_obj_rea_rec(vol, &cur, r, off, buf, sizeof(buf), &asz);
+				if ( er == E_OBJ ) nbad++;
+				if ( er < E_OK || asz <= 0 ) break;
+			}
+		}
+		if ( nbad > 0 ) {
+			tm_printf((UB *)"  object %d of the system volume refused (E_OBJ)\n", nobj);
+			break;
+		}
+	}
+	tm_printf((UB *)"  %d objects of the system volume read\n", nobj);
+	KT_ASSERT(nobj > 0);
+	KT_ASSERT_EQ(nbad, 0);
+}
+
+/* The object block of an object as the volume holds it */
+LOCAL BOOL ob_raw( CONST TS_UUID *u, UB *b, UD *p_blk )
+{
+	UD	blk = 0;
+
+	if ( ts_btree_lookup(bvol, u, &blk) < E_OK || ts_read_blk(bvol, blk, b) < E_OK ) {
+		return FALSE;
+	}
+	if ( p_blk != NULL ) *p_blk = blk;
+	return TRUE;
+}
+
+/* The time of the change of the attributes, read again until the reader's close may move the time it was read */
+LOCAL ER atime_now( CONST TS_UUID *u, T_TSFSTIM *t )
+{
+	T_TSFSTIM	was;
+	T_TSFSJRNL	j;
+	INT		i;
+	ER		er = E_OK;
+
+	(void)ts_obj_get_tim(bvol, u, &was);
+	for ( i = 0; i < 50; i++ ) {
+		er = ts_obj_atime(bvol, u);
+		if ( er < E_OK ) return er;
+		(void)ts_obj_get_tim(bvol, u, t);
+		if ( !ts_same(&t->read, &was.read) ) break;
+		/* the transaction before is not in the ring yet: wait for it */
+		if ( ts_jrnl_ref(bvol, &j) >= E_OK && j.durable < j.seq ) {
+			(void)ts_jrnl_durable(bvol, j.seq);
+		} else {
+			tk_dly_tsk(10);
+		}
+	}
+	return er;
+}
+
+/* A field of an object block set below the volume, which is closed for it and opened again */
+LOCAL BOOL ob_poke( CONST TS_UUID *u, INT at, UW val )
+{
+	UB	*b = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	UD	blk = 0;
+	UW	crc;
+	SZ	asz = 0;
+	ID	dd;
+	INT	i;
+	BOOL	ok;
+
+	if ( b == NULL ) return FALSE;
+	ok = ob_raw(u, b, &blk);
+	(void)ts_obj_unmount(bvol);
+	bvol = 0;
+	dd = ok ? tk_opn_dev((UB *)ODEV, TD_UPDATE) : E_SYS;
+	if ( dd > 0 ) {
+		for ( i = 0; i < 4; i++ ) b[at + i] = (UB)( val >> ( 8 * i ) );
+		for ( i = 48; i < 52; i++ ) b[i] = 0;
+		crc = ts_crc32c(b, TSFSBLK_BLOCK_SIZE);
+		for ( i = 0; i < 4; i++ ) b[48 + i] = (UB)( crc >> ( 8 * i ) );
+		ok = (BOOL)( tk_swri_dev_d(dd, (D)( blk * TSFSBLK_SECT_PER_BLK ), b, TSFSBLK_BLOCK_SIZE, &asz) >= E_OK );
+		tk_cls_dev(dd, 0);
+	} else {
+		ok = FALSE;
+	}
+	Kfree(b);
+	bvol = ts_obj_mount(ODEV);
+	return (BOOL)( ok && bvol > 0 );
+}
+
+/*
+ * The times of a volume of version 6 (design 7.3): an object made has
+ * TSFSO_F_FMT6 and the table of times, the fields of version 5 0 and a
+ * generation that moves with each write; two writes a millisecond apart
+ * move the update; the metadata, the name, the flags and the icon move
+ * the time of the change only; the time it was read moves as relatime
+ * moves it, the change counted, and does not move the change; times set
+ * from 1970 to 9999 read back to the nanosecond after the volume is
+ * opened again, those past the range kept at its ends; and a feature
+ * of an object's own that is not known keeps it from being opened or
+ * written.
+ */
+LOCAL void test_v6_times( void )
+{
+	static CONST struct { D sec; UW nsec; D want_sec; UW want_nsec; } at[] = {
+		{ -473385600LL, 0, -473385600LL, 0 },			/* 1970-01-01 */
+		{ -1, 5, -1, 5 },					/* 1984-12-31 23:59:59 */
+		{ 0, 1, 0, 1 },						/* 1985-01-01 */
+		{ 16251840000LL, 123456789, 16251840000LL, 123456789 },	/* 2500-01-01 */
+		{ OB_T_MAX_SEC, 999999999, OB_T_MAX_SEC, 999999999 },	/* 9999-12-31 23:59:59.999999999 */
+		{ OB_T_MAX_SEC + 100, 5, OB_T_MAX_SEC, 999999999 },	/* past the end */
+		{ OB_T_MIN_SEC - 100, 5, OB_T_MIN_SEC, 0 },		/* before 0001 */
+	};
+	T_TSFSTIM	t1, t2, set;
+	TS_UUID		u;
+	UB		*b, icon[16];
+	UD		gen;
+	SZ		asz = 0;
+	INT		recno = -1, i, nz;
+
+	if ( bvol <= 0 || ts_blk_fmt(bvol) != TSFSBLK_VERSION6 ) KT_SKIP("no volume of version 6");
+	b = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT(b != NULL);
+	if ( b == NULL ) return;
+	KT_ASSERT_ER(ts_obj_create(bvol, (CONST UB *)"{\"name\":\"six\"}", 14, &u), E_OK);
+	KT_ASSERT(ob_raw(&u, b, NULL));
+	KT_ASSERT(( rd32le(b + OB_FLAGS) & TSFSO_F_FMT6 ) != 0);
+	for ( nz = 0, i = OB_MADE; i < OB_META; i++ ) nz += ( b[i] != 0 );
+	KT_ASSERT_EQ(nz, 0);
+	gen = rd64le(b + OB_GEN);
+
+	/* the contents: the update and the change; a millisecond apart, later */
+	KT_ASSERT_ER(ts_obj_apd_rec(bvol, &u, TSFS_REC_BIN, &recno), E_OK);
+	KT_ASSERT_ER(ts_obj_wri_rec(bvol, &u, recno, 0, (CONST UB *)"six", 3, &asz), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t1), E_OK);
+	tk_dly_tsk(1);
+	KT_ASSERT_ER(ts_obj_wri_rec(bvol, &u, recno, 0, (CONST UB *)"SIX", 3, &asz), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ts_after(&t2.updated, &t1.updated));
+	KT_ASSERT(ts_same(&t2.changed, &t2.updated));
+	KT_ASSERT(ob_raw(&u, b, NULL));
+	KT_ASSERT(rd64le(b + OB_GEN) > gen);
+
+	/* the metadata, the name, the flags, the icon: the change alone */
+	t1 = t2;
+	tk_dly_tsk(1);
+	KT_ASSERT_ER(ts_obj_set_meta(bvol, &u, (CONST UB *)"{\"name\":\"six\",\"n\":1}", 20), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.updated, &t1.updated));
+	KT_ASSERT(ts_after(&t2.changed, &t1.changed));
+	t1 = t2;
+	tk_dly_tsk(1);
+	KT_ASSERT_ER(ts_obj_set_name(bvol, &u, (CONST UB *)"six 2"), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.updated, &t1.updated));
+	KT_ASSERT(ts_after(&t2.changed, &t1.changed));
+	t1 = t2;
+	tk_dly_tsk(1);
+	KT_ASSERT_ER(ts_obj_set_flags(bvol, &u, 0, TSFSO_F_EDITABLE), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.updated, &t1.updated));
+	KT_ASSERT(ts_after(&t2.changed, &t1.changed));
+	t1 = t2;
+	tk_dly_tsk(1);
+	knl_memset(icon, 0x5A, sizeof(icon));
+	KT_ASSERT_ER(ts_obj_set_icon(bvol, &u, icon, sizeof(icon)), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.updated, &t1.updated));
+	KT_ASSERT(ts_after(&t2.changed, &t1.changed));
+
+	/* relatime: moved while not after the change, then kept; the change does not move with it */
+	t1 = t2;
+	KT_ASSERT_ER(atime_now(&u, &t2), E_OK);
+	KT_ASSERT(ts_after(&t2.read, &t1.changed));
+	KT_ASSERT(ts_same(&t2.changed, &t1.changed));
+	t1 = t2;
+	KT_ASSERT_ER(ts_obj_atime(bvol, &u), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ts_same(&t2.read, &t1.read));
+	tk_dly_tsk(1);
+	KT_ASSERT_ER(ts_obj_set_name(bvol, &u, (CONST UB *)"six 3"), E_OK);	/* the change only */
+	KT_ASSERT_ER(atime_now(&u, &t2), E_OK);
+	KT_ASSERT(ts_after(&t2.read, &t2.changed));
+
+	/* set and read back after the volume is opened again; past the range at its ends */
+	for ( i = 0; i < (INT)( sizeof(at) / sizeof(at[0]) ); i++ ) {
+		knl_memset(&set, 0, sizeof(set));
+		set.made.sec = at[i].sec;
+		set.made.nsec = at[i].nsec;
+		set.updated = set.made;
+		set.read = set.made;
+		KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t1), E_OK);
+		KT_ASSERT_ER(ts_obj_set_tim(bvol, &u, TSFS_TIM_MADE | TSFS_TIM_UPDATED | TSFS_TIM_READ, &set), E_OK);
+		(void)ts_obj_unmount(bvol);
+		bvol = ts_obj_mount(ODEV);
+		KT_ASSERT(bvol > 0);
+		if ( bvol <= 0 ) {
+			Kfree(b);
+			return;
+		}
+		KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+		KT_ASSERT(t2.made.sec == at[i].want_sec && t2.made.nsec == at[i].want_nsec);
+		KT_ASSERT(t2.updated.sec == at[i].want_sec && t2.updated.nsec == at[i].want_nsec);
+		KT_ASSERT(t2.read.sec == at[i].want_sec && t2.read.nsec == at[i].want_nsec);
+		KT_ASSERT(!ts_after(&t1.changed, &t2.changed));		/* setting is a change: now */
+		tm_printf((UB *)"  set %ld.%09d: read %ld.%09d\n", (D)at[i].sec, (INT)at[i].nsec,
+			  (D)t2.updated.sec, (INT)t2.updated.nsec);
+	}
+	set.updated.nsec = 1000000000U;
+	KT_ASSERT_ER(ts_obj_set_tim(bvol, &u, TSFS_TIM_UPDATED, &set), E_PAR);
+
+	/* a feature of its own not known: not opened; a read-only one: not written */
+	KT_ASSERT(ob_poke(&u, OB_INCOMPAT, 0x80000000U));
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_NOSPT);
+	KT_ASSERT(ob_poke(&u, OB_INCOMPAT, 0));
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT(ob_poke(&u, OB_ROCOMPAT, 0x80000000U));
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u, &t2), E_OK);
+	KT_ASSERT_ER(ts_obj_set_name(bvol, &u, (CONST UB *)"six 4"), E_RONLY);
+	KT_ASSERT(ob_poke(&u, OB_ROCOMPAT, 0));
+	KT_ASSERT_ER(ts_obj_set_name(bvol, &u, (CONST UB *)"six 4"), E_OK);
+	Kfree(b);
+}
+
 EXPORT void ktest_tsfsobj( void )
 {
+	KT_RUN(test_sysvol_places);
 	KT_RUN(test_mount);
 	KT_RUN(test_object);
 	KT_RUN(test_record);
 	KT_RUN(test_outgrow);
 	KT_RUN(test_inline);
+	KT_RUN(test_bad_place);
 	KT_RUN(test_extents);
 	KT_RUN(test_replace);
 	KT_RUN(test_order);
@@ -2669,6 +3182,7 @@ EXPORT void ktest_tsfsobj( void )
 	KT_RUN(test_many_links);
 	KT_RUN(test_crash);
 	KT_RUN(test_api);
+	KT_RUN(test_times);
 	KT_RUN(test_readers);
 	KT_RUN(test_unlocked);
 	KT_RUN(test_perf);
@@ -2676,6 +3190,7 @@ EXPORT void ktest_tsfsobj( void )
 	KT_RUN(test_scrub);
 	KT_RUN(test_shared_program);
 	KT_RUN(test_v5_mount);
+	KT_RUN(test_v6_times);
 	KT_RUN(test_v5_tables);
 	KT_RUN(test_run_tree);
 	KT_RUN(test_tree2_to_n);

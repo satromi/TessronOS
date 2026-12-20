@@ -50,6 +50,13 @@
 #define MBEDTLS_RSA_C
 #define MBEDTLS_PKCS1_V15
 #define MBEDTLS_PKCS1_V21
+/*
+ * RSA-PSS in the signatures offered (signature_algorithms): TLS 1.3 signs
+ * the handshake of a server with an RSA key only by rsa_pss_rsae_*, and
+ * mbed TLS lists those only with this; without it such a server finds no
+ * signature it may make and ends the handshake
+ */
+#define MBEDTLS_X509_RSASSA_PSS_SUPPORT
 
 /* hashes, ciphers, randomness */
 #define MBEDTLS_MD_C

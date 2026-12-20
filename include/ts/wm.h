@@ -103,6 +103,17 @@ extern "C" {
 #define WM_ATTR_MENU		0x1000
 
 /*
+ * A window of the login, lock and first-user screens. Only a kernel
+ * task can give it: the SVC gate and wm_open take it off what a process
+ * asks for. While the login gate is on (wm_login_gate) the windows with
+ * it, those of the screen keyboard started for those screens, and the
+ * pop-ups the kernel's tasks open meanwhile (they are given it) are the
+ * only windows built onto the screen, hit by the pointer, or given the
+ * keys.
+ */
+#define WM_ATTR_LOGIN		0x2000
+
+/*
  * A window of its own, as a person sees one: it comes forward with the
  * keys when pressed or opened at their asking, and the keys go to it
  * when the window in front of it closes. A window with a title bar is
@@ -189,6 +200,17 @@ IMPORT ER  wm_dev_conf_put( CONST char *key, CONST char *val );
 IMPORT BOOL wm_dev_conf_get( CONST char *key, char *v, INT max );
 IMPORT ER  wm_conf_watch( void );		/* the settings objects taken again when written */
 
+/*
+ * The colour scheme and the wallpaper are each person's (usres.conf.look,
+ * design 8.7.8): wm_look_apply lays those of the person at the machine,
+ * or the machine's own while there is none (the login screen); E_NOEXS
+ * when they name no wallpaper, which the desktop then lays itself.
+ * wm_conf_follow: another person at the machine, their ユーザ情報 taken
+ * and their settings objects watched in place of the one before's.
+ */
+IMPORT ER  wm_look_apply( void );
+IMPORT void wm_conf_follow( void );
+
 /* The buzzer, and the click of a press and of a let go (beep.c); a process may ask too */
 #define WM_BEEP_BUZZER	0
 #define WM_BEEP_PRESS	1
@@ -206,7 +228,7 @@ IMPORT ER  wm_beep( UINT what );
  * then tone for WM_BEEP_TONE).
  */
 IMPORT ER  wm_beep_try( UINT what );
-IMPORT INT wm_user_name( UB *buf, INT max );			/* 0 for a number that is not there */
+IMPORT INT wm_user_name( UB *buf, INT max );			/* the whole length (what fits written), 0 when there is none */
 IMPORT INT wm_num( UINT num, INT dflt );
 IMPORT ER  wm_set_look( UINT num, UW value );
 IMPORT ER  wm_set_look_tone( UINT num, INT tone, UW fore, UW back );
@@ -562,11 +584,9 @@ IMPORT void knl_wm_touch_note( UD when );
  * is the second button; here it is pressed as it touches and stays
  * pressed until it lets go, and a hold is nothing. They go with the
  * window, moved or closed; what is sized away counts no more, and a
- * window in front of a place takes it. E_LIMIT: too many windows have
- * places (WM_PRESS_WINS).
+ * window in front of a place takes it. Every window may have them, and
+ * a list as long as it is (E_NOMEM when there is not the memory for it).
  */
-#define WM_PRESS_RECTS		256
-#define WM_PRESS_WINS		8
 IMPORT ER   wm_obj_press_area( INT wid, CONST T_DPRECT *r, INT n );
 
 /*
@@ -774,14 +794,112 @@ IMPORT BOOL wm_act_good( UINT ticket );
 IMPORT UW   wm_act_age( void );
 
 /*
- * Take the next thing that happened, already addressed to a window and
- * in that window's coordinates. E_TMOUT when nothing came.
+ * Take the next thing that happened to a window of the system's, already
+ * addressed to it and in its coordinates. E_TMOUT when nothing came.
+ *
+ * The input is read by the window layer's own task (design 10.11.2),
+ * which works the parts, the menus and the programs' notices for every
+ * window and their frames for the programs' windows. What is for a
+ * window the system made (wm_obj_maker 0), for the ground, or with no
+ * window having the keys comes here, to the desktop's queue: a program's
+ * window is told through its channel and does not wait for the reader of
+ * this. Which queue a pointer's input goes to is decided by the window a
+ * button goes down on with none held, until the last is let go.
  *
  * Pressing a button does not bring a window forward. The press is
  * carried to whoever the window belongs to, and coming forward is a
  * thing a program asks for.
  */
 IMPORT ER  wm_read_event( T_WMEV *ev, TMO tmout );
+
+/*
+ * Another window's input taken by the reader of wm_read_event as well,
+ * for as long as it needs it (a menu or a panel of its own up, something
+ * carried for a program, a rectangle being dragged out): the pointer's,
+ * the keys', both, or none. The program's window is still told; its frame
+ * is left to the reader. Answers what was taken before.
+ */
+#define WM_GRAB_POINTER		0x01
+#define WM_GRAB_KEYS		0x02
+#define WM_GRAB_ALL		( WM_GRAB_POINTER | WM_GRAB_KEYS )
+/*
+ * The pointer's input seen by the reader as well, the programs' frames
+ * still worked by the window layer: for a menu or a panel of its own,
+ * which a press elsewhere puts away. WM_GRAB_POINTER keeps the pointer
+ * for the reader alone (a carry, a rectangle dragged out).
+ */
+#define WM_GRAB_SEE		0x04
+IMPORT UINT wm_input_grab( UINT what );
+
+/* The reader of wm_read_event woken: it answers E_TMOUT at once when nothing is waiting for it */
+IMPORT void wm_input_wake( void );
+
+/*
+ * Whether the first button was last let go rather than pressed, and
+ * where on the screen and with which modifiers: a carry asked for by a
+ * program after the button went up is let go there.
+ */
+IMPORT BOOL wm_input_up_seen( INT *p_x, INT *p_y, UINT *p_mods );
+
+/* The input's task waiting for the devices, with nothing of theirs in hand */
+IMPORT BOOL wm_input_idle( void );
+IMPORT UD   wm_input_last( void );	/* when the person last gave any input, monotonic ns (0 none yet) */
+/*
+ * wm_idle_hold: while on, the session of the caller (a process, or a task
+ * of the kernel) is not locked for want of input (the desktop's
+ * automatic lock, design 8.7.8): what plays a video holds it as it plays
+ * and lets go as it stops; a holder that ends lets go with it. E_NOMEM
+ * when it could not be kept. wm_idle_held: whether anything of session
+ * sid holds it now.
+ */
+IMPORT ER   wm_idle_hold( BOOL on );
+IMPORT BOOL wm_idle_held( ID sid );
+
+/* The inputs put in the desktop's queue, and those dropped with it full */
+IMPORT void wm_input_stat( UW *p_queued, UW *p_dropped );
+
+/*
+ * The frame of a window that is not the desktop's own worked by the
+ * window layer: a press on it brings it forward with the keys, its band
+ * carries it, its corner sizes it, its scroll bars are wound and told to
+ * its program. TRUE when the input was the frame's. The input's task does
+ * it for the programs' windows; the reader of wm_read_event for any other
+ * window that is not its own. A double press on the corner is put in the
+ * desktop's queue as WM_EV_FULL (wid, the place on the screen, when): the
+ * desktop makes it the screen's size or puts it back.
+ */
+#define WM_EV_FULL		0x100
+IMPORT BOOL wm_frame_event( CONST T_WMEV *ev );
+
+/*
+ * The pointer over the corner that sizes a window takes the shape of the
+ * hand holding (WM_PT_GRIP), and the ordinary one again when it leaves;
+ * a shape something else set stays. fresh: the caller has just set the
+ * ordinary pointer itself.
+ */
+IMPORT void wm_frame_hover( INT x, INT y, UD when, BOOL fresh );
+
+/*
+ * The waits for the window manager's lock, counted since the start: the
+ * takings that found it held (n), the microseconds they waited in all
+ * (us), and the longest since the last call (max_us); for every task,
+ * for those behind the compositor, and for the input's task. With the
+ * desktop's queue: what was put in it and what was dropped.
+ */
+typedef struct {
+	UW	n;
+	UW	us;
+	UW	max_us;
+} T_WMLKWAIT;
+
+typedef struct {
+	T_WMLKWAIT	all;
+	T_WMLKWAIT	cp;
+	T_WMLKWAIT	input;
+	UW		queued;
+	UW		dropped;
+} T_WMLKSTAT;
+IMPORT void wm_lock_stat( T_WMLKSTAT *s );
 
 /*
  * The ASCII character a key makes with the shift as in mods (HID_MOD_*),
@@ -817,6 +935,15 @@ static __inline__ UINT wm_key_cmd( UINT code )
  * input as it arrives: the command chosen, 0 for none, when it is done.
  */
 IMPORT INT knl_wmobj_menu_run( INT pid, UD when );
+/*
+ * Who chose what the menu the calling task last ran (knl_wmobj_menu_run)
+ * answered: 0 and OB_BY_PERSON in *p_how for the person, the process
+ * that wrote the operation and OB_BY_OPE for an item pushed through
+ * OB_WR_OPE. 0 and OB_BY_PERSON when the task ran none.
+ */
+IMPORT ID  knl_wmobj_menu_by( UINT *p_how );
+/* Whether such a menu is open now (the tests wait on it: dtuitest "menu") */
+IMPORT BOOL knl_wmobj_menu_up( void );
 
 /* ------------------------------------------------------- the message line */
 
@@ -874,6 +1001,57 @@ IMPORT ER  wm_composite( void );
 IMPORT ER  wm_composite_at( CONST T_DPRECT *area );
 
 /*
+ * The login gate, for the desktop's login, lock and first-user screens:
+ * while it is on, only the windows with WM_ATTR_LOGIN and those made by
+ * the process 'helper' (the screen keyboard started for those screens
+ * with the system's rights; 0 none) are built onto the screen, hit by
+ * the pointer, given the keys or the focus. The other windows stay open
+ * and visible as their programs see them, keep their pixels and are
+ * drawn into as before, and come back as they were when the gate is
+ * taken off, without being asked to draw again. A pop-up a kernel task
+ * opens while it is on is given WM_ATTR_LOGIN. Calling it with on again
+ * changes only the helper. The whole screen is built again when it goes
+ * on or off. For kernel tasks only.
+ */
+IMPORT void wm_login_gate( BOOL on, ID helper );
+IMPORT BOOL wm_login_gated( void );
+/* The helper given with the gate on, 0 when it is off or there is none */
+IMPORT ID   wm_login_helper( void );
+
+/*
+ * The sessions (design 10.4.12): a window belongs to the session of the
+ * process that opened it -- for a task of the kernel the session it works
+ * for (knl_ses_work), for a subordinate window its window's, for the
+ * login screens the system's -- and with the gate off only those of the
+ * active session and of the system's are built, hit by the pointer and
+ * given the keys. wm_list lists those of the asker's session and the
+ * system's alone. knl_wm_ses_switched: the session after made the active
+ * one in the place of before (called by the session table): the keys and
+ * buttons held let go in the session left, its window with the keys kept
+ * and the one kept for after given them back, the screen built again.
+ */
+IMPORT void knl_wm_ses_switched( ID before, ID after );
+/* knl_wm_ses_gone: session sid gone from the table, what was kept for it let go */
+IMPORT void knl_wm_ses_gone( ID sid );
+/*
+ * The bounds between the sessions (design 8.7.8 安全の境目): wm_win_ses,
+ * the session window wid belongs to (E_ID for no window, -1 for a window
+ * of no session's, opened by a process knl_ses_bound bounds by none).
+ * wm_ses_reach: whether process pid may grab, type into or set the
+ * places of window wid -- E_OK for its own session's, E_OACV for
+ * another's, for every one when pid is bounded by no session (a person's
+ * credentials in the system's session are not the system's), and with
+ * active also while its session is not on the screen; every window for
+ * a task of the kernel (pid 0). wm_ses_screen: whether pid may copy the
+ * screen -- only while its person's session is the one on the screen,
+ * never while the screens of the login and the lock are up. wm_list and
+ * wm_share_list give the asker's session's windows alone.
+ */
+IMPORT ID   wm_win_ses( INT wid );
+IMPORT ER   wm_ses_reach( ID pid, INT wid, BOOL active );
+IMPORT ER   wm_ses_screen( ID pid );
+
+/*
  * The pointer has moved to a place: what it covered where it was laid
  * before is put back, and it is laid where the input layer says it is
  * now. No window is laid again for it; the two squares are all that is
@@ -901,9 +1079,9 @@ IMPORT ER   wm_flush( void );
 /*
  * The outlines of what is being carried, in screen coordinates: drawn
  * over every window, as the pointer is, so that they follow the hand
- * out of the window they came from. n 0 takes them away.
+ * out of the window they came from, as many as there are (E_NOMEM when
+ * there is not the memory for them). n 0 takes them away.
  */
-#define WM_DRAG_MAX	32
 IMPORT ER   wm_set_drag( CONST T_DPRECT *r, INT n );
 
 /*
@@ -1192,8 +1370,9 @@ IMPORT ER  wm_grab_window( T_WMGRAB *g );
 
 /*
  * The window in front with the windows subordinate to it (wm_set_parent),
- * at most max of them, the one they belong to first; 0 when no window
- * with a name band is shown.
+ * the one they belong to first: how many there are, of which max at most
+ * are written (asked again with room enough when it is more); 0 when no
+ * window with a name band is shown.
  */
 IMPORT INT wm_front_group( INT *wids, INT max );
 
@@ -1220,6 +1399,132 @@ typedef ER (*FP_WMSHAPE)( CONST UB *xml, SZ len, INT w, INT h, T_DPRGN **p_rgn )
 IMPORT void wm_obj_painter( FP_WMPAINT paint, FP_WMSHAPE shape );
 
 /*
+ * Watching and working the parts of another program's windows
+ * (docs/design/10-display.md 10.11.1). A process may ask for the
+ * notices of a window, a panel, a part or a menu another program made,
+ * and work it through OB_WR_OPE or by writing its value, place or names,
+ * only when its program object says it would (tessronos.program.peek,
+ * true) and the person allowed it. The answer is kept in the program
+ * object (tessronos.program.peekAnswer: 1 allowed, 0 refused); the
+ * first time, with no answer kept, the person is asked by what the
+ * desktop hands in here, called in the asking process's task: E_OK
+ * allowed, E_OACV refused, any other error not asked (no desktop).
+ * What the system's own tasks do is not asked about.
+ */
+typedef ER (*FP_WMPEEK)( ID pid );
+IMPORT void wm_obj_peek_asker( FP_WMPEEK ask );
+/*
+ * Whether the calling process may watch (recno OB_REC_ANY) the window
+ * object uuid, or write its record recno: E_OK, or E_OACV. What is
+ * asked about is the notices, OB_WR_OPE, and a part's value, place and
+ * names; the process's own objects and the system's tasks always may.
+ * Asking the person waits for the answer: it is called holding nothing.
+ */
+IMPORT ER   knl_wmobj_peek( CONST TS_UUID *uuid, INT recno );
+/* What is kept of process pid's answer forgotten: its program object's answer was changed */
+IMPORT void knl_wmobj_peek_forget( ID pid );
+/*
+ * The same for every process started from program object prog: the
+ * person took back the answer kept there (tessronos.program.peekAnswer),
+ * and each is asked again the next time it watches or works
+ */
+IMPORT void knl_wmobj_peek_forget_prog( CONST TS_UUID *prog );
+/*
+ * Whether the calling process may watch other programs' windows at all
+ * (asked as knl_wmobj_peek asks): what a request for OB_E_FOCUS needs
+ */
+IMPORT ER   knl_wmobj_peek_self( void );
+/*
+ * Whether the calling process may open or watch the object uuid when it
+ * is a window's content object (OB_WR_CONTENT, ts/shc.h): E_OK for the
+ * window's own program, the system's tasks and anything that is no
+ * window's content; else asked as knl_wmobj_peek asks, holding nothing
+ */
+IMPORT ER   knl_wmobj_content_peek( CONST TS_UUID *uuid );
+/*
+ * Whether the calling process may open the queue uuid with ops when it
+ * is the queue of requests of a window's content (T_OBWCONT.reqq): E_OK
+ * for the window's own program, the system's tasks and anything that is
+ * no such queue; E_OACV for another program that would read it; else
+ * asked as knl_wmobj_peek asks, holding nothing
+ */
+IMPORT ER   knl_wmobj_reqq_peek( CONST TS_UUID *uuid, UINT ops );
+
+/*
+ * The functions of 〈機能〉 (docs/design/10-display.md 10.11.4,
+ * outer_kernel/wm/wmfunc.c): the items running processes put on a window
+ * (OB_WR_FUNC), the calls made there (OB_WR_FCALL), and what a call
+ * grants the process that took it. The table of each window is held
+ * under the window manager's lock.
+ */
+/* What a call grants of the window it was made on, as knl_wmfunc_granted is asked */
+#define WM_FN_GRANT_WIN		0x0001	/* the window's object: opened and read, OB_WR_FCALL written */
+#define WM_FN_GRANT_CONTENT	0x0002	/* its content object (T_OBWCONT.content): opened and read */
+#define WM_FN_GRANT_REQQ	0x0004	/* its queue of requests (T_OBWCONT.reqq): opened to write */
+#define WM_FN_GRANT_SUB		0x0008	/* a window or a panel of the taker's made under the window */
+#define WM_FN_GRANT_ALL		0x000F
+/*
+ * With WM_FN_GRANT_WIN: a call still waiting to be taken, by a process
+ * that may take it, grants its window too -- opened so as to take it
+ * (knl_sbx_granted of ts/sbx.h) -- and nothing more
+ */
+#define WM_FN_GRANT_TAKE	0x0010
+/* What one call grants, while it goes on */
+typedef struct {
+	INT	wid;			/* the window */
+	INT	call;			/* the call (T_OBWFCALL.call) */
+	ID	pid;			/* the process that took it */
+	UINT	what;			/* WM_FN_GRANT_* */
+	TS_UUID	win;			/* the window's object */
+	TS_UUID	content;		/* its content object when the call was taken; zero none */
+	TS_UUID	reqq;			/* its queue of requests then; zero none */
+} T_WMFNGRANT;
+
+/*
+ * A call made on window wid for the function code: prog the program
+ * object that declared it, NULL an item a process put there (its process
+ * told OB_E_FUNC); by and how who chose it (as T_OBNTMW). The call's
+ * number in *p_call. E_LIMIT past OB_FN_CALLS, E_BUSY while a call of
+ * the same function there has not ended, E_NOEXS no such item. Called in
+ * the task of whoever chose it, and does not wait.
+ */
+IMPORT ER   knl_wmfunc_call( INT wid, CONST UB *code, CONST TS_UUID *prog, ID by, UINT how, INT *p_call );
+/* The same, the call said to work on target (OB_FN_T_* of ts/ob.h, T_OBWFCALL.target) */
+IMPORT ER   knl_wmfunc_make( INT wid, CONST UB *code, CONST TS_UUID *prog, ID by, UINT how, UINT target,
+			     INT *p_call );
+/*
+ * The content object and the queue of another window that shows an
+ * object call `call` of window wid works on (OB_FN_T_OBJS), granted with
+ * the call as its own window's are (WM_FN_GRANT_CONTENT, _REQQ; reqq NULL
+ * none): the taker may watch them as it reads and asks through the keys
+ * the desktop gave
+ */
+IMPORT ER   knl_wmfunc_grant_more( INT wid, INT call, CONST TS_UUID *content, CONST TS_UUID *reqq );
+/* The process that took call `call` of window wid: 0 not taken yet, E_NOEXS no such call (ended, taken away) */
+IMPORT ID   knl_wmfunc_taker( INT wid, INT call );
+/* A call taken away before it was taken (its program could not be started): er says why */
+IMPORT void knl_wmfunc_drop( INT wid, INT call, ER er );
+/* Whether the calling process holds a call that grants it what (WM_FN_GRANT_*) of the object uuid */
+IMPORT BOOL knl_wmfunc_granted( CONST TS_UUID *uuid, UINT what );
+/* The i-th item put on window wid (0 up) in *item: E_OK, E_NOEXS past the last */
+IMPORT ER   knl_wmfunc_item( INT wid, INT i, T_OBWFITEM *item );
+/*
+ * Whether a call of the function code is still going on window wid, of
+ * the program object prog, or (prog NULL) of the item process pid put:
+ * the item is shown grey
+ */
+IMPORT BOOL knl_wmfunc_busy( INT wid, CONST TS_UUID *prog, CONST UB *code, ID pid );
+/* Records OB_WR_FUNC and OB_WR_FCALL of window wid read and written for the calling process (wmobj.c) */
+IMPORT ER   knl_wmfunc_read( INT wid, INT recno, void *buf, SZ size, SZ *p_asz );
+IMPORT ER   knl_wmfunc_write( INT wid, INT recno, CONST void *buf, SZ size );
+/* The items and the calls of process pid gone, as it ends (knl_ob_prc_end) */
+IMPORT void knl_wmfunc_prc_end( ID pid );
+/* Those of window wid gone, as it closes */
+IMPORT void knl_wmfunc_win_end( INT wid );
+/* Every 100 ms from the input task: calls not taken in OB_FN_WAIT_MS taken away */
+IMPORT void knl_wmfunc_tick( void );
+
+/*
  * A window's own outline, in coordinates from its outer corner: what
  * is outside it is not drawn and is not the window's to be pressed on,
  * so a press there goes to what is behind. NULL gives it back its
@@ -1240,12 +1545,44 @@ IMPORT ER   wm_obj_shows( INT wid, CONST TS_UUID *obj );
 /*
  * The object a window made as an object says it shows: TRUE with it in
  * *p_obj, FALSE when it said none. wm_obj_showing is the window nearest
- * the viewer that says it shows obj, 0 none.
+ * the viewer that says it shows obj, 0 none, among the windows of the
+ * caller's session (a task of the kernel's: the session it works for,
+ * knl_ses_work) and the system's: one object is open in one window of
+ * each person, whatever another person has open (design 8.7.8).
  */
 IMPORT BOOL wm_obj_shown( INT wid, TS_UUID *p_obj );
 IMPORT INT  wm_obj_showing( CONST TS_UUID *obj );
+/*
+ * wm_obj_showing finds a window by the other objects it shows as well
+ * (OB_WR_ALSO of ts/ob.h); wm_obj_showing_main by "shows" alone, for
+ * what is done to the window as the object's own (its title made the
+ * object's name, the window closed with the object)
+ */
+IMPORT INT  wm_obj_showing_main( CONST TS_UUID *obj );
 /* The process that made a window object, 0 the system's or no such window */
 IMPORT ID   wm_obj_maker( INT wid );
+/*
+ * The next window made that says it shows obj ("shows" in its metadata)
+ * kept off the screen for process pid (a script that opened obj to work
+ * it unseen, VOPEN ...:1 of マイクロスクリプト, DT_F_UNSEEN of
+ * ts/dtreq.h): it is made hidden, it does not take the keys, and its own
+ * program's OB_WP_SHOWN does not show it. It is shown when another
+ * process writes OB_WP_SHOWN to it (pid, to let the person see it) and
+ * when pid ends. Asked for once for the next such window: what is not
+ * made within WM_UNSEEN_MS is forgotten. pid 0 forgets what was asked
+ * for obj. E_NOMEM when it cannot be kept.
+ */
+#define WM_UNSEEN_MS	30000
+IMPORT ER   wm_obj_unseen( CONST TS_UUID *obj, ID pid );
+/*
+ * Parts of an open panel copied whole after its last ones, each copy an
+ * object of its own (knl_pn_clone): by the panel's number, and by its
+ * UUID for a program (wm_panel_clone of include/ts/uapp.h), which may
+ * copy only on a panel of its own (E_OACV). How many were copied, or
+ * the error; E_NOMEM with nothing added.
+ */
+IMPORT INT  knl_wmobj_panel_clone( INT pid, INT first, INT n, INT *map );
+IMPORT INT  wm_obj_panel_clone( CONST TS_UUID *pnl, INT first, INT n, INT *map );
 /*
  * Every program's window asked to close: the processes asked, at most
  * max, in pids, how many the answer. _but leaves the windows of process

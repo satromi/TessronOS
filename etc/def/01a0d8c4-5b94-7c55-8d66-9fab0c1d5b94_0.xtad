@@ -17,7 +17,7 @@
 </panel>
 <panel num="3" rect="0,0,496,212" title="実身/仮身検索">
 <text x="26" y="38">検索文字列</text>
-<box num="1" rect="122,20,478,46"></box>
+<box num="1" rect="122,20,478,46" jp="true"></box>
 <text x="26" y="72">検索対象</text>
 <choice num="10" rect="122,56,206,78" group="10" value="0">実身名</choice>
 <choice num="11" rect="212,56,296,78" group="10" value="0">続柄</choice>

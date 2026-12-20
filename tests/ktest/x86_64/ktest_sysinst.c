@@ -11,7 +11,7 @@
  *	ktest_sysinst.c
  *	システム登録 (application/sysinst/si_core.c): the system put on an
  *	internal disk, beside Windows and over the whole disk
- *	(docs/tessronos/03-platform.md 3.10.10)
+ *	(docs/design/03-platform.md 3.10.10)
  *
  *	The machine is started from the test image (nvmea) with NVMe disks
  *	made by tools/tests/mkwindisk.py beside it (tools/x64/ktest64.sh
@@ -49,7 +49,7 @@
  *	    the running system's again, the kernel on the ESP is /boot's, the
  *	    volume is checked whole; a newer system there is not put over,
  *	    and a disk with no TessronOS (or one erased whole) offers no
- *	    keeping. That volume is of version 5: nothing asks it to be
+ *	    keeping. That volume is of version 6: nothing asks it to be
  *	    converted, and the panel says nothing of it;
  *	  - the system put over a disk an earlier system (R1.410) was put on
  *	    whole, its volume of version 4 (tools/tests/mkwindisk.py make-ts4,
@@ -62,7 +62,7 @@
  *
  *	A machine started from a disk the system was put on (its ESP has
  *	\EFI\TESSRON\INSTALL.TXT) only looks at itself: /boot and the system
- *	volume on that disk, the volume grown to its partition, of version 5,
+ *	volume on that disk, the volume grown to its partition, of version 6,
  *	with no CONVREQ; when the start converted it (the disk of version 4
  *	put over), what the conversion at start keeps for the desktop's
  *	notice says it was done on that volume.
@@ -759,7 +759,7 @@ LOCAL void mine_put( ID vol, CONST char *us )
  */
 LOCAL void mine_kept( CONST UB *part, CONST char *us )
 {
-	TS_UUID		mine, ids[64];
+	TS_UUID		mine, *ids;
 	T_TSFSCK	ck;
 	UB		*b;
 	SZ		n = 0;
@@ -774,11 +774,15 @@ LOCAL void mine_kept( CONST UB *part, CONST char *us )
 		b = vrec(vol, us, 0, &n);
 		KT_ASSERT(b != NULL && n == (SZ)knl_strlen(KP_TEXT) && same_b(b, KP_TEXT, (INT)n));
 		if ( b != NULL ) Kfree(b);
+		/* システム links to every object of the system: as many as it has, not a fixed number */
 		b = vrec(vol, SYSDEF_SYSTEM_BOX, 0, &n);
-		nl = ( b != NULL ) ? om_store_links(b, n, ids, 64) : 0;
+		nl = ( b != NULL ) ? om_store_links(b, n, NULL, 0) : 0;
+		ids = ( nl > 0 ) ? (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)nl) : NULL;
+		nl = ( ids != NULL ) ? om_store_links(b, n, ids, nl) : 0;
 		for ( linked = FALSE, k = 0; k < nl; k++ ) {
 			if ( ts_uuid_cmp(&ids[k], &mine) == 0 ) linked = TRUE;
 		}
+		if ( ids != NULL ) Kfree(ids);
 		KT_ASSERT(linked);
 		if ( b != NULL ) Kfree(b);
 		KT_ASSERT(same_as_running(vol, SYSDEF_BOX_SYSINST, 0));
@@ -888,7 +892,7 @@ LOCAL void test_keep( void )
 	KT_ASSERT_EQ(pl.why, SI_R_OK);
 	KT_ASSERT(pl.keep && pl.nobj > 0 && pl.ver[0] == 'R' && pl.tver[0] == 0);
 	KT_ASSERT(pl.vol_need > 0 && pl.vol_need <= pl.vol_free);
-	KT_ASSERT_EQ(pl.ts_form, TSFSBLK_VERSION5);	/* the copy of the running volume, converted at its start */
+	KT_ASSERT_EQ(pl.ts_form, TSFSBLK_VERSION_CUR);	/* the copy of the running volume, converted at its start */
 	tm_printf((UB *)"  kept %s: %s over %s, %d objects, %ld KB of %ld KB free\n", part, pl.ver,
 		  ( pl.tver[0] != 0 ) ? (char *)pl.tver : "(no list)", pl.nobj, (D)( pl.vol_need >> 10 ),
 		  (D)( pl.vol_free >> 10 ));
@@ -908,13 +912,13 @@ LOCAL void test_keep( void )
 	KT_ASSERT(res.entry_asked);
 	KT_ASSERT(knl_strcmp((CONST char *)res.part, (CONST char *)part) == 0);
 
-	/* a volume of version 5 kept is not asked to be converted */
+	/* a volume of the newest version kept is not asked to be converted */
 	{
 		BOOL	req = TRUE;
 		INT	f = knl_ob_cnv_form((CONST char *)part, &req);
 
 		tm_printf((UB *)"  kept %s: format %d, conversion %s\n", part, f, req ? "asked" : "not asked");
-		KT_ASSERT_EQ(f, TSFSBLK_VERSION5);
+		KT_ASSERT_EQ(f, TSFSBLK_VERSION_CUR);
 		KT_ASSERT(!req);
 	}
 
@@ -1064,7 +1068,7 @@ LOCAL void test_booted_copy( void )
 	KT_ASSERT(to >= from && to > 0);
 
 	/*
-	 * of version 5, with no request left; when this start converted it (a disk
+	 * of version 6, with no request left; when this start converted it (a disk
 	 * of version 4 put over), the result the desktop's notice is made from
 	 * names it, and the person's object there is still there
 	 */
@@ -1076,7 +1080,7 @@ LOCAL void test_booted_copy( void )
 		UB		*b;
 		SZ		nb = 0;
 
-		KT_ASSERT_EQ(knl_ob_cnv_form((CONST char *)sys, &req), TSFSBLK_VERSION5);
+		KT_ASSERT_EQ(knl_ob_cnv_form((CONST char *)sys, &req), TSFSBLK_VERSION_CUR);
 		KT_ASSERT(!req);
 		(void)ob_cnv_boot_result(cdev, sizeof(cdev), &cr, NULL, 0);
 		tm_printf((UB *)"  the conversion at this start: state %d on %s\n", (INT)cr.state,

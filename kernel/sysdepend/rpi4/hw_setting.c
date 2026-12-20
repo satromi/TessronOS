@@ -22,6 +22,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI4
 
@@ -79,7 +80,7 @@ EXPORT void knl_shutdown_hw( void )
 	UW	rsts;
 
 	disint();
-	tm_putstring((UB*)"\n<< TessronOS: system halted (power off the board to start again) >>\n");
+	DLOG(SYS, (UB*)"\n<< TessronOS: system halted (power off the board to start again) >>\n");
 	rsts = in_w(PM_RSTS) & ~PM_RSTS_PART_MASK;
 	out_w(PM_RSTS, PM_PASSWORD | rsts | PM_RSTS_PART_HALT);
 	pm_reset();

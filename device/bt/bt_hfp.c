@@ -71,6 +71,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/bt.h>
 #include <ts/snd.h>
@@ -280,7 +281,7 @@ LOCAL void at_send( CONST char *s )
 	ER	er;
 
 	if ( b == NULL ) {
-		tm_printf((UB *)"bt: hands-free: no room for a line of %d bytes to the earphones\n", n);
+		DLOG(BT, (UB *)"bt: hands-free: no room for a line of %d bytes to the earphones\n", n);
 		return;
 	}
 	b[0] = '\r';
@@ -290,7 +291,7 @@ LOCAL void at_send( CONST char *s )
 	b[n + 3] = '\n';
 	er = knl_btf_send(hf.c, b, n + 4);
 	Kfree(b);
-	if ( er < E_OK ) tm_printf((UB *)"bt: hands-free: \"%s\" not sent (%d)\n", s, (INT)er);
+	if ( er < E_OK ) DLOG(BT, (UB *)"bt: hands-free: \"%s\" not sent (%d)\n", s, (INT)er);
 }
 
 LOCAL BOOL at_is( CONST char *l, CONST char *pre )
@@ -362,7 +363,7 @@ LOCAL void vgm_in( INT g )
 	(void)knl_snd_mix_set(&s, TRUE);
 	/* what the mixer gave back is the gain they said, not one step off it */
 	hf.vgm_sent = hf.vgm_want = g;
-	tm_printf((UB *)"bt: \"%s\": microphone gain %d (AT+VGM): the microphone's volume %d\n", hf.p->name, g, (INT)s.lv);
+	DLOG(BT, (UB *)"bt: \"%s\": microphone gain %d (AT+VGM): the microphone's volume %d\n", hf.p->name, g, (INT)s.lv);
 }
 
 EXPORT ER knl_bth_mic_get( SDVol *v )
@@ -396,7 +397,7 @@ LOCAL void bac_in( CONST char *s )
 		if ( *s != ',' ) break;
 		s++;
 	}
-	tm_printf((UB *)"bt: \"%s\": hands-free codecs:%s%s\n", hf.p->name,
+	DLOG(BT, (UB *)"bt: \"%s\": hands-free codecs:%s%s\n", hf.p->name,
 		  ( hf.hf_codecs & ( 1 << CODEC_CVSD ) ) ? " CVSD" : "", ( hf.hf_codecs & ( 1 << CODEC_MSBC ) ) ? " mSBC" : "");
 }
 
@@ -412,7 +413,7 @@ LOCAL void bcs_send( UB k )
 	hf.due = knl_btx_now() + BCS_TMO_MS;
 	(void)tm_sprintf((UB *)t, (UB *)"+BCS: %d", k);
 	at_send(t);
-	tm_printf((UB *)"bt: \"%s\": codec: offers %s (+BCS: %d)\n", hf.p->name, codec_name(k), k);
+	DLOG(BT, (UB *)"bt: \"%s\": codec: offers %s (+BCS: %d)\n", hf.p->name, codec_name(k), k);
 }
 
 /* AT+BCS: the codec said back */
@@ -425,12 +426,12 @@ LOCAL void bcs_in( INT k )
 	if ( k == hf.offered ) {
 		at_send("OK");
 		hf.agreed = (UB)k;
-		tm_printf((UB *)"bt: \"%s\": codec: %s agreed (AT+BCS=%d)\n", hf.p->name, codec_name((UB)k), k);
+		DLOG(BT, (UB *)"bt: \"%s\": codec: %s agreed (AT+BCS=%d)\n", hf.p->name, codec_name((UB)k), k);
 		setup_start();
 		return;
 	}
 	at_send("ERROR");
-	tm_printf((UB *)"bt: \"%s\": codec: %s offered, the earphones said %d\n", hf.p->name, codec_name(hf.offered), k);
+	DLOG(BT, (UB *)"bt: \"%s\": codec: %s offered, the earphones said %d\n", hf.p->name, codec_name(hf.offered), k);
 	/* what it said in its place, when this end has it; else CVSD, which both have */
 	if ( k == CODEC_MSBC && codec_wanted() == CODEC_MSBC ) {
 		bcs_send(CODEC_MSBC);
@@ -482,7 +483,7 @@ LOCAL void at_line( CONST char *l )
 			hf.vgm_sent = hf.vgm_want = -1;
 			hf.msbc_failed = FALSE;
 			hf.agreed = CODEC_CVSD;
-			tm_printf((UB *)"bt: \"%s\": hands-free up, its features %04x, this end's %04x: codecs %s\n",
+			DLOG(BT, (UB *)"bt: \"%s\": hands-free up, its features %04x, this end's %04x: codecs %s\n",
 				  hf.p->name, hf.hf_feat, hf.ag_feat,
 				  hf.neg ? "negotiated" : ( hf.hf_feat & HF_CODEC_NEG ) ? "CVSD only (not negotiated: this controller carries no mSBC)"
 					 : "CVSD only (the earphones do not negotiate)");
@@ -506,7 +507,7 @@ LOCAL void at_line( CONST char *l )
 		 || at_is(rest, "+CKPD=") ) {
 		at_send("OK");
 	} else {
-		tm_printf((UB *)"bt: \"%s\": hands-free: %s refused\n", hf.p->name, l);
+		DLOG(BT, (UB *)"bt: \"%s\": hands-free: %s refused\n", hf.p->name, l);
 		at_send("ERROR");
 	}
 }
@@ -520,7 +521,7 @@ EXPORT void knl_bth_at_in( BTC *c, PEER *p, CONST UB *d, INT n )
 	for ( i = 0; i < n; i++ ) {
 		if ( d[i] == '\r' ) {
 			if ( hf.too_long ) {
-				tm_printf((UB *)"bt: \"%s\": hands-free: a line longer than %d bytes refused\n", hf.p->name, AT_LIMIT);
+				DLOG(BT, (UB *)"bt: \"%s\": hands-free: a line longer than %d bytes refused\n", hf.p->name, AT_LIMIT);
 				at_send("ERROR");
 			} else if ( hf.nl > 0 ) {
 				hf.line[hf.nl] = 0;
@@ -591,7 +592,7 @@ EXPORT void knl_bth_dlc_down( BTC *c, PEER *p )
 {
 	(void)c;
 	if ( hf.p != p ) return;
-	if ( hf.slc ) tm_printf((UB *)"bt: \"%s\": hands-free down\n", p->name);
+	if ( hf.slc ) DLOG(BT, (UB *)"bt: \"%s\": hands-free down\n", p->name);
 	hf.dlc = hf.slc = FALSE;
 	if ( hf.vst == V_UP ) link_drop(hf.sh);
 	else if ( hf.vst == V_CODEC ) hf.vst = V_NONE;
@@ -763,7 +764,7 @@ LOCAL BOOL voice_open_usb( void )
 
 	alt = ( hf.codec == CODEC_MSBC ) ? ( has_alt(dev, ALT_MSBC_BEST) ? ALT_MSBC_BEST : ALT_MSBC ) : ALT_CVSD;
 	if ( dev == NULL || dev->cfg == NULL || !voice_eps(dev, alt, &in, &out) ) {
-		tm_printf((UB *)"bt: the controller has no voice interface on USB for %s (setting %d): no voice\n", codec_name(hf.codec), alt);
+		DLOG(BT, (UB *)"bt: the controller has no voice interface on USB for %s (setting %d): no voice\n", codec_name(hf.codec), alt);
 		return FALSE;
 	}
 	knl_usb_lock();
@@ -789,11 +790,11 @@ LOCAL BOOL voice_open_usb( void )
 	if ( er >= E_OK ) hf.alt = (UB)alt;
 	knl_usb_unlock();
 	if ( er < E_OK ) {
-		tm_printf((UB *)"bt: the voice interface not opened (%d)\n", (INT)er);
+		DLOG(BT, (UB *)"bt: the voice interface not opened (%d)\n", (INT)er);
 		voice_close();
 		return FALSE;
 	}
-	tm_printf((UB *)"bt: voice on USB: setting %d, packets of %d bytes, %d bytes an SCO packet (%s, %d USB packets each %d.%d ms%s)\n",
+	DLOG(BT, (UB *)"bt: voice on USB: setting %d, packets of %d bytes, %d bytes an SCO packet (%s, %d USB packets each %d.%d ms%s)\n",
 		  alt, out.size, hf.sco_len, codec_name(hf.codec), upk, ms, ( hf.period2 & 1 ) ? 5 : 0, hf.pace ? ", paced" : "");
 	return TRUE;
 }
@@ -806,7 +807,7 @@ LOCAL BOOL voice_open( void )
 		hf.sco_len = 0;
 		codec_reset();
 		knl_usb_unlock();
-		tm_printf((UB *)"bt: voice on the HCI (%s): a packet out for each that comes in, of %d bytes at most\n",
+		DLOG(BT, (UB *)"bt: voice on the HCI (%s): a packet out for each that comes in, of %d bytes at most\n",
 			  codec_name(hf.codec), hf.c->sco_mtu);
 		return TRUE;
 	}
@@ -887,7 +888,7 @@ LOCAL void setup_send( void )
 	r[16] = (UB)( s->pkt >> 8 );
 	hf.due = knl_btx_now() + SETUP_TMO_MS;
 	knl_btx_cmd(hf.c, C_SETUP_SYNC, r, 17);
-	tm_printf((UB *)"bt: \"%s\": asks a voice link, %s %s\n", hf.p->name, codec_name(hf.agreed), s->name);
+	DLOG(BT, (UB *)"bt: \"%s\": asks a voice link, %s %s\n", hf.p->name, codec_name(hf.agreed), s->name);
 }
 
 /* The link asked in the codec agreed, from its best set */
@@ -913,12 +914,12 @@ LOCAL void setup_failed( CONST char *why, INT st )
 	hf.vst = V_NONE;
 	if ( hf.agreed == CODEC_MSBC ) {
 		/* CVSD next, at once */
-		tm_printf((UB *)"bt: \"%s\": no mSBC voice link: %s (%02x): back to CVSD\n", hf.p->name, why, st);
+		DLOG(BT, (UB *)"bt: \"%s\": no mSBC voice link: %s (%02x): back to CVSD\n", hf.p->name, why, st);
 		hf.msbc_failed = TRUE;
 		hf.agreed = CODEC_CVSD;
 		return;
 	}
-	tm_printf((UB *)"bt: \"%s\": no voice link: %s (%02x)\n", hf.p->name, why, st);
+	DLOG(BT, (UB *)"bt: \"%s\": no voice link: %s (%02x)\n", hf.p->name, why, st);
 	hf.failed_at = knl_btx_now() | 1;
 }
 
@@ -963,12 +964,12 @@ EXPORT void knl_bth_event( BTC *c, UB code, CONST UB *d, INT len )
 			hf.incoming = TRUE;
 			hf.due = knl_btx_now() + SETUP_TMO_MS;
 			knl_btx_cmd(c, C_ACCEPT_SYNC, r, 21);
-			tm_printf((UB *)"bt: \"%s\" asks a voice link (%s): taken, %s\n", hf.p->name,
+			DLOG(BT, (UB *)"bt: \"%s\" asks a voice link (%s): taken, %s\n", hf.p->name,
 				  ( d[9] == LINK_ESCO ) ? "eSCO" : "SCO", codec_name(hf.agreed));
 		} else {
 			r[6] = REJ_LIMITED;
 			knl_btx_cmd(c, C_REJECT_SYNC, r, 7);
-			tm_printf((UB *)"bt: a voice link asked, refused\n");
+			DLOG(BT, (UB *)"bt: a voice link asked, refused\n");
 		}
 		break;
 	case E_CMD_STATUS:
@@ -990,9 +991,9 @@ EXPORT void knl_bth_event( BTC *c, UB code, CONST UB *d, INT len )
 		hf.idle_from = knl_btx_now();
 		hf.st.handle = hf.sh;
 		hf.codec = ( d[16] == AIR_TRANSPARENT ) ? CODEC_MSBC : CODEC_CVSD;
-		tm_printf((UB *)"bt: \"%s\": voice link %d up, %s, every %d slots, packets of %d bytes, air mode %d\n",
+		DLOG(BT, (UB *)"bt: \"%s\": voice link %d up, %s, every %d slots, packets of %d bytes, air mode %d\n",
 			  hf.p->name, hf.sh, ( d[9] == LINK_ESCO ) ? "eSCO" : "SCO", d[10], d[12] | ( d[13] << 8 ), d[16]);
-		tm_printf((UB *)"bt: \"%s\": the call's voice is %s, %d kHz (%s band)\n", hf.p->name,
+		DLOG(BT, (UB *)"bt: \"%s\": the call's voice is %s, %d kHz (%s band)\n", hf.p->name,
 			  codec_name(hf.codec), (INT)codec_rate(hf.codec) / 1000, ( hf.codec == CODEC_MSBC ) ? "wide" : "narrow");
 		hf.vst = V_UP;
 		if ( ( hf.codec == CODEC_MSBC && !wbs_able(c) ) || !voice_open() ) {
@@ -1004,16 +1005,16 @@ EXPORT void knl_bth_event( BTC *c, UB code, CONST UB *d, INT len )
 		break;
 	case E_SYNC_CHANGED:
 		if ( len >= 9 && d[0] == 0 ) {
-			tm_printf((UB *)"bt: voice link %d changed: every %d slots\n", ( d[1] | ( d[2] << 8 ) ) & 0x0fff, d[3]);
+			DLOG(BT, (UB *)"bt: voice link %d changed: every %d slots\n", ( d[1] | ( d[2] << 8 ) ) & 0x0fff, d[3]);
 		}
 		break;
 	case E_DISCONN:
 		if ( len >= 4 && hf.vst != V_NONE && hf.vst != V_CODEC && ( ( d[1] | ( d[2] << 8 ) ) & 0x0fff ) == hf.sh ) {
 			if ( hf.codec == CODEC_MSBC ) {
-				tm_printf((UB *)"bt: voice link %d gone, reason %02x; mSBC: %d frames in, %d made up, %d failed their check, %d bytes passed over\n",
+				DLOG(BT, (UB *)"bt: voice link %d gone, reason %02x; mSBC: %d frames in, %d made up, %d failed their check, %d bytes passed over\n",
 					  hf.sh, d[3], (INT)hf.mrx.frames, (INT)hf.mrx.filled, (INT)hf.mrx.bad, (INT)hf.mrx.skipped);
 			} else {
-				tm_printf((UB *)"bt: voice link %d gone, reason %02x\n", hf.sh, d[3]);
+				DLOG(BT, (UB *)"bt: voice link %d gone, reason %02x\n", hf.sh, d[3]);
 			}
 			voice_close();
 			hf.vst = V_NONE;
@@ -1044,7 +1045,7 @@ EXPORT void knl_bth_tick( BTC *c )
 	if ( hf.open_at != 0 && (W)( now - hf.open_at ) >= 0 ) {
 		hf.open_at = 0;
 		if ( !hf.dlc && hf.p->up && !knl_btf_busy(hf.p) ) {
-			tm_printf((UB *)"bt: \"%s\": opens its hands-free channel %d\n", hf.p->name, hf.open_ch);
+			DLOG(BT, (UB *)"bt: \"%s\": opens its hands-free channel %d\n", hf.p->name, hf.open_ch);
 			knl_btf_open(c, hf.p, hf.open_ch);
 		}
 	}
@@ -1054,7 +1055,7 @@ EXPORT void knl_bth_tick( BTC *c )
 	if ( hf.vst == V_SETUP && hf.due != 0 && (W)( now - hf.due ) >= 0 ) setup_failed("no answer", 0xff);
 	if ( hf.vst == V_CODEC && hf.due != 0 && (W)( now - hf.due ) >= 0 ) {
 		/* no AT+BCS: mSBC given up for CVSD; CVSD not said back either, asked all the same */
-		tm_printf((UB *)"bt: \"%s\": codec: %s not said back in %d ms\n", hf.p->name, codec_name(hf.offered), BCS_TMO_MS);
+		DLOG(BT, (UB *)"bt: \"%s\": codec: %s not said back in %d ms\n", hf.p->name, codec_name(hf.offered), BCS_TMO_MS);
 		if ( hf.offered == CODEC_MSBC ) {
 			hf.msbc_failed = TRUE;
 			bcs_send(CODEC_CVSD);
@@ -1101,7 +1102,7 @@ EXPORT void knl_bth_tick( BTC *c )
 		hf.vgm_sent = g;
 		(void)tm_sprintf((UB *)t, (UB *)"+VGM: %d", g);
 		at_send(t);
-		tm_printf((UB *)"bt: \"%s\": microphone gain told: +VGM: %d\n", hf.p->name, g);
+		DLOG(BT, (UB *)"bt: \"%s\": microphone gain told: +VGM: %d\n", hf.p->name, g);
 	}
 }
 

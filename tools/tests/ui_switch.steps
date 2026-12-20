@@ -1,0 +1,110 @@
+# 同時ログイン: ユーザの切り替えとほかの利用者のログアウト (docs/design 8.7.8 段階3,
+# 10.4.12, 11.37), for tools/ui_run.py. The person logged in as ui_run starts the
+# machine (ktest, password ktest-login, of the administrators' group) has
+# ネットワーク設定 and a コンソール open; a second person (kt2, of the ordinary
+# users' group) is made, and ユーザの切り替え locks ktest's session and puts up the
+# screen of the login with nobody chosen. kt2 logs in beside it: a session of
+# their own, where ktest's windows are neither listed nor drawn, and whose
+# コンソール's ps does not list ktest's processes. ユーザの切り替え again, and
+# ktest's password takes ktest's session up again, its windows as they were;
+# ps there lists ネットワーク設定. Then ほかの利用者をログアウト... asks ktest's
+# own password (they are of the administrators' group), lists kt2, and Enter
+# (ログアウト) on the warning ends kt2's session.
+mkuser kt2 kt2-login
+want ok
+open 01a0d8c4-52b5-7a41-8c61-2d7e9f0a1b31
+expect netenv: ready
+wait 800
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+session list
+# ユーザの切り替え: ktest's session locked, the screen of the login with nobody chosen
+logmark
+session switch
+want ok
+expectsincein 30 TessronOS desktop: switching from session
+expectsincein 30 TessronOS desktop: login screen up (login)
+wait 500
+shot switch_login
+logmark
+login kt2 kt2-login
+want ok
+expectsincein 60 TessronOS desktop: logged in: session
+expectsincein 90 TessronOS desktop: the first window is up
+wait 1000
+session list
+shot switch_kt2
+# ktest's windows are not kt2's: neither listed nor drawn; nor are ktest's processes
+# (ps says "  PID  program", and nothing has said ネットワーク設定 before it)
+nwin コンソール
+want ok 0
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+# 半角
+key 35
+logmark
+text ps
+key 28
+expectsince コンソール
+wait 800
+absent ネットワーク設定
+shot switch_kt2_ps
+nwin ネットワーク設定
+want ok 0
+# back to ktest: their session taken up again, its windows as they were
+logmark
+session switch
+want ok
+expectsincein 30 TessronOS desktop: switching from session
+expectsincein 30 TessronOS desktop: login screen up (login)
+login ktest ktest-login
+want ok
+expectsincein 60 TessronOS desktop: logged in: session
+wait 1500
+win ネットワーク設定
+win コンソール
+session list
+shot switch_back
+click 420 300
+wait 200
+logmark
+text ps
+key 28
+expectsince   ネットワーク設定
+wait 500
+# ほかの利用者をログアウト...: ktest's own password, kt2 chosen, ログアウト
+logmark
+session others
+want ok
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+shot others_pw
+logmark
+text ktest-login
+key 28
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+shot others_list
+logmark
+key 28
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+shot others_confirm
+logmark
+key 28
+expectsincein 30 logged out by an administrator
+expectsincein 60 logged out (0)
+wait 5000
+session list
+shot others_done
+win コンソール
+nwin コンソール
+want ok 1
+absent ended by force
+absent !OACV!
+absent !EXCEPTION!
+absent !STACK!

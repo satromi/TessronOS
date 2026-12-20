@@ -31,8 +31,16 @@
 #include <ts/look.h>
 #include <ts/wm.h>
 #include <ts/conf.h>
+#include <ts/dlog.h>
 
-#define LOOK_MAX	224		/* entries the table holds */
+/*
+ * The entries are found by their number, which is 16 bits (UH): a page
+ * of LOOK_PAGE entries for each 256 numbers there are entries of, made
+ * as an entry of it is first set and kept. A page is put in place
+ * whole, so what reads an entry needs no lock.
+ */
+#define LOOK_PAGE	256
+#define LOOK_PAGES	( 0x10000 / LOOK_PAGE )
 #define LOOK_STRIPE	0x80		/* a tone that is the warning's stripes */
 
 typedef struct {
@@ -43,7 +51,7 @@ typedef struct {
 	UW	back;
 } LOOKENT;
 
-LOCAL LOOKENT		look_tab[LOOK_MAX];
+LOCAL LOOKENT		*volatile look_tab[LOOK_PAGES];
 LOCAL UINT		look_scheme = WM_SCHEME_LIGHT;
 LOCAL BOOL		look_hand = FALSE;
 
@@ -236,34 +244,52 @@ LOCAL CONST SCHEME	scheme[WM_SCHEME_MAX] = {
 
 LOCAL LOOKENT *ent_of( UINT num, BOOL make )
 {
-	INT	i, free_at = -1;
+	LOOKENT	*pg, *e;
 
-	for ( i = 0; i < LOOK_MAX; i++ ) {
-		if ( look_tab[i].used && look_tab[i].num == (UH)num ) {
-			return &look_tab[i];
-		}
-		if ( !look_tab[i].used && free_at < 0 ) {
-			free_at = i;
-		}
-	}
-	if ( !make || free_at < 0 ) {
+	if ( num > 0xFFFF ) {
 		return NULL;
 	}
-	look_tab[free_at].used = TRUE;
-	look_tab[free_at].num  = (UH)num;
-	look_tab[free_at].tone = 0;
-	look_tab[free_at].fore = 0;
-	look_tab[free_at].back = 0;
+	pg = look_tab[num / LOOK_PAGE];
+	if ( pg == NULL ) {
+		if ( !make ) {
+			return NULL;
+		}
+		pg = (LOOKENT *)Kcalloc(LOOK_PAGE, sizeof(LOOKENT));
+		if ( pg == NULL ) {
+			DLOG(WM, (UB *)"look: no memory for the entries from %u\n", num - num % LOOK_PAGE);
+			return NULL;
+		}
+		/* two that set an entry of a new page at once: the page put in place first is the one */
+		if ( !__sync_bool_compare_and_swap(&look_tab[num / LOOK_PAGE], (LOOKENT *)NULL, pg) ) {
+			Kfree(pg);
+			pg = look_tab[num / LOOK_PAGE];
+		}
+	}
+	e = &pg[num % LOOK_PAGE];
+	if ( e->used ) {
+		return e;
+	}
+	if ( !make ) {
+		return NULL;
+	}
+	e->num  = (UH)num;
+	e->tone = 0;
+	e->fore = 0;
+	e->back = 0;
+	e->used = TRUE;
 
-	return &look_tab[free_at];
+	return e;
 }
 
 EXPORT INT knl_look_init( void )
 {
 	INT	i;
 
-	for ( i = 0; i < LOOK_MAX; i++ ) {
-		look_tab[i].used = FALSE;
+	/* every entry not set; the pages made stay for the numbers set again */
+	for ( i = 0; i < LOOK_PAGES; i++ ) {
+		INT	k;
+
+		for ( k = 0; look_tab[i] != NULL && k < LOOK_PAGE; k++ ) look_tab[i][k].used = FALSE;
 	}
 	for ( i = 0; i < NDEF(look_default); i++ ) {
 		LOOKENT	*e = ent_of(look_default[i].num, TRUE);
@@ -350,7 +376,7 @@ EXPORT ER wm_set_look( UINT num, UW value )
 	LOOKENT	*e = ent_of(num, TRUE);
 
 	if ( e == NULL ) {
-		return E_LIMIT;
+		return ( num > 0xFFFF ) ? E_PAR : E_NOMEM;		/* the page of its number could not be made */
 	}
 	e->fore = value;
 	e->tone = 0;
@@ -364,13 +390,15 @@ EXPORT ER wm_set_look( UINT num, UW value )
  * ユーザ環境設定 shares with the windows): written without marking the
  * scheme as changed by hand, since it is not a colour of the scheme.
  */
+IMPORT void	knl_tray_levels( INT n );	/* tray.c */
+
 EXPORT ER knl_look_setting( UINT num, UW value )
 {
 	LOOKENT	*e = ent_of(num, TRUE);
 	BOOL	changed;
 
 	if ( e == NULL ) {
-		return E_LIMIT;
+		return ( num > 0xFFFF ) ? E_PAR : E_NOMEM;
 	}
 	changed = (BOOL)( e->fore != value || e->tone != 0 );
 	e->fore = value;
@@ -380,6 +408,9 @@ EXPORT ER knl_look_setting( UINT num, UW value )
 	}
 	if ( changed && ( num == LK_TITLE_H || num == LK_BAR_W ) ) {
 		wm_relayout();			/* every frame measured again */
+	}
+	if ( num == LK_TRAY_LVL ) {
+		knl_tray_levels((INT)value);	/* fewer lets the oldest sets go at once */
 	}
 	return E_OK;
 }
@@ -393,7 +424,7 @@ EXPORT ER wm_set_look_tone( UINT num, INT tone, UW fore, UW back )
 	}
 	e = ent_of(num, TRUE);
 	if ( e == NULL ) {
-		return E_LIMIT;
+		return ( num > 0xFFFF ) ? E_PAR : E_NOMEM;
 	}
 	e->fore = fore;
 	e->back = back;

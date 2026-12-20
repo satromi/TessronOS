@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 #
-# TessronOS 開発ツールの導入(WSL2 Ubuntu / Linux x86_64)
+# The tools TessronOS is built with (WSL2 Ubuntu / Linux x86_64)
 #
-# xPack の AArch64 ベアメタル GCC と QEMU を固定バージョンで取得し、
-# $PREFIX(既定 ~/.local/xPacks)に展開する。root 権限は不要。
-# 導入後は tools/env.sh を source して PATH を通す。
+# QEMU of a pinned xPack release is unpacked into $PREFIX (default ~/.local/xPacks), and the
+# aarch64-none-elf toolchain (binutils, GCC, newlib, GDB) is built there from verified sources by
+# tools/toolchain/build_toolchain.sh (an hour or so). No root is needed. Afterwards, source
+# tools/env.sh to have them on PATH.
 #
-#   ./tools/setup_wsl.sh            # 未導入のものだけ入れる
-#   ./tools/setup_wsl.sh --force    # 入れ直す
+#   ./tools/setup_wsl.sh            # only what is not there yet
+#   ./tools/setup_wsl.sh --force    # again
 #
 set -euo pipefail
 
-GCC_VER="15.2.1-1.1"      # xpack-dev-tools/aarch64-none-elf-gcc-xpack
 QEMU_VER="9.2.4-1"        # xpack-dev-tools/qemu-arm-xpack
 PREFIX="${TS_XPACK_PREFIX:-$HOME/.local/xPacks}"
 FORCE=0
@@ -47,8 +47,17 @@ fetch_xpack() {
 	ln -sfn "$dir" "$PREFIX/$link"
 }
 
-fetch_xpack aarch64-none-elf-gcc-xpack xpack-aarch64-none-elf-gcc "$GCC_VER" aarch64-none-elf-gcc
 fetch_xpack qemu-arm-xpack             xpack-qemu-arm             "$QEMU_VER" qemu-arm
+
+# The toolchain is built only when the link to it is not there or (--force) asked for
+tc="$PREFIX/aarch64-none-elf-gcc/bin/aarch64-none-elf-gcc"
+if [ "$FORCE" = 1 ] || ! [ -x "$tc" ] || ! "$tc" --version | grep -q TessronOS; then
+	echo "== aarch64-none-elf: building (tools/toolchain/build_toolchain.sh)"
+	GDB_TARGETS=aarch64 TS_TC_LINK=1 TS_XPACK_PREFIX="$PREFIX" \
+		"$(dirname "$0")/toolchain/build_toolchain.sh" fetch aarch64 gdb test clean
+else
+	echo "== aarch64-none-elf: already built ($(readlink -f "$PREFIX/aarch64-none-elf-gcc"))"
+fi
 
 # apt が対話なしで使えるときだけ補助ツールを入れる(dtc, gdb-multiarch)
 if command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then

@@ -11,7 +11,7 @@
  *	igt_vm.c
  *	Address spaces of the render and copy engines: page tables of the
  *	GPU's own (the per-process GTT, PPGTT) of four levels, 48 bits of
- *	address, 4KB pages (docs/tessronos/13-gpu.md 13.11.3).
+ *	address, 4KB pages (docs/design/13-gpu.md 13.11.3).
  *
  *	A table is a page of 512 entries of 64 bits: the physical address of
  *	the next level (or of the page), present, writable, and in a page's

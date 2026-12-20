@@ -162,7 +162,7 @@ LOCAL BOOL canvas_open( CANVAS *c, INT w, INT h )
 		return FALSE;
 	}
 	all.left = 0;  all.top = 0;  all.right = w;  all.bottom = h;
-	dp_set_target(c->gid, c->px, (UINT)( w * 4 ), 0, 0);
+	dp_set_target(c->gid, c->px, (UINT)( w * 4 ), h, 0, 0);
 	dp_set_origin(c->gid, 0, 0);
 	dp_set_frame(c->gid, &all);
 	dp_set_visible(c->gid, &all);
@@ -745,14 +745,62 @@ LOCAL BOOL vh_ask_text( T_DDED *e, CONST char *a, CONST char *b, CONST UB *s, UB
 { (void)e; (void)a; (void)b; (void)s; (void)o; (void)m; (void)k; return FALSE; }
 LOCAL BOOL vh_ask_name( T_DDED *e, CONST char *p, CONST UB *s, UB *o, INT m )
 { (void)e; (void)p; (void)s; (void)o; (void)m; return FALSE; }
-LOCAL BOOL vh_fields( T_DDED *e, CONST char *t, INT n, CONST char *CONST *l, CONST char *CONST *h, UB (*v)[DE_FIELD_MAX] )
-{ (void)e; (void)t; (void)n; (void)l; (void)h; (void)v; return FALSE; }
+
+/* What the tests of the forms say to the editor: the first box of the next fields form, and what the form showed there */
+LOCAL CONST char	*vt_in = NULL;
+LOCAL UB		*vt_seen = NULL;
+LOCAL INT		vt_hf = 0;		/* the next paper form asks for the header and footer, this many times */
+LOCAL INT		vt_nfaces = 0;		/* the faces the host has */
+LOCAL INT		vt_listed = -1;		/* the list form was shown with this many names */
+
+LOCAL UB *vt_dup( CONST UB *s )
+{
+	SZ	n = s_len((CONST char *)s), i;
+	UB	*d = (UB *)Kmalloc(n + 1);
+
+	if ( d != NULL ) {
+		for ( i = 0; i <= n; i++ ) d[i] = s[i];
+	}
+	return d;
+}
+
+LOCAL BOOL vh_fields( T_DDED *e, CONST char *t, INT n, CONST char *CONST *l, CONST char *CONST *h, UB **v )
+{
+	(void)e; (void)t; (void)l; (void)h;
+	if ( vt_in == NULL || n < 1 ) return FALSE;
+	if ( vt_seen != NULL ) Kfree(vt_seen);
+	vt_seen = ( v[0] != NULL ) ? vt_dup(v[0]) : NULL;
+	if ( v[0] != NULL ) Kfree(v[0]);
+	v[0] = vt_dup((CONST UB *)vt_in);
+	return TRUE;
+}
 LOCAL INT vh_list( T_DDED *e, CONST char *t, CONST char *CONST *n, INT c, INT s )
-{ (void)e; (void)t; (void)n; (void)c; (void)s; return -1; }
-LOCAL INT vh_paper( T_DDED *e, T_DEPAPER *p )	{ (void)e; (void)p; return DE_PAPER_CANCEL; }
+{ (void)e; (void)t; (void)n; (void)s; vt_listed = c; return c - 1; }
+LOCAL INT vh_paper( T_DDED *e, T_DEPAPER *p )
+{
+	(void)e; (void)p;
+	if ( vt_hf > 0 ) {
+		vt_hf--;
+		return DE_PAPER_HF;
+	}
+	return DE_PAPER_CANCEL;
+}
 LOCAL INT vh_find( T_DDED *e, UB *w, UB *t, INT m, BOOL *r )	{ (void)e; (void)w; (void)t; (void)m; (void)r; return 0; }
 LOCAL BOOL vh_colour( T_DDED *e, UW *io )	{ (void)e; (void)io; return FALSE; }
-LOCAL INT vh_faces( T_DDED *e, UB (*n)[64], INT m )	{ (void)e; (void)n; (void)m; return 0; }
+LOCAL INT vh_faces( T_DDED *e, UB (*n)[64], INT m )
+{
+	INT	i, k;
+
+	(void)e;
+	for ( i = 0; n != NULL && i < vt_nfaces && i < m; i++ ) {
+		n[i][0] = 'F';
+		n[i][1] = (UB)( '0' + i / 10 );
+		n[i][2] = (UB)( '0' + i % 10 );
+		n[i][3] = 0;
+	}
+	k = ( n == NULL ) ? vt_nfaces : ( vt_nfaces < m ) ? vt_nfaces : m;
+	return k;
+}
 LOCAL BOOL vh_ime_key( T_DDED *e, UINT c, UINT m )	{ (void)e; (void)c; (void)m; return FALSE; }
 LOCAL void vh_ime_draw( T_DDED *e, INT g )	{ (void)e; (void)g; }
 LOCAL ER vh_tray_put( T_DDED *e, CONST T_TAD *f, CONST char *n )	{ (void)e; (void)f; (void)n; return E_NOEXS; }
@@ -906,6 +954,65 @@ LOCAL CONST char tadjs_doc[] =
 "<p>\r\n<font size=\"14\">縦書きの<combchar>12</combchar>文章</font>\r\n</p>\r\n"
 "</document>\r\n</tad>\r\n";
 
+/*
+ * A header of 300 letters through the form (the box held 29 bytes before), and
+ * the list of 40 faces (8 were offered)
+ */
+LOCAL void test_forms_long( void )
+{
+	static char	text[400];
+	VTTEXT		*w;
+	T_DDED		*e;
+	T_TAD		*doc = NULL;
+	INT		i;
+
+	start();
+	KT_ASSERT_ER(tad_parse((CONST UB *)edit_doc, s_len(edit_doc), NULL, &doc), E_OK);
+	if ( doc == NULL ) return;
+	w = (VTTEXT *)Kmalloc(sizeof(VTTEXT));
+	e = (T_DDED *)Kmalloc(sizeof(T_DDED));
+	if ( w == NULL || e == NULL ) {
+		if ( w != NULL ) Kfree(w);
+		if ( e != NULL ) Kfree(e);
+		tad_free(doc);
+		return;
+	}
+	vt_text(w, e, doc);
+	for ( i = 0; i < 300; i++ ) text[i] = (char)( 'a' + i % 26 );
+	text[300] = '%';
+	text[301] = 'P';
+	text[302] = 0;
+
+	/* the header's left end written whole, then shown whole to the next form */
+	vt_in = text;
+	vt_hf = 1;
+	KT_ASSERT(de_command(e, DM_PAGE_SETUP));
+	vt_in = "";
+	vt_hf = 1;
+	KT_ASSERT(de_command(e, DM_PAGE_SETUP));
+	KT_ASSERT(vt_seen != NULL);
+	if ( vt_seen != NULL ) {
+		KT_ASSERT_EQ(s_len((CONST char *)vt_seen), 302);
+		KT_ASSERT(has_text(vt_seen, text));
+	}
+
+	/* the faces: all that the host has are listed */
+	vt_in = NULL;
+	vt_nfaces = 40;
+	vt_listed = -1;
+	KT_ASSERT(de_command(e, DM_FONT_LIST));
+	KT_ASSERT_EQ(vt_listed, 40);
+	vt_nfaces = 0;
+	if ( vt_seen != NULL ) {
+		Kfree(vt_seen);
+		vt_seen = NULL;
+	}
+	if ( w->doc != NULL ) tv_doc_free(w->doc);
+	Kfree(e);
+	Kfree(w);
+	tad_free(doc);
+}
+
 LOCAL void test_roundtrip( void )
 {
 	T_TAD	*doc;
@@ -981,6 +1088,7 @@ EXPORT void ktest_vt( void )
 	KT_RUN(test_genko);
 	KT_RUN(test_edit);
 	KT_RUN(test_roundtrip);
+	KT_RUN(test_forms_long);
 	KT_RUN(test_show);
 	KT_RUN(test_done);
 }

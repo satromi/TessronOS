@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# tools/x64/mesa/build.sh — tools/mesa/build.sh の x64 の PC 向け(docs/tessronos/03-platform.md 3.10):
+# tools/x64/mesa/build.sh — tools/mesa/build.sh の x64 の PC 向け(docs/design/03-platform.md 3.10):
 # 同じ Mesa のリリースとパッチ、シム、移植層(lib/libgl)を、x86_64-elf のプロセス用の
 # コンパイラ(x86-64-v2)で建て、ドライバは softpipe と iris(Intel の第9世代以降。V3D は Raspberry Pi のもの)にする。
 # 作業物は WORK(既定 ~/tsmesa-x64)。段階の意味は tools/mesa/build.sh と同じ
@@ -72,9 +72,12 @@ log() { echo "mesa: $*"; }
 
 disk_guard() {
 	local free_gb
-	free_gb=$(df -BG /mnt/c 2>/dev/null | awk 'NR==2 { sub("G", "", $4); print $4 }')
+	local at=/mnt/c
+	# WSL: C: (where its virtual disk is); elsewhere (TessronOS) the disk of the work area
+	[ -d "$at" ] || { mkdir -p "$MESA_HOME"; at=$MESA_HOME; }
+	free_gb=$(df -BG "$at" 2>/dev/null | awk 'NR==2 { sub("G", "", $4); print $4 }')
 	if [ -n "$free_gb" ] && [ "$free_gb" -lt "$MINFREE_GB" ]; then
-		log "only ${free_gb}GB left on C:, stopping"
+		log "only ${free_gb}GB left on $at, stopping"
 		exit 1
 	fi
 }

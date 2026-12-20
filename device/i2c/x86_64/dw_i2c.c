@@ -38,6 +38,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -275,7 +276,7 @@ LOCAL void set_speed( DWI2C *d, UW hz )
 	wr(d, IC_CON, con);
 	wr(d, IC_INTR_MASK, 0);
 	d->hz = hz;
-	tm_printf((UB *)"i2c: %s at %d Hz: %s mode, SCL counts %d/%d (%s), fast %d/%d (%s), SDA hold %x\n",
+	DLOG(SYS, (UB *)"i2c: %s at %d Hz: %s mode, SCL counts %d/%d (%s), fast %d/%d (%s), SDA hold %x\n",
 		  d->bus.name, hz, ( hz >= 400000 ) ? "fast" : "standard",
 		  rd(d, IC_SS_SCL_HCNT), rd(d, IC_SS_SCL_LCNT), ss ? "SSCN" : "as it was",
 		  rd(d, IC_FS_SCL_HCNT), rd(d, IC_FS_SCL_LCNT), fs ? how : "as it was",
@@ -322,12 +323,12 @@ EXPORT T_I2CBUS *knl_dwi2c_bus( UW adr, void *acpi, UW hz )
 		}
 	}
 	if ( !lpss_find(adr, &p) ) {
-		tm_printf((UB *)"i2c: no LPSS function at %d.%d\n", adr >> 16, adr & 0xffff);
+		DLOG(SYS, (UB *)"i2c: no LPSS function at %d.%d\n", adr >> 16, adr & 0xffff);
 		return NULL;
 	}
 	d = ( dw_room() >= E_OK ) ? (DWI2C *)Kmalloc(sizeof(DWI2C)) : NULL;
 	if ( d == NULL ) {
-		tm_printf((UB *)"i2c: no memory for the controller at %d.%d\n", adr >> 16, adr & 0xffff);
+		DLOG(SYS, (UB *)"i2c: no memory for the controller at %d.%d\n", adr >> 16, adr & 0xffff);
 		return NULL;
 	}
 	knl_memset(d, 0, sizeof(*d));
@@ -338,17 +339,17 @@ EXPORT T_I2CBUS *knl_dwi2c_bus( UW adr, void *acpi, UW hz )
 	ts_pcie_enable(&p);
 	d->base = ts_pcie_bar_base(&p, 0);
 	if ( d->base == 0 || p.bar_size[0] < 0x1000 ) {
-		tm_printf((UB *)"i2c: %s %04x: no memory window\n", d->bus.name, p.device);
+		DLOG(SYS, (UB *)"i2c: %s %04x: no memory window\n", d->bus.name, p.device);
 		Kfree(d);
 		return NULL;
 	}
 	caps = rd(d, LPSS_CAPS);
 	was = rd(d, LPSS_RESETS);
-	tm_printf((UB *)"i2c: %s %04x class %02x.%02x: _PS0 %s, found in D%d, LPSS caps %08x, resets %x\n",
+	DLOG(SYS, (UB *)"i2c: %s %04x class %02x.%02x: _PS0 %s, found in D%d, LPSS caps %08x, resets %x\n",
 		  d->bus.name, p.device, p.class_code, p.subclass, ( ps0 == 0 ) ? "run" : ( ps0 == -1 ? "none" : "failed" ),
 		  d0 < 0 ? 0 : d0, caps, was);
 	if ( caps == 0xffffffff || LPSS_CAPS_TYPE(caps) != LPSS_TYPE_I2C ) {
-		tm_printf((UB *)"i2c: %s is not an I2C controller of the LPSS\n", d->bus.name);
+		DLOG(SYS, (UB *)"i2c: %s is not an I2C controller of the LPSS\n", d->bus.name);
 		Kfree(d);
 		return NULL;
 	}
@@ -366,7 +367,7 @@ EXPORT T_I2CBUS *knl_dwi2c_bus( UW adr, void *acpi, UW hz )
 	wr(d, LPSS_RESETS, LPSS_RESETS_FUNC | LPSS_RESETS_IDMA);
 	WaitUsec(100);
 	if ( rd(d, IC_COMP_TYPE) != COMP_TYPE_DW ) {
-		tm_printf((UB *)"i2c: %s is not a DesignWare controller (%08x)\n", d->bus.name, rd(d, IC_COMP_TYPE));
+		DLOG(SYS, (UB *)"i2c: %s is not a DesignWare controller (%08x)\n", d->bus.name, rd(d, IC_COMP_TYPE));
 		Kfree(d);
 		return NULL;
 	}
@@ -384,7 +385,7 @@ EXPORT T_I2CBUS *knl_dwi2c_bus( UW adr, void *acpi, UW hz )
 	set_speed(d, hz);
 	d->bus.ctx = d;
 	d->bus.xfer = dw_xfer;
-	tm_printf((UB *)"TessronOS: i2c %04x:%04x at %d:%d.%d, version %08x, FIFO %d\n", p.vendor, p.device,
+	DLOG(SYS, (UB *)"TessronOS: i2c %04x:%04x at %d:%d.%d, version %08x, FIFO %d\n", p.vendor, p.device,
 		  p.bus, p.dev, p.fn, d->ver, d->fifo);
 	dw[ndw] = d;
 	DeviceBarrier();

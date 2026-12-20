@@ -39,6 +39,8 @@ void knl_offset_generator( void )
 	DEFINE(PCPU_ctxsw_cnt,	offsetof(T_PCPU, ctxsw_cnt));
 	DEFINE(CTXB_ssp,	offsetof(CTXB, ssp));
 	DEFINE(CTXB_ttbr0,	offsetof(CTXB, ttbr0));
+	DEFINE(CTXB_lx,		offsetof(CTXB, lx));
+	DEFINE(CTXB_ucallee,	offsetof(CTXB, ucallee));
 	DEFINE(SSF_SIZE,	sizeof(SStackFrame));
 #if USE_FPU
 	DEFINE(FPU_context,	sizeof(FPUContext));

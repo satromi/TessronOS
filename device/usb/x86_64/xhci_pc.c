@@ -38,7 +38,7 @@
  *			port to the host role (the ID pin low, no VBUS),
  *			waiting up to a second for CFG1 to say so.
  *
- *	Each step is said on the console (and so in KERNEL.TXT), and the
+ *	Each step is said in the log (DLOG USB, and so in KERNEL.TXT), and the
  *	values are kept for USB.TXT (knl_xhci_pc_regs).
  */
 
@@ -49,6 +49,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/pcie.h>
 #include "sysdepend/sysdepend.h"
 #include "../usbdev.h"
@@ -151,7 +152,7 @@ EXPORT void knl_xhci_pc_before( CONST T_PCIDEV *d )
 	p->vendor = d->vendor;
 	p->device = d->device;
 	p->bus = d->bus; p->dev = d->dev; p->fn = d->fn;
-	tm_printf((UB *)"usb: xhci %04x:%04x at %02x:%02x.%d\n", d->vendor, d->device,
+	DLOG(USB, (UB *)"usb: xhci %04x:%04x at %02x:%02x.%d\n", d->vendor, d->device,
 		  d->bus, d->dev, d->fn);
 	if ( d->vendor != VID_INTEL ) {
 		return;
@@ -161,14 +162,14 @@ EXPORT void knl_xhci_pc_before( CONST T_PCIDEV *d )
 	p->xusb2prm = ts_pcie_cfg_read(b, dv, f, CFG_XUSB2PRM, 4);
 	p->pssen    = ts_pcie_cfg_read(b, dv, f, CFG_USB3_PSSEN, 4);
 	p->usb3prm  = ts_pcie_cfg_read(b, dv, f, CFG_USB3PRM, 4);
-	tm_printf((UB *)"usb: xhci intel: XUSB2PR %08x XUSB2PRM %08x USB3_PSSEN %08x USB3PRM %08x\n",
+	DLOG(USB, (UB *)"usb: xhci intel: XUSB2PR %08x XUSB2PRM %08x USB3_PSSEN %08x USB3PRM %08x\n",
 		  p->xusb2pr, p->xusb2prm, p->pssen, p->usb3prm);
 	if ( intel_ehci() ) {
 		/* the SuperSpeed terminations first, then the USB 2 lines */
 		ts_pcie_cfg_write(b, dv, f, CFG_USB3_PSSEN, p->usb3prm, 4);
 		ts_pcie_cfg_write(b, dv, f, CFG_XUSB2PR, p->xusb2prm, 4);
 		p->routed = TRUE;
-		tm_printf((UB *)"usb: xhci intel: ports taken from the EHCI: USB3_PSSEN %08x XUSB2PR %08x\n",
+		DLOG(USB, (UB *)"usb: xhci intel: ports taken from the EHCI: USB3_PSSEN %08x XUSB2PR %08x\n",
 			  ts_pcie_cfg_read(b, dv, f, CFG_USB3_PSSEN, 4),
 			  ts_pcie_cfg_read(b, dv, f, CFG_XUSB2PR, 4));
 	}
@@ -215,21 +216,21 @@ EXPORT void knl_xhci_pc_after( USBHC *hc )
 	}
 	c = knl_xhci_pc_xcap(hc, XCAP_INTEL);
 	if ( c == 0 ) {
-		tm_printf((UB *)"usb: xhci intel: no dual role capability\n");
+		DLOG(USB, (UB *)"usb: xhci intel: no dual role capability\n");
 		return;
 	}
 	p->dual_role = TRUE;
 	p->drcap = c;
 	p->cfg0 = p->cfg0_now = rd_w(c + DRCFG0);
 	p->cfg1 = p->cfg1_now = rd_w(c + DRCFG1);
-	tm_printf((UB *)"usb: xhci intel: dual role CFG0 %08x CFG1 %08x (%s role, %s)\n",
+	DLOG(USB, (UB *)"usb: xhci intel: dual role CFG0 %08x CFG1 %08x (%s role, %s)\n",
 		  p->cfg0, p->cfg1, ( (p->cfg1 & DRCFG1_HOST) != 0 ) ? "host" : "device",
 		  ( (p->cfg0 & DRCFG0_SW_SWITCH) != 0 ) ? "switched by software" : "as the firmware set");
 	if ( (p->cfg1 & DRCFG1_HOST) == 0 && setting("usbrole=host") ) {
 		p->switched = to_host(c);
 		p->cfg0_now = rd_w(c + DRCFG0);
 		p->cfg1_now = rd_w(c + DRCFG1);
-		tm_printf((UB *)"usb: xhci intel: to the host role (usbrole=host): %s, CFG0 %08x CFG1 %08x\n",
+		DLOG(USB, (UB *)"usb: xhci intel: to the host role (usbrole=host): %s, CFG0 %08x CFG1 %08x\n",
 			  p->switched ? "done" : "not in a second", p->cfg0_now, p->cfg1_now);
 	}
 }

@@ -12,7 +12,7 @@
  *	The render, copy and video engines of Intel's integrated graphics of
  *	the 9th generation (Kaby Lake and Amber Lake: UHD 620 8086:5917, UHD
  *	615 8086:591C), as a backend of the GPU's common layer
- *	(docs/tessronos/13-gpu.md 13.11, 13.12).
+ *	(docs/design/13-gpu.md 13.11, 13.12).
  *
  *	The display engine is not driven here; the device and its global
  *	GTT are shared with the display's driver through igt_ggtt.c.
@@ -73,6 +73,7 @@
 #include "obj/obj.h"
 #include "igt.h"
 #include "igt12.h"
+#include <ts/dlog.h>
 
 #define SEQ_IDLE_MS	20		/* the number written, and no word of idle: over all the same */
 #define DIRECT_MS	500		/* a job run before the common layer has it */
@@ -152,7 +153,7 @@ LOCAL void topology( void )
 		if ( knl_igt.ss_mask & ( 1 << ss ) ) n += 8 - bits(( knl_igt.eu_dis >> ( ss * 8 ) ) & 0xff);
 	}
 	knl_igt.eu_total = (UW)( n * bits(knl_igt.slice_mask) );
-	tm_printf((UB *)"igt: FUSE2 %08x EU_DISABLE0 %08x: slices %x, subslices %x, %d execution units\n",
+	DLOG(GPU, (UB *)"igt: FUSE2 %08x EU_DISABLE0 %08x: slices %x, subslices %x, %d execution units\n",
 		  knl_igt.fuse2, knl_igt.eu_dis, knl_igt.slice_mask, knl_igt.ss_mask, knl_igt.eu_total);
 }
 
@@ -163,7 +164,7 @@ LOCAL void rmw( UW off, UW clr, UW set )
 	igt_wr(off, ( igt_rd(off) & ~clr ) | set);
 }
 
-/* The GT's own (docs/tessronos/13-gpu.md 13.11.6) */
+/* The GT's own (docs/design/13-gpu.md 13.11.6) */
 LOCAL void gt_workarounds( void )
 {
 	/* reads of registers kept per slice and subslice go to the first present */
@@ -426,7 +427,7 @@ LOCAL IGTCTX *ctx_new( IGTVM *vm, INT eng )
 	c->fresh = TRUE;
 	if ( c->id <= 6 ) {
 		/* the first few, for the record: where in memory the GPU reads the image and the ring from */
-		tm_printf((UB *)"igt: %s context %d: image and ring at %lx-%lx (GGTT %lx)\n", e->name, c->id, pa,
+		DLOG(GPU, (UB *)"igt: %s context %d: image and ring at %lx-%lx (GGTT %lx)\n", e->name, c->id, pa,
 			  pa + total, c->ggtt);
 	}
 	return c;
@@ -731,7 +732,7 @@ LOCAL void isr( UINT intno, UW iar )
 
 EXPORT void igt_eng_dump( CONST char *why, IGTENG *e )
 {
-	tm_printf((UB *)"igt: %s %s: HEAD %08x TAIL %08x START %08x CTL %08x ACTHD %08x%08x BBADDR %08x%08x "
+	DLOG(GPU, (UB *)"igt: %s %s: HEAD %08x TAIL %08x START %08x CTL %08x ACTHD %08x%08x BBADDR %08x%08x "
 		  "INSTDONE %08x IPEIR %08x IPEHR %08x EIR %08x ESR %08x MI_MODE %08x EXECLIST %08x %08x "
 		  "CSB_PTR %08x seqno %d of %d\n", e->name, why, igt_erd(e, RING_HEAD), igt_erd(e, RING_TAIL),
 		  igt_erd(e, RING_START), igt_erd(e, RING_CTL), igt_erd(e, RING_ACTHD_UDW), igt_erd(e, RING_ACTHD),
@@ -739,7 +740,7 @@ EXPORT void igt_eng_dump( CONST char *why, IGTENG *e )
 		  igt_erd(e, RING_IPEIR), igt_erd(e, RING_IPEHR), igt_erd(e, RING_EIR), igt_erd(e, RING_ESR),
 		  igt_erd(e, RING_MI_MODE), igt_erd(e, RING_EXECLIST_LO), igt_erd(e, RING_EXECLIST_HI),
 		  igt_erd(e, RING_CSB_PTR), e->hwsp[HWS_SEQNO], e->seqno);
-	tm_printf((UB *)"igt: %s %s: fault %08x, error %08x, TLB %08x %08x; GT ISR %08x IIR %08x; master %08x\n",
+	DLOG(GPU, (UB *)"igt: %s %s: fault %08x, error %08x, TLB %08x %08x; GT ISR %08x IIR %08x; master %08x\n",
 		  e->name, why, igt_rd(RING_FAULT_REG), igt_rd(ERROR_GEN6), igt_rd(FAULT_TLB_DATA1),
 		  igt_rd(FAULT_TLB_DATA0), igt_rd(GT_ISR(e->iir)), igt_rd(GT_IIR(e->iir)), igt_rd(MASTER_IRQ));
 }
@@ -768,7 +769,7 @@ LOCAL void eng_resume( IGTENG *e )
 	igt_ewr(e, RING_IMR, eng_imr(e));
 	igt_ewr(e, RING_EMR, 0xffffffff & ~0x1U);	/* only instruction errors raise the error interrupt */
 	/* read back at once: an engine whose mask does not take raises nothing, and its jobs end only by the look */
-	tm_printf((UB *)"igt: %s interrupt mask written %08x, reads %08x%s\n", e->name, eng_imr(e),
+	DLOG(GPU, (UB *)"igt: %s interrupt mask written %08x, reads %08x%s\n", e->name, eng_imr(e),
 		  igt_erd(e, RING_IMR), ( igt_erd(e, RING_IMR) == eng_imr(e) ) ? "" : " (NOT taken)");
 
 	/* the status buffer's pointers to its last entry, so that the next one written is the first */
@@ -845,7 +846,7 @@ LOCAL ER golden( IGTENG *e )
 	knl_igt.kvm->ctx[0][c->eng] = c;
 
 	er = run_direct(e, c, 0, TRUE);
-	tm_printf((UB *)"igt: %s: the first context ran in %ld us (%d): sequence %d, status entries %d, "
+	DLOG(GPU, (UB *)"igt: %s: the first context ran in %ld us (%d): sequence %d, status entries %d, "
 		  "status page copy %08x %08x\n", e->name, igt_now_us() - t0, er, e->hwsp[HWS_SEQNO],
 		  igt_erd(e, RING_CSB_PTR), e->hwsp[HWS_CSB0 + 2 * ( e->csb_head % CSB_ENTRIES )],
 		  e->hwsp[HWS_CSB_WRITE]);
@@ -858,13 +859,13 @@ LOCAL ER golden( IGTENG *e )
 	{
 		UW	*r = (UW *)( e->golden + LRC_STATE_PAGE * PAGE_SIZE );
 
-		tm_printf((UB *)"igt: %s: saved image: control %08x head %08x tail %08x start %08x ctl %08x "
+		DLOG(GPU, (UB *)"igt: %s: saved image: control %08x head %08x tail %08x start %08x ctl %08x "
 			  "PDP0 %08x%08x MI_MODE %08x\n", e->name, r[CTX_CONTEXT_CONTROL], r[CTX_RING_HEAD],
 			  r[CTX_RING_TAIL], r[CTX_RING_START], r[CTX_RING_CTL], r[CTX_PDP0_UDW], r[CTX_PDP0_LDW],
 			  r[CTX_RING_MI_MODE + 1]);
 	}
 	if ( e == &knl_igt.eng[IGT_RCS] ) {
-		tm_printf((UB *)"igt: context workarounds as read: COMMON_SLICE_CHICKEN2 %08x HDC_CHICKEN0 %08x "
+		DLOG(GPU, (UB *)"igt: context workarounds as read: COMMON_SLICE_CHICKEN2 %08x HDC_CHICKEN0 %08x "
 			  "CACHE_MODE_1 %08x CS_CHICKEN1 %08x HALF_SLICE_CHICKEN7 %08x ROW_CHICKEN %08x\n",
 			  igt_rd(COMMON_SLICE_CHICKEN2), igt_rd(HDC_CHICKEN0), igt_rd(CACHE_MODE_1),
 			  igt_rd(CS_CHICKEN1), igt_rd(HALF_SLICE_CHICKEN7), igt_rd(ROW_CHICKEN));
@@ -910,15 +911,15 @@ LOCAL void regs_note( IGTENG *e, IGTCTX *c, UINT hwc )
 	for ( k = 0; k < NONPRIV_SLOTS; k++ ) {
 		if ( igt_erd(r, RING_FORCE_TO_NONPRIV(k)) != r->base + RING_NOPID ) np++;
 	}
-	tm_printf((UB *)"igt: %s context %d (hardware context %d of a process's space) at GGTT %lx; "
+	DLOG(GPU, (UB *)"igt: %s context %d (hardware context %d of a process's space) at GGTT %lx; "
 		  "%ld spaces kept, %ld switches to the kernel's, %ld images read whole; power gating %08x\n",
 		  e->name, c->id, hwc, c->ggtt, knl_igt.n_held - knl_igt.n_reaped, knl_igt.n_to_kernel,
 		  knl_igt.n_force, igt_rd(PG_ENABLE));
-	tm_printf((UB *)"igt:   PAT %08x %08x MOCS %08x %08x %08x %08x LNCF %08x %08x L3SQC4 %08x GAM %08x %08x %08x\n",
+	DLOG(GPU, (UB *)"igt:   PAT %08x %08x MOCS %08x %08x %08x %08x LNCF %08x %08x L3SQC4 %08x GAM %08x %08x %08x\n",
 		  igt_rd(PPAT_LO), igt_rd(PPAT_HI), igt_rd(GFX_MOCS(0)), igt_rd(GFX_MOCS(1)), igt_rd(GFX_MOCS(2)),
 		  igt_rd(GFX_MOCS(3)), igt_rd(LNCFCMOCS(0)), igt_rd(LNCFCMOCS(1)), igt_rd(L3SQCREG4),
 		  igt_rd(GAM_ECOCHK), igt_rd(GAMT_ECO_REG_RW_IA), igt_rd(GAMT_CHKN_BIT_REG));
-	tm_printf((UB *)"igt:   rcs MODE %08x MI_MODE %08x nonpriv %d (%08x %08x %08x %08x); 7034 %08x 20d8 %08x "
+	DLOG(GPU, (UB *)"igt:   rcs MODE %08x MI_MODE %08x nonpriv %d (%08x %08x %08x %08x); 7034 %08x 20d8 %08x "
 		  "7004 %08x 7008 %08x 7014 %08x 7300 %08x 2580 %08x e194 %08x e4f0 %08x\n",
 		  igt_erd(r, RING_MODE), igt_erd(r, RING_MI_MODE), np, igt_erd(r, RING_FORCE_TO_NONPRIV(0)),
 		  igt_erd(r, RING_FORCE_TO_NONPRIV(1)), igt_erd(r, RING_FORCE_TO_NONPRIV(2)),
@@ -959,7 +960,7 @@ LOCAL ER igt_kick( void *priv, CONST T_GPUJOB *job, void *as )
 
 			if ( x->irq_err > x->err_told ) {
 				if ( x->err_told < 16 ) {
-					tm_printf((UB *)"igt: %s: a job ended in an error (%ld so far): EIR %08x IPEHR %08x "
+					DLOG(GPU, (UB *)"igt: %s: a job ended in an error (%ld so far): EIR %08x IPEHR %08x "
 						  "IPEIR %08x INSTDONE %08x ACTHD %08x%08x BBADDR %08x%08x\n", x->name,
 						  (long)x->irq_err, x->err_eir, x->err_ipehr, x->err_ipeir, x->err_instdone,
 						  (UW)( x->err_acthd >> 32 ), (UW)x->err_acthd,
@@ -1014,7 +1015,7 @@ LOCAL void igt_reset( void *priv )
 	if ( a >= 0 ) knl_igt.eng[a].cur = NULL;
 	ISpinUnlock(&knl_igt.lock, &imask);
 	if ( a < 0 ) {
-		tm_printf((UB *)"igt: reset asked with no job on an engine\n");
+		DLOG(GPU, (UB *)"igt: reset asked with no job on an engine\n");
 		return;
 	}
 	e = &knl_igt.eng[a];
@@ -1042,7 +1043,7 @@ LOCAL void igt_reset( void *priv )
 	/* the number the engine would have written, written for it */
 	e->hwsp[HWS_SEQNO] = e->seqno;
 	e->resets++;
-	tm_printf((UB *)"igt: %s reset: ring %s, %s, GDRST %s\n", e->name, stopped ? "stopped" : "NOT stopped",
+	DLOG(GPU, (UB *)"igt: %s reset: ring %s, %s, GDRST %s\n", e->name, stopped ? "stopped" : "NOT stopped",
 		  ready ? "ready" : "NOT ready", done ? "done" : "NOT done");
 	igt_eng_dump("after the reset", e);
 	igt_fw_put();				/* the job's, taken from it */
@@ -1290,7 +1291,7 @@ LOCAL INT	igt_mode;
 
 LOCAL void step( CONST char *s )
 {
-	tm_printf((UB *)"igt: - %s\n", s);
+	DLOG(GPU, (UB *)"igt: - %s\n", s);
 }
 
 /* The files on the EFI system partition written now, and time for it */
@@ -1336,11 +1337,11 @@ LOCAL void vcs_bring_up( void )
 	UINT	imask;
 	ER	er;
 
-	tm_printf((UB *)"igt: video engine: as found: RING_MODE %08x, MI_MODE %08x, HWS_PGA %08x, media forcewake ack %08x, "
+	DLOG(GPU, (UB *)"igt: video engine: as found: RING_MODE %08x, MI_MODE %08x, HWS_PGA %08x, media forcewake ack %08x, "
 		  "GDRST %08x\n", igt_rd(VCS_BASE + RING_MODE), igt_rd(VCS_BASE + RING_MI_MODE),
 		  igt_rd(VCS_BASE + RING_HWS_PGA), igt_rd(FW_MEDIA_ACK), igt_rd(GDRST));
 	if ( igt_setting("igtvcs", 1) == 0 ) {
-		tm_printf((UB *)"igt: video engine: left down (igtvcs=0)\n");
+		DLOG(GPU, (UB *)"igt: video engine: left down (igtvcs=0)\n");
 		return;
 	}
 	er = eng_init(e);
@@ -1350,12 +1351,12 @@ LOCAL void vcs_bring_up( void )
 		er = golden(e);
 	}
 	if ( er >= E_OK ) {
-		tm_printf((UB *)"igt: video engine: up; interrupt mask after its first context reads %08x%s, "
+		DLOG(GPU, (UB *)"igt: video engine: up; interrupt mask after its first context reads %08x%s, "
 			  "user interrupts %ld, context switches %ld\n", igt_erd(e, RING_IMR),
 			  ( igt_erd(e, RING_IMR) == eng_imr(e) ) ? "" : " (changed)", e->irq_user, e->irq_ctx);
 		return;
 	}
-	tm_printf((UB *)"igt: video engine: did NOT start (%d): left down, H.264 is decoded by the processor\n", er);
+	DLOG(GPU, (UB *)"igt: video engine: did NOT start (%d): left down, H.264 is decoded by the processor\n", er);
 	if ( e->hwsp != NULL ) igt_eng_dump("did not start", e);
 	ISpinLock(&knl_igt.lock, &imask);
 	if ( knl_igt.active == IGT_VCS ) knl_igt.active = -1;
@@ -1429,7 +1430,7 @@ LOCAL ER bring_up( void )
 	knl_igt.look_on = ( knl_igt.cyc > 0 );
 
 	step("interrupts");
-	tm_printf((UB *)"igt: before: master %08x, GT IER %08x %08x %08x %08x, display IER pipes %08x %08x %08x "
+	DLOG(GPU, (UB *)"igt: before: master %08x, GT IER %08x %08x %08x %08x, display IER pipes %08x %08x %08x "
 		  "port %08x misc %08x, PCU %08x\n", igt_rd(MASTER_IRQ), igt_rd(GT_IER(0)), igt_rd(GT_IER(1)),
 		  igt_rd(GT_IER(2)), igt_rd(GT_IER(3)), igt_rd(DE_PIPE_IER(0)), igt_rd(DE_PIPE_IER(1)),
 		  igt_rd(DE_PIPE_IER(2)), igt_rd(DE_PORT_IER), igt_rd(DE_MISC_IER), igt_rd(PCU_IER));
@@ -1444,10 +1445,10 @@ LOCAL ER bring_up( void )
 		knl_define_inthdr((INT)knl_igt.intno, TA_HLNG, (FP)isr);
 		EnableInt(knl_igt.intno, INTPRI_DEVICE);
 		igt_wr(MASTER_IRQ, MASTER_IRQ_CONTROL);
-		tm_printf((UB *)"igt: interrupt %d (a message)\n", knl_igt.intno);
+		DLOG(GPU, (UB *)"igt: interrupt %d (a message)\n", knl_igt.intno);
 	} else {
 		knl_igt.intno = 0;
-		tm_printf((UB *)"igt: no message interrupt: the engines are looked at every millisecond\n");
+		DLOG(GPU, (UB *)"igt: no message interrupt: the engines are looked at every millisecond\n");
 	}
 	keep();
 
@@ -1459,7 +1460,7 @@ LOCAL ER bring_up( void )
 			/* the mask read back once the engine has run a context: it is not part of the image */
 			IGTENG	*e = &knl_igt.eng[k];
 
-			tm_printf((UB *)"igt: %s interrupt mask after its first context: reads %08x%s\n",
+			DLOG(GPU, (UB *)"igt: %s interrupt mask after its first context: reads %08x%s\n",
 				  e->name, igt_erd(e, RING_IMR), ( igt_erd(e, RING_IMR) == eng_imr(e) ) ? "" : " (changed)");
 		}
 	}
@@ -1482,7 +1483,7 @@ LOCAL ER bring_up( void )
 	}
 	if ( ( er = idle_batch() ) < E_OK ) {
 		/* without it a process's space is kept until another job takes the engine */
-		tm_printf((UB *)"igt: no batch for the switch to the kernel's context (%d)\n", er);
+		DLOG(GPU, (UB *)"igt: no batch for the switch to the kernel's context (%d)\n", er);
 	}
 	knl_igt_ggtt_report();
 	keep();
@@ -1509,12 +1510,12 @@ LOCAL ER igt_pm_suspend( void *arg, INT how )
 
 	igt_pm_up = ( knl_igt.kvm != NULL && knl_igt.pm_ready );
 	if ( !igt_pm_up ) {
-		if ( knl_igt.kvm != NULL ) tm_printf((UB *)"igt: still starting as the machine sleeps\n");
+		if ( knl_igt.kvm != NULL ) DLOG(GPU, (UB *)"igt: still starting as the machine sleeps\n");
 		return E_OK;
 	}
 	tk_loc_mtx(knl_igt.mtx, TMO_FEVR);
 	for ( i = 0; i < 2000 && knl_igt.fw_users != 0; i++ ) tk_dly_tsk(1);
-	if ( knl_igt.fw_users != 0 ) tm_printf((UB *)"igt: %d users of the GT still at the sleep\n", knl_igt.fw_users);
+	if ( knl_igt.fw_users != 0 ) DLOG(GPU, (UB *)"igt: %d users of the GT still at the sleep\n", knl_igt.fw_users);
 	{
 		UINT	imask;
 
@@ -1537,7 +1538,7 @@ LOCAL void igt_pm_resume( void *arg, INT how )
 	if ( how == PM_S3 ) {
 		knl_igt_ggtt_pm_restore();
 		if ( !igt_fw_init() ) {
-			tm_printf((UB *)"igt: the GT did not wake after the sleep\n");
+			DLOG(GPU, (UB *)"igt: the GT did not wake after the sleep\n");
 		}
 		gt_workarounds();
 		ppat();
@@ -1550,7 +1551,7 @@ LOCAL void igt_pm_resume( void *arg, INT how )
 		if ( knl_igt.intno != 0 ) igt_wr(MASTER_IRQ, MASTER_IRQ_CONTROL);
 		igt_pm_again();
 		igt_fw_put();
-		tm_printf((UB *)"igt: the engines set up again after the sleep\n");
+		DLOG(GPU, (UB *)"igt: the engines set up again after the sleep\n");
 	}
 	{
 		UINT	imask;
@@ -1586,13 +1587,13 @@ LOCAL void start_task( INT stacd, void *exinf )
 	obj_state("starting");
 	er = bring_up();
 	if ( er < E_OK ) {
-		tm_printf((UB *)"igt: the GPU is NOT used (%d)\n", er);
+		DLOG(GPU, (UB *)"igt: the GPU is NOT used (%d)\n", er);
 		obj_state("not used");
 		knl_bootlog_soon();
 		tk_ext_tsk();
 	}
 	obj_state("running");
-	tm_printf((UB *)"igt: ready: render and copy engines%s, %d execution units, %s\n",
+	DLOG(GPU, (UB *)"igt: ready: render and copy engines%s, %d execution units, %s\n",
 		  knl_igt.eng[IGT_VCS].up ? ", video engine" : "", knl_igt.eu_total,
 		  ( knl_igt.intno != 0 ) ? "interrupts" : "no interrupts");
 	if ( igt_mode == 2 ) {
@@ -1646,11 +1647,11 @@ EXPORT ER knl_igt_init( void )
 	knl_igt.rev = (UB)ts_pcie_cfg_read(knl_igt.dev.pci.bus, knl_igt.dev.pci.dev, knl_igt.dev.pci.fn, 0x08, 1);
 	knl_igt.pre_c0 = ( ( knl_igt.devid & 0xff00 ) == 0x5900 && knl_igt.rev < 2 );
 	if ( ( knl_igt.devid & 0xff00 ) != 0x5900 && knl_igt.devid != 0x87c0 ) {
-		tm_printf((UB *)"igt: %04x is not a Kaby Lake or an Amber Lake: the engines are not used\n",
+		DLOG(GPU, (UB *)"igt: %04x is not a Kaby Lake or an Amber Lake: the engines are not used\n",
 			  knl_igt.devid);
 		return E_NOSPT;
 	}
-	tm_printf((UB *)"igt: render and copy engines of %04x rev %02x%s; igt=%d\n", knl_igt.devid, knl_igt.rev,
+	DLOG(GPU, (UB *)"igt: render and copy engines of %04x rev %02x%s; igt=%d\n", knl_igt.devid, knl_igt.rev,
 		  knl_igt.pre_c0 ? " (before C0)" : "", igt_mode);
 	if ( igt_mode == 1 ) return E_OK;
 

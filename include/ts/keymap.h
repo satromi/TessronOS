@@ -10,7 +10,7 @@
 /*
  *	keymap.h
  *	The keyboard's layouts and the keys given other meanings
- *	(outer_kernel/wm/keymap.c, docs/tessronos/11-desktop.md キー配列)
+ *	(outer_kernel/wm/keymap.c, docs/design/11-desktop.md キー配列)
  *
  *	The keyboard sends key numbers (the USB usages, 0x04 the key where
  *	'a' is on most keyboards); what a number types is the layout's. The
@@ -41,7 +41,15 @@ extern "C" {
 #define KM_KANA_NICOLA	2	/* 親指シフト (NICOLA) */
 #define KM_KANA_N	3
 
-#define KM_MAP_MAX	24	/* keys given another number at most: a line of the settings holds so many */
+/*
+ * A key's number is 8 bits (a HID usage of the keyboard page, 1 to 255),
+ * so there are 255 keys that can be given another number, every one of
+ * them at most: KM_MAP_ALL is that, a limit of the keys' numbers, not of
+ * the tables. KM_MAP_MAX is the room of T_KMSTATE, the form of km_get and
+ * km_set kept for the programs made before T_KMSTATEV.
+ */
+#define KM_MAP_ALL	255
+#define KM_MAP_MAX	24
 
 /*
  * The thumbs of the thumb-shift kana layouts: 無変換 under the left
@@ -127,7 +135,24 @@ typedef struct {
 	UB	to[KM_MAP_MAX];
 } T_KMSTATE;
 
+/* The same with room for every key: what km_getv and km_setv take */
+typedef struct {
+	INT	latin;
+	INT	kana;
+	BOOL	us;
+	INT	nmap;
+	UB	from[KM_MAP_ALL];
+	UB	to[KM_MAP_ALL];
+} T_KMSTATEV;
+
+/*
+ * km_get gives the first KM_MAP_MAX of the keys given others; km_getv
+ * gives all of them. km_set with KM_SET_MAP sets what st lists and no
+ * more, so a program with more than KM_MAP_MAX keys given others uses
+ * km_getv and km_setv.
+ */
 IMPORT ER   km_get( T_KMSTATE *st );
+IMPORT ER   km_getv( T_KMSTATEV *st );
 
 /*
  * What of st is set and kept in the machine's settings: the latin
@@ -140,6 +165,7 @@ IMPORT ER   km_get( T_KMSTATE *st );
 #define KM_SET_KANA	0x02
 #define KM_SET_MAP	0x04
 IMPORT ER   km_set( CONST T_KMSTATE *st, UINT what );
+IMPORT ER   km_setv( CONST T_KMSTATEV *st, UINT what );
 
 /*
  * The words a key is written with, UTF-8 into buf (at most max bytes

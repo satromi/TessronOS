@@ -1,0 +1,8 @@
+# The colour emoji face (tools/emoji/build.sh): Noto Color Emoji, the COLR
+# version 1 face with the flags, as released.
+#
+# release tag of googlefonts/noto-emoji, and the file in it
+tag	v2026-09-24-unicode18_0
+file	2D/fonts/Noto-COLRv1.ttf
+sha256	b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c
+size	5038236

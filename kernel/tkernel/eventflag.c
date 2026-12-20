@@ -465,7 +465,8 @@ SYSCALL INT td_flg_que( ID flgid, ID list[], INT nent )
 
 	flgcb = get_flgcb(flgid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&flgcb->klk);
 	if ( flgcb->flgid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -477,7 +478,8 @@ SYSCALL INT td_flg_que( ID flgid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&flgcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

@@ -45,6 +45,8 @@
 #include <ts/dtreq.h>
 #include <ts/tsfsck.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* The panels of the data box */
 #define PN_CONNECT	1
@@ -79,7 +81,6 @@
 #define KEY_ENTER	0x28
 #define KEY_ESCAPE	0x29
 
-#define ROWS_MAX	64		/* rows of 接続 and 区画作成 */
 #define DK_MIN_MB	8		/* the smallest partition made */
 
 static UI	g_base;			/* the channel, and the data box, the panels are worked through */
@@ -99,7 +100,7 @@ static void note( CONST char *s )
 	char	b[200];
 
 	snprintf(b, sizeof(b), "diskop: %s\n", s);
-	tm_putstring((CONST UB *)b);
+	DLOG(APP, (CONST UB *)b);
 }
 
 /* ---------------------------------------------------------------- asking the desktop */
@@ -223,12 +224,51 @@ static void said( CONST char *a, CONST char *name, CONST char *b )
 
 /* ---------------------------------------------------------------- the rows of a list */
 
-static char	*g_rows[ROWS_MAX];
-static char	*g_keys[ROWS_MAX];		/* what goes before the row in each answer, as long as it is */
-static UINT	g_flags[ROWS_MAX];
+/*
+ * The rows, as many as the desktop has: the tables have room for g_room
+ * and are made twice as large when the answer says there are more
+ */
+static char	**g_rows = NULL;
+static char	**g_keys = NULL;		/* what goes before the row in each answer, as long as it is */
+static UINT	*g_flags = NULL;
+static INT	g_room = 0;
 static INT	g_nrows = 0;
 
-/* Every row the desktop has for a list (what: DT_DISK_LIST or DT_DISK_FREE); how many */
+/* Room in the tables for n rows; FALSE without the memory (the tables as they were) */
+static BOOL rows_room( INT n )
+{
+	INT	room = ( g_room > 0 ) ? g_room : 16, i;
+	char	**r, **k;
+	UINT	*f;
+
+	if ( n <= g_room ) return TRUE;
+	while ( room < n ) {
+		if ( room > 0x3FFFFFFF / 2 ) return FALSE;
+		room *= 2;
+	}
+	r = (char **)realloc(g_rows, sizeof(char *) * (size_t)room);
+	if ( r == NULL ) return FALSE;
+	g_rows = r;
+	k = (char **)realloc(g_keys, sizeof(char *) * (size_t)room);
+	if ( k == NULL ) return FALSE;
+	g_keys = k;
+	f = (UINT *)realloc(g_flags, sizeof(UINT) * (size_t)room);
+	if ( f == NULL ) return FALSE;
+	g_flags = f;
+	for ( i = g_room; i < room; i++ ) {
+		g_rows[i] = NULL;
+		g_keys[i] = NULL;
+		g_flags[i] = 0;
+	}
+	g_room = room;
+	return TRUE;
+}
+
+/*
+ * Every row the desktop has for a list (what: DT_DISK_LIST or
+ * DT_DISK_FREE); how many. Without the memory for all of them, the rows
+ * read so far, and the person told how many those are.
+ */
 static INT rows_get( INT what, CONST TS_UUID *target, INT nkey )
 {
 	T_DTREQ	rq;
@@ -237,14 +277,23 @@ static INT rows_get( INT what, CONST TS_UUID *target, INT nkey )
 	char	*p;
 
 	g_nrows = 0;
-	for ( i = 0; i < n && i < ROWS_MAX; i++ ) {
+	for ( i = 0; i < n; i++ ) {
 		req_init(&rq, what, target);
 		rq.grab_x = i;
 		if ( ask(&rq, &an) < E_OK ) break;
 		n = (INT)an.how;
-		free(g_keys[i]);
-		g_keys[i] = strdup(ANS_TEXT);
-		if ( g_keys[i] == NULL ) break;
+		if ( rows_room(i + 1) ) {
+			free(g_keys[i]);
+			g_keys[i] = strdup(ANS_TEXT);
+		}
+		if ( i >= g_room || g_keys[i] == NULL ) {
+			char	b[96];
+
+			snprintf(b, sizeof(b), "メモリが足りないため、%d個までしか表示できません", i);
+			note("rows: no memory");
+			tell(b, NULL);
+			break;
+		}
 		/* the fields before the row kept as they are, the row after them */
 		p = g_keys[i];
 		for ( k = 0; k < nkey; k++ ) {
@@ -316,11 +365,37 @@ static void do_connect( CONST TS_UUID *target )
 
 /* ---------------------------------------------------------------- 切り離し */
 
+/*
+ * A line about a disk: room for the answer's words whole and the words
+ * around them, kept between the lines and grown when an answer is longer
+ * (a disk's name and path have no limit of their length). NULL without
+ * memory, said.
+ */
+static char	*g_line = NULL;
+static size_t	g_line_room = 0;
+
+static char *line_room( CONST char *words, size_t more )
+{
+	size_t	need = strlen(words) + more;
+
+	if ( need > g_line_room ) {
+		char	*n = (char *)realloc(g_line, need);
+
+		if ( n == NULL ) {
+			tell("メモリが足りないため、ディスクの名前を表示できません", NULL);
+			return NULL;
+		}
+		g_line = n;
+		g_line_room = need;
+	}
+	return g_line;
+}
+
 static void do_detach( CONST TS_UUID *target )
 {
 	T_DTREQ	rq;
 	T_DTANS	an;
-	char	l1[DT_TEXT_MAX + 64], b[64];
+	char	*l1, b[64];
 	ER	er;
 
 	req_init(&rq, DT_DISK_DETACH, target);
@@ -336,7 +411,8 @@ static void do_detach( CONST TS_UUID *target )
 	} else if ( er == E_RONLY ) {
 		tell("システムのディスクは切り離せません", NULL);
 	} else if ( er == E_BUSY ) {
-		snprintf(l1, sizeof(l1), "ディスク「%s」%s", ANS_TEXT,
+		if ( ( l1 = line_room(ANS_TEXT, 128) ) == NULL ) return;
+		snprintf(l1, g_line_room, "ディスク「%s」%s", ANS_TEXT,
 			 ( an.how == DT_HOW_DISK_WIN ) ? "の実身が開いています。"
 			 : ( an.how == DT_HOW_DISK_CHECK ) ? "はディスク修復で検査中です。"
 			 : "の実身を使っているプログラムがあります。");
@@ -383,8 +459,14 @@ static void do_status( CONST TS_UUID *target )
 	nobj = strtol(field(&p), NULL, 10);
 	gc = strtol(field(&p), NULL, 10);
 	if ( panel_open(&w, PN_STATUS, PW_STATUS, PH_STATUS) < E_OK ) return;
-	snprintf(b, sizeof(b), "ディスク状態: %s", name);
-	ui_set_text(&w, DK_HEAD, b);
+	{
+		char	*l = line_room(name, 32);
+
+		if ( l != NULL ) {
+			snprintf(l, g_line_room, "ディスク状態: %s", name);
+			ui_set_text(&w, DK_HEAD, l);
+		}
+	}
 	size_text(b, sizeof(b), total);
 	ui_set_text(&w, DK_VALUE, b);
 	size_text(b, sizeof(b), used);
@@ -490,7 +572,7 @@ static void do_grow( CONST TS_UUID *target )
 	T_DTREQ	rq;
 	T_DTANS	an;
 	UI	w;
-	char	b[DT_TEXT_MAX + 64], *p, *name, *path, *from, *to;
+	char	*b, *p, *name, *path, *from, *to;
 	long	cur, most, mb = -1;
 	ER	er;
 
@@ -509,19 +591,21 @@ static void do_grow( CONST TS_UUID *target )
 		return;
 	}
 	p = ANS_TEXT;
+	if ( line_room(p, 160) == NULL ) return;
 	name = field(&p);
 	path = field(&p);
 	cur = strtol(field(&p), NULL, 10);
 	most = strtol(field(&p), NULL, 10);
+	b = g_line;
 	if ( panel_open(&w, PN_GROW, PW_GROW, PH_GROW) < E_OK ) return;
-	snprintf(b, sizeof(b), "ディスク「%s」(%s)を広げます", name, path);
+	snprintf(b, g_line_room, "ディスク「%s」(%s)を広げます", name, path);
 	ui_set_text(&w, DK_HEAD, b);
-	snprintf(b, sizeof(b), "%ldMB", cur);
+	snprintf(b, g_line_room, "%ldMB", cur);
 	ui_set_text(&w, DK_NOW, b);
-	snprintf(b, sizeof(b), "最大 %ldMB", most);
+	snprintf(b, g_line_room, "最大 %ldMB", most);
 	ui_set_text(&w, DK_MOST, b);
 	ui_set_value(&w, DK_SIZE, (INT)most);
-	snprintf(b, sizeof(b), "up grow %s %ld MB to %ld MB", path, cur, most);
+	snprintf(b, g_line_room, "up grow %s %ld MB to %ld MB", path, cur, most);
 	note(b);
 	if ( panel_run(&w) == B_OK ) {
 		mb = ui_value(&w, DK_SIZE);
@@ -532,7 +616,7 @@ static void do_grow( CONST TS_UUID *target )
 	}
 	panel_close(&w);
 	if ( mb <= cur || mb > most ) {
-		snprintf(b, sizeof(b), "grow %s refused: %ld MB", path, mb);
+		snprintf(b, g_line_room, "grow %s refused: %ld MB", path, mb);
 		note(b);
 		tell("その大きさには広げられません", "今の大きさより大きく、最大までの大きさにしてください");
 		return;
@@ -540,13 +624,13 @@ static void do_grow( CONST TS_UUID *target )
 	req_init(&rq, DT_DISK_GROW, target);
 	rq.grab_x = (INT)mb;
 	er = ask(&rq, &an);
-	snprintf(b, sizeof(b), "grow answered %d", (INT)er);
+	snprintf(b, g_line_room, "grow answered %d", (INT)er);
 	note(b);
 	if ( er >= E_OK ) {
 		p = ANS_TEXT;
 		from = field(&p);
 		to = field(&p);
-		snprintf(b, sizeof(b), "ディスク「%s」を%sMBから%sMBに広げました", name, from, to);
+		snprintf(b, g_line_room, "ディスク「%s」を%sMBから%sMBに広げました", name, from, to);
 		(void)wm_msg_put(b);
 		note(b);
 	} else if ( no_right(er, "ディスクを拡張") ) {
@@ -563,7 +647,7 @@ static void do_grow( CONST TS_UUID *target )
 /* ---------------------------------------------------------------- 形式を新しくする */
 
 /*
- * The volume of the link converted to the format's version 5 (design
+ * The volume of the link converted to the format's newest version, 6 (design
  * 7.3): asked of the person in a panel, then done by this program in
  * its own task through the kernel (ob_cnv_vol), which checks the whole
  * volume first and writes nothing when the check finds damage. The
@@ -575,7 +659,7 @@ static void do_convert( CONST TS_UUID *target )
 	T_DTANS		an;
 	T_TSFSCNV	r;
 	UI		w;
-	char		b[DT_TEXT_MAX + 96], name[DT_TEXT_MAX], path[TSFSCK_DEVNM_MAX], *p;
+	char		*b, *name, path[TSFSCK_DEVNM_MAX], *p;
 	INT		told = 0, form;
 	BOOL		go;
 	ER		er;
@@ -587,14 +671,15 @@ static void do_convert( CONST TS_UUID *target )
 		return;
 	}
 	p = ANS_TEXT;
-	snprintf(name, sizeof(name), "%s", field(&p));
-	snprintf(path, sizeof(path), "%s", field(&p));
+	if ( ( b = line_room(p, 192) ) == NULL ) return;
+	name = field(&p);			/* whole, in the answer's words */
+	snprintf(path, sizeof(path), "%s", field(&p));	/* a device's name: TSFSCK_DEVNM_MAX holds any */
 	form = (INT)an.how;
-	snprintf(b, sizeof(b), "convert %s is of version %d%s", path, form,
+	snprintf(b, g_line_room, "convert %s is of version %d%s", path, form,
 		 ( an.flags & DT_F_DISK_SYS ) ? ", the system's" : "");
 	note(b);
-	if ( form >= 5 ) {
-		snprintf(b, sizeof(b), "ディスク「%s」は新しい形式です", name);
+	if ( form >= TSFSBLK_VERSION_CUR ) {
+		snprintf(b, g_line_room, "ディスク「%s」は新しい形式です", name);
 		tell(b, NULL);
 		return;
 	}
@@ -604,15 +689,15 @@ static void do_convert( CONST TS_UUID *target )
 		return;
 	}
 	if ( panel_open(&w, PN_CONVERT, PW_CONVERT, PH_CONVERT) < E_OK ) return;
-	snprintf(b, sizeof(b), "ディスク「%s」(%s)を新しい形式に変えます。", name, path);
+	snprintf(b, g_line_room, "ディスク「%s」(%s)を新しい形式に変えます。", name, path);
 	ui_set_text(&w, DK_HEAD, b);
 	ui_set_text(&w, DK_HEAD + 1, "変える前にディスク全体を検査し、障害があれば変えません。");
-	ui_set_text(&w, DK_HEAD + 2, "変えたあとは、R1.410までのシステムでは使えません。");
+	ui_set_text(&w, DK_HEAD + 2, "変えたあとは、R1.500までのシステムでは使えません。");
 	note("up convert");
 	go = (BOOL)( panel_run(&w) == B_OK );
 	if ( go ) {
 		er = ts_admin_ask("ディスクの形式の変換", &w.win);
-		snprintf(b, sizeof(b), "administrator %d", (INT)er);
+		snprintf(b, g_line_room, "administrator %d", (INT)er);
 		note(b);
 		if ( er < E_OK ) {
 			panel_close(&w);
@@ -625,15 +710,15 @@ static void do_convert( CONST TS_UUID *target )
 		note("convert cancelled");
 		return;
 	}
-	snprintf(b, sizeof(b), "ディスク「%s」を検査しています", name);
+	snprintf(b, g_line_room, "ディスク「%s」を検査しています", name);
 	(void)wm_msg_put(b);
 	memset(&r, 0, sizeof(r));
 	er = ob_cnv_vol(path, 0, &r, NULL, 0, &told);
-	snprintf(b, sizeof(b), "convert answered %d: state %u, %d found, %d ms", (INT)er, (UINT)r.state,
+	snprintf(b, g_line_room, "convert answered %d: state %u, %d found, %d ms", (INT)er, (UINT)r.state,
 		 r.ck.problems, (INT)r.total_ms);
 	note(b);
 	if ( er == E_BUSY && r.ck.inuse ) {
-		snprintf(b, sizeof(b), "ディスク「%s」の実身が開いています", name);
+		snprintf(b, g_line_room, "ディスク「%s」の実身が開いています", name);
 		tell(b, "閉じてから変えてください");
 	} else if ( er == E_BUSY ) {
 		tell("ディスク修復で検査中のため、形式を変えられません", "検査が終わってから変えてください");
@@ -642,7 +727,7 @@ static void do_convert( CONST TS_UUID *target )
 	} else if ( r.state == TSFSCNV_S_DONE ) {
 		said("ディスク「", name, "」を新しい形式に変えました");
 	} else if ( r.state == TSFSCNV_S_NOTV4 ) {
-		snprintf(b, sizeof(b), "ディスク「%s」は新しい形式です", name);
+		snprintf(b, g_line_room, "ディスク「%s」は新しい形式です", name);
 		tell(b, NULL);
 	} else if ( r.state == TSFSCNV_S_DAMAGE ) {
 		tell("ディスクに障害が見つかったので、形式を変えませんでした。",

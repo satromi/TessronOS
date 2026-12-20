@@ -43,8 +43,18 @@
 #include <ts/wm.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
+#include <ts/dlog.h>
 
-#define MN_DEPTH	6		/* definitions within definitions */
+/*
+ * The definitions a definition is being read inside of, the nearest
+ * first: one that would take in a definition on its own path takes
+ * itself in, and is refused. Definitions within definitions are as deep
+ * as they are written otherwise.
+ */
+typedef struct DEFPATH {
+	CONST TS_UUID		*def;
+	CONST struct DEFPATH	*up;
+} DEFPATH;
 
 /* Where the lists of menu m are kept, and what an item's command is */
 /*
@@ -58,10 +68,14 @@
 #define MN_CMD_NODE	0x80000
 #define MN_CMD(k, i)	( MN_CMD_BASE + (k) * MN_CMD_NODE + (i) + 1 )
 
-/* An item's own marks, besides its state (MN_GREY, MN_TICK, MN_HIDE) */
+/* An item's state, as a program sets it (mn.h) */
+#define MN_STATE	( MN_GREY | MN_TICK | MN_NOW | MN_HIDE )
+
+/* An item's own marks, besides its state (MN_GREY, MN_TICK, MN_NOW, MN_HIDE) */
 #define MN_LINE		0x0100		/* a line between groups */
 #define MN_LIST_HOLE	0x0200		/* where the program's list goes */
 #define MN_DECIDED	0x0400		/* its state was set by a program (mn_chg_atr, mn_chg_idx) */
+#define MN_LIST_ITEM	0x0800		/* an item or a line a list was filled with (mn_set_lst) */
 
 /*
  * An item: its code (never longer than T_MNSEL holds, mn.h), and its
@@ -116,11 +130,17 @@ LOCAL MNTBL *volatile	mn_tbl = NULL;
 
 /*
  * The item each menu was last left on, so that it opens with that item
- * under the pointer again (part.h, T_WMMENU.cur).
+ * under the pointer again (part.h, T_WMMENU.cur). The item is kept by
+ * what it is -- the definition it was written in, its code and its words
+ * -- not by its row: the items a menu shows change between openings (one
+ * hidden or shown, a program's list filled), and the row it stood on may
+ * hold another item the next time.
  */
 typedef struct {
-	TS_UUID	def;
-	INT	cur;
+	TS_UUID	def;			/* the menu's definition */
+	TS_UUID	idef;			/* the item's */
+	UB	code[MN_CODE_MAX];
+	UB	*label;			/* allocated, NULL for none */
 } MNLAST;
 
 LOCAL MNLAST	*mn_last = NULL;	/* a menu each, as many as have been chosen in */
@@ -476,11 +496,11 @@ LOCAL INT node_new( MNMENU *m )
 	return m->nnode++;
 }
 
-LOCAL ER read_def( MNMENU *m, INT k, CONST TS_UUID *def, INT depth );
+LOCAL ER read_def( MNMENU *m, INT k, CONST TS_UUID *def, CONST DEFPATH *up );
 
-/* One element of a definition's <menu> into node k */
+/* One element of a definition's <menu> into node k (path: the definitions it is read in, itself first) */
 LOCAL ER read_item( MNMENU *m, INT k, CONST TS_UUID *def, CONST T_TADNODE *it,
-		    INT depth )
+		    CONST DEFPATH *path )
 {
 	MNNODE	*n = m->node[k];
 	MNITEM	*e;
@@ -492,7 +512,7 @@ LOCAL ER read_item( MNMENU *m, INT k, CONST TS_UUID *def, CONST T_TADNODE *it,
 	}
 	/* another definition's items, here in this one's */
 	if ( name_is(it, "include") ) {
-		return link_in(it, &u) ? read_def(m, k, &u, depth + 1) : E_OBJ;
+		return link_in(it, &u) ? read_def(m, k, &u, path) : E_OBJ;
 	}
 	if ( !name_is(it, "item") && !name_is(it, "line") && !name_is(it, "list") ) {
 		return E_OK;			/* what this reader does not know */
@@ -515,7 +535,7 @@ LOCAL ER read_item( MNMENU *m, INT k, CONST TS_UUID *def, CONST T_TADNODE *it,
 
 		if ( cn >= MN_CODE_MAX ) {
 			n->nitem--;
-			tm_printf((UB *)"mn: a code of %d bytes is longer than an item's code may be (%d): the menu is not made\n",
+			DLOG(WM, (UB *)"mn: a code of %d bytes is longer than an item's code may be (%d): the menu is not made\n",
 				  cn, MN_CODE_MAX - 1);
 			return E_OBJ;
 		}
@@ -540,6 +560,9 @@ LOCAL ER read_item( MNMENU *m, INT k, CONST TS_UUID *def, CONST T_TADNODE *it,
 	e->value = attr_num(it, "value");
 	if ( attr_true(it, "grey") ) e->atr |= MN_GREY;
 	if ( attr_true(it, "tick") ) e->atr |= MN_TICK;
+	if ( attr_true(it, "now") ) e->atr |= MN_NOW;
+	/* not shown until what fills the menu shows it (機能: shown only when there is a function for the window) */
+	if ( attr_true(it, "hide") ) e->atr |= MN_HIDE;
 
 	/* the definition it opens beside it */
 	if ( link_in(it, &u) ) {
@@ -548,23 +571,31 @@ LOCAL ER read_item( MNMENU *m, INT k, CONST TS_UUID *def, CONST T_TADNODE *it,
 			return E_LIMIT;
 		}
 		e->sub = sub;
-		return read_def(m, sub, &u, depth + 1);
+		return read_def(m, sub, &u, path);
 	}
 	return E_OK;
 }
 
 /* A definition's items (the <menu> of its record 0), added to node k */
-LOCAL ER read_def( MNMENU *m, INT k, CONST TS_UUID *def, INT depth )
+LOCAL ER read_def( MNMENU *m, INT k, CONST TS_UUID *def, CONST DEFPATH *up )
 {
 	CONST T_TADNODE	*menu = NULL, *c;
+	CONST DEFPATH	*p;
+	DEFPATH		path;
 	T_TAD		*doc = NULL;
 	UB		*rec;
 	SZ		size = 0;
 	ER		er;
 
-	if ( depth > MN_DEPTH ) {
-		return E_LIMIT;			/* a definition that takes itself in */
+	for ( p = up; p != NULL; p = p->up ) {
+		if ( ts_uuid_cmp(p->def, def) == 0 ) {
+			/* the rest of the menu is read; this item is left out, and said */
+			DLOG(WM, (UB *)"mn: a menu definition takes itself in: not read again\n");
+			return E_OK;
+		}
 	}
+	path.def = def;
+	path.up = up;
 	rec = om_obj_record(def, 0, &size);
 	if ( rec == NULL ) {
 		return E_NOEXS;
@@ -579,7 +610,7 @@ LOCAL ER read_def( MNMENU *m, INT k, CONST TS_UUID *def, INT depth )
 		er = ( menu != NULL ) ? E_OK : E_OBJ;
 	}
 	for ( c = ( menu != NULL ) ? menu->first : NULL; er >= E_OK && c != NULL; c = c->next ) {
-		er = read_item(m, k, def, c, depth);
+		er = read_item(m, k, def, c, &path);
 	}
 	if ( doc != NULL ) tad_free(doc);
 	Kfree(rec);
@@ -602,7 +633,7 @@ EXPORT ER mn_cre_men( CONST TS_UUID *def, ID *p_mid )
 	}
 	m = MN_AT(mid - 1);
 	m->def = *def;
-	er = ( node_new(m) == 0 ) ? read_def(m, 0, def, 0) : E_NOMEM;
+	er = ( node_new(m) == 0 ) ? read_def(m, 0, def, NULL) : E_NOMEM;
 	if ( er < E_OK ) {
 		(void)mn_del_men(mid);
 		return er;
@@ -660,8 +691,8 @@ EXPORT INT mn_chg_atr( ID mid, CONST TS_UUID *def, CONST char *code, UINT atr )
 			MNITEM	*e = &m->node[k]->item[i];
 
 			if ( item_is(e, def, code) && ( e->atr & MN_LIST_HOLE ) == 0 ) {
-				e->atr = ( e->atr & ~( MN_GREY | MN_TICK | MN_HIDE ) )
-				       | ( atr & ( MN_GREY | MN_TICK | MN_HIDE ) ) | MN_DECIDED;
+				e->atr = ( e->atr & ~MN_STATE )
+				       | ( atr & MN_STATE ) | MN_DECIDED;
 				n++;
 			}
 		}
@@ -685,7 +716,7 @@ EXPORT INT mn_get_atr( ID mid, CONST TS_UUID *def, CONST char *code )
 			MNITEM	*e = &m->node[k]->item[i];
 
 			if ( item_is(e, def, code) && ( e->atr & MN_LIST_HOLE ) == 0 ) {
-				return (INT)( e->atr & ( MN_GREY | MN_TICK | MN_HIDE ) );
+				return (INT)( e->atr & MN_STATE );
 			}
 		}
 	}
@@ -733,8 +764,8 @@ EXPORT ER mn_chg_idx( ID mid, CONST TS_UUID *def, CONST char *code, INT index,
 
 			if ( item_is(e, def, code) && ( e->atr & MN_LIST_HOLE ) == 0
 			  && e->index == index ) {
-				e->atr = ( e->atr & ~( MN_GREY | MN_TICK | MN_HIDE ) )
-				       | ( atr & ( MN_GREY | MN_TICK | MN_HIDE ) ) | MN_DECIDED;
+				e->atr = ( e->atr & ~MN_STATE )
+				       | ( atr & MN_STATE ) | MN_DECIDED;
 				return E_OK;
 			}
 		}
@@ -742,6 +773,59 @@ EXPORT ER mn_chg_idx( ID mid, CONST TS_UUID *def, CONST char *code, INT index,
 	return E_NOEXS;
 }
 
+/*
+ * Whether e is an item or a line the list code of def was filled with
+ */
+LOCAL BOOL list_item_is( CONST MNITEM *e, CONST TS_UUID *def, CONST char *code )
+{
+	return (BOOL)( ( e->atr & MN_LIST_ITEM ) != 0 && str_same(e->code, code)
+		       && ( def == NULL || ts_uuid_cmp(&e->def, def) == 0 ) );
+}
+
+/*
+ * A list filled before turned back into its hole, so that it is filled
+ * anew: a menu a program keeps and opens again has the list as the
+ * system or the program has it now, not as it was the first time. The
+ * items it was filled with are in a row in one node; they go, the first
+ * becoming the hole. FALSE when the menu has no such list.
+ */
+LOCAL BOOL list_unfill( MNMENU *m, CONST TS_UUID *def, CONST char *code )
+{
+	MNNODE	*nd;
+	INT	k, i, at = -1, r, j;
+
+	for ( k = 0; k < m->nnode && at < 0; k++ ) {
+		for ( i = 0; i < m->node[k]->nitem; i++ ) {
+			if ( list_item_is(&m->node[k]->item[i], def, code) ) {
+				at = i;
+				break;
+			}
+		}
+	}
+	if ( at < 0 ) {
+		return FALSE;
+	}
+	nd = m->node[k - 1];
+	for ( r = 0; at + r < nd->nitem && list_item_is(&nd->item[at + r], def, code); r++ ) {
+		item_free(&nd->item[at + r]);
+	}
+	for ( j = at + r; j < nd->nitem; j++ ) {
+		nd->item[j - r + 1] = nd->item[j];
+	}
+	nd->nitem -= r - 1;
+	nd->item[at].atr = MN_LIST_HOLE | MN_HIDE;
+	nd->item[at].index = 0;
+	nd->item[at].sub = -1;
+	return TRUE;
+}
+
+/*
+ * A list filled: each label an item of the list's code, an empty label
+ * a line between the items (which keeps its place in the indexes, so a
+ * program's indexes are the places of its labels). An empty list leaves
+ * the hole, hidden, where it is. Filled again, the list's items before
+ * are taken away first.
+ */
 EXPORT ER mn_set_lst( ID mid, CONST TS_UUID *def, CONST char *code,
 		      CONST UB *labels, INT stride, INT n )
 {
@@ -759,21 +843,6 @@ EXPORT ER mn_set_lst( ID mid, CONST TS_UUID *def, CONST char *code,
 	if ( code == NULL || n < 0 || ( n > 0 && ( labels == NULL || stride < 0 ) ) ) {
 		return E_PAR;
 	}
-	for ( k = 0; k < m->nnode && at < 0; k++ ) {
-		for ( i = 0; i < m->node[k]->nitem; i++ ) {
-			MNITEM	*e = &m->node[k]->item[i];
-
-			if ( ( e->atr & MN_LIST_HOLE ) != 0 && item_is(e, def, code) ) {
-				at = i;
-				break;
-			}
-		}
-	}
-	if ( at < 0 ) {
-		return E_NOEXS;
-	}
-	nd = m->node[--k];
-	hole = nd->item[at];
 	/* the labels whole, each the item's own, made before anything moves */
 	if ( n > 0 ) {
 		ls = (UB **)Kcalloc((SZ)n, sizeof(UB *));
@@ -787,26 +856,47 @@ EXPORT ER mn_set_lst( ID mid, CONST TS_UUID *def, CONST char *code,
 			} else {
 				len = str_len(l);
 			}
-			ls[j] = str_dup(l, len, &nomem);
+			if ( len > 0 ) ls[j] = str_dup(l, len, &nomem);	/* NULL: a line */
 			if ( stride == 0 ) l += len + 1;
 		}
+		if ( nomem ) {
+			for ( j = 0; j < n; j++ ) if ( ls[j] != NULL ) Kfree(ls[j]);
+			Kfree(ls);
+			return E_NOMEM;
+		}
 	}
-	if ( nomem || !node_room(nd, nd->nitem - 1 + n) ) {
+	for ( i = 0; i < 2 && at < 0; i++ ) {
+		if ( i == 1 && !list_unfill(m, def, code) ) {
+			break;
+		}
+		for ( k = 0; k < m->nnode && at < 0; k++ ) {
+			for ( j = 0; j < m->node[k]->nitem; j++ ) {
+				MNITEM	*e = &m->node[k]->item[j];
+
+				if ( ( e->atr & MN_LIST_HOLE ) != 0 && item_is(e, def, code) ) {
+					at = j;
+					break;
+				}
+			}
+		}
+	}
+	if ( at < 0 ) {
 		for ( j = 0; j < n; j++ ) if ( ls[j] != NULL ) Kfree(ls[j]);
 		if ( ls != NULL ) Kfree(ls);
+		return E_NOEXS;
+	}
+	nd = m->node[--k];
+	hole = nd->item[at];
+	if ( n == 0 ) {
+		return E_OK;			/* the hole stays, hidden */
+	}
+	if ( !node_room(nd, nd->nitem - 1 + n) ) {
+		for ( j = 0; j < n; j++ ) if ( ls[j] != NULL ) Kfree(ls[j]);
+		Kfree(ls);
 		return E_NOMEM;
 	}
 	item_free(&nd->item[at]);		/* the hole's: it goes */
-	/*
-	 * The items after the hole move to make room, the hole goes: from the
-	 * far end when they move on, from the near end when an empty list
-	 * closes the hole, so that none is written over before it has moved.
-	 */
-	if ( n == 0 ) {
-		for ( j = at + 1; j < nd->nitem; j++ ) {
-			nd->item[j - 1] = nd->item[j];
-		}
-	}
+	/* the items after the hole move on to make room, from the far end, so that none is written over before it has moved */
 	for ( j = nd->nitem - 1; n > 1 && j > at; j-- ) {
 		nd->item[j + n - 1] = nd->item[j];
 	}
@@ -815,12 +905,16 @@ EXPORT ER mn_set_lst( ID mid, CONST TS_UUID *def, CONST char *code,
 
 		*e = hole;
 		e->atr &= ~( MN_LIST_HOLE | MN_HIDE );
+		e->atr |= MN_LIST_ITEM;
+		if ( ls[j] == NULL ) {
+			e->atr = ( e->atr & ~( MN_GREY | MN_TICK | MN_NOW ) ) | MN_LINE;
+		}
 		e->index = j;
 		e->label = ls[j];
 		e->key = NULL;
 	}
 	nd->nitem += n - 1;
-	if ( ls != NULL ) Kfree(ls);
+	Kfree(ls);
 
 	return E_OK;
 }
@@ -828,7 +922,7 @@ EXPORT ER mn_set_lst( ID mid, CONST TS_UUID *def, CONST char *code,
 /* ---------------------------------------------------------------- showing */
 
 /* Whether a node has anything that can be chosen, or opened */
-LOCAL BOOL node_live( MNMENU *m, INT k, INT depth )
+LOCAL BOOL node_live( MNMENU *m, INT k )
 {
 	MNNODE	*n = m->node[k];
 	INT	i;
@@ -839,7 +933,8 @@ LOCAL BOOL node_live( MNMENU *m, INT k, INT depth )
 		if ( ( e->atr & ( MN_LINE | MN_HIDE | MN_GREY ) ) != 0 ) {
 			continue;
 		}
-		if ( e->sub < 0 || ( depth < MN_DEPTH && node_live(m, e->sub, depth + 1) ) ) {
+		/* the nodes are a tree (a definition on its own path is refused), so this ends */
+		if ( e->sub < 0 || node_live(m, e->sub) ) {
 			return TRUE;
 		}
 	}
@@ -880,12 +975,13 @@ LOCAL T_WMMENU *node_list( MNMENU *m, ID mid, INT k, INT *rows, SZ *p_size )
 	for ( i = 0; rows != NULL && i < n->nitem; i++ ) {
 		rows[i] = -1;
 	}
-	/* the words that do not fit their fields, after the items */
+	/* the words that do not fit their fields, and the codes, after the items */
 	for ( i = 0; i < n->nitem; i++ ) {
 		ln = str_len(n->item[i].label);
 		kn = str_len(n->item[i].key);
 		if ( ln >= WM_LABEL_MAX ) size += (SZ)ln + 1;
 		if ( kn >= WM_KEY_MAX ) size += (SZ)kn + 1;
+		if ( n->item[i].code[0] != 0 ) size += (SZ)str_len(n->item[i].code) + 1;
 	}
 	if ( size > (SZ)0x7FFFFFFF ) {
 		return NULL;
@@ -920,8 +1016,20 @@ LOCAL T_WMMENU *node_list( MNMENU *m, ID mid, INT k, INT *rows, SZ *p_size )
 		item_words(w, it->key, WM_KEY_MAX, &it->lkey, ITEM_KEY(e), &at);
 		it->grey = (BOOL)( ( e->atr & MN_GREY ) != 0 );
 		it->tick = (BOOL)( ( e->atr & MN_TICK ) != 0 );
+		it->now = (BOOL)( ( e->atr & MN_NOW ) != 0 );
+		/* the item it is, as its definition names it: a script chooses it by that (10.11.5) */
+		it->def = e->def;
+		it->value = e->value;
+		it->inlist = ( ( e->atr & MN_LIST_ITEM ) != 0 ) ? e->index + 1 : 0;
+		if ( e->code[0] != 0 ) {
+			INT	cn = str_len(e->code);
+
+			knl_memcpy((UB *)w + at, e->code, (SZ)cn + 1);
+			it->lcode = (UINT)at;
+			at += (SZ)cn + 1;
+		}
 		if ( e->sub >= 0 ) {
-			if ( !it->grey && node_live(m, e->sub, 0) ) {
+			if ( !it->grey && node_live(m, e->sub) ) {
 				it->sub = MN_LIST(mid - 1, e->sub);
 			} else {
 				it->grey = TRUE;	/* a list with nothing to choose */
@@ -962,9 +1070,53 @@ LOCAL MNLAST *last_of( CONST TS_UUID *def, BOOL make )
 		mn_last_cap = cap;
 	}
 	i = mn_nlast++;
+	knl_memset(&mn_last[i], 0, sizeof(MNLAST));
 	mn_last[i].def = *def;
-	mn_last[i].cur = 0;
 	return &mn_last[i];
+}
+
+LOCAL BOOL str_eq( CONST UB *a, CONST UB *b )
+{
+	INT	i;
+
+	if ( a == NULL ) a = mn_none;
+	if ( b == NULL ) b = mn_none;
+	for ( i = 0; a[i] != 0 && a[i] == b[i]; i++ ) ;
+	return (BOOL)( a[i] == b[i] );
+}
+
+/* Root item e kept as the one menu l was last left on */
+LOCAL void last_keep( MNLAST *l, CONST MNITEM *e )
+{
+	BOOL	nomem = FALSE;
+
+	if ( l == NULL ) {
+		return;
+	}
+	l->idef = e->def;
+	knl_memcpy(l->code, e->code, sizeof(l->code));
+	if ( l->label != NULL ) Kfree(l->label);
+	l->label = str_dup(ITEM_LABEL(e), str_len(ITEM_LABEL(e)), &nomem);
+}
+
+/* The row the item l keeps is shown on in m's root list, -1 when it is not shown */
+LOCAL INT last_row( MNMENU *m, CONST MNLAST *l )
+{
+	MNNODE	*n = m->node[0];
+	INT	i;
+
+	for ( i = 0; i < n->nitem && i < m->nrow; i++ ) {
+		CONST MNITEM	*e = &n->item[i];
+
+		if ( ( e->atr & MN_LINE ) != 0 || m->row[i] < 0 ) {
+			continue;
+		}
+		if ( ts_uuid_cmp(&e->def, &l->idef) == 0 && str_eq(e->code, l->code)
+		  && str_eq(ITEM_LABEL(e), l->label) ) {
+			return m->row[i];
+		}
+	}
+	return -1;
 }
 
 EXPORT INT mn_opn_men( ID mid, INT wid, INT x, INT y )
@@ -1003,8 +1155,12 @@ EXPORT INT mn_opn_men( ID mid, INT wid, INT x, INT y )
 		return E_NOMEM;
 	}
 	l = last_of(&m->def, FALSE);
-	if ( l != NULL && l->cur < w->nitem ) {
-		w->cur = l->cur;
+	if ( l != NULL ) {
+		INT	r = last_row(m, l);
+
+		if ( r >= 0 && r < w->nitem ) {
+			w->cur = r;
+		}
 	}
 	pid = wm_menu_open(wid, w, x, y);
 	Kfree(w);
@@ -1068,8 +1224,8 @@ EXPORT ER mn_get_sel( ID mid, INT cmd, T_MNSEL *sel )
 		k = pk;
 		i = pi;
 	}
-	if ( er >= E_OK && k == 0 && i >= 0 && i < m->nrow && m->row[i] >= 0 ) {
-		last_of(&m->def, TRUE)->cur = m->row[i];
+	if ( er >= E_OK && k == 0 && i >= 0 && i < m->node[0]->nitem ) {
+		last_keep(last_of(&m->def, TRUE), &m->node[0]->item[i]);
 	}
 	return er;
 }
@@ -1174,20 +1330,20 @@ EXPORT void mn_tail_hooks( FP_MNFILL fill, FP_MNDO act )
 	mn_tail_actor = act;
 }
 
-EXPORT void mn_tail_fill( ID mid )
+EXPORT void mn_tail_fill( ID mid, INT wid )
 {
 	FP_MNFILL	f = mn_tail_filler;
 
 	if ( f != NULL ) {
-		f(mid);
+		f(mid, wid);
 	}
 }
 
-EXPORT BOOL mn_tail_do( CONST T_MNSEL *sel )
+EXPORT BOOL mn_tail_do( CONST T_MNSEL *sel, INT wid )
 {
 	FP_MNDO		f = mn_tail_actor;
 
-	return (BOOL)( f != NULL && sel != NULL && f(sel) );
+	return (BOOL)( f != NULL && sel != NULL && f(sel, wid) );
 }
 
 EXPORT BOOL mn_winlist_do( CONST T_MNSEL *sel )

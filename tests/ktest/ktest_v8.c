@@ -39,6 +39,7 @@
 #include <ts/cam.h>
 #include <ts/dt.h>
 #include <ts/usb.h>
+#include "sysman/pfalloc.h"
 #include <ts/blk.h>
 #include <ts/tsfsblk.h>
 #include <ts/lockup.h>
@@ -4241,6 +4242,610 @@ LOCAL CONST char script_shared[] =
 	"onconnect = function (e) { var p = e.ports[0], my = ++n;"
 	" p.onmessage = function (m) { p.postMessage(m.data + ':' + my); }; };";
 
+/* bear-320x192-baseline-frame-0.h264 to -3.h264 of Chromium's media test data, one after another (H.264 Baseline, Annex B, 9112 bytes) */
+LOCAL CONST UB vid_h264[] = {
+	0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0d, 0xd9, 0x01, 0x41, 0x9a, 0x10, 0x00, 0x00, 0x03,
+	0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x42, 0xa4, 0x80, 0x00, 0x00, 0x00, 0x01, 0x68,
+	0xcb, 0x87, 0x2c, 0x80, 0x00, 0x00, 0x01, 0x06, 0x05, 0xff, 0xff, 0x6e, 0xdc, 0x45, 0xe9, 0xbd,
+	0xe6, 0xd9, 0x48, 0xb7, 0x96, 0x2c, 0xd8, 0x20, 0xd9, 0x23, 0xee, 0xef, 0x78, 0x32, 0x36, 0x34,
+	0x20, 0x2d, 0x20, 0x63, 0x6f, 0x72, 0x65, 0x20, 0x31, 0x34, 0x32, 0x20, 0x72, 0x32, 0x33, 0x38,
+	0x39, 0x20, 0x39, 0x35, 0x36, 0x63, 0x38, 0x64, 0x38, 0x20, 0x2d, 0x20, 0x48, 0x2e, 0x32, 0x36,
+	0x34, 0x2f, 0x4d, 0x50, 0x45, 0x47, 0x2d, 0x34, 0x20, 0x41, 0x56, 0x43, 0x20, 0x63, 0x6f, 0x64,
+	0x65, 0x63, 0x20, 0x2d, 0x20, 0x43, 0x6f, 0x70, 0x79, 0x6c, 0x65, 0x66, 0x74, 0x20, 0x32, 0x30,
+	0x30, 0x33, 0x2d, 0x32, 0x30, 0x31, 0x34, 0x20, 0x2d, 0x20, 0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f,
+	0x2f, 0x77, 0x77, 0x77, 0x2e, 0x76, 0x69, 0x64, 0x65, 0x6f, 0x6c, 0x61, 0x6e, 0x2e, 0x6f, 0x72,
+	0x67, 0x2f, 0x78, 0x32, 0x36, 0x34, 0x2e, 0x68, 0x74, 0x6d, 0x6c, 0x20, 0x2d, 0x20, 0x6f, 0x70,
+	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x3a, 0x20, 0x63, 0x61, 0x62, 0x61, 0x63, 0x3d, 0x30, 0x20, 0x72,
+	0x65, 0x66, 0x3d, 0x33, 0x20, 0x64, 0x65, 0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x3d, 0x31, 0x3a, 0x30,
+	0x3a, 0x30, 0x20, 0x61, 0x6e, 0x61, 0x6c, 0x79, 0x73, 0x65, 0x3d, 0x30, 0x78, 0x31, 0x3a, 0x30,
+	0x78, 0x31, 0x31, 0x31, 0x20, 0x6d, 0x65, 0x3d, 0x68, 0x65, 0x78, 0x20, 0x73, 0x75, 0x62, 0x6d,
+	0x65, 0x3d, 0x37, 0x20, 0x70, 0x73, 0x79, 0x3d, 0x31, 0x20, 0x70, 0x73, 0x79, 0x5f, 0x72, 0x64,
+	0x3d, 0x31, 0x2e, 0x30, 0x30, 0x3a, 0x30, 0x2e, 0x30, 0x30, 0x20, 0x6d, 0x69, 0x78, 0x65, 0x64,
+	0x5f, 0x72, 0x65, 0x66, 0x3d, 0x31, 0x20, 0x6d, 0x65, 0x5f, 0x72, 0x61, 0x6e, 0x67, 0x65, 0x3d,
+	0x31, 0x36, 0x20, 0x63, 0x68, 0x72, 0x6f, 0x6d, 0x61, 0x5f, 0x6d, 0x65, 0x3d, 0x31, 0x20, 0x74,
+	0x72, 0x65, 0x6c, 0x6c, 0x69, 0x73, 0x3d, 0x31, 0x20, 0x38, 0x78, 0x38, 0x64, 0x63, 0x74, 0x3d,
+	0x30, 0x20, 0x63, 0x71, 0x6d, 0x3d, 0x30, 0x20, 0x64, 0x65, 0x61, 0x64, 0x7a, 0x6f, 0x6e, 0x65,
+	0x3d, 0x32, 0x31, 0x2c, 0x31, 0x31, 0x20, 0x66, 0x61, 0x73, 0x74, 0x5f, 0x70, 0x73, 0x6b, 0x69,
+	0x70, 0x3d, 0x31, 0x20, 0x63, 0x68, 0x72, 0x6f, 0x6d, 0x61, 0x5f, 0x71, 0x70, 0x5f, 0x6f, 0x66,
+	0x66, 0x73, 0x65, 0x74, 0x3d, 0x2d, 0x32, 0x20, 0x74, 0x68, 0x72, 0x65, 0x61, 0x64, 0x73, 0x3d,
+	0x37, 0x32, 0x20, 0x6c, 0x6f, 0x6f, 0x6b, 0x61, 0x68, 0x65, 0x61, 0x64, 0x5f, 0x74, 0x68, 0x72,
+	0x65, 0x61, 0x64, 0x73, 0x3d, 0x31, 0x20, 0x73, 0x6c, 0x69, 0x63, 0x65, 0x64, 0x5f, 0x74, 0x68,
+	0x72, 0x65, 0x61, 0x64, 0x73, 0x3d, 0x30, 0x20, 0x6e, 0x72, 0x3d, 0x30, 0x20, 0x64, 0x65, 0x63,
+	0x69, 0x6d, 0x61, 0x74, 0x65, 0x3d, 0x31, 0x20, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x6c, 0x61, 0x63,
+	0x65, 0x64, 0x3d, 0x30, 0x20, 0x62, 0x6c, 0x75, 0x72, 0x61, 0x79, 0x5f, 0x63, 0x6f, 0x6d, 0x70,
+	0x61, 0x74, 0x3d, 0x30, 0x20, 0x63, 0x6f, 0x6e, 0x73, 0x74, 0x72, 0x61, 0x69, 0x6e, 0x65, 0x64,
+	0x5f, 0x69, 0x6e, 0x74, 0x72, 0x61, 0x3d, 0x30, 0x20, 0x62, 0x66, 0x72, 0x61, 0x6d, 0x65, 0x73,
+	0x3d, 0x30, 0x20, 0x77, 0x65, 0x69, 0x67, 0x68, 0x74, 0x70, 0x3d, 0x30, 0x20, 0x6b, 0x65, 0x79,
+	0x69, 0x6e, 0x74, 0x3d, 0x32, 0x35, 0x30, 0x20, 0x6b, 0x65, 0x79, 0x69, 0x6e, 0x74, 0x5f, 0x6d,
+	0x69, 0x6e, 0x3d, 0x32, 0x35, 0x20, 0x73, 0x63, 0x65, 0x6e, 0x65, 0x63, 0x75, 0x74, 0x3d, 0x34,
+	0x30, 0x20, 0x69, 0x6e, 0x74, 0x72, 0x61, 0x5f, 0x72, 0x65, 0x66, 0x72, 0x65, 0x73, 0x68, 0x3d,
+	0x30, 0x20, 0x72, 0x63, 0x5f, 0x6c, 0x6f, 0x6f, 0x6b, 0x61, 0x68, 0x65, 0x61, 0x64, 0x3d, 0x34,
+	0x30, 0x20, 0x72, 0x63, 0x3d, 0x63, 0x72, 0x66, 0x20, 0x6d, 0x62, 0x74, 0x72, 0x65, 0x65, 0x3d,
+	0x31, 0x20, 0x63, 0x72, 0x66, 0x3d, 0x32, 0x35, 0x2e, 0x30, 0x20, 0x71, 0x63, 0x6f, 0x6d, 0x70,
+	0x3d, 0x30, 0x2e, 0x36, 0x30, 0x20, 0x71, 0x70, 0x6d, 0x69, 0x6e, 0x3d, 0x30, 0x20, 0x71, 0x70,
+	0x6d, 0x61, 0x78, 0x3d, 0x36, 0x39, 0x20, 0x71, 0x70, 0x73, 0x74, 0x65, 0x70, 0x3d, 0x34, 0x20,
+	0x69, 0x70, 0x5f, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x3d, 0x31, 0x2e, 0x32, 0x35, 0x20, 0x61, 0x71,
+	0x3d, 0x31, 0x3a, 0x31, 0x2e, 0x30, 0x30, 0x00, 0x80, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x08,
+	0x7e, 0xc3, 0xcb, 0xf6, 0x0b, 0x80, 0x6b, 0xe0, 0xc1, 0x83, 0xbc, 0x84, 0x04, 0x3f, 0x95, 0x34,
+	0x40, 0x79, 0x89, 0xd3, 0x1b, 0x80, 0x47, 0x33, 0x2d, 0x6f, 0x03, 0xf0, 0x0c, 0x34, 0xb7, 0xf3,
+	0x0a, 0x3c, 0x66, 0xb7, 0x15, 0x2f, 0xff, 0x3c, 0x07, 0x1b, 0x3d, 0xb8, 0x7b, 0x80, 0x00, 0xa6,
+	0x1e, 0x00, 0x07, 0xb4, 0xaf, 0xa0, 0x50, 0x40, 0x57, 0x51, 0x07, 0x83, 0xf6, 0xfc, 0x76, 0x4c,
+	0x94, 0x80, 0xc9, 0x2c, 0xf5, 0xf9, 0x1b, 0x5f, 0x29, 0x2b, 0x12, 0x37, 0xef, 0xff, 0x90, 0x62,
+	0x24, 0x24, 0xe0, 0x0c, 0x19, 0x53, 0x15, 0x1d, 0x0e, 0x02, 0x5f, 0x78, 0xec, 0xd9, 0x87, 0xc0,
+	0x3b, 0x05, 0x98, 0x0d, 0xb7, 0xdb, 0xfd, 0xdc, 0x51, 0xaf, 0x61, 0x9e, 0x7f, 0x65, 0x23, 0x52,
+	0xb8, 0x90, 0xee, 0x9f, 0xdb, 0x08, 0x75, 0x73, 0x02, 0x11, 0xca, 0x89, 0x60, 0xaf, 0xff, 0xff,
+	0xfc, 0x17, 0xa8, 0x87, 0x82, 0x8a, 0xfa, 0xf0, 0xb2, 0xa3, 0xad, 0x1a, 0x8f, 0x17, 0x57, 0xd2,
+	0xff, 0xad, 0xbf, 0xff, 0xfc, 0x47, 0x04, 0x52, 0x9c, 0x3f, 0x02, 0xa3, 0x3a, 0x15, 0x78, 0x2e,
+	0x1a, 0x16, 0x03, 0x49, 0x96, 0x1d, 0x78, 0xb7, 0xce, 0x97, 0x86, 0xb7, 0xdc, 0x60, 0xa3, 0x2a,
+	0x5a, 0x69, 0xff, 0xfc, 0x3c, 0x12, 0x89, 0x0f, 0xb3, 0xcf, 0xa8, 0x69, 0x63, 0x6d, 0x79, 0x1a,
+	0x5b, 0x3b, 0x30, 0xd4, 0x8e, 0xfd, 0xee, 0x1c, 0x30, 0x9d, 0x8e, 0x88, 0x0c, 0x55, 0x0a, 0x11,
+	0xa8, 0x16, 0xfa, 0x3d, 0xf7, 0xf3, 0xc0, 0x3c, 0xb6, 0x76, 0xb6, 0xeb, 0x08, 0x5e, 0x87, 0xf6,
+	0xda, 0xc9, 0x14, 0x62, 0xb4, 0x70, 0xfa, 0xd7, 0xde, 0x62, 0x23, 0xbc, 0xc7, 0xb6, 0x72, 0xf3,
+	0xdc, 0x76, 0xbb, 0x31, 0xd5, 0x4b, 0xdc, 0xbf, 0x2d, 0x03, 0xcc, 0x62, 0xe7, 0x45, 0x5b, 0x6d,
+	0xff, 0x31, 0xfc, 0x3b, 0x79, 0x60, 0xdc, 0x32, 0x31, 0x37, 0xdb, 0x8b, 0xd4, 0x15, 0xb6, 0x33,
+	0xfd, 0xfc, 0xd5, 0xad, 0x97, 0x74, 0xd3, 0xff, 0xff, 0x70, 0xc1, 0x41, 0x3b, 0xad, 0x7e, 0xff,
+	0xfd, 0xfe, 0x77, 0x70, 0xe0, 0xf7, 0x9a, 0x82, 0xb6, 0x6c, 0xdd, 0x75, 0x50, 0x4e, 0x3b, 0x6c,
+	0xbb, 0xa6, 0x9f, 0xe1, 0xc0, 0x39, 0xe0, 0x91, 0x90, 0xc1, 0xc3, 0xb8, 0xd5, 0x25, 0xde, 0xc0,
+	0x77, 0xcf, 0xd3, 0xd5, 0xc6, 0x38, 0x2d, 0xec, 0x64, 0x2f, 0x5e, 0x2e, 0xff, 0xfb, 0xfb, 0xe9,
+	0x15, 0x55, 0xfa, 0xb5, 0x95, 0x5c, 0x49, 0x5b, 0x43, 0x33, 0xd1, 0xde, 0xdf, 0xff, 0xf0, 0x4f,
+	0xb7, 0x17, 0x86, 0xcc, 0xb2, 0xbf, 0x73, 0xd4, 0xab, 0xc4, 0x30, 0xe1, 0x0e, 0x90, 0x88, 0x38,
+	0x26, 0xea, 0xda, 0x99, 0xd5, 0x3c, 0xbe, 0x31, 0x8a, 0x5b, 0xc2, 0x83, 0xb5, 0xcb, 0xcd, 0xaf,
+	0x1b, 0xfd, 0xf7, 0x7b, 0x55, 0x9d, 0x86, 0x0b, 0x1e, 0x54, 0xe1, 0x5c, 0x89, 0x03, 0xed, 0xe8,
+	0x43, 0xc6, 0xe1, 0x3a, 0xcc, 0xd0, 0x57, 0xb0, 0x14, 0xc4, 0x6b, 0x48, 0x26, 0x2f, 0x2a, 0x76,
+	0xbf, 0xc6, 0x15, 0xd0, 0xea, 0x78, 0x37, 0x81, 0xa8, 0x25, 0x51, 0xd7, 0xfc, 0x43, 0x87, 0xc3,
+	0xaf, 0x83, 0x90, 0x0f, 0x97, 0xe3, 0x56, 0x00, 0x09, 0x33, 0xc6, 0x22, 0x59, 0x6a, 0x89, 0xb9,
+	0x77, 0x0a, 0x10, 0x70, 0xec, 0x4f, 0xdd, 0x14, 0xc7, 0x3c, 0x87, 0xf2, 0xe1, 0xca, 0x20, 0x79,
+	0xe0, 0xe2, 0xdf, 0x53, 0xd7, 0x47, 0xe5, 0x3d, 0xc6, 0x17, 0x37, 0xc5, 0x9e, 0x73, 0x1d, 0xfb,
+	0x6d, 0xff, 0xff, 0x2f, 0xa5, 0x17, 0x2f, 0x5f, 0x57, 0x17, 0xd6, 0x2e, 0xe2, 0xff, 0x7f, 0xfb,
+	0x1f, 0xa5, 0x58, 0xcb, 0x2e, 0x5e, 0xed, 0xea, 0xfd, 0x56, 0x9c, 0xd6, 0x2b, 0xeb, 0xf1, 0xfe,
+	0xd6, 0xc2, 0x9a, 0xbe, 0x3a, 0x98, 0xb7, 0x3f, 0x6f, 0xfb, 0x43, 0x86, 0xd5, 0x4e, 0xf3, 0x42,
+	0x7f, 0x5f, 0x80, 0xb3, 0x34, 0x3d, 0xb4, 0xe2, 0x60, 0xb9, 0xbf, 0xf0, 0xec, 0x93, 0x52, 0xda,
+	0xbb, 0x4e, 0x6c, 0xee, 0x8e, 0x60, 0xbd, 0x25, 0x93, 0xbb, 0x3b, 0x73, 0xff, 0x8b, 0xe9, 0x27,
+	0x9c, 0xc3, 0xf2, 0xc8, 0x16, 0xc8, 0x48, 0x80, 0x51, 0x4c, 0xb1, 0x9b, 0xde, 0x98, 0x50, 0x6a,
+	0xd5, 0xdc, 0x57, 0xdf, 0x40, 0x99, 0x49, 0x68, 0xda, 0xf7, 0xa7, 0xef, 0x6b, 0x2f, 0x19, 0xa7,
+	0x6b, 0xdb, 0x5c, 0xde, 0x8d, 0xea, 0xfc, 0x53, 0xb6, 0xb8, 0x8f, 0xae, 0xfc, 0x5f, 0x92, 0xff,
+	0x39, 0xd9, 0x1d, 0xf2, 0x43, 0x37, 0x56, 0x94, 0xb5, 0x5a, 0xda, 0xb8, 0x9e, 0x77, 0x3f, 0x0b,
+	0x38, 0x9b, 0x9c, 0x59, 0x94, 0x59, 0x58, 0x13, 0xbd, 0xab, 0x69, 0xa6, 0xd3, 0xeb, 0xcb, 0x9e,
+	0x13, 0x3c, 0xa1, 0x68, 0x01, 0x67, 0x3e, 0x94, 0xac, 0x4b, 0xcd, 0xd5, 0x64, 0x2f, 0x5b, 0x44,
+	0xe1, 0x14, 0x7e, 0x5a, 0x9f, 0x1b, 0xce, 0x31, 0xfb, 0x7d, 0xf3, 0x82, 0x91, 0x55, 0x50, 0x8e,
+	0xce, 0x6a, 0x7e, 0x6e, 0xdf, 0xd7, 0x9d, 0xf5, 0xac, 0x4e, 0x12, 0xb2, 0x2b, 0xd1, 0x57, 0x5f,
+	0xaf, 0x15, 0x37, 0x03, 0x67, 0x4b, 0x42, 0x9a, 0x54, 0xde, 0x9b, 0x30, 0xac, 0x81, 0x65, 0x3a,
+	0xd9, 0xe0, 0xc7, 0x85, 0x25, 0xd5, 0x29, 0xed, 0x1a, 0xbf, 0xe6, 0xe2, 0x2b, 0xd7, 0xc6, 0x73,
+	0xab, 0xc2, 0x25, 0x6c, 0x25, 0xf6, 0xfc, 0xc7, 0xcb, 0x83, 0x59, 0xe0, 0x3c, 0xa7, 0xa1, 0xa5,
+	0x67, 0x43, 0x48, 0xf3, 0x7f, 0x9c, 0xc0, 0xc5, 0x69, 0x83, 0x58, 0xd3, 0xd7, 0x29, 0x8b, 0xba,
+	0x2f, 0xd2, 0x18, 0xd3, 0xea, 0x54, 0x20, 0x42, 0x75, 0xa6, 0x6e, 0xbf, 0x5e, 0xdc, 0x13, 0xe5,
+	0xd0, 0x91, 0x18, 0x58, 0x4a, 0xea, 0x9e, 0xdb, 0xec, 0x13, 0xc1, 0x7c, 0xc7, 0x67, 0x2e, 0xaa,
+	0xab, 0x37, 0x5f, 0x7d, 0x99, 0xae, 0x00, 0x73, 0x99, 0xd0, 0x50, 0x8b, 0xfd, 0x53, 0xbb, 0xe7,
+	0x72, 0x2b, 0x43, 0xc7, 0x0d, 0x08, 0xdd, 0xde, 0xe7, 0xef, 0x03, 0x12, 0x72, 0xd7, 0x2f, 0x71,
+	0x02, 0xbe, 0x17, 0xfc, 0xd9, 0xbe, 0xc0, 0xcc, 0xd5, 0x71, 0xb8, 0xe5, 0x6e, 0xe9, 0xc2, 0xa1,
+	0xdd, 0xdf, 0xc0, 0xaa, 0x9d, 0xcc, 0xcf, 0x7d, 0x40, 0xcb, 0xe0, 0x11, 0x76, 0x70, 0x4a, 0x06,
+	0x41, 0x82, 0x3d, 0x45, 0x09, 0xea, 0x37, 0x34, 0xf3, 0xf4, 0x32, 0x7c, 0xd0, 0x9e, 0xd9, 0xd7,
+	0x2f, 0xd4, 0xd2, 0x51, 0x3c, 0x25, 0x15, 0x35, 0x02, 0xf5, 0xcf, 0x1f, 0xcd, 0x05, 0x31, 0x9a,
+	0x20, 0x24, 0xc2, 0xb7, 0x6d, 0x7b, 0xea, 0xeb, 0x3f, 0x4a, 0x8a, 0x34, 0x7b, 0x3c, 0x14, 0x21,
+	0x88, 0x70, 0x0c, 0xef, 0xa8, 0x8f, 0xa9, 0x19, 0x92, 0x7f, 0x5c, 0x2a, 0x3e, 0x95, 0xed, 0xfc,
+	0xc2, 0x76, 0xa3, 0x76, 0x08, 0x26, 0x4c, 0xbe, 0x99, 0xf9, 0xfd, 0x78, 0x97, 0x06, 0xfd, 0x96,
+	0xc7, 0xbb, 0xec, 0xde, 0xd0, 0x80, 0x78, 0xc1, 0xb4, 0x80, 0x20, 0x74, 0xb0, 0xdd, 0xce, 0x7c,
+	0xdb, 0x39, 0x9f, 0x3c, 0x03, 0x3a, 0x77, 0x4d, 0x62, 0xcc, 0xc1, 0x52, 0x3b, 0x31, 0x1c, 0x5e,
+	0xdf, 0xc1, 0x93, 0x38, 0x60, 0x1a, 0x82, 0x5d, 0xee, 0x9a, 0x7c, 0x4f, 0x9a, 0xf0, 0xa0, 0xda,
+	0x48, 0xb5, 0x3b, 0x61, 0x6e, 0xa7, 0x83, 0x20, 0x81, 0xbe, 0xf7, 0x03, 0x1c, 0xb9, 0x79, 0xab,
+	0x39, 0x2c, 0xdc, 0x7f, 0x11, 0x87, 0xaa, 0x8c, 0xd6, 0xb9, 0xbf, 0x7f, 0x9f, 0xb0, 0x07, 0x73,
+	0x47, 0xe0, 0x77, 0x4b, 0x9c, 0x1f, 0x84, 0x20, 0x6e, 0xe3, 0x3d, 0x53, 0x3e, 0xb9, 0x86, 0x00,
+	0xb4, 0xa5, 0xab, 0xd5, 0x5d, 0x27, 0x7a, 0x82, 0xd7, 0xd6, 0x70, 0x91, 0xa8, 0x6d, 0x47, 0xf0,
+	0x1a, 0xf0, 0x8d, 0x73, 0x21, 0x46, 0xad, 0x63, 0xb5, 0xe5, 0x7a, 0x67, 0x34, 0x14, 0x73, 0x1e,
+	0xf0, 0x56, 0x06, 0x47, 0x62, 0x6e, 0xcd, 0xf6, 0xd7, 0xff, 0xfb, 0xfe, 0x8a, 0x2b, 0xbe, 0x97,
+	0x5c, 0x59, 0x7d, 0x4d, 0x57, 0xa5, 0xd1, 0xcf, 0x9f, 0x3c, 0xd2, 0x7e, 0x52, 0x39, 0x74, 0x81,
+	0x9a, 0xbe, 0xe7, 0x00, 0xbf, 0x6c, 0xe0, 0xba, 0x05, 0x6b, 0xc0, 0xae, 0x9a, 0x16, 0xd2, 0x40,
+	0x6b, 0x25, 0x6b, 0xb1, 0x29, 0xef, 0xaf, 0xff, 0xd3, 0x10, 0xa0, 0x5b, 0xf7, 0x8b, 0x4e, 0x28,
+	0x88, 0x38, 0x79, 0xb0, 0x5a, 0x5a, 0x4a, 0xf7, 0x84, 0x84, 0x0e, 0xfc, 0x19, 0xf4, 0xc2, 0x61,
+	0xab, 0xff, 0xfd, 0x7c, 0x38, 0x83, 0x1f, 0x2a, 0xf2, 0x6a, 0xf2, 0x65, 0xc1, 0x65, 0x1d, 0xad,
+	0x70, 0x3c, 0x0c, 0x40, 0xa7, 0xc6, 0x2c, 0xaf, 0x5a, 0xfc, 0x26, 0xca, 0x00, 0x46, 0xd8, 0x4b,
+	0x60, 0xc7, 0xfb, 0xb7, 0xf5, 0xe3, 0x16, 0xd4, 0x9c, 0x9c, 0xb5, 0xc5, 0x93, 0xa7, 0xd4, 0x46,
+	0x38, 0x30, 0xaf, 0x71, 0x7d, 0x24, 0xaa, 0xf0, 0x08, 0x91, 0x16, 0x7d, 0x32, 0xee, 0xf1, 0x3f,
+	0xdc, 0x2e, 0xf9, 0xf8, 0xb2, 0xbb, 0x4a, 0x7f, 0x84, 0x7e, 0x1c, 0x50, 0xc5, 0x49, 0x80, 0x72,
+	0xd2, 0x78, 0x07, 0xdb, 0xd5, 0xca, 0x24, 0x99, 0xcf, 0x41, 0x02, 0x60, 0x02, 0xb3, 0x6c, 0xdc,
+	0xe5, 0x63, 0x30, 0x1d, 0xdb, 0x46, 0x07, 0x85, 0x92, 0xd3, 0x0b, 0x2b, 0xf8, 0x23, 0x48, 0x79,
+	0xc6, 0x41, 0x00, 0x3e, 0x62, 0xb4, 0x91, 0x9e, 0xc1, 0x6b, 0x69, 0x1b, 0x15, 0xe7, 0xbc, 0x0d,
+	0xb1, 0x12, 0xed, 0x11, 0xea, 0xba, 0xbf, 0xc3, 0xee, 0x04, 0xc1, 0x24, 0x86, 0x59, 0x96, 0x1d,
+	0xda, 0x57, 0x88, 0x6e, 0x15, 0xe2, 0x53, 0xe1, 0x54, 0xba, 0x32, 0x27, 0x41, 0xa3, 0xf9, 0xfe,
+	0x20, 0x71, 0xdf, 0x3e, 0xbf, 0xf8, 0x07, 0x11, 0x18, 0x8b, 0x19, 0x9b, 0x53, 0x79, 0x55, 0x87,
+	0xee, 0xc0, 0xd8, 0xc1, 0x7f, 0xf1, 0x97, 0xa2, 0x36, 0xf5, 0x0b, 0x12, 0x9c, 0xeb, 0x2f, 0x5c,
+	0xae, 0xc7, 0x72, 0xc4, 0x57, 0x88, 0xe3, 0x55, 0x54, 0x1b, 0xab, 0xd6, 0x79, 0x16, 0x5b, 0x9f,
+	0x37, 0xee, 0xec, 0x89, 0xe3, 0x8b, 0xc5, 0xb2, 0x26, 0xdb, 0xe9, 0xfc, 0xfd, 0x77, 0x0a, 0x4d,
+	0x29, 0xb5, 0xab, 0xd3, 0x1b, 0x65, 0x4b, 0x55, 0x9f, 0xf5, 0x1f, 0x66, 0x2b, 0x1f, 0xe6, 0xde,
+	0xd7, 0x3b, 0xac, 0x2b, 0xc1, 0x20, 0x0a, 0xf5, 0xcc, 0xef, 0xb5, 0xc7, 0xb3, 0xe5, 0xbb, 0x69,
+	0x19, 0x6a, 0x7d, 0xf6, 0x72, 0xc8, 0x2f, 0xc9, 0xfe, 0x33, 0x17, 0x0f, 0x93, 0x9a, 0x20, 0x8c,
+	0xff, 0x1d, 0xdf, 0x6d, 0xbb, 0x7f, 0xe6, 0xa7, 0x16, 0x03, 0x65, 0xa2, 0xfc, 0x2d, 0xe2, 0xe6,
+	0x53, 0x99, 0xaf, 0xa8, 0xae, 0x5b, 0x9f, 0xe5, 0xed, 0xee, 0xe7, 0x37, 0x3f, 0xff, 0x4f, 0xa2,
+	0x84, 0xde, 0xad, 0x8f, 0xcf, 0x6e, 0x1b, 0x7e, 0x5b, 0xef, 0x1a, 0xa7, 0xbd, 0xce, 0xfb, 0x7f,
+	0xe0, 0x0a, 0x17, 0xd5, 0xfd, 0x55, 0x70, 0x6e, 0xf7, 0xba, 0xae, 0xdb, 0xbf, 0x7b, 0x6d, 0xff,
+	0x7f, 0x56, 0x63, 0x27, 0xbc, 0x5c, 0x9a, 0x3a, 0xe2, 0x07, 0xb9, 0x4b, 0x5b, 0xba, 0x9f, 0x07,
+	0x6c, 0x89, 0xbc, 0x17, 0xf9, 0xf7, 0xfa, 0xc2, 0x8b, 0x4f, 0x99, 0x5c, 0xce, 0x1a, 0xf2, 0x61,
+	0x4c, 0x77, 0x88, 0x70, 0x1d, 0xbc, 0xe5, 0x7b, 0x43, 0xbb, 0xb7, 0xfc, 0x60, 0x0b, 0xa8, 0x4b,
+	0xaa, 0xa5, 0x2d, 0x0d, 0x92, 0x3f, 0xc0, 0xf0, 0xf0, 0xdc, 0xf9, 0xb3, 0xb5, 0xa8, 0xd9, 0x36,
+	0xad, 0x72, 0xf3, 0x48, 0x91, 0x30, 0x19, 0x11, 0x51, 0x75, 0x55, 0x9b, 0x10, 0x8f, 0x81, 0x8a,
+	0xf5, 0xf3, 0x57, 0x04, 0xdb, 0xdd, 0xd4, 0xd5, 0xd4, 0xcb, 0x2b, 0xc3, 0xf5, 0x62, 0x56, 0x6f,
+	0x15, 0xc5, 0xb5, 0xfc, 0x50, 0x43, 0x68, 0x7f, 0x7a, 0x6f, 0x1c, 0xc0, 0xee, 0xa3, 0x1e, 0x34,
+	0xfc, 0x93, 0x3c, 0x7d, 0x5b, 0xaa, 0x9b, 0x2e, 0x7d, 0x7f, 0xf5, 0xf0, 0x36, 0x2d, 0x82, 0xa9,
+	0x66, 0x0f, 0x39, 0x15, 0xdd, 0xb1, 0x60, 0x85, 0x2d, 0xb7, 0xbd, 0xfd, 0xb1, 0x46, 0xde, 0x5e,
+	0x17, 0xd3, 0xfa, 0x2c, 0x0d, 0xdb, 0xa4, 0xba, 0x95, 0xe4, 0xea, 0xfb, 0x13, 0xe0, 0x38, 0x94,
+	0x69, 0x9c, 0xe9, 0x83, 0x1a, 0x82, 0x1c, 0xe6, 0xdc, 0xf9, 0x26, 0xd7, 0xfc, 0x03, 0x3e, 0xd5,
+	0x0a, 0x24, 0x53, 0x86, 0x8f, 0xa7, 0x7a, 0x75, 0x8a, 0x78, 0x8f, 0xd8, 0xf0, 0xf3, 0x80, 0xcb,
+	0xc6, 0xc1, 0xb6, 0xca, 0x7a, 0xbd, 0xa1, 0x7d, 0x76, 0x4f, 0xad, 0xff, 0xfc, 0x73, 0x9d, 0xbf,
+	0x4e, 0x69, 0x79, 0xbb, 0x55, 0xee, 0xaa, 0xdb, 0x7f, 0x84, 0xb0, 0x8d, 0x16, 0x3b, 0xff, 0xaf,
+	0xb6, 0x0c, 0x98, 0x30, 0x07, 0x2d, 0x72, 0x0e, 0xae, 0x4e, 0x02, 0x57, 0x59, 0xa0, 0x23, 0x91,
+	0xd5, 0xb0, 0x66, 0x1e, 0xe6, 0xb2, 0x16, 0x4a, 0xfc, 0xf5, 0x8a, 0x4c, 0x5b, 0xf0, 0x3e, 0x0d,
+	0x69, 0xc7, 0xb5, 0x57, 0xfe, 0x8c, 0x6b, 0x80, 0x3d, 0xdd, 0xfb, 0x45, 0xd6, 0x2b, 0x18, 0xf8,
+	0xcf, 0xb2, 0x55, 0x94, 0xfe, 0x6d, 0x96, 0xec, 0x9f, 0x7e, 0xc4, 0xe6, 0x4d, 0x74, 0x8f, 0x42,
+	0x4b, 0xcc, 0x18, 0xff, 0xc5, 0x3e, 0xfd, 0xef, 0xe7, 0xb7, 0x4d, 0x3f, 0xa6, 0xe3, 0x80, 0x04,
+	0x1d, 0xfc, 0xaa, 0x5c, 0xbc, 0x4e, 0xe3, 0x2a, 0x21, 0xed, 0xcf, 0xda, 0x8b, 0x50, 0xda, 0xa6,
+	0x9f, 0x6f, 0x1e, 0xae, 0x4e, 0x61, 0xe0, 0x64, 0x31, 0x13, 0xde, 0x27, 0xf0, 0x6a, 0x12, 0xd5,
+	0x1a, 0x97, 0x67, 0x0c, 0x04, 0xce, 0x12, 0x18, 0x34, 0x61, 0x6c, 0xa2, 0xe6, 0x4c, 0x7f, 0x5b,
+	0x47, 0x61, 0xf5, 0x51, 0x29, 0x99, 0xfd, 0x2e, 0x3a, 0x48, 0xa9, 0x8f, 0x8a, 0x97, 0x6e, 0x59,
+	0xb9, 0xd4, 0x7e, 0xbd, 0xd4, 0x31, 0x8a, 0x47, 0x65, 0xe4, 0xfe, 0xa8, 0x2b, 0x52, 0x5a, 0xb6,
+	0x87, 0xb8, 0xca, 0x7f, 0x36, 0x7b, 0xeb, 0xaa, 0xfd, 0x7a, 0x10, 0x5a, 0x96, 0xf7, 0x13, 0xc7,
+	0x66, 0xfa, 0x4f, 0x98, 0xf5, 0x34, 0xf5, 0xd6, 0x18, 0xfd, 0x6e, 0x34, 0xae, 0xed, 0xf8, 0xee,
+	0x44, 0x8a, 0x9f, 0xc8, 0xcd, 0x6f, 0xff, 0x37, 0x98, 0x72, 0x77, 0xca, 0x8b, 0x0a, 0x0a, 0xb9,
+	0x63, 0xaf, 0x8b, 0xed, 0x11, 0xe4, 0xe1, 0x52, 0xda, 0xe5, 0x2d, 0xe0, 0xa6, 0x55, 0xfd, 0x7e,
+	0xc0, 0x96, 0x88, 0x1e, 0x0a, 0x9f, 0x2e, 0xe7, 0x8c, 0xbe, 0xda, 0x6e, 0xe9, 0xad, 0x62, 0xba,
+	0x0e, 0x4e, 0x11, 0x47, 0x4b, 0x97, 0x3d, 0x41, 0x41, 0xbe, 0x37, 0xcd, 0xda, 0xd2, 0xc6, 0x29,
+	0x8a, 0x48, 0x6c, 0xa1, 0x43, 0x74, 0x25, 0x82, 0x51, 0x96, 0x49, 0x99, 0x6a, 0x3f, 0xdd, 0xb2,
+	0x6b, 0x49, 0x73, 0xf2, 0xb0, 0xa2, 0xbe, 0xf4, 0x8f, 0x08, 0xc1, 0x56, 0xce, 0x5d, 0xe8, 0x62,
+	0xe4, 0xad, 0x56, 0xb5, 0x7a, 0xf1, 0xf5, 0xec, 0x22, 0x56, 0x84, 0xa9, 0x36, 0xf7, 0x77, 0xe9,
+	0xbb, 0x50, 0xd9, 0xe2, 0xdf, 0xb0, 0x17, 0xe3, 0x76, 0xcc, 0x1d, 0x53, 0x37, 0xf2, 0xfb, 0xb7,
+	0x6f, 0x92, 0x6a, 0x98, 0x8c, 0x92, 0xc9, 0xab, 0x7a, 0x27, 0x66, 0x37, 0x11, 0x50, 0x6d, 0x0b,
+	0xdf, 0x7e, 0x17, 0xa9, 0xb2, 0x94, 0x75, 0x6d, 0xbf, 0x9f, 0x58, 0x0f, 0x6a, 0xb9, 0xfa, 0xf5,
+	0x4e, 0xed, 0xd6, 0xdf, 0xb0, 0x3b, 0x69, 0xfc, 0x29, 0x44, 0xff, 0xb5, 0xad, 0xe5, 0xf7, 0xb9,
+	0x2d, 0x97, 0x87, 0x1e, 0x15, 0xa1, 0x8b, 0x5b, 0x42, 0xf5, 0x06, 0x00, 0x43, 0xf8, 0x47, 0xca,
+	0x98, 0x34, 0x46, 0x12, 0x5b, 0xbc, 0xde, 0x22, 0xff, 0xff, 0x11, 0xae, 0x2f, 0x3d, 0xdf, 0x87,
+	0xaa, 0x18, 0x07, 0xd5, 0x50, 0xbe, 0xf2, 0xeb, 0xec, 0x05, 0x0c, 0xa9, 0xc3, 0x86, 0xa5, 0x44,
+	0x61, 0xa5, 0xb9, 0x15, 0x4c, 0xb9, 0x2a, 0x7a, 0x5f, 0x69, 0x0c, 0xbf, 0xf4, 0xbb, 0xef, 0x78,
+	0xd3, 0x49, 0x6b, 0x4e, 0x23, 0x53, 0x83, 0xfb, 0x53, 0xfe, 0xb7, 0xef, 0x54, 0x86, 0xfc, 0x2f,
+	0x37, 0x54, 0x92, 0x29, 0xbb, 0x7f, 0xfd, 0x3d, 0x54, 0xd9, 0xa8, 0xbd, 0x76, 0x8d, 0xd5, 0x97,
+	0xee, 0x4a, 0x23, 0xf7, 0xd0, 0xbb, 0x55, 0xba, 0x47, 0xcb, 0x38, 0x78, 0xac, 0x97, 0xff, 0x90,
+	0x02, 0x2b, 0x8f, 0x4b, 0x7a, 0xf4, 0xe6, 0x75, 0xbb, 0x0d, 0x09, 0xe0, 0x17, 0x25, 0x24, 0xa9,
+	0xda, 0x61, 0x9a, 0x54, 0x13, 0xfd, 0x7c, 0x03, 0x2d, 0xc4, 0xfc, 0x0a, 0x18, 0x7c, 0x2e, 0xa5,
+	0xa4, 0xe2, 0xbb, 0x2e, 0x3e, 0xf2, 0x3b, 0x09, 0x62, 0xcd, 0xef, 0xe9, 0xd3, 0xfe, 0xf0, 0x80,
+	0x5f, 0xd2, 0xbf, 0x32, 0xfb, 0xd2, 0x3e, 0x63, 0x2b, 0xb9, 0xc9, 0x0a, 0xee, 0x39, 0xfe, 0x87,
+	0xf5, 0x84, 0x61, 0x17, 0x01, 0x9d, 0xb4, 0x57, 0x36, 0x3a, 0x70, 0x2f, 0x1d, 0xae, 0xd1, 0x1b,
+	0x8a, 0xbf, 0xe7, 0xb3, 0x04, 0xc6, 0xbb, 0x35, 0x93, 0x71, 0x4e, 0x6e, 0x7a, 0xc9, 0xfb, 0x48,
+	0xe1, 0xef, 0xa5, 0x57, 0x03, 0xe8, 0xfd, 0xb6, 0xff, 0xbd, 0x0e, 0x18, 0x4e, 0x5e, 0xf0, 0xc2,
+	0xad, 0x34, 0x81, 0x8a, 0xc8, 0x14, 0x9d, 0xd0, 0x51, 0xa9, 0x58, 0xde, 0xd3, 0x2c, 0x59, 0x3e,
+	0xda, 0xcb, 0x76, 0x7a, 0xbf, 0xee, 0x17, 0x11, 0x1f, 0xe1, 0xcd, 0x93, 0xf6, 0x48, 0xee, 0xec,
+	0x21, 0xfb, 0xac, 0xa5, 0x6a, 0x3f, 0xb7, 0xf3, 0x48, 0xd0, 0x17, 0x0c, 0x5c, 0xec, 0x8a, 0xb0,
+	0xef, 0x93, 0xe4, 0x73, 0xed, 0x6b, 0xa1, 0x7d, 0xe9, 0x74, 0x58, 0xdc, 0x69, 0xb1, 0xb9, 0x6b,
+	0x86, 0x2e, 0x6a, 0x6c, 0x52, 0x1f, 0x26, 0xb5, 0x2e, 0x96, 0xcc, 0xa4, 0x8f, 0x4d, 0x4e, 0xcc,
+	0xbf, 0x36, 0xcf, 0xab, 0x5e, 0x10, 0xc0, 0x36, 0xfa, 0x45, 0xa8, 0x87, 0x0b, 0x62, 0xf3, 0x0e,
+	0xf8, 0xe7, 0xe7, 0xe2, 0x1f, 0x9a, 0xdb, 0xc1, 0x22, 0x1a, 0x07, 0x2b, 0xe3, 0x48, 0xa6, 0x09,
+	0x84, 0x8c, 0xaf, 0xb0, 0x87, 0x9a, 0x7a, 0xf7, 0x39, 0xbc, 0x00, 0x18, 0x5a, 0x04, 0xfa, 0x6f,
+	0xce, 0x96, 0x4b, 0xf8, 0xf3, 0xcf, 0xf1, 0xfb, 0x05, 0x2c, 0x5d, 0x62, 0x1c, 0x1d, 0x9b, 0x4e,
+	0xdf, 0xe1, 0x06, 0xc3, 0x2e, 0x40, 0xbc, 0x6b, 0xc6, 0x36, 0xba, 0xd5, 0x7e, 0x15, 0xd5, 0x6b,
+	0xec, 0xe7, 0x95, 0xf9, 0x38, 0x8e, 0xa0, 0x7c, 0xc1, 0x9d, 0xb4, 0xd3, 0x5f, 0xe0, 0x14, 0x09,
+	0xdb, 0x9a, 0xa9, 0x74, 0x9e, 0xf4, 0x89, 0x05, 0xbb, 0x3f, 0x82, 0x4e, 0x0f, 0x7b, 0xc5, 0x19,
+	0xd4, 0x73, 0x6f, 0xe3, 0x86, 0x01, 0xcf, 0xd4, 0x99, 0x2c, 0x75, 0x5f, 0x4d, 0x21, 0xee, 0x24,
+	0x7c, 0xdc, 0xf1, 0xf6, 0xae, 0xcc, 0x11, 0x24, 0x55, 0xb4, 0xd7, 0xfe, 0x1e, 0x57, 0xf5, 0xe7,
+	0xf1, 0xa6, 0x54, 0x9b, 0x45, 0x36, 0x0b, 0xf2, 0x7f, 0x1d, 0x5a, 0xb1, 0xf8, 0x43, 0xe1, 0xeb,
+	0x44, 0x7f, 0x13, 0xd0, 0x3c, 0xe4, 0xfe, 0xec, 0x53, 0x7d, 0xeb, 0xde, 0xf1, 0x08, 0x86, 0x3e,
+	0x2c, 0x5e, 0x97, 0x76, 0xab, 0x4b, 0x4d, 0xff, 0xdb, 0x6f, 0xe0, 0xbe, 0x14, 0x91, 0xc0, 0xe9,
+	0x46, 0x57, 0x76, 0x5f, 0x52, 0x6f, 0x71, 0x27, 0xfe, 0x8e, 0xf3, 0x84, 0xc3, 0x29, 0xcf, 0x6b,
+	0x17, 0x6a, 0xbc, 0x28, 0xad, 0x55, 0x2f, 0x0e, 0x3d, 0x5a, 0x09, 0x46, 0x14, 0x22, 0xc0, 0xb4,
+	0x41, 0x5f, 0x72, 0xfe, 0xee, 0xd6, 0x1b, 0xc4, 0x39, 0xc5, 0x64, 0x5e, 0x1f, 0xfd, 0xa3, 0x68,
+	0x56, 0xf5, 0x37, 0x8f, 0x89, 0x7d, 0xde, 0x2b, 0xfb, 0xe0, 0xac, 0x4e, 0x24, 0xbb, 0xf8, 0x97,
+	0xea, 0x6d, 0x10, 0x38, 0xdc, 0x6f, 0x06, 0x5a, 0x8c, 0xab, 0xfe, 0xd0, 0x15, 0x76, 0xb2, 0x7f,
+	0x95, 0xde, 0x92, 0xe3, 0x33, 0xfb, 0xe9, 0x5e, 0xab, 0x03, 0xba, 0x5f, 0x77, 0x17, 0x25, 0xff,
+	0xfc, 0x0f, 0x47, 0x88, 0x62, 0xcd, 0x1b, 0x7c, 0xd9, 0x34, 0xaf, 0xf3, 0x30, 0xdd, 0x28, 0xb1,
+	0x5b, 0x5a, 0x74, 0xad, 0x8e, 0xac, 0x57, 0x70, 0x55, 0x17, 0x6a, 0x17, 0x1a, 0xa8, 0x89, 0xbc,
+	0x50, 0x07, 0xf2, 0x3a, 0x8c, 0x3e, 0x1c, 0x57, 0x88, 0xbf, 0x31, 0xfe, 0x4e, 0x92, 0xfc, 0x6d,
+	0xd9, 0x93, 0x69, 0xbb, 0xa6, 0xac, 0x62, 0x51, 0xab, 0x77, 0x2a, 0x75, 0xfe, 0x4d, 0xb6, 0xab,
+	0x03, 0x75, 0xd1, 0x7a, 0xaa, 0xd6, 0xee, 0xfa, 0x97, 0xcb, 0x9f, 0x76, 0x05, 0x19, 0x85, 0xb5,
+	0x13, 0xcb, 0x32, 0x90, 0xdd, 0x3d, 0xaa, 0x73, 0x77, 0x77, 0xac, 0x34, 0x47, 0xfa, 0x20, 0x51,
+	0x85, 0xcd, 0x37, 0x4e, 0x33, 0x31, 0x3b, 0x64, 0x0d, 0xe7, 0xe0, 0x1a, 0x05, 0x03, 0x77, 0xc5,
+	0x77, 0x9b, 0xf2, 0x97, 0xcb, 0xb8, 0x81, 0x0b, 0x0e, 0xe6, 0x66, 0x2b, 0xbc, 0xbc, 0xdd, 0xab,
+	0xbf, 0x96, 0xf5, 0xf9, 0x13, 0x13, 0x60, 0x22, 0x53, 0x95, 0xc5, 0xf5, 0xad, 0x26, 0x85, 0xd2,
+	0x2f, 0xb5, 0x82, 0x44, 0x07, 0x90, 0x4f, 0xef, 0xf3, 0x07, 0x70, 0xb2, 0xd5, 0x1a, 0x8d, 0x44,
+	0x89, 0x9b, 0x9e, 0x85, 0xd8, 0x87, 0x2d, 0xdd, 0x2e, 0x5f, 0x07, 0xfd, 0x2f, 0xfb, 0x84, 0x90,
+	0x04, 0x68, 0xa6, 0x39, 0xef, 0x59, 0xb3, 0x19, 0xdd, 0xe0, 0xb0, 0x92, 0x87, 0xea, 0xd7, 0x94,
+	0xa5, 0xb0, 0x38, 0x6a, 0x99, 0xba, 0x64, 0x8c, 0xff, 0xda, 0x9e, 0x01, 0xe2, 0x38, 0xfc, 0xb8,
+	0xbd, 0x4d, 0x9f, 0xed, 0xf2, 0x06, 0xd9, 0x2e, 0xfe, 0xef, 0x6d, 0xdd, 0xe2, 0x01, 0xf2, 0xd6,
+	0xc3, 0x77, 0x88, 0xbd, 0xe8, 0x5b, 0xbb, 0xba, 0xe2, 0x1c, 0x4a, 0xa9, 0x62, 0x2e, 0x7b, 0xbc,
+	0x2a, 0xa0, 0x02, 0xe9, 0xfc, 0xa1, 0x58, 0x2e, 0xba, 0xbe, 0x9d, 0x6d, 0x8a, 0xb7, 0x83, 0x5f,
+	0x89, 0xaa, 0x31, 0x59, 0xd5, 0xe6, 0xca, 0xe4, 0xee, 0xa4, 0x2f, 0xa8, 0x51, 0x5e, 0xcd, 0x2d,
+	0x49, 0x5f, 0xa8, 0xfa, 0xb2, 0xff, 0x70, 0x62, 0x87, 0x73, 0x17, 0x77, 0x14, 0xaa, 0x6e, 0x5e,
+	0x6c, 0xcd, 0x88, 0x67, 0xd9, 0x48, 0xbd, 0xd6, 0xb7, 0xc1, 0x4a, 0x06, 0xaf, 0xff, 0x70, 0xcb,
+	0x5e, 0xee, 0x2f, 0x48, 0x42, 0x81, 0xbf, 0x4d, 0x8b, 0xc7, 0x35, 0xab, 0x53, 0x9c, 0x38, 0x70,
+	0x79, 0xf1, 0xa0, 0x19, 0x79, 0x5d, 0x3b, 0xe0, 0x1f, 0x9a, 0x15, 0xd0, 0xe0, 0xa2, 0x89, 0xce,
+	0xba, 0x67, 0xe2, 0xe2, 0x99, 0x79, 0x34, 0x90, 0x1b, 0x05, 0xe2, 0x29, 0xba, 0x9e, 0x4f, 0x6d,
+	0x38, 0x3b, 0xc5, 0x75, 0xaf, 0xfb, 0x8a, 0x32, 0x23, 0x34, 0xdd, 0x78, 0xbc, 0xfe, 0x26, 0x81,
+	0xe3, 0x9f, 0x76, 0xf7, 0x85, 0xea, 0x7e, 0x37, 0x26, 0xd5, 0xc9, 0x7f, 0xf9, 0xc2, 0x1a, 0x57,
+	0x82, 0x20, 0x86, 0x5c, 0x4e, 0x75, 0x0b, 0xd7, 0xc5, 0xb0, 0x65, 0x6a, 0x65, 0xf7, 0xf8, 0x85,
+	0x00, 0x2e, 0x0a, 0x52, 0x10, 0xe2, 0x03, 0xfe, 0xb2, 0x9d, 0x5c, 0xc1, 0x5d, 0x4d, 0xd2, 0x3c,
+	0xb3, 0xd9, 0x37, 0x94, 0x83, 0xc7, 0x8d, 0x2e, 0x58, 0x36, 0xee, 0x8a, 0xbe, 0x97, 0xda, 0xff,
+	0x7f, 0xa0, 0x37, 0x83, 0xc3, 0x74, 0x33, 0x8c, 0xf7, 0x78, 0xdf, 0xa6, 0x6a, 0xdf, 0x2f, 0xe0,
+	0x2d, 0xdf, 0x41, 0xff, 0xff, 0x0c, 0x30, 0x06, 0x3e, 0xfe, 0xa3, 0xad, 0x7e, 0xd6, 0x63, 0xb6,
+	0x5d, 0xfa, 0x93, 0x6d, 0x06, 0xf6, 0xb2, 0x08, 0x5e, 0xe6, 0xcd, 0x65, 0x65, 0xdc, 0x21, 0x1a,
+	0xa5, 0xad, 0xaf, 0xe9, 0xa7, 0x60, 0xbd, 0x22, 0x10, 0x05, 0x1d, 0x4e, 0xe3, 0xd4, 0xaa, 0xba,
+	0xc9, 0xdb, 0x75, 0xce, 0xa5, 0xc3, 0x4c, 0xb3, 0xb0, 0x0f, 0xd0, 0x05, 0x7f, 0xda, 0x93, 0x81,
+	0x82, 0xc4, 0x16, 0xc0, 0x01, 0x58, 0x87, 0x3c, 0x43, 0xc7, 0x3d, 0xbb, 0x1b, 0x35, 0x36, 0xe0,
+	0x18, 0xae, 0x5d, 0x1c, 0x1d, 0x2c, 0x87, 0x4f, 0xe6, 0x9a, 0x69, 0xed, 0xb7, 0xfc, 0x7a, 0xe0,
+	0x1e, 0x5d, 0x83, 0x38, 0x72, 0xb5, 0xc5, 0x66, 0x5d, 0xcc, 0x91, 0xc0, 0xb7, 0xe9, 0xb0, 0x79,
+	0x7b, 0x2a, 0xe0, 0xb4, 0x1f, 0xc1, 0x8c, 0x55, 0x55, 0xfe, 0xbf, 0x28, 0x07, 0x3b, 0xf1, 0x5e,
+	0xfb, 0x5a, 0xb5, 0xd3, 0x19, 0x50, 0xa7, 0x21, 0x8f, 0xcb, 0x59, 0xdb, 0x6f, 0x4d, 0x38, 0x11,
+	0x5a, 0x10, 0x85, 0xb4, 0x5b, 0xee, 0xed, 0xf0, 0xe0, 0xa9, 0xe9, 0x94, 0x94, 0xe7, 0x01, 0x47,
+	0xfc, 0xa4, 0x76, 0x8b, 0x7f, 0xa5, 0xfe, 0xd8, 0xe3, 0x37, 0x01, 0xb9, 0x2b, 0x57, 0xe1, 0x47,
+	0x58, 0xff, 0xd7, 0x66, 0xd1, 0xf2, 0x07, 0xe9, 0x55, 0x55, 0xd7, 0xb4, 0xb7, 0x56, 0xd1, 0x22,
+	0xcf, 0x58, 0x87, 0x46, 0xd7, 0x4f, 0x81, 0x41, 0xf0, 0xd7, 0xea, 0x2a, 0x13, 0xcb, 0x25, 0x08,
+	0xc8, 0x08, 0xb7, 0xef, 0x5d, 0x98, 0x80, 0x4e, 0x5c, 0xd4, 0x99, 0x04, 0xdc, 0x94, 0x35, 0x4f,
+	0xd7, 0x1f, 0x9d, 0xc6, 0x42, 0xdf, 0x88, 0x1a, 0x56, 0xe3, 0xc0, 0xa0, 0x81, 0x56, 0xa2, 0xeb,
+	0x96, 0x96, 0x00, 0xe5, 0x3a, 0xc6, 0x2b, 0x96, 0x54, 0xaa, 0xe7, 0xc4, 0x71, 0x84, 0x1d, 0xb7,
+	0x30, 0x16, 0x91, 0xfe, 0xef, 0x95, 0x67, 0xfe, 0xa2, 0x50, 0xa9, 0xfe, 0xc1, 0xf6, 0x55, 0x29,
+	0x38, 0xff, 0xbf, 0x5d, 0xf3, 0x0f, 0xa7, 0xff, 0xff, 0xe3, 0x34, 0xee, 0x4c, 0x67, 0xb7, 0xaf,
+	0x65, 0x1f, 0xe3, 0xac, 0x98, 0x7c, 0xaa, 0x2f, 0xfc, 0x2c, 0x23, 0x7a, 0x1b, 0xb5, 0x1e, 0x18,
+	0xea, 0x8e, 0xa6, 0x63, 0xbf, 0x53, 0x65, 0x9f, 0xcf, 0xfa, 0x4b, 0xf6, 0xff, 0xf8, 0x80, 0x1a,
+	0x02, 0x3a, 0x13, 0xb4, 0xdd, 0x38, 0x78, 0x5d, 0xba, 0x3f, 0x88, 0x67, 0xd5, 0xe0, 0x0f, 0x59,
+	0xb7, 0xd9, 0xbc, 0x11, 0x5d, 0x4f, 0xdb, 0xaf, 0x78, 0x7e, 0x24, 0x07, 0xc5, 0x32, 0x2e, 0xb8,
+	0x71, 0x92, 0x19, 0x81, 0xca, 0x6e, 0x3d, 0x55, 0x81, 0xf0, 0x52, 0x6a, 0x4a, 0x0a, 0xc4, 0x02,
+	0x62, 0xdb, 0xed, 0xf1, 0x11, 0xeb, 0xea, 0x88, 0x02, 0x4e, 0x3c, 0x5f, 0x53, 0x2f, 0x32, 0x93,
+	0x42, 0xe6, 0x8b, 0x3d, 0x05, 0x84, 0xa6, 0xaa, 0x59, 0x33, 0x3c, 0xf9, 0xd6, 0x5c, 0xb5, 0x4d,
+	0x3f, 0xff, 0xf0, 0x85, 0x9e, 0x91, 0x64, 0x40, 0xae, 0x9d, 0xa6, 0xde, 0x1e, 0x7c, 0x48, 0x3b,
+	0xfb, 0x7d, 0x83, 0xab, 0x0e, 0x7e, 0xa2, 0xb4, 0xc0, 0x45, 0xc3, 0xe1, 0x33, 0x9f, 0x59, 0x68,
+	0x81, 0x96, 0x2f, 0xe4, 0x75, 0x42, 0x8a, 0x96, 0x5d, 0xaa, 0xd4, 0x27, 0x81, 0x35, 0x22, 0xdf,
+	0x80, 0x32, 0xf7, 0xfd, 0x4c, 0x41, 0xdf, 0x04, 0xdb, 0xf2, 0x12, 0x53, 0xd6, 0x79, 0xd3, 0x5e,
+	0x73, 0x0b, 0x0a, 0xb7, 0x2e, 0x32, 0xe7, 0xa8, 0x3f, 0xa9, 0x10, 0xd7, 0xf0, 0xe1, 0x80, 0x7f,
+	0xe8, 0xd5, 0x77, 0xf4, 0x4d, 0x19, 0xdb, 0xd2, 0x85, 0x66, 0xc7, 0x18, 0xf0, 0xfc, 0xf3, 0xfa,
+	0xae, 0x77, 0xfb, 0xeb, 0xf1, 0xca, 0x94, 0x97, 0x52, 0x20, 0x65, 0x9f, 0x97, 0xbd, 0xc5, 0x1f,
+	0x2f, 0xe2, 0x7c, 0x89, 0x4b, 0xff, 0xf1, 0x27, 0x2e, 0x10, 0x35, 0x97, 0x39, 0xb1, 0xf8, 0x60,
+	0xb5, 0x02, 0xf2, 0x67, 0x5b, 0x5f, 0x00, 0x3f, 0x0b, 0xdc, 0xd1, 0x54, 0xcd, 0x38, 0x73, 0x77,
+	0x12, 0xda, 0x56, 0x80, 0xa9, 0x88, 0xde, 0x6a, 0x5b, 0xe1, 0xff, 0x07, 0x83, 0xd6, 0x95, 0x97,
+	0x55, 0xe7, 0x1f, 0x4f, 0x53, 0xeb, 0x3e, 0x7e, 0x4d, 0x10, 0x69, 0x3f, 0x3b, 0x2d, 0x47, 0x87,
+	0x4a, 0x92, 0x5b, 0x66, 0xd7, 0x6b, 0x7f, 0x7f, 0x3f, 0xbb, 0xd6, 0x07, 0xd0, 0xee, 0xa3, 0xfe,
+	0x8f, 0xe4, 0x79, 0x6f, 0x5e, 0x2f, 0x04, 0xc1, 0x20, 0x7b, 0x49, 0x76, 0x36, 0x9d, 0x26, 0xff,
+	0x5b, 0x43, 0x5c, 0x23, 0xdc, 0xa8, 0x4d, 0x8a, 0x76, 0x1a, 0xb2, 0xba, 0x5b, 0x89, 0x0e, 0x31,
+	0xd1, 0xf0, 0x0f, 0x9f, 0x7c, 0xa9, 0x8d, 0x04, 0xf3, 0xbe, 0xbe, 0xbf, 0xc3, 0xbc, 0xa6, 0xee,
+	0xf4, 0xa6, 0xd4, 0x92, 0x7b, 0xcd, 0x85, 0xf6, 0xfc, 0x65, 0x56, 0xae, 0xea, 0x68, 0xa2, 0xda,
+	0x36, 0x01, 0x59, 0x70, 0x63, 0x3e, 0xed, 0xe0, 0x79, 0xed, 0x23, 0x2d, 0xdb, 0xe0, 0x76, 0x15,
+	0x39, 0x13, 0xc9, 0xfd, 0x7e, 0x15, 0x01, 0xd3, 0x14, 0x60, 0x45, 0x5a, 0xaf, 0x6b, 0x2d, 0xb0,
+	0x6e, 0x6f, 0xc5, 0xdc, 0xb3, 0xa3, 0x9f, 0x5d, 0xf7, 0xb0, 0x88, 0x56, 0x2c, 0x47, 0x4e, 0x3f,
+	0xe1, 0x66, 0x5a, 0xca, 0xc6, 0x5e, 0xae, 0xdd, 0x53, 0x01, 0x7a, 0xc7, 0xf2, 0x4e, 0x1a, 0x93,
+	0x37, 0x0a, 0x8a, 0xf3, 0xec, 0x4d, 0xfd, 0xcb, 0x76, 0x8a, 0x11, 0xc3, 0x26, 0xc9, 0xab, 0x16,
+	0x98, 0xa1, 0xf6, 0x92, 0xa9, 0xe8, 0xa3, 0xf3, 0x97, 0x6b, 0x0d, 0xee, 0xf3, 0xd8, 0x5e, 0x69,
+	0x80, 0x6e, 0xed, 0xa1, 0x22, 0xed, 0x1b, 0x3c, 0xdb, 0x66, 0x1a, 0x4e, 0xec, 0x24, 0x73, 0x2c,
+	0xf5, 0x7c, 0xf7, 0x71, 0x1c, 0x6e, 0x4a, 0x2b, 0xdb, 0x24, 0x76, 0x7c, 0x6d, 0xbb, 0x46, 0xbb,
+	0xb2, 0xf8, 0xc1, 0xef, 0x23, 0x10, 0xe6, 0x52, 0x1f, 0x2b, 0xce, 0x37, 0xa7, 0xf7, 0x33, 0x45,
+	0x71, 0x82, 0x3b, 0x2a, 0x91, 0x25, 0x8c, 0xb4, 0x53, 0xf6, 0x0c, 0xbf, 0x56, 0x5a, 0x8d, 0x84,
+	0x8b, 0xb7, 0x3b, 0x02, 0xd0, 0x79, 0x4e, 0xa8, 0xa0, 0xfa, 0x45, 0x1a, 0xae, 0xed, 0xb4, 0x60,
+	0xf3, 0xb3, 0xc9, 0x20, 0xf2, 0xc7, 0x2d, 0x85, 0x01, 0x57, 0xf5, 0xdf, 0x74, 0x59, 0x64, 0x29,
+	0x03, 0x07, 0x52, 0x73, 0x66, 0x32, 0x91, 0xab, 0xad, 0x6d, 0xe0, 0xdc, 0xb5, 0xff, 0xed, 0x64,
+	0x08, 0x0c, 0x98, 0x9c, 0x8f, 0xee, 0x6d, 0xc1, 0xab, 0xc1, 0xfc, 0x1b, 0xc6, 0xa4, 0x47, 0x31,
+	0x6b, 0x38, 0x0b, 0xef, 0xfd, 0x29, 0xa6, 0xe0, 0x7b, 0xf3, 0xb2, 0x7f, 0xd9, 0xdd, 0x84, 0xdd,
+	0x0e, 0xce, 0xb7, 0xce, 0x93, 0xac, 0x19, 0x0d, 0x59, 0x33, 0x34, 0x94, 0xf3, 0xcf, 0x54, 0x36,
+	0xec, 0x4d, 0x66, 0xe6, 0xcc, 0x75, 0x57, 0xfe, 0x0e, 0x70, 0x14, 0x39, 0x2b, 0xc6, 0x4f, 0x27,
+	0x6a, 0x5f, 0xb2, 0x98, 0xf8, 0x39, 0x83, 0x52, 0xf1, 0x9e, 0x7f, 0x5b, 0x28, 0x0f, 0xf8, 0xb4,
+	0xda, 0x19, 0x75, 0x79, 0xff, 0xd5, 0xdd, 0x9d, 0xd9, 0xc7, 0xef, 0xe6, 0x91, 0xcf, 0x52, 0xb9,
+	0xf3, 0x3c, 0xe0, 0x34, 0xde, 0xa6, 0x3b, 0x63, 0x71, 0x3a, 0x52, 0x34, 0xb1, 0xf6, 0x77, 0x94,
+	0xef, 0xdf, 0xe1, 0x5c, 0x03, 0x8f, 0xb4, 0x62, 0xba, 0x97, 0x61, 0x56, 0xbb, 0x52, 0x27, 0xe2,
+	0xbe, 0x97, 0xad, 0xac, 0xc6, 0xa6, 0x4a, 0x09, 0x03, 0x41, 0xb8, 0x15, 0xc0, 0xf9, 0x82, 0xae,
+	0x57, 0x4a, 0x4c, 0x96, 0x3a, 0xd1, 0x76, 0x5e, 0xab, 0x2b, 0xe8, 0xe9, 0x92, 0x60, 0x9c, 0x1c,
+	0x00, 0x41, 0xbb, 0xc0, 0x8b, 0xcc, 0x70, 0x0b, 0xa0, 0xcc, 0x6f, 0xc9, 0x4c, 0xb4, 0xb3, 0x06,
+	0x3a, 0x91, 0x3c, 0x65, 0xf5, 0x45, 0xe7, 0xa3, 0x34, 0x37, 0x3a, 0x42, 0x1e, 0x05, 0x95, 0x14,
+	0xb2, 0x24, 0xf5, 0xc3, 0x03, 0xec, 0xab, 0xc6, 0x6b, 0x5e, 0xfc, 0xdc, 0xde, 0x26, 0xc4, 0xb4,
+	0x6c, 0x89, 0x16, 0x57, 0x6d, 0xf8, 0x4e, 0x7d, 0x87, 0x79, 0x49, 0xb8, 0x85, 0x6d, 0xc9, 0x20,
+	0xab, 0xf7, 0x58, 0x18, 0xef, 0x29, 0xef, 0xf7, 0x8e, 0xb0, 0xc5, 0x20, 0x5a, 0xef, 0xef, 0x7e,
+	0xe9, 0x40, 0xf8, 0xd4, 0x8c, 0x6a, 0xbf, 0x80, 0x3f, 0xeb, 0x46, 0x08, 0xd4, 0x6c, 0xef, 0x45,
+	0xaf, 0x2f, 0x77, 0x3e, 0x70, 0xb8, 0x56, 0x27, 0xc3, 0xc6, 0x8c, 0xc8, 0x16, 0xfd, 0x28, 0x50,
+	0x55, 0x2a, 0xb5, 0xaf, 0x1c, 0x76, 0x80, 0xf9, 0xb5, 0x95, 0xd6, 0x19, 0x12, 0x02, 0x2f, 0x4f,
+	0xf5, 0x8d, 0x8d, 0x3a, 0x89, 0xa2, 0x75, 0xaa, 0x83, 0xab, 0xa8, 0xad, 0xbd, 0xf0, 0x5a, 0xdc,
+	0xe1, 0xf9, 0x93, 0x5f, 0xf0, 0x9e, 0xcd, 0x13, 0x77, 0x73, 0x77, 0xc4, 0x4f, 0xcb, 0x6e, 0xda,
+	0x83, 0x83, 0xb0, 0x4f, 0x95, 0x99, 0x55, 0xcb, 0x94, 0xf3, 0x98, 0x97, 0x6b, 0xfd, 0xb7, 0x38,
+	0xb9, 0x14, 0x48, 0xd5, 0x3e, 0xa2, 0x1c, 0x1f, 0xe4, 0x8d, 0x2c, 0x56, 0xd3, 0x83, 0x67, 0x2a,
+	0x56, 0x3a, 0x95, 0x19, 0x65, 0x34, 0xd6, 0x9f, 0xd8, 0x3d, 0xa7, 0xc0, 0x9b, 0x7a, 0x95, 0x92,
+	0xdc, 0x5f, 0x08, 0x52, 0xff, 0xac, 0xf8, 0x48, 0xca, 0x3d, 0xe2, 0xf3, 0x6f, 0xdc, 0x71, 0x71,
+	0xeb, 0xee, 0xa5, 0xa5, 0xd2, 0xbd, 0x40, 0xba, 0x55, 0x38, 0xc4, 0xeb, 0xa1, 0x23, 0x36, 0xeb,
+	0x5e, 0x97, 0xdf, 0x8d, 0x9e, 0xe4, 0xef, 0x8c, 0x20, 0x68, 0xca, 0x5d, 0x4a, 0x2a, 0x26, 0xa8,
+	0x1e, 0xf0, 0x0f, 0x86, 0xb9, 0x78, 0x94, 0x1f, 0x6d, 0x21, 0x3c, 0x92, 0x2d, 0xe4, 0x55, 0xab,
+	0x46, 0xc9, 0xfc, 0x9b, 0xc4, 0x14, 0xc0, 0x26, 0xbb, 0x7f, 0x56, 0x64, 0xfc, 0x26, 0x3a, 0x47,
+	0xe8, 0x15, 0x57, 0x4e, 0x1e, 0x0f, 0xcc, 0x38, 0x79, 0xeb, 0x32, 0x15, 0x57, 0x2c, 0x14, 0xc4,
+	0xb4, 0xf1, 0x02, 0xce, 0x2f, 0x7d, 0xa6, 0x6f, 0x89, 0x29, 0x09, 0x10, 0x5a, 0x39, 0x4f, 0xe0,
+	0x7c, 0xd5, 0x72, 0xf7, 0xe9, 0xb6, 0x0f, 0x3c, 0xb2, 0x69, 0x74, 0x0e, 0xd3, 0xe4, 0x4f, 0x05,
+	0x13, 0xe9, 0xfd, 0xaa, 0xa0, 0xbe, 0x55, 0x8f, 0x4b, 0x5d, 0x2f, 0x4b, 0xf2, 0x1d, 0xd1, 0x11,
+	0x54, 0x5a, 0x88, 0x55, 0x2b, 0x99, 0x30, 0xe6, 0x0e, 0xe7, 0xfe, 0x9d, 0x64, 0x91, 0xa0, 0xa6,
+	0xbb, 0x73, 0x86, 0xe1, 0x18, 0x0c, 0xf4, 0x0b, 0xd4, 0x5d, 0xb3, 0x14, 0xdf, 0x08, 0x8c, 0xbc,
+	0x3c, 0x2a, 0xfa, 0xe8, 0xba, 0xe9, 0x34, 0xe1, 0x73, 0x0d, 0x49, 0x1d, 0xad, 0x1f, 0xe5, 0x19,
+	0xf0, 0x54, 0xc7, 0x48, 0x2a, 0xe9, 0x50, 0x13, 0xd2, 0xaf, 0xd1, 0x2b, 0x1e, 0xb7, 0x86, 0x30,
+	0x75, 0xac, 0x21, 0x7f, 0x06, 0x6d, 0xf4, 0x45, 0xd2, 0x06, 0xc3, 0x50, 0x2e, 0x60, 0xd4, 0xe6,
+	0x87, 0x8d, 0x6f, 0xa2, 0xe4, 0xc4, 0xbf, 0xf8, 0x5c, 0x17, 0xeb, 0xef, 0x7c, 0x96, 0x90, 0x15,
+	0x0d, 0x41, 0xbb, 0x79, 0x20, 0x3e, 0xf4, 0xab, 0xa0, 0xbf, 0xfc, 0x7d, 0xfe, 0x10, 0xbe, 0xcc,
+	0xd8, 0x3e, 0xca, 0x6f, 0x1b, 0xf3, 0x53, 0x7f, 0xed, 0xb7, 0x0f, 0x28, 0x07, 0x09, 0x7b, 0xa9,
+	0xa9, 0x3e, 0x6c, 0x0d, 0x19, 0x6d, 0x1e, 0x8a, 0x31, 0x5b, 0x4c, 0xb0, 0x44, 0x27, 0xfa, 0x82,
+	0x52, 0xa3, 0x5c, 0x24, 0xce, 0x2f, 0xab, 0xff, 0xe6, 0x3f, 0xe3, 0xf3, 0x9a, 0xe4, 0xcc, 0x43,
+	0xe3, 0xaf, 0x1a, 0xe8, 0xf2, 0xad, 0xbc, 0x3e, 0x35, 0xad, 0xbe, 0x9f, 0x3f, 0x6f, 0x7f, 0x54,
+	0xf8, 0x9d, 0xcb, 0x8e, 0xc0, 0xa3, 0xc7, 0xb8, 0x88, 0x19, 0x67, 0x5f, 0x55, 0xbb, 0x20, 0x39,
+	0x10, 0xe5, 0xcb, 0x17, 0xf4, 0x7d, 0x81, 0x22, 0xd5, 0xd4, 0x3a, 0xc9, 0x27, 0x2c, 0x67, 0xc0,
+	0x6c, 0xfd, 0x4e, 0x15, 0xa1, 0xbb, 0xee, 0x25, 0x23, 0xab, 0x8e, 0x58, 0xac, 0xb9, 0x17, 0x49,
+	0xed, 0x1c, 0x78, 0xf9, 0x79, 0xc3, 0x35, 0x6f, 0x8c, 0x47, 0x0f, 0x52, 0xa7, 0x3c, 0x69, 0x41,
+	0xf2, 0xf5, 0xf0, 0x7e, 0x8e, 0xbe, 0x9f, 0x58, 0xa5, 0x02, 0x6a, 0x1e, 0x14, 0x42, 0x45, 0x24,
+	0xa3, 0x60, 0x0e, 0xff, 0xac, 0xc7, 0x2c, 0x9f, 0x9a, 0x77, 0xcc, 0x95, 0x12, 0x36, 0x75, 0x62,
+	0x70, 0xef, 0x4a, 0x1e, 0xe7, 0x4e, 0xc4, 0x99, 0x32, 0xf1, 0x77, 0x74, 0xf1, 0x3c, 0x27, 0xa3,
+	0xe9, 0x2b, 0x01, 0xd7, 0x8a, 0xf4, 0x5f, 0x5d, 0x5e, 0x57, 0x99, 0x53, 0x33, 0x75, 0x09, 0x15,
+	0xf1, 0x6b, 0xa0, 0xd1, 0x1d, 0x26, 0x13, 0x56, 0x78, 0xab, 0xe5, 0x33, 0x5a, 0x7f, 0x00, 0x88,
+	0x75, 0x3c, 0xc1, 0xcb, 0xb6, 0x9c, 0xb2, 0x10, 0x90, 0x6e, 0x65, 0xa6, 0xa5, 0x37, 0x42, 0xa9,
+	0x98, 0x9f, 0x94, 0xe2, 0x31, 0x57, 0x2d, 0xde, 0x9f, 0x99, 0xef, 0xff, 0x4e, 0x48, 0x9e, 0x43,
+	0x46, 0x2d, 0xb7, 0xbf, 0x6e, 0x38, 0xa1, 0x70, 0xf2, 0x9f, 0x59, 0xcf, 0x02, 0x94, 0xcf, 0xbf,
+	0xcb, 0xe2, 0x10, 0xae, 0xbc, 0xe3, 0x53, 0x00, 0x14, 0xb0, 0xab, 0x7f, 0xbf, 0x88, 0xaf, 0xcc,
+	0x2b, 0xaa, 0x9f, 0xef, 0xde, 0x5e, 0x0a, 0x00, 0x30, 0x43, 0xad, 0xba, 0xfc, 0x5f, 0x87, 0xa7,
+	0x27, 0x5a, 0x3d, 0x19, 0xc4, 0xec, 0x02, 0xa1, 0xca, 0x7b, 0xe2, 0x9d, 0xcb, 0xe3, 0xa9, 0x7c,
+	0xdd, 0x70, 0x76, 0xcb, 0xe2, 0xba, 0xa6, 0xbf, 0x3a, 0xd1, 0xba, 0x0c, 0x52, 0xd5, 0x9b, 0xd4,
+	0x35, 0x7e, 0xcf, 0xf5, 0xd7, 0xee, 0x28, 0x17, 0xd0, 0xd0, 0x1f, 0xb9, 0x83, 0x59, 0x3e, 0xb1,
+	0x29, 0x94, 0xd2, 0xf4, 0x02, 0x35, 0x3e, 0xf6, 0xf1, 0xac, 0x17, 0x93, 0x54, 0xe7, 0x93, 0xea,
+	0x0a, 0x43, 0x56, 0xc5, 0xdf, 0x7d, 0xc2, 0x94, 0x4c, 0xe6, 0x9a, 0x7b, 0xb8, 0xf5, 0xd8, 0x96,
+	0xb1, 0xfe, 0x13, 0x9a, 0xbd, 0x6a, 0xee, 0x37, 0x1d, 0xd6, 0xe0, 0x17, 0x82, 0x95, 0xef, 0xf6,
+	0x68, 0xf7, 0x71, 0x71, 0xf5, 0x9a, 0xff, 0x4f, 0x34, 0x1b, 0x1c, 0x41, 0x07, 0xb0, 0xfa, 0xae,
+	0x2f, 0x05, 0x59, 0xaf, 0xce, 0xf1, 0x16, 0xe0, 0x5f, 0x35, 0x1a, 0x92, 0x85, 0x75, 0xf4, 0xf8,
+	0x1b, 0xee, 0x00, 0x80, 0xa8, 0xb2, 0xac, 0x26, 0x8d, 0x2c, 0x89, 0xeb, 0xc0, 0x95, 0x46, 0x42,
+	0xe9, 0x9c, 0x5e, 0x98, 0xa7, 0x3d, 0x38, 0x56, 0xe8, 0x0e, 0x9b, 0xcf, 0xd5, 0xc4, 0x38, 0x73,
+	0x82, 0xbd, 0xe9, 0xfd, 0xf7, 0x37, 0x1d, 0xfe, 0xeb, 0xf0, 0xa2, 0xad, 0xcb, 0xb6, 0xe1, 0xcf,
+	0xb9, 0xb0, 0xa0, 0xa9, 0x22, 0xa5, 0xb6, 0xf7, 0x48, 0x4c, 0x8e, 0xa9, 0xf6, 0xf9, 0x33, 0xd9,
+	0xef, 0xdd, 0x9d, 0xe4, 0xdc, 0xb6, 0xdc, 0x2d, 0xb9, 0xc2, 0xc3, 0xda, 0xde, 0xba, 0xb7, 0x4a,
+	0x5b, 0x3f, 0xe8, 0xba, 0xd5, 0x55, 0x47, 0xd6, 0x6e, 0xdc, 0xd9, 0x97, 0xf7, 0x7a, 0xef, 0xf5,
+	0xee, 0xa3, 0xfa, 0x55, 0xcb, 0x94, 0xa2, 0x1e, 0xee, 0xf3, 0x78, 0x51, 0xe5, 0xb7, 0xc2, 0x12,
+	0x39, 0xfd, 0x45, 0x7c, 0xba, 0x4a, 0x98, 0xbc, 0x69, 0xa2, 0xc6, 0x4a, 0x2a, 0xdc, 0xf2, 0x32,
+	0x37, 0x5d, 0xb2, 0x55, 0x07, 0xbd, 0x6f, 0x55, 0xff, 0x58, 0xd9, 0x89, 0x57, 0x81, 0xae, 0x8a,
+	0x9f, 0x72, 0xc3, 0x77, 0x06, 0xa4, 0xae, 0x15, 0x70, 0x91, 0x39, 0x5b, 0x6e, 0x97, 0xd9, 0x97,
+	0xf3, 0x20, 0xbd, 0x14, 0xee, 0x16, 0x8d, 0xe0, 0xf3, 0xf0, 0xa2, 0xa2, 0xb6, 0x6c, 0x43, 0xc4,
+	0x3c, 0xfb, 0x5b, 0xce, 0x72, 0x34, 0x48, 0xfd, 0xaa, 0x09, 0xa7, 0xd9, 0x8d, 0x0d, 0xd7, 0xab,
+	0x86, 0x45, 0x4e, 0x33, 0x48, 0xe1, 0xea, 0x97, 0x06, 0xe3, 0x64, 0xe6, 0x89, 0xc7, 0x24, 0xa9,
+	0xef, 0xf4, 0x20, 0x52, 0x00, 0x18, 0x4e, 0x0a, 0xfc, 0x6f, 0xea, 0xbe, 0x85, 0xeb, 0x4e, 0x79,
+	0x96, 0x5d, 0x5d, 0x6b, 0xeb, 0x9d, 0x08, 0xca, 0x2b, 0xcd, 0x8b, 0xba, 0xff, 0x1e, 0xed, 0xb7,
+	0xff, 0x22, 0x2b, 0x4b, 0x83, 0xcf, 0x62, 0x92, 0x77, 0xf0, 0xbb, 0x91, 0xcf, 0x67, 0x51, 0x6e,
+	0x2f, 0x7b, 0xff, 0x4a, 0x63, 0xf4, 0x1c, 0xa3, 0xa6, 0x14, 0x5a, 0xbb, 0xa1, 0x07, 0xb1, 0x88,
+	0x72, 0x65, 0xaf, 0xfa, 0x52, 0x10, 0x40, 0x44, 0x00, 0x03, 0x8f, 0xbb, 0xde, 0xdb, 0x9f, 0xcd,
+	0xd7, 0x3e, 0xbd, 0x7f, 0x88, 0x9a, 0x16, 0x00, 0xd8, 0x59, 0xc5, 0x9b, 0x27, 0x7b, 0x83, 0x7e,
+	0x0b, 0xd2, 0xbb, 0xe2, 0xb9, 0x97, 0xaf, 0xf0, 0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x38, 0x10,
+	0xfb, 0x65, 0xd6, 0xbe, 0x08, 0x6f, 0xbb, 0xfc, 0xb8, 0xbf, 0xe8, 0xf1, 0x7f, 0xd0, 0xad, 0x5d,
+	0x2b, 0xdf, 0xc5, 0xdd, 0xdd, 0xdd, 0xd7, 0xd8, 0x44, 0xaf, 0xa8, 0x5c, 0x56, 0xfb, 0x6b, 0xef,
+	0xfa, 0xb7, 0xf0, 0x45, 0xe6, 0xb7, 0x2a, 0xff, 0xff, 0xef, 0x90, 0x9c, 0xcb, 0xbb, 0x57, 0xa2,
+	0xef, 0x7d, 0x90, 0xb5, 0xaf, 0x4a, 0xfd, 0xf5, 0xd4, 0xde, 0xb8, 0xed, 0x5e, 0xb1, 0x7b, 0xbd,
+	0xfc, 0x4d, 0x5d, 0x2b, 0xcd, 0xb5, 0xbd, 0x74, 0xf7, 0xbe, 0x42, 0x84, 0xed, 0xdf, 0xa6, 0x3c,
+	0xbd, 0x8b, 0xf2, 0x6e, 0xf8, 0xdd, 0x97, 0xe3, 0x2b, 0xb0, 0x49, 0x55, 0x35, 0x25, 0xf5, 0x2d,
+	0x0b, 0x32, 0x8b, 0xea, 0x2f, 0xd4, 0x68, 0x42, 0x2c, 0xaa, 0xb5, 0xe7, 0xe5, 0x89, 0xd7, 0xae,
+	0x20, 0xa6, 0xd7, 0xe6, 0xd6, 0xf5, 0x72, 0x02, 0xab, 0x57, 0x7d, 0xdd, 0xdd, 0xdf, 0xab, 0x5f,
+	0x04, 0x7b, 0xdf, 0xb2, 0xf9, 0x75, 0xbd, 0xb1, 0x11, 0x05, 0xf6, 0x30, 0xcf, 0x7b, 0x55, 0x52,
+	0xf8, 0x87, 0xeb, 0x37, 0xc2, 0x88, 0x64, 0x1e, 0xf1, 0x2b, 0x7c, 0x56, 0x15, 0x55, 0x79, 0xb1,
+	0xfd, 0x70, 0x8b, 0x19, 0x77, 0x42, 0x3d, 0xbe, 0xb4, 0xe3, 0xd5, 0xfa, 0x8d, 0xae, 0xde, 0xa0,
+	0x8a, 0xf6, 0xfa, 0x90, 0xbf, 0xfb, 0x8a, 0x12, 0xb9, 0xbd, 0x3b, 0xbb, 0x44, 0xde, 0xf7, 0xcb,
+	0x5c, 0x49, 0xaf, 0x2f, 0xbd, 0x37, 0x14, 0x4e, 0x43, 0x2e, 0xb6, 0x34, 0x2b, 0x8f, 0x8b, 0x71,
+	0x0f, 0xee, 0xee, 0xfc, 0xbe, 0x58, 0xd2, 0x87, 0xc2, 0x51, 0x01, 0x02, 0x25, 0x13, 0xd5, 0xf6,
+	0xef, 0xf0, 0x58, 0x62, 0x60, 0x72, 0xb4, 0x40, 0x0a, 0x8b, 0xeb, 0xa8, 0xac, 0xba, 0xb5, 0x4a,
+	0x32, 0x9d, 0xfb, 0x65, 0xf2, 0x87, 0x37, 0xfe, 0x41, 0xfb, 0xbd, 0x5b, 0x52, 0x7d, 0xf4, 0xcc,
+	0x55, 0xfe, 0x9d, 0x73, 0x64, 0xbf, 0xc5, 0xcb, 0x81, 0x47, 0xcf, 0xb6, 0x9c, 0x89, 0x31, 0xcc,
+	0x23, 0x58, 0x36, 0xda, 0x1c, 0x44, 0xf9, 0x88, 0x7f, 0x12, 0xff, 0x6c, 0xab, 0x72, 0x11, 0x9e,
+	0xf2, 0x11, 0xc5, 0x67, 0xca, 0xf3, 0x44, 0x5d, 0xa5, 0xbb, 0x8d, 0xfb, 0xb1, 0xf2, 0xc6, 0x11,
+	0x55, 0x5d, 0xb2, 0x28, 0x7c, 0x57, 0xd1, 0xfe, 0x3c, 0x5d, 0x5a, 0x8b, 0xae, 0xa2, 0x68, 0x40,
+	0x7a, 0xc8, 0x03, 0x8f, 0xaf, 0x2a, 0x47, 0xec, 0xa0, 0x9d, 0x59, 0x25, 0xd5, 0xd0, 0xb6, 0xbe,
+	0x8f, 0x7f, 0x93, 0xbb, 0xad, 0x09, 0x1d, 0xcb, 0xf8, 0x78, 0xa8, 0x9f, 0x09, 0x31, 0x6f, 0x7d,
+	0x38, 0xb6, 0x20, 0x45, 0xee, 0x70, 0xb1, 0xb6, 0xf4, 0x8b, 0x06, 0x6a, 0x67, 0x05, 0x9e, 0x71,
+	0x62, 0x67, 0x6c, 0x65, 0x73, 0x86, 0x0a, 0x76, 0x7c, 0x20, 0x65, 0xac, 0xbf, 0x18, 0x3a, 0x24,
+	0xc2, 0x21, 0x0a, 0xd7, 0x37, 0xc9, 0xff, 0x20, 0x9c, 0xc4, 0x7c, 0x9e, 0x9f, 0x99, 0x0b, 0x75,
+	0x7a, 0xb5, 0xdf, 0xcd, 0xe4, 0xf4, 0x0a, 0x37, 0x7b, 0xaf, 0x17, 0x48, 0xd7, 0x7e, 0x5f, 0xf2,
+	0x6c, 0x10, 0xde, 0x7f, 0x8b, 0x4f, 0x4c, 0x54, 0xee, 0x6b, 0x8b, 0x2b, 0xdf, 0xbb, 0xdb, 0x8d,
+	0xeb, 0x70, 0x81, 0x88, 0xff, 0x26, 0x6f, 0x52, 0x6d, 0x30, 0x41, 0x65, 0x8a, 0x39, 0xcf, 0x6f,
+	0x8d, 0x2d, 0x57, 0xb0, 0x57, 0x31, 0x42, 0x5e, 0x2f, 0xb4, 0xd4, 0xbf, 0xcf, 0x78, 0x26, 0x12,
+	0x4f, 0xdd, 0x57, 0xca, 0xae, 0x42, 0x2e, 0xe4, 0x66, 0xb3, 0x82, 0xab, 0x97, 0x2d, 0x65, 0xbe,
+	0xa9, 0xb7, 0x9c, 0xa4, 0xdd, 0x7b, 0x27, 0x77, 0xee, 0xaa, 0x08, 0x8b, 0x5b, 0xd6, 0xcb, 0xc1,
+	0x14, 0x43, 0x8e, 0x7c, 0xb8, 0xbe, 0x22, 0x78, 0x57, 0xfa, 0xf6, 0x87, 0x57, 0xc1, 0x4e, 0xf7,
+	0xdd, 0xde, 0xf8, 0xab, 0x44, 0x92, 0xfa, 0xdf, 0x84, 0x38, 0xe5, 0x37, 0x31, 0x63, 0xab, 0x85,
+	0xf4, 0x6f, 0xbc, 0x18, 0x42, 0x9c, 0x5d, 0x34, 0xa2, 0xb7, 0x13, 0xec, 0xf5, 0xf6, 0xfc, 0xb4,
+	0x0a, 0xa5, 0x3c, 0xf2, 0xd9, 0x4f, 0x9f, 0xd0, 0x21, 0x31, 0x99, 0xb1, 0xca, 0x7d, 0x27, 0xef,
+	0xed, 0x1f, 0xae, 0xca, 0x28, 0x43, 0xe1, 0x0a, 0x92, 0xa5, 0x3d, 0xf8, 0xb1, 0x93, 0xbc, 0x9d,
+	0x60, 0x51, 0x62, 0xbe, 0x8b, 0x27, 0x57, 0xb1, 0xef, 0xaa, 0x73, 0x8f, 0x5c, 0x28, 0xfb, 0x24,
+	0xb6, 0xd1, 0x6a, 0xb6, 0x8b, 0xdb, 0xa7, 0x04, 0xb3, 0x33, 0x63, 0xd6, 0xfb, 0x4a, 0xdc, 0xd0,
+	0x80, 0xab, 0x75, 0x51, 0x7d, 0x1b, 0x4b, 0xca, 0x8a, 0x78, 0x2a, 0x96, 0x94, 0x93, 0xef, 0x2c,
+	0x38, 0xf7, 0xd6, 0xbc, 0x41, 0x79, 0xbf, 0xa8, 0x8d, 0xfb, 0x12, 0x56, 0x39, 0x7c, 0xbe, 0x55,
+	0xe4, 0xba, 0x36, 0x5a, 0xe8, 0x13, 0x61, 0x56, 0x9e, 0x2e, 0xa4, 0xee, 0x0b, 0xa7, 0x37, 0xf7,
+	0x6f, 0xf2, 0xc5, 0x6e, 0xf2, 0xe6, 0x04, 0x35, 0x75, 0xf5, 0x40, 0x00, 0x00, 0x00, 0x01, 0x41,
+	0x9a, 0x54, 0x04, 0x3e, 0x39, 0x42, 0x13, 0xaf, 0xa3, 0x6d, 0x97, 0x67, 0xd5, 0x72, 0x6e, 0xa4,
+	0x94, 0x4d, 0xef, 0xbc, 0xfe, 0xaf, 0xf3, 0x78, 0xef, 0xf1, 0xe2, 0x65, 0xff, 0x9a, 0xc4, 0xb8,
+	0x3a, 0x79, 0xde, 0x91, 0x61, 0x4d, 0xc2, 0x4b, 0xc4, 0x5b, 0xb9, 0xb4, 0xe7, 0x2a, 0xa6, 0xa5,
+	0xbd, 0xd6, 0xa9, 0xee, 0x32, 0x1e, 0x7d, 0x62, 0x99, 0xa5, 0xbb, 0xde, 0x91, 0x39, 0x0d, 0x7b,
+	0xf7, 0x93, 0xd3, 0xe4, 0xfb, 0x09, 0x5d, 0xdb, 0xbd, 0xdb, 0xd9, 0xae, 0xee, 0xf5, 0x74, 0x08,
+	0xae, 0xfb, 0x9f, 0x5f, 0xa3, 0x76, 0xe5, 0x2c, 0x93, 0xaf, 0xf9, 0x41, 0x61, 0x5f, 0x7d, 0xdf,
+	0x77, 0x8b, 0xcb, 0x36, 0xd3, 0xfa, 0xf3, 0x89, 0x2a, 0xd7, 0x5a, 0xdd, 0xe8, 0x57, 0x79, 0xd0,
+	0x25, 0x12, 0xee, 0xee, 0xf7, 0xf6, 0xf2, 0x4f, 0x35, 0xee, 0xf9, 0x79, 0xff, 0x19, 0x77, 0xbb,
+	0xba, 0xe2, 0xf7, 0xbb, 0xab, 0xfb, 0x82, 0x89, 0x3f, 0x7b, 0xfb, 0xbe, 0x89, 0x45, 0xaf, 0x89,
+	0xdc, 0xbf, 0x42, 0x37, 0x65, 0x23, 0x7b, 0xdd, 0xc3, 0xbd, 0x84, 0xae, 0xfb, 0xdf, 0xe7, 0xf2,
+	0x44, 0x5e, 0xf7, 0xbf, 0x58, 0x21, 0xee, 0xf9, 0x7d, 0x23, 0x77, 0xd8, 0x8b, 0xdf, 0x93, 0xfc,
+	0xbd, 0xd3, 0xef, 0x16, 0x5b, 0xdd, 0xef, 0xf9, 0x6f, 0x3e, 0x69, 0xf1, 0x7a, 0xc2, 0xb5, 0x88,
+	0x71, 0x9c, 0xb7, 0x90, 0xa2, 0xcf, 0xf6, 0xf5, 0x42, 0x4a, 0x5b, 0xda, 0xd7, 0x09, 0x31, 0x25,
+	0xd3, 0x91, 0x9f, 0x8b, 0x22, 0x8b, 0xd5, 0x55, 0x75, 0xc4, 0x85, 0xa0, 0x8f, 0x5a, 0xe5, 0x48,
+	0xdf, 0xdc, 0x4e, 0xf7, 0xbd, 0xf2, 0xf9, 0xd1, 0x0e, 0xee, 0xfa, 0xac, 0x9e, 0xab, 0xe8, 0x65,
+	0x2b, 0xbe, 0xee, 0xee, 0xee, 0xee, 0xe2, 0xbe, 0xa4, 0xbb, 0xbf, 0x61, 0x2b, 0x9f, 0xef, 0x77,
+	0xad, 0xa5, 0x05, 0x3b, 0xbb, 0xdd, 0xf7, 0x71, 0x0f, 0x7f, 0xc2, 0x7b, 0xdb, 0x77, 0xbe, 0xc4,
+	0x7b, 0xbd, 0xdf, 0x92, 0x7d, 0xde, 0x4f, 0xed, 0xc7, 0x42, 0x03, 0xcd, 0x6d, 0x3b, 0xf5, 0x05,
+	0x86, 0xe6, 0xd1, 0x5c, 0x57, 0x52, 0xfa, 0xeb, 0x30, 0xd3, 0xa2, 0x31, 0x0c, 0x12, 0x19, 0x4b,
+	0x9e, 0x4c, 0x0b, 0x0f, 0x9b, 0x8a, 0xb0, 0xed, 0xb8, 0x9e, 0x46, 0xff, 0xbb, 0x1f, 0x28, 0xab,
+	0x6f, 0xfe, 0xe1, 0x4b, 0xcf, 0x7b, 0x49, 0x4f, 0x8e, 0x28, 0xcb, 0xad, 0x2f, 0x57, 0x65, 0xb7,
+	0x47, 0xdf, 0xbf, 0x29, 0xb1, 0x0e, 0x57, 0x84, 0x79, 0x17, 0xdd, 0xec, 0x5e, 0x45, 0xeb, 0xb4,
+	0x7e, 0xeb, 0x09, 0x5d, 0xde, 0xf7, 0xfc, 0x49, 0xd6, 0x9b, 0xbd, 0xeb, 0x4c, 0xa2, 0x1d, 0xfe,
+	0xe4, 0x2d, 0xdd, 0xf9, 0x90, 0x40, 0xe2, 0x5f, 0xb7, 0x77, 0xbb, 0xbb, 0xbe, 0x6c, 0x28, 0x4d,
+	0xdd, 0xf7, 0xdd, 0xf7, 0x7e, 0xd4, 0xee, 0x10, 0x36, 0xe5, 0xc8, 0x91, 0xcb, 0xe9, 0xbe, 0xc2,
+	0x05, 0x74, 0xb7, 0xbf, 0x77, 0xd9, 0x4d, 0xbb, 0xde, 0x29, 0x64, 0xd5, 0x7e, 0xc1, 0x16, 0xf7,
+	0xd7, 0xb2, 0x8e, 0x8a, 0x38, 0x97, 0xe9, 0x17, 0x2d, 0xef, 0xf8, 0xee, 0xaf, 0xb6, 0xcd, 0xa5,
+	0xb7, 0x10, 0xf7, 0x2c, 0x75, 0x88, 0x38, 0xd1, 0x63, 0xcd, 0x44, 0x2b, 0x47, 0xe3, 0xc7, 0xeb,
+	0x6f, 0x26, 0x1f, 0x8a, 0xcb, 0x02, 0x88, 0x74, 0xe2, 0x38, 0x16, 0x1b, 0xeb, 0x2c, 0xcc, 0x13,
+	0x14, 0xf7, 0x1b, 0xbb, 0xee, 0xfe, 0xa2, 0x84, 0xdd, 0xdd, 0xf7, 0xce, 0x13, 0x35, 0xee, 0x9d,
+	0x7d, 0x44, 0x89, 0x7b, 0xee, 0xbe, 0x58, 0x23, 0x2b, 0xbd, 0xf5, 0xaa, 0x2c, 0x83, 0x81, 0x0d,
+	0xb5, 0xbb, 0xf3, 0x68, 0x74, 0x5d, 0xf1, 0xa6, 0xdd, 0xf8, 0x64, 0x21, 0xbb, 0xb9, 0x72, 0xde,
+	0xef, 0xe1, 0xb5, 0x63, 0x5d, 0x08, 0xf5, 0x9a, 0xd5, 0x49, 0x7b, 0xc9, 0xf1, 0xf7, 0x8a, 0xde,
+	0xf7, 0x77, 0xbd, 0x71, 0x9b, 0xbb, 0xe3, 0x7e, 0xb7, 0x3d, 0x25, 0xf7, 0x27, 0x57, 0xe5, 0x43,
+	0x8f, 0x87, 0x5c, 0x9d, 0xee, 0xa6, 0x95, 0x6f, 0xdc, 0x12, 0x91, 0xef, 0x15, 0x89, 0x78, 0xaf,
+	0x7d, 0xf6, 0x18, 0x14, 0x3a, 0xfc, 0xb5, 0x4c, 0x57, 0xef, 0x5b, 0xc2, 0xb3, 0x0c, 0x19, 0x27,
+	0x64, 0xa9, 0xa3, 0x00, 0x15, 0xaa, 0xc7, 0x5e, 0x6d, 0x45, 0xf3, 0x62, 0x53, 0xcb, 0x12, 0x47,
+	0x89, 0x73, 0x4a, 0xbc, 0xba, 0x7f, 0xc9, 0xaf, 0x04, 0x47, 0x77, 0x77, 0x7e, 0xa4, 0x76, 0xec,
+	0x59, 0x85, 0x72, 0xf7, 0x77, 0xf6, 0x51, 0x35, 0x7f, 0x90, 0x46, 0xef, 0x7b, 0xed, 0x3f, 0x13,
+	0x7b, 0xf7, 0x4b, 0xb9, 0xb7, 0xbd, 0xc5, 0x18, 0x5b, 0x19, 0x7b, 0xec, 0x59, 0xde, 0xfb, 0xde,
+	0xf7, 0x84, 0x01, 0x59, 0xdd, 0xdd, 0xdc, 0x56, 0xe2, 0xb7, 0xdf, 0xb3, 0x43, 0xd1, 0x2d, 0xf0,
+	0x22, 0x14, 0xff, 0xbd, 0x3e, 0xf2, 0xfa, 0xd7, 0x05, 0x8b, 0xbe, 0x13, 0xc4, 0x13, 0x19, 0x5e,
+	0xb5, 0x97, 0xc3, 0xdf, 0x98, 0x87, 0xbd, 0xe5, 0xf8, 0x81, 0x1c, 0xf0, 0x99, 0x37, 0x59, 0xbf,
+	0xf1, 0x32, 0x77, 0x11, 0xfb, 0x3f, 0xe8, 0x53, 0x1a, 0x7c, 0xf8, 0xa4, 0xf1, 0x0c, 0x23, 0x77,
+	0xbe, 0xef, 0xbb, 0xea, 0x05, 0xb7, 0xbd, 0xde, 0xec, 0x7e, 0x3c, 0x43, 0xde, 0xfb, 0xde, 0xfb,
+	0x16, 0x25, 0xef, 0xa8, 0x87, 0xd7, 0x67, 0x10, 0xc6, 0x3b, 0xbd, 0x65, 0x94, 0x5e, 0xef, 0xe8,
+	0x21, 0xdd, 0xdd, 0xdd, 0xdd, 0xef, 0xf1, 0x3b, 0xdd, 0xdf, 0xe9, 0x89, 0x11, 0x4e, 0x94, 0x57,
+	0xdc, 0xf2, 0x8a, 0x2b, 0xef, 0x7b, 0xf2, 0x47, 0x4f, 0x97, 0x6f, 0x77, 0x77, 0xbe, 0x4f, 0x70,
+	0xc8, 0x10, 0x17, 0xd6, 0x2d, 0x3a, 0x62, 0xcc, 0x34, 0xb1, 0xdd, 0xb4, 0xcf, 0x52, 0x6f, 0x4b,
+	0xe8, 0x29, 0xee, 0xc8, 0x9b, 0xbf, 0xd0, 0x44, 0x4b, 0xbb, 0xbd, 0xc7, 0x7d, 0x6e, 0xee, 0xfc,
+	0x4c, 0x15, 0x11, 0xef, 0x8b, 0xc5, 0xe2, 0xf5, 0x6a, 0x49, 0x1e, 0x61, 0x3a, 0x41, 0xd8, 0xf1,
+	0x58, 0xe2, 0x49, 0x1d, 0x6e, 0xfa, 0xcf, 0x7b, 0x1e, 0x77, 0xbd, 0xef, 0xba, 0x48, 0xb6, 0x88,
+	0xf5, 0xaf, 0x58, 0xa3, 0x3b, 0xde, 0xeb, 0xc2, 0xac, 0xa7, 0xa3, 0xdb, 0xf4, 0xc7, 0x77, 0x47,
+	0x6a, 0x33, 0xe7, 0xbf, 0x4a, 0x3e, 0xfc, 0x69, 0x8d, 0xd1, 0xe5, 0xa7, 0xbb, 0xfb, 0x11, 0x77,
+	0xa4, 0x76, 0x96, 0xc7, 0xac, 0x1e, 0xb2, 0xf4, 0xb1, 0xd9, 0x7e, 0xe5, 0xc9, 0xf7, 0x99, 0x8a,
+	0xba, 0x11, 0x77, 0x7e, 0x2f, 0xf5, 0xed, 0xeb, 0x2e, 0xc1, 0x2d, 0xc4, 0x3d, 0xec, 0x56, 0x5c,
+	0x7e, 0xbd, 0xc4, 0xdf, 0x7b, 0xbe, 0xfe, 0x41, 0xd5, 0x34, 0x3b, 0xd4, 0x5f, 0x77, 0xee, 0x12,
+	0x96, 0x96, 0xdd, 0x66, 0xff, 0x43, 0xfe, 0x2b, 0xa4, 0xee, 0xee, 0xe2, 0x8f, 0xb8, 0xc3, 0x6e,
+	0xf8, 0xda, 0xdb, 0x8a, 0xdc, 0x57, 0x55, 0xb2, 0x77, 0x39, 0x8e, 0xee, 0xfd, 0xfa, 0x93, 0x7b,
+	0xfa, 0x2e, 0xee, 0xf2, 0xf9, 0xb9, 0x79, 0x8f, 0x77, 0x6b, 0xe4, 0x10, 0xef, 0x7f, 0x60, 0x9c,
+	0xef, 0xbb, 0xdf, 0x55, 0xe2, 0xae, 0xfb, 0xbd, 0xe9, 0xe8, 0x16, 0xdd, 0xf7, 0xdf, 0xb2, 0x7b,
+	0xf4, 0xbe, 0x4f, 0x2b, 0xf1, 0x30, 0x53, 0xe3, 0x2a, 0xee, 0x5b, 0x7e, 0xef, 0xdb, 0x8d, 0xc2,
+	0x57, 0x7f, 0x72, 0xef, 0xd9, 0x2f, 0x7e, 0xd8, 0x40, 0x97, 0x7e, 0xef, 0x37, 0x7e, 0x5f, 0x43,
+	0x61, 0xd5, 0x62, 0x84, 0xe6, 0xc0, 0x73, 0xf2, 0x07, 0xf1, 0x1f, 0xd6, 0xb2, 0x84, 0xcd, 0x13,
+	0x77, 0xc5, 0xff, 0x4d, 0xdd, 0xff, 0x8e, 0x1a, 0xef, 0xbe, 0xee, 0xee, 0xf8, 0xc8, 0x10, 0xee,
+	0xee, 0xf5, 0xc8, 0x2c, 0xcf, 0x7b, 0xbb, 0xfa, 0xef, 0xb2, 0xff, 0x17, 0xbd, 0xad, 0x55, 0x47,
+	0x9b, 0x8c, 0xa8, 0xf1, 0xe6, 0x24, 0x14, 0x13, 0x05, 0x23, 0xfa, 0xee, 0xf6, 0x3e, 0x81, 0x27,
+	0x71, 0xd6, 0x5d, 0xd9, 0x65, 0xbf, 0xaf, 0x70, 0x56, 0x4a, 0x73, 0x68, 0xd3, 0x22, 0xf8, 0x9b,
+	0x36, 0x09, 0xe0, 0xf5, 0x8c, 0xc8, 0xbf, 0x16, 0x70, 0x75, 0x60, 0x7b, 0xcc, 0xc6, 0x66, 0x3b,
+	0x8f, 0xf1, 0x37, 0xbc, 0x7b, 0xc1, 0xb5, 0x1f, 0xf1, 0xba, 0xd7, 0xb8, 0x4a, 0xf7, 0x73, 0x67,
+	0xd4, 0x09, 0x7b, 0x4d, 0x3b, 0xec, 0x6e, 0xa6, 0x85, 0x5d, 0xf3, 0xff, 0x97, 0xb2, 0xf7, 0x7d,
+	0x82, 0x12, 0xbe, 0xf1, 0xfd, 0x44, 0x5d, 0xee, 0xf7, 0xae, 0xcc, 0x4b, 0xdd, 0xd6, 0x09, 0x8a,
+	0xf7, 0xbd, 0xec, 0xc9, 0xf7, 0x7f, 0x96, 0xf7, 0x43, 0xdd, 0xe9, 0xe4, 0xfb, 0xde, 0x42, 0x59,
+	0x93, 0x0e, 0x8f, 0x73, 0x2e, 0x9c, 0x51, 0xef, 0x15, 0x9f, 0x2e, 0xf7, 0x19, 0x60, 0x98, 0x98,
+	0x87, 0x1b, 0x2d, 0x9f, 0xf2, 0xf7, 0x09, 0x5d, 0xdd, 0xee, 0xf9, 0x3f, 0x72, 0xef, 0xae, 0x4f,
+	0x73, 0x5e, 0xfa, 0xe4, 0x8e, 0x04, 0x87, 0xdd, 0x5f, 0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x60,
+	0x21, 0xf9, 0x4a, 0x27, 0x8f, 0xdd, 0xdc, 0x4c, 0xe4, 0x7d, 0x5a, 0x94, 0xba, 0xbf, 0x0a, 0x16,
+	0xf1, 0x5b, 0xb8, 0x85, 0x8d, 0xc5, 0x62, 0xb1, 0x46, 0x5b, 0x89, 0x7d, 0xf2, 0x7d, 0x3f, 0x7d,
+	0x2f, 0x76, 0x56, 0x09, 0xcb, 0xb6, 0xd2, 0x37, 0xdb, 0x5c, 0x95, 0xbc, 0x89, 0xc1, 0x56, 0x5e,
+	0xb7, 0xbd, 0xdd, 0xd6, 0xdf, 0x8a, 0xcf, 0x99, 0x7b, 0xff, 0x13, 0xb7, 0xb9, 0x33, 0x7e, 0xe5,
+	0x1d, 0xbb, 0xbe, 0xee, 0xef, 0xed, 0x5d, 0xdf, 0xad, 0xa4, 0xb5, 0xf9, 0x6e, 0xfd, 0x5f, 0xe4,
+	0xfe, 0xbf, 0xcc, 0x6d, 0xdf, 0x65, 0x82, 0x5c, 0xf7, 0xdd, 0xfd, 0xab, 0x37, 0xfa, 0x16, 0x57,
+	0x39, 0x07, 0x77, 0xfe, 0x09, 0xee, 0xef, 0x77, 0xe2, 0xe8, 0xec, 0x17, 0x5f, 0x49, 0xee, 0xf1,
+	0x7b, 0x98, 0xeb, 0xa7, 0xbd, 0x0c, 0xec, 0x9f, 0x79, 0xbc, 0xd1, 0x40, 0xa4, 0xee, 0xfd, 0xde,
+	0xd2, 0x92, 0x5e, 0xbc, 0xc2, 0x8a, 0x5b, 0xae, 0xec, 0x9c, 0x97, 0xbf, 0x6f, 0xf8, 0xa2, 0x2e,
+	0xb5, 0xbf, 0xc1, 0x37, 0x17, 0x8b, 0xaf, 0xad, 0xea, 0x36, 0x51, 0x2e, 0xfd, 0xf8, 0x5b, 0xe4,
+	0x3a, 0xb5, 0x71, 0xeb, 0x14, 0x8e, 0xd6, 0x36, 0xb8, 0xdf, 0x90, 0x11, 0x11, 0xf7, 0x6c, 0x9f,
+	0x6d, 0x45, 0x7a, 0x8b, 0xe9, 0xbe, 0xef, 0xbb, 0xfb, 0x31, 0xae, 0xe2, 0xbd, 0x31, 0xa5, 0x97,
+	0x9f, 0xdd, 0xef, 0x31, 0xcf, 0xe6, 0xce, 0xd4, 0x12, 0x5e, 0xd7, 0xbe, 0xc4, 0x92, 0xef, 0xbd,
+	0xfd, 0x96, 0xfa, 0xfb, 0x19, 0x7b, 0xae, 0xef, 0x5a, 0xb4, 0xea, 0x20, 0x7f, 0x34, 0xb1, 0x5c,
+	0xf7, 0xbd, 0x71, 0xc4, 0x82, 0x8d, 0xde, 0xe2, 0x5c, 0xae, 0xb5, 0xb4, 0x26, 0x10, 0xbd, 0xe7,
+	0xb8, 0x94, 0xf8, 0xbf, 0x71, 0x64, 0xa8, 0xb8, 0xb8, 0xb8, 0xa6, 0xa2, 0x39, 0xc3, 0x50, 0x56,
+	0x5d, 0x54, 0x5c, 0x9c, 0xfe, 0x4e, 0xe4, 0xce, 0xab, 0x2c, 0x4d, 0xe7, 0xb9, 0x0e, 0x5a, 0x7d,
+	0xfd, 0x2f, 0xe1, 0x02, 0xbd, 0xdd, 0xdd, 0xee, 0xf7, 0xf8, 0x4b, 0x77, 0xbb, 0xbb, 0xef, 0xd2,
+	0x72, 0x60, 0x94, 0xc4, 0xe5, 0xd9, 0x39, 0x31, 0x65, 0x7d, 0xd5, 0x8a, 0xd9, 0xc5, 0x6e, 0xf7,
+	0xf2, 0x04, 0x26, 0xa7, 0x6e, 0xef, 0x77, 0x77, 0xb5, 0xa5, 0x97, 0x7b, 0xfa, 0x26, 0xf7, 0xf2,
+	0x12, 0xf7, 0xf9, 0x84, 0x15, 0xb9, 0xe7, 0xb3, 0x5b, 0xdf, 0x24, 0x54, 0xb9, 0x62, 0x47, 0x3d,
+	0xdf, 0xb8, 0x50, 0x8f, 0x3e, 0xe3, 0xbe, 0x2c, 0x97, 0x67, 0x9f, 0xc1, 0xd2, 0xe2, 0xb2, 0xec,
+	0xbe, 0x5f, 0x0d, 0x44, 0xae, 0x16, 0x08, 0x6f, 0x6d, 0xf4, 0x97, 0x55, 0xe1, 0x14, 0x2b, 0x69,
+	0xc4, 0x73, 0x37, 0x1c, 0x5a, 0xd2, 0x93, 0xbc, 0x25, 0x97, 0x2e, 0xf7, 0xef, 0x04, 0x44, 0x74,
+	0xbd, 0x74, 0x58, 0x21, 0x2a, 0x4f, 0x7c, 0xbe, 0xa9, 0x7c, 0x80, 0xa8, 0x5a, 0xd3, 0xcb, 0xe7,
+	0xc9, 0x3b, 0x9c, 0xfc, 0x3b, 0xc2, 0x23, 0x0c, 0x96, 0xfb, 0x6a, 0x7f, 0x7b, 0xf2, 0x49, 0x2f,
+	0xbf, 0xe4, 0x2b, 0xbb, 0xbd, 0x6d, 0xe2, 0x04, 0xbb, 0xbb, 0xa5, 0x77, 0x4f, 0xd4, 0x10, 0x8a,
+	0x57, 0x8a, 0xe5, 0xbe, 0xdb, 0x04, 0x45, 0xbd, 0xfb, 0xc4, 0x77, 0x8e, 0x30, 0x81, 0xa2, 0xc4,
+	0x55, 0x6f, 0x7f, 0x10, 0x2c, 0x13, 0x97, 0x54, 0xeb, 0x2e, 0x33, 0xc2, 0x22, 0x47, 0x11, 0xe2,
+	0x5c, 0xc9, 0x8f, 0xf2, 0xfd, 0xe3, 0x32, 0x8c, 0xef, 0x5a, 0xde, 0xee, 0x2b, 0x57, 0x7c, 0xbe,
+	0x99, 0x86, 0x02, 0x30, 0xea, 0x10, 0x14, 0xa9, 0x58, 0x85, 0x06, 0xae, 0x75, 0x17, 0x2b, 0x78,
+	0x1a, 0x51, 0xc8, 0xfa, 0xda, 0xe4, 0x71, 0x1f, 0x77, 0x73, 0xf1, 0x15, 0xab, 0xdd, 0xdf, 0xdb,
+	0x3e, 0xef, 0xbe, 0xb4, 0x84, 0x09, 0x77, 0xef, 0x79, 0x7f, 0xd7, 0xdd, 0x1b, 0x66, 0x18, 0xef,
+	0xeb, 0x17, 0xbb, 0xf3, 0xe6, 0xff, 0x17, 0x72, 0xe0, 0xdf, 0x97, 0xf8, 0x43, 0x85, 0xcb, 0x7d,
+	0xf0, 0x84, 0x5c, 0xb8, 0x5c, 0xbb, 0x77, 0x39, 0x27, 0x92, 0xb4, 0xaf, 0x05, 0x77, 0xde, 0x91,
+	0xed, 0xf7, 0x8f, 0xfb, 0x63, 0xc9, 0x2c, 0xb4, 0x7f, 0xd0, 0x42, 0xec, 0x7d, 0x66, 0x6e, 0xef,
+	0x5c, 0x96, 0x4e, 0xef, 0x2f, 0xfd, 0xcb, 0x97, 0xcc, 0xd0, 0xb1, 0x99, 0x02, 0x9d, 0xcf, 0x57,
+	0x72, 0x65, 0xab, 0x6c, 0x57, 0x76, 0xab, 0x2c, 0xc5, 0x6a, 0xff, 0x14, 0xb5, 0xe2, 0xc5, 0x0e,
+	0xbc, 0xbe, 0x5e, 0xfe, 0x5d, 0xf1, 0x82, 0x81, 0x75, 0xf7, 0xd5, 0x5f, 0xf1, 0xfc, 0x1a, 0x11,
+	0x56, 0x90, 0x62, 0x0a, 0x82, 0xb4, 0x9a, 0xa9, 0xac, 0xf2, 0xf2, 0xed, 0x38, 0x92, 0xb6, 0x33,
+	0x69, 0xe7, 0xfc, 0xd9, 0x3c, 0xb0, 0x9b, 0x4d, 0x7b, 0xcb, 0x7b, 0xed, 0xfe, 0xa8, 0xad, 0x97,
+	0x77, 0xb5, 0xe8, 0x21, 0xdd, 0x9b, 0xdd, 0xee, 0xef, 0xdf, 0xf1, 0x24, 0x6d, 0x89, 0xd8, 0x9d,
+	0x89, 0xd8, 0x96, 0x58, 0x26, 0x1a, 0x93, 0xfb, 0xbb, 0x9f, 0x88, 0xbe, 0xfe, 0xef, 0x27, 0xa5,
+	0xfe, 0x4f, 0xc7, 0x14, 0x72, 0xae, 0xba, 0x09, 0x0b, 0xbb, 0xbb, 0xb8, 0xad, 0xfc, 0x26, 0x09,
+	0xc4, 0x3b, 0xcf, 0xdf, 0x73, 0x7e, 0xf6, 0x2d, 0x12, 0xbc, 0x78, 0x74, 0x71, 0x4f, 0xf4, 0xdd,
+	0x6a, 0x25, 0xf8, 0x91, 0xcf, 0x09, 0x09, 0x04, 0x59, 0x7d, 0xe2, 0xdb, 0x61, 0xa1, 0xc1, 0x38,
+	0x2a, 0x9f, 0x93, 0xbf, 0xc7, 0x72, 0x28, 0xe2, 0x8d, 0xdc, 0x57, 0x2a, 0x79, 0xb0, 0xa5, 0x76,
+	0x41, 0x62, 0xbf, 0xe8, 0x10, 0xf7, 0x76, 0xaf, 0x37, 0x73, 0xf2, 0x97, 0xff, 0x51, 0xf7, 0xba,
+	0x6e, 0xf7, 0xdd, 0xfb, 0x84, 0x06, 0x71, 0x47, 0x79, 0x7e, 0xef, 0xd9, 0x4a, 0x70, 0x81, 0x78,
+	0x7f, 0x9c, 0x82, 0x6f, 0xbb, 0xdc, 0xfe, 0xb2, 0x84, 0x30, 0x4b, 0x77, 0xbb, 0xd6, 0x3c, 0xa7,
+	0xff, 0x7a, 0x8b, 0x36, 0x5c, 0xc9, 0xa6, 0xe4, 0xc1, 0x5a, 0xe0, 0xe0, 0x22, 0x28, 0x21, 0x08,
+	0xf2, 0x36, 0x3a, 0x2a, 0xb1, 0xff, 0xcf, 0xfd, 0x04, 0x4c, 0x7b, 0xde, 0x4f, 0xac, 0x3b, 0xfa,
+	0x09, 0x19, 0xf7, 0x77, 0xe4, 0xf5, 0xff, 0xa0, 0x4c, 0x76, 0xab, 0x5a, 0xfb, 0xe8, 0xdd, 0x57,
+	0xb8, 0x2a, 0xde, 0x78, 0x2e, 0x37, 0x4e, 0xd7, 0xbd, 0x4c, 0x5c, 0xb5, 0x5a, 0xe4, 0xff, 0x12,
+	0x21, 0xb2, 0x7f, 0x6d, 0x7a, 0x89, 0xee, 0x72, 0x27, 0xf3, 0xaf, 0xc4, 0xdd, 0x8a, 0x3e, 0xcc,
+	0xfe, 0x8a, 0x65, 0x1e, 0xad, 0x7a, 0x82, 0x5b, 0xbd, 0x41, 0xd5, 0x8e, 0xc6, 0x64, 0x52, 0xaf,
+	0x19, 0x26, 0xbd, 0x9b, 0xbb, 0xf7, 0x7b, 0xdf, 0xb6, 0x30, 0xe2, 0xb2, 0xdd, 0xa7, 0x77, 0x97,
+	0x37, 0xe5, 0xef, 0xf8, 0x92, 0x3b, 0xbe, 0xef, 0xf4, 0x3a, 0x7b, 0x1d, 0xc7, 0x57, 0xd5, 0x6a,
+	0xf7, 0x7f, 0x43, 0xf8, 0xbe, 0xf7, 0x8a, 0xcb, 0xcb, 0x7e, 0x82, 0x9d, 0xc5, 0x7b, 0xbb, 0xbb,
+	0xef, 0x78, 0xb5, 0x9d, 0x31, 0x21, 0x43, 0x6e, 0xf5, 0x37, 0x24, 0xfd, 0xdd, 0xdf, 0xac, 0xdc,
+	0xd3, 0xaf, 0xb2, 0xf8, 0x45, 0x62, 0x3d, 0x17, 0xfe, 0x94, 0x49, 0xef, 0x77, 0xbf, 0xe3, 0xa6,
+	0x25, 0xbb, 0xde, 0xef, 0x7e, 0x5b, 0xbd, 0xfd, 0xc9, 0x97, 0x16, 0x2b, 0xdd, 0x48, 0x7e, 0x7f,
+	0xd4, 0x48, 0x85, 0xb3, 0xff, 0x13, 0xfb, 0xab, 0x3b, 0x08, 0x15, 0xef, 0xdd, 0xde, 0xe7, 0xfd,
+	0x22, 0xee, 0xf5, 0xa8, 0x2c, 0x23, 0xee, 0xf7, 0xde, 0xf8, 0x6f, 0x25, 0x45, 0x9e, 0xee, 0xef,
+	0x77, 0xf4, 0x33, 0xb9, 0xfb, 0xee, 0xf6, 0xf7, 0xdf, 0xb8, 0x44, 0x8f, 0xbb, 0xbb, 0xbb, 0xbb,
+	0xbd, 0xe9, 0x88, 0x62, 0x09, 0x77, 0xbb, 0xbe, 0xf1, 0x25, 0x71, 0xd7, 0x1b, 0x3f, 0x13, 0x88,
+	0x12, 0xbd, 0x7c, 0x7b, 0x7e, 0xe1, 0x05, 0xa5, 0xd7, 0x7e, 0xeb, 0x97, 0xd8, 0x8b, 0xbf, 0xb3,
+	0x7b, 0xe9, 0x41, 0x20, 0xb7, 0x7b, 0xc1, 0xf3, 0x02, 0xd2, 0xee, 0xef, 0x7d, 0x74, 0x56, 0x13,
+	0x15, 0xbb, 0xde, 0xfd, 0x7a, 0xeb, 0x7d, 0x7e, 0x27, 0x6e, 0xef, 0x15, 0xbc, 0x9e, 0x9b, 0xfe,
+	0x14, 0x37, 0xe2, 0xf9, 0xfc, 0xbb, 0xfd, 0xbb, 0xbb, 0xfe, 0x6e, 0x27, 0x43, 0x56, 0x5f, 0x62,
+	0xb6, 0x82, 0x52, 0x99, 0xb1, 0x7c, 0xbb, 0xf1, 0x67, 0x47, 0x1a, 0x54, 0x1e, 0xd8, 0x42, 0x4c,
+	0xac, 0x55, 0xc5, 0xdd, 0xd0, 0x7b, 0x3e, 0x2f, 0xdb, 0x36, 0x8d, 0xfc, 0x54, 0x12, 0x5d, 0xad,
+	0xb2, 0xfd, 0x76, 0xd9, 0x79, 0x2d, 0xfb, 0x84, 0x2e, 0xf9, 0xe8, 0xf9, 0xaf, 0xfc, 0x14, 0x5d,
+	0xf3, 0x13, 0x7d, 0x8d, 0x64, 0xdd, 0x55, 0xbb, 0xde, 0xe8, 0xac, 0x5d, 0xef, 0xbb, 0xbf, 0xff,
+	0x77, 0xbb, 0x17, 0xc8, 0x5b, 0xdd, 0x6f, 0xd5, 0xa1, 0x0c, 0x65, 0xf7, 0xf5, 0x13, 0x52, 0xdd,
+	0xa8, 0xbd, 0x25, 0xb2, 0x57, 0x26, 0x4f, 0xaa, 0xcb, 0x64, 0xfc, 0x90, 0x50, 0x25, 0xde, 0xee,
+	0xfe, 0x1e, 0xb3, 0x64, 0x4e, 0xef, 0xc0, 0x00,
+};
+
+/*
+ * The page of test_blink_vdecgpu: the four frames of vid_h264 decoded by
+ * WebCodecs (H.264 in Annex B, no description), each frame's bytes
+ * (copyTo) summed, so that frames that came through the GPU process's
+ * memory can be told from those decoded in the renderer by their value
+ * alone: the title is "vd dec=<frames> <width>x<height> h=<the sums>".
+ * The stream is 320x192, configured as 1280x720: the media library puts
+ * the machine's decoders after the processor's for a stream below 360
+ * lines (DecoderSelector), and the size configured is what it looks at.
+ */
+LOCAL CONST char page_vdec[] =
+	"<!DOCTYPE html><html><head><title>vd</title></head><body><script>var r = [];"
+	"function done() { document.title = 'vd ' + r.join(' '); }"
+	"async function run() { try {"
+	" var b = new Uint8Array(await (await fetch('/vd.h264')).arrayBuffer());"
+	" var sizes = [5993, 675, 1214, 1230], at = 0, outs = 0, size = '', sums = [], wait = [];"
+	" var dec = new VideoDecoder({ output: function (f) { outs++; if (!size) size = f.codedWidth + 'x' + f.codedHeight;"
+	"  var buf = new Uint8Array(f.allocationSize()), i = outs - 1;"
+	"  wait.push(f.copyTo(buf).then(function () { var t = 0; for (var k = 0; k < buf.length; k++) t = (t + buf[k] * (k % 251 + 1)) % 1000000007;"
+	"   sums[i] = t; f.close(); })); },"
+	"  error: function (e) { r.push('decerr:' + e.message); } });"
+	" dec.configure({ codec: 'avc1.42c00d', codedWidth: 1280, codedHeight: 720, optimizeForLatency: true });"
+	" for (var i = 0; i < 4; i++) { dec.decode(new EncodedVideoChunk({ type: i == 0 ? 'key' : 'delta',"
+	"  timestamp: i * 33333, data: b.subarray(at, at + sizes[i]) })); at += sizes[i]; }"
+	" await dec.flush(); await Promise.all(wait);"
+	" r.push('dec=' + outs + ' ' + size + ' h=' + sums.join(','));"
+	"} catch (e) { r.push('err:' + e.message); } done(); }"
+	"run();"
+	"</script></body></html>";
+
 /*
  * The page of test_blink_codecs: WebCodecs -- whether VP8 is supported,
  * whether HEVC Main and Main 10 are (WebCodecs, canPlayType, MediaSource:
@@ -4327,6 +4932,13 @@ LOCAL CONST char page_print[] =
 	"window.onload = function () { setTimeout(function () {"
 	" window.print(); document.title = 'pr done ' + after; }, 500); };"
 	"</script></body></html>";
+
+/*
+ * The page of test_blink_urldrag: a title with a letter that XML writes
+ * escaped, so the object's name and its record show both
+ */
+LOCAL CONST char page_urldrag[] =
+	"<!DOCTYPE html><html><head><title>URLドラッグ &amp; 実身</title></head><body><p>ud</p></body></html>";
 
 /*
  * The page of test_blink_drag: a red box that may be dragged (it carries
@@ -4754,6 +5366,18 @@ LOCAL CONST char page_api2[] =
 	"</script></body></html>";
 
 /*
+ * The page of test_blink_storelog: a fetch through the HTTP cache, of an
+ * address of its own each time (so that the cache has something new to
+ * save at the end); the title says what came.
+ */
+LOCAL CONST char page_slog[] =
+	"<!DOCTYPE html><html><head><title>slog</title></head><body><script>"
+	"fetch('/slog.js?' + Date.now()).then(function (r) { return r.text(); })"
+	".then(function (t) { document.title = 'slog ' + t; })"
+	".catch(function (e) { document.title = 'slog err:' + e.name; });"
+	"</script></body></html>";
+
+/*
  * The page of test_blink_fsa: two buttons. The first saves "fsa-data"
  * into a file chosen with showSaveFilePicker(); the second reads the file
  * of showOpenFilePicker(). The title lists what each did.
@@ -5086,6 +5710,14 @@ LOCAL CONST char page_caret[] =
 	"function say() { document.title = 'i=' + i.value + ':' + i.selectionStart + '-' + i.selectionEnd"
 	" + ' t=' + t.value.replace('\\n', '/') + ':' + t.selectionStart + ' keys=' + n; }"
 	"var n = 0; addEventListener('keyup', function () { n++; say(); });"
+	"</script>";
+
+/* The page of test_blink_ctrll: a field that has the focus, which says each change of what it holds */
+LOCAL CONST char page_ctrll[] =
+	"<!doctype html><title>ctrl</title><body style='margin:0'>"
+	"<input id=i autofocus style='position:absolute;left:10px;top:10px;width:300px;height:30px'>"
+	"<script>var i = document.getElementById('i');"
+	"i.oninput = function () { new Image().src = '/fv' + encodeURIComponent(i.value); };"
 	"</script>";
 
 /*
@@ -5667,7 +6299,10 @@ LOCAL CONST char page_api3[] =
  * The page of test_blink_webgpu: an adapter and a device; a compute
  * shader doubling and adding one to four numbers, read back by mapping a
  * buffer; a canvas cleared green with a red triangle over its lower left
- * half, drawn into a 2D canvas and read there.
+ * half, drawn into a 2D canvas and read there. The canvas's texture of
+ * that frame, used again two frames later, must have been destroyed when
+ * the frame ended (a validation error in its submit), and the frame
+ * after it is drawn the same.
  */
 LOCAL CONST char page_wgpu[] =
 	"<!DOCTYPE html><html><head><title>wgpu</title></head><body style=\"margin:0\">"
@@ -5706,6 +6341,18 @@ LOCAL CONST char page_wgpu[] =
 	" var g = document.getElementById('d').getContext('2d'); g.drawImage(document.getElementById('c'), 0, 0);"
 	" function px(x, y) { var d = g.getImageData(x, y, 1, 1).data; return d[0] + '.' + d[1] + '.' + d[2]; }"
 	" r.push('px=' + px(8, 56) + '/' + px(56, 8)); r.push('fmt=' + fmt); r.push('errs=' + errs);"
+	" var t0 = ctx.getCurrentTexture(); var framed = await Promise.race(["
+	"  new Promise(function (f) { requestAnimationFrame(function () { requestAnimationFrame(function () { f(true); }); }); }),"
+	"  new Promise(function (f) { setTimeout(function () { f(false); }, 3000); })]);"
+	" if (!framed) { r.push('expired=noframe'); } else {"
+	"  var t1 = ctx.getCurrentTexture(); dev.pushErrorScope('validation');"
+	"  var e3 = dev.createCommandEncoder(); var p3 = e3.beginRenderPass({ colorAttachments: [{"
+	"   view: t0.createView(), clearValue: { r: 0, g: 0, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });"
+	"  p3.end(); dev.queue.submit([e3.finish()]);"
+	"  var ve = await dev.popErrorScope(); r.push('expired=' + (ve ? 'destroyed' : 'alive'));"
+	"  var e4 = dev.createCommandEncoder(); var p4 = e4.beginRenderPass({ colorAttachments: [{"
+	"   view: t1.createView(), clearValue: { r: 0, g: 0.5, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });"
+	"  p4.setPipeline(rp); p4.draw(3); p4.end(); dev.queue.submit([e4.finish()]); }"
 	" } catch (x) { r.push('err=' + x.name + ':' + x.message); } done(); }"
 	"run();</script></body></html>";
 
@@ -9929,16 +10576,19 @@ LOCAL CONST char page_wvplay[] =
 	"<script>\n"
 	"var v=document.getElementById('v'),over=false;\n"
 	"function done(t){if(over)return;over=true;document.title='wvplay '+t;fetch('/wvend');}\n"
-	"var ck=location.search=='?ck';\n"
+	"var ck=location.search.indexOf('ck')>=0,avc=location.search.indexOf('avc')>=0;\n"
+	"var want=+(new URLSearchParams(location.search).get('t')||3);\n"
 	"if(!window.shaka){done('noshaka');}else{shaka.polyfill.installAll();var p=new shaka.Player();\n"
 	"p.addEventListener('error',function(e){done('error '+e.detail.code);});\n"
 	"p.attach(v).then(function(){p.configure(ck?{drm:{clearKeys:{'feedf00deedeadbeeff0baadf00dd00d':"
 	"'00112233445566778899aabbccddeeff'}}}:{drm:{servers:{'com.widevine.alpha':"
 	"'https://cwip-shaka-proxy.appspot.com/no_auth'}}});\n"
+	"if(avc)p.configure({preferredVideoCodecs:['avc1']});\n"
 	"return p.load('https://storage.googleapis.com/shaka-demo-assets/angel-one-'+(ck?'clearkey':'widevine')+'/dash.mpd');})"
 	".then(function(){v.play();var n=0,iv=setInterval(function(){\n"
-	"if(v.currentTime>3){clearInterval(iv);done('ok t='+v.currentTime.toFixed(1)+' drm='+p.drmInfo().keySystem+"
-	"' size='+v.videoWidth+'x'+v.videoHeight);}\n"
+	"if(v.currentTime>want){clearInterval(iv);var a=p.getVariantTracks().filter(function(t){return t.active;})[0];"
+	"done('ok t='+v.currentTime.toFixed(1)+' drm='+p.drmInfo().keySystem+"
+	"' size='+v.videoWidth+'x'+v.videoHeight+' codec='+(a?a.videoCodec:'?'));}\n"
 	"else if(++n>240){clearInterval(iv);done('stuck t='+v.currentTime);}},500);})"
 	".catch(function(e){done('error '+(e.code||e));});}\n"
 	"</script>";
@@ -10205,6 +10855,18 @@ LOCAL void srv_one( INT s )
 		srv_put(s, num);
 		srv_put(s, "\r\nConnection: close\r\n\r\n");
 		srv_put(s, body);
+	} else if ( knl_strcmp(path, "/vd") == 0 ) {
+		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
+		srv_num(num, knl_strlen(page_vdec), 10);
+		srv_put(s, num);
+		srv_put(s, "\r\nConnection: close\r\n\r\n");
+		srv_put(s, page_vdec);
+	} else if ( knl_strcmp(path, "/vd.h264") == 0 ) {
+		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ");
+		srv_num(num, sizeof(vid_h264), 10);
+		srv_put(s, num);
+		srv_put(s, "\r\nConnection: close\r\n\r\n");
+		(void)so_send(s, vid_h264, sizeof(vid_h264), 0);
 	} else if ( knl_strcmp(path, "/wc") == 0 ) {
 		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
 		srv_num(num, knl_strlen(page_codecs), 10);
@@ -10217,6 +10879,12 @@ LOCAL void srv_one( INT s )
 		srv_put(s, num);
 		srv_put(s, "\r\nConnection: close\r\n\r\n");
 		srv_put(s, page_print);
+	} else if ( knl_strcmp(path, "/ud") == 0 ) {
+		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
+		srv_num(num, knl_strlen(page_urldrag), 10);
+		srv_put(s, num);
+		srv_put(s, "\r\nConnection: close\r\n\r\n");
+		srv_put(s, page_urldrag);
 	} else if ( knl_strcmp(path, "/dd") == 0 ) {
 		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
 		srv_num(num, knl_strlen(page_drag), 10);
@@ -10371,6 +11039,15 @@ LOCAL void srv_one( INT s )
 		srv_put(s, num);
 		srv_put(s, "\r\nConnection: close\r\n\r\n");
 		srv_put(s, body);
+	} else if ( knl_strcmp(path, "/slog") == 0 ) {
+		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
+		srv_num(num, knl_strlen(page_slog), 10);
+		srv_put(s, num);
+		srv_put(s, "\r\nConnection: close\r\n\r\n");
+		srv_put(s, page_slog);
+	} else if ( wv_prefix(path, "/slog.js") ) {
+		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: max-age=3600\r\n"
+			   "Access-Control-Allow-Origin: *\r\nContent-Length: 8\r\nConnection: close\r\n\r\nslogbody");
 	} else if ( knl_strcmp(path, "/fsa") == 0 ) {
 		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
 		srv_num(num, knl_strlen(page_fsa), 10);
@@ -10506,6 +11183,12 @@ LOCAL void srv_one( INT s )
 		srv_put(s, num);
 		srv_put(s, "\r\nConnection: close\r\n\r\n");
 		srv_put(s, page_caret);
+	} else if ( knl_strcmp(path, "/ctrl") == 0 ) {
+		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
+		srv_num(num, knl_strlen(page_ctrll), 10);
+		srv_put(s, num);
+		srv_put(s, "\r\nConnection: close\r\n\r\n");
+		srv_put(s, page_ctrll);
 	} else if ( knl_strcmp(path, "/ck") == 0 ) {
 		srv_put(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ");
 		srv_num(num, knl_strlen(page_cookie), 10);
@@ -11549,6 +12232,28 @@ LOCAL INT run_browser( CONST TS_UUID *page, CONST char *lines, CONST char *shot,
 		knl_strcpy(brarg + n, "process=single\n");
 		n += (INT)knl_strlen("process=single\n");
 	}
+	if ( boot_word("ktnodev") ) {
+		/*
+		 * the renderers shut out of the devices too (design 14.13.9): what
+		 * a test opens of the sound, the microphone and the cameras is the
+		 * browser's, and a call of a renderer's to a device is said as refused
+		 */
+		if ( n > 0 && brarg[n - 1] != '\n' ) brarg[n++] = '\n';
+		knl_strcpy(brarg + n, "sandbox_renderer=nodev\n");
+		n += (INT)knl_strlen("sandbox_renderer=nodev\n");
+	}
+	if ( boot_word("ktnowin") ) {
+		/* and out of the window layer: the tray, a share's pictures and the message line are the browser's */
+		if ( n > 0 && brarg[n - 1] != '\n' ) brarg[n++] = '\n';
+		knl_strcpy(brarg + n, "sandbox_renderer=nowin\n");
+		n += (INT)knl_strlen("sandbox_renderer=nowin\n");
+	}
+	if ( boot_word("ktnoobj") ) {
+		/* and out of the objects: the notifications, 印刷 and the files of speech recognition are the browser's */
+		if ( n > 0 && brarg[n - 1] != '\n' ) brarg[n++] = '\n';
+		knl_strcpy(brarg + n, "sandbox_renderer=noobj\n");
+		n += (INT)knl_strlen("sandbox_renderer=noobj\n");
+	}
 	/* the page's title into BRTITLE when the browser ends (read_title) */
 	if ( n > 0 && brarg[n - 1] != '\n' ) brarg[n++] = '\n';
 	knl_strcpy(brarg + n, "title=" BRTITLE "\n");
@@ -11981,7 +12686,7 @@ LOCAL void test_desk( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);			/* the first cabinet opened, and drawn */
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 
 	knl_memset(&an, 0, sizeof(an));
 	wm_show_pointer(TRUE);			/* the tests keep it off; this one watches it */
@@ -12169,7 +12874,7 @@ LOCAL void test_site( void )
 			tk_dly_tsk(100);
 		}
 		KT_ASSERT(i < 100);
-		tk_dly_tsk(1000);
+		KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	}
 	shot_then = site_clicks;
 #endif
@@ -12522,14 +13227,135 @@ LOCAL UW screen_px( INT x, INT y )
 	return ((UW *)( fb + (UBINT)y * spec.pitch ))[x] & 0x00FFFFFF;
 }
 
+/* The pixels of the work area near a colour, every 'step' pixels across and down */
+LOCAL INT count_px( CONST T_OBWPOS *wp, UW rgb, INT tol, INT step )
+{
+	INT	x, y, n = 0;
+
+	for ( y = wp->wtop + BAR_H; y < wp->wbottom; y += step ) {
+		for ( x = wp->wleft; x < wp->wright; x += step ) {
+			if ( near_rgb(screen_px(x, y), rgb, tol) ) n++;
+		}
+	}
+	return n;
+}
+
+/*
+ * What the screen shows, waited for: 'cond' reads the screen every 100 ms
+ * until it says that what is wanted is there, for at most 'ms'. A loaded
+ * machine draws and takes input later than an idle one, so a check looks
+ * until the state comes instead of once after a fixed time; it ends as
+ * soon as the state is there. What the last call of 'cond' read stays in
+ * 'arg' for the test to judge. The time waited, or -1 when it never came.
+ */
+#define SCREEN_WAIT	20000		/* the most a check waits for the screen */
+
+LOCAL INT screen_wait( BOOL (*cond)( void *arg ), void *arg, INT ms )
+{
+	INT	t;
+
+	for ( t = 0; !cond(arg); t += 100 ) {
+		if ( t >= ms ) return -1;
+		tk_dly_tsk(100);
+	}
+	return t;
+}
+
+/* A point of the work area (from its top left) and the colour it should have, within 'tol' */
+typedef struct {
+	INT	x, y;
+	UW	rgb;
+	INT	tol;
+} PX_AT;
+
+typedef struct {
+	CONST T_OBWPOS	*wp;
+	CONST PX_AT	*at;
+	INT		n;
+	UW		mask;		/* the points waited for (bit i: at[i]) */
+	UW		*got;		/* the pixels last read */
+} PX_WANT;
+
+#define PX_EVERY	0xFFFFFFFF	/* every point waited for */
+
+/* Whether every point waited for has its colour */
+LOCAL BOOL px_all( void *arg )
+{
+	PX_WANT	*w = (PX_WANT *)arg;
+	INT	i;
+	BOOL	all = TRUE;
+
+	for ( i = 0; i < w->n; i++ ) {
+		w->got[i] = screen_px(w->wp->wleft + w->at[i].x, w->wp->wtop + BAR_H + w->at[i].y);
+		if ( ( w->mask & ( 1U << i ) ) != 0 && !near_rgb(w->got[i], w->at[i].rgb, w->at[i].tol) ) all = FALSE;
+	}
+	return all;
+}
+
+/*
+ * The points looked at until each in 'mask' has its colour, for at most
+ * 'ms': ok[i] is 1 or 0 as the point was last read, and each is said
+ * with its name
+ */
+#define PX_MAX		8
+
+LOCAL void px_wait( CONST T_OBWPOS *wp, CONST PX_AT *at, INT n, UW mask, INT *ok, CONST char *CONST *name, INT ms )
+{
+	UW	got[PX_MAX];
+	PX_WANT	w;
+	INT	i, t;
+
+	w.wp = wp;
+	w.at = at;
+	w.n = ( n < PX_MAX ) ? n : PX_MAX;
+	w.mask = mask;
+	w.got = got;
+	t = screen_wait(px_all, &w, ms);
+	tm_printf((UB*)"  the points looked at for %d ms%s\n", ( t < 0 ) ? ms : t, ( t < 0 ) ? ", not all as wanted" : "");
+	for ( i = 0; i < w.n; i++ ) {
+		ok[i] = near_rgb(got[i], at[i].rgb, at[i].tol) ? 1 : 0;
+		tm_printf((UB*)"  %s: 0x%06x (0x%06x within %d)\n", name[i], got[i], at[i].rgb, at[i].tol);
+	}
+}
+
+/* Colours counted in the work area (count_px), and what the counts should come to */
+typedef struct {
+	CONST T_OBWPOS	*wp;
+	CONST UW	*rgb;
+	INT		n;
+	INT		*out;		/* the counts last made */
+	INT		tol, step;
+	INT		want;		/* PX_SOME: each > 0, PX_NONE: each 0 */
+} PX_COUNT;
+
+#define PX_SOME		1
+#define PX_NONE		0
+
+LOCAL BOOL px_counted( void *arg )
+{
+	PX_COUNT	*c = (PX_COUNT *)arg;
+	INT		i;
+	BOOL		all = TRUE;
+
+	for ( i = 0; i < c->n; i++ ) {
+		c->out[i] = count_px(c->wp, c->rgb[i], c->tol, c->step);
+		if ( ( c->want == PX_SOME ) ? ( c->out[i] <= 0 ) : ( c->out[i] != 0 ) ) all = FALSE;
+	}
+	return all;
+}
+
+#define BLINK_AT	( 3 + (INT)N_IMGS )	/* the box, the background, the images, the canvas */
+#define BLINK_TITLE	"JS 42 k=v1; j=2 L0"
+
 LOCAL void blink_check( CONST TS_UUID *page )
 {
+	PX_AT		at[BLINK_AT];
+	CONST char	*name[BLINK_AT];
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
-	UW		box, bg, px;
 	ID		k;
-	INT		i;
+	INT		i, ok[BLINK_AT];
 
 	for ( i = 0; i < (INT)N_IMGS; i++ ) blink_img[i] = -1;
 	blink_canvas = -1;
@@ -12539,22 +13365,37 @@ LOCAL void blink_check( CONST TS_UUID *page )
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	box = screen_px(wp.wleft + 40 + 100, wp.wtop + BAR_H + 150 + 50);
-	bg = screen_px(wp.wleft + 400, wp.wtop + BAR_H + 300);
-	tm_printf((UB*)"  work area at %d,%d: box 0x%06x, background 0x%06x\n",
-		  wp.wleft, wp.wtop, box, bg);
-	blink_box = ( box == 0x00C000 );
-	blink_bg = ( bg == 0xF0F0FF );
+	tm_printf((UB*)"  work area at %d,%d\n", wp.wleft, wp.wtop);
+	/* the box and the background, exactly */
+	at[0].x = 40 + 100;
+	at[0].y = 150 + 50;
+	at[0].rgb = 0x00C000;
+	at[0].tol = 0;
+	name[0] = "box";
+	at[1].x = 400;
+	at[1].y = 300;
+	at[1].rgb = 0xF0F0FF;
+	at[1].tol = 0;
+	name[1] = "background";
 	for ( i = 0; i < (INT)N_IMGS; i++ ) {
 		/* the middle of the image, 64 by 64 from (300 + 80 i, 150); JPEG within 8 */
-		px = screen_px(wp.wleft + 300 + 80 * i + 32, wp.wtop + BAR_H + 150 + 32);
-		tm_printf((UB*)"  image %s: 0x%06x (made of 0x%06x)\n", page_imgs[i].path, px, page_imgs[i].rgb);
-		blink_img[i] = near_rgb(px, page_imgs[i].rgb, 8) ? 1 : 0;
+		at[2 + i].x = 300 + 80 * i + 32;
+		at[2 + i].y = 150 + 32;
+		at[2 + i].rgb = page_imgs[i].rgb;
+		at[2 + i].tol = 8;
+		name[2 + i] = page_imgs[i].path;
 	}
 	/* what the page's script drew on its canvas (64 by 64 at (620, 150)) */
-	px = screen_px(wp.wleft + 620 + 32, wp.wtop + BAR_H + 150 + 32);
-	tm_printf((UB*)"  canvas: 0x%06x (drawn 0xfaa000)\n", px);
-	blink_canvas = near_rgb(px, 0xFAA000, 4) ? 1 : 0;
+	at[2 + N_IMGS].x = 620 + 32;
+	at[2 + N_IMGS].y = 150 + 32;
+	at[2 + N_IMGS].rgb = 0xFAA000;
+	at[2 + N_IMGS].tol = 4;
+	name[2 + N_IMGS] = "canvas";
+	px_wait(&wp, at, BLINK_AT, PX_EVERY, ok, name, SCREEN_WAIT);
+	blink_box = ok[0];
+	blink_bg = ok[1];
+	for ( i = 0; i < (INT)N_IMGS; i++ ) blink_img[i] = ok[2 + i];
+	blink_canvas = ok[2 + N_IMGS];
 }
 
 LOCAL void test_blink( void )
@@ -12572,7 +13413,7 @@ LOCAL void test_blink( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", "/boot/BLINK.PPM",
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=" BLINK_TITLE "\nquit=60000\n", "/boot/BLINK.PPM",
 				 blink_check), 0);
 	srv_end();
 	KT_ASSERT(srv_seen >= 2 && knl_strcmp(srv_path[0], "/b") == 0);
@@ -12587,7 +13428,7 @@ LOCAL void test_blink( void )
 	}
 	KT_ASSERT_EQ(blink_canvas, 1);
 	n = read_title();
-	KT_ASSERT(find_text(brmeta, n, "\"title\": \"JS 42 k=v1; j=2 L0\"") > 0);
+	KT_ASSERT(find_text(brmeta, n, "\"title\": \"" BLINK_TITLE "\"") > 0);
 	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
 }
 
@@ -12606,26 +13447,25 @@ LOCAL UW	img_want;			/* the colour looked for */
 LOCAL INT	img_seen = -1, img_red = -1, img_blue = -1, img_red2 = -1, img_blue2 = -1;
 LOCAL BOOL	img_click;			/* the check clicks and looks again */
 
-/* The pixels of the work area near a colour, every 'step' pixels across and down */
-LOCAL INT count_px( CONST T_OBWPOS *wp, UW rgb, INT tol, INT step )
+/* The large image at its own size: as asserted, red over 1000 and blue under a twentieth of it */
+LOCAL BOOL img_own_size( void *arg )
 {
-	INT	x, y, n = 0;
+	PX_COUNT	*c = (PX_COUNT *)arg;
 
-	for ( y = wp->wtop + BAR_H; y < wp->wbottom; y += step ) {
-		for ( x = wp->wleft; x < wp->wright; x += step ) {
-			if ( near_rgb(screen_px(x, y), rgb, tol) ) n++;
-		}
-	}
-	return n;
+	c->out[0] = count_px(c->wp, BIG_LEFT, 8, 4);
+	c->out[1] = count_px(c->wp, BIG_RIGHT, 8, 4);
+	return (BOOL)( c->out[0] > 1000 && c->out[1] * 20 < c->out[0] );
 }
 
 LOCAL void image_check( CONST TS_UUID *page )
 {
+	static CONST UW	halves[2] = { BIG_LEFT, BIG_RIGHT };
 	TS_UUID		win;
 	T_OBWPOS	wp;
+	PX_COUNT	c;
 	SZ		asz = 0;
 	ID		k;
-	INT		cx, cy, i;
+	INT		cx, cy, t, got[2];
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -12640,35 +13480,44 @@ LOCAL void image_check( CONST TS_UUID *page )
 	 * frame is on the screen: the window's work area stays unpainted
 	 * (black) until the renderer's first frame comes, which for the large
 	 * image (decoded and scaled down on the processor) can take longer
-	 * than the second waited. The image is looked for until it is drawn,
-	 * for at most four seconds (the browser ends 9 s after it is ready).
+	 * than the second waited. The image is looked for until it is drawn
+	 * (the browser runs until the check is done, "quitwhen=").
 	 */
 	if ( !img_click ) {
-		for ( i = 0; i < 40; i++ ) {
-			img_seen = count_px(&wp, img_want, 8, 1);
-			if ( img_seen > 0 ) break;
-			tk_dly_tsk(100);
-		}
-		tm_printf((UB*)"  0x%06x: %d pixels (%d ms more)\n", img_want, img_seen, i * 100);
+		c.wp = &wp;
+		c.rgb = &img_want;
+		c.n = 1;
+		c.out = got;
+		c.tol = 8;
+		c.step = 1;
+		c.want = PX_SOME;
+		t = screen_wait(px_counted, &c, SCREEN_WAIT);
+		img_seen = got[0];
+		tm_printf((UB*)"  0x%06x: %d pixels (%d ms more)\n", img_want, img_seen, ( t < 0 ) ? SCREEN_WAIT : t);
 		return;
 	}
-	for ( i = 0; i < 40; i++ ) {
-		img_red = count_px(&wp, BIG_LEFT, 8, 4);
-		img_blue = count_px(&wp, BIG_RIGHT, 8, 4);
-		if ( img_red > 0 && img_blue > 0 ) break;
-		tk_dly_tsk(100);
-	}
-	tm_printf((UB*)"  shrunk: red %d, blue %d (%d ms more)\n", img_red, img_blue, i * 100);
+	c.wp = &wp;
+	c.rgb = halves;
+	c.n = 2;
+	c.out = got;
+	c.tol = 8;
+	c.step = 4;
+	c.want = PX_SOME;
+	t = screen_wait(px_counted, &c, SCREEN_WAIT);
+	img_red = got[0];
+	img_blue = got[1];
+	tm_printf((UB*)"  shrunk: red %d, blue %d (%d ms more)\n", img_red, img_blue, ( t < 0 ) ? SCREEN_WAIT : t);
 	/* a click on the red half, a quarter of the way across */
 	cx = wp.wleft + ( wp.wright - wp.wleft ) / 4;
 	cy = wp.wtop + BAR_H + ( wp.wbottom - wp.wtop - BAR_H ) / 2;
 	hid_ev(HID_EV_MOVE, 0, cx, cy, 0, 0);
 	hid_ev(HID_EV_BTN_DOWN, 0, cx, cy, 0, 0);
 	hid_ev(HID_EV_BTN_UP, 0, cx, cy, 0, 0);
-	tk_dly_tsk(2000);
-	img_red2 = count_px(&wp, BIG_LEFT, 8, 4);
-	img_blue2 = count_px(&wp, BIG_RIGHT, 8, 4);
-	tm_printf((UB*)"  its own size: red %d, blue %d\n", img_red2, img_blue2);
+	/* shown at its own size around the click: red all over, hardly any blue */
+	t = screen_wait(img_own_size, &c, SCREEN_WAIT);
+	img_red2 = got[0];
+	img_blue2 = got[1];
+	tm_printf((UB*)"  its own size: red %d, blue %d (%d ms)\n", img_red2, img_blue2, ( t < 0 ) ? SCREEN_WAIT : t);
 }
 
 /* The desktop started for a test that gives the window input, and ended after it */
@@ -12682,7 +13531,7 @@ LOCAL BOOL desk_up( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	return (BOOL)( i < 100 );
 }
 
@@ -12733,7 +13582,7 @@ LOCAL void test_blink_image( void )
 		if ( !make_page(urls[i], &page) ) break;
 		img_want = page_imgs[i].rgb;
 		img_seen = -1;
-		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=5000\n", NULL, image_check), 0);
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=\nquit=40000\n", NULL, image_check), 0);
 		/* 16 by 16 drawn at its own size (JPEG within 8 of its colour) */
 		KT_ASSERT(img_seen >= 200 && img_seen <= 300);
 		KT_ASSERT_ER(ob_del_obj(&page), E_OK);
@@ -12742,7 +13591,7 @@ LOCAL void test_blink_image( void )
 	if ( make_page("http://127.0.0.1:18112/big.bmp", &page) ) {
 		/* the desktop takes the click and gives it to the window in front */
 		if ( desk_up() ) {
-			KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=9000\n", "/boot/BIGIMG.PPM",
+			KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=\nquit=60000\n", "/boot/BIGIMG.PPM",
 						 image_check), 0);
 			desk_down();
 		}
@@ -12805,6 +13654,91 @@ LOCAL BOOL asked_for( CONST char *p, INT ms )
 
 LOCAL BOOL	in_abc, in_kana, in_blank;
 
+/* One point of the work area waited for until it has its colour; the colour last read */
+LOCAL UW px_wait1( CONST T_OBWPOS *wp, INT x, INT y, UW rgb, INT tol, INT ms, CONST char *what )
+{
+	PX_AT	at;
+	PX_WANT	w;
+	UW	got = 0xFFFFFFFF;
+	INT	t;
+
+	at.x = x;
+	at.y = y;
+	at.rgb = rgb;
+	at.tol = tol;
+	w.wp = wp;
+	w.at = &at;
+	w.n = 1;
+	w.mask = PX_EVERY;
+	w.got = &got;
+	t = screen_wait(px_all, &w, ms);
+	tm_printf((UB*)"  %s: 0x%06x after %d ms (0x%06x wanted)\n", what, got, ( t < 0 ) ? ms : t, rgb);
+	return got;
+}
+
+/*
+ * The window's right bar: with 'up' FALSE, saying that the page is taller
+ * than the view and scrolled down; with 'up' TRUE, at the top of its track
+ * with the page's red top under (px, py) again
+ */
+typedef struct {
+	CONST TS_UUID	*win;
+	BOOL		up;
+	T_OBWBARS	bs;
+	INT		px, py;
+	UW		c;
+} IN_BAR;
+
+LOCAL BOOL in_bar_at( void *arg )
+{
+	IN_BAR	*b = (IN_BAR *)arg;
+	SZ	asz = 0;
+	ID	k;
+
+	knl_memset(&b->bs, 0, sizeof(b->bs));
+	k = ob_opn_obj(b->win, OB_OP_READ);
+	if ( k > 0 ) {
+		(void)ob_rea_rec(k, OB_WR_BARS, 0, &b->bs, sizeof(b->bs), &asz);
+		ob_cls_obj(k);
+	}
+	b->c = screen_px(b->px, b->py);
+	if ( !b->up ) return (BOOL)( b->bs.bar[OB_BAR_R].hi > b->bs.bar[OB_BAR_R].chi && b->bs.bar[OB_BAR_R].clo > 0 );
+	return (BOOL)( b->bs.bar[OB_BAR_R].clo == 0 && near_rgb(b->c, 0xC80000, 8) );
+}
+
+/*
+ * The focus ring of the field of "/f" (its box from (40, 100)) on the
+ * screen: a pixel of the ring's orange (0xe59700) across the box's top
+ * edge, where the border alone is grey (0x767676, 0x4f4f4f with the
+ * pointer over it)
+ */
+#define IN_RING_RGB	0xE59700
+
+typedef struct {
+	CONST T_OBWPOS	*wp;
+	UW		c;		/* the pixel with the least blue last read */
+} IN_RING;
+
+LOCAL BOOL in_ring( void *arg )
+{
+	IN_RING	*r = (IN_RING *)arg;
+	INT	x, y;
+	UW	p;
+
+	r->c = 0xFFFFFF;
+	for ( y = 96; y <= 104; y++ ) {
+		for ( x = 150; x < 230; x += 4 ) {
+			p = screen_px(r->wp->wleft + x, r->wp->wtop + BAR_H + y);
+			if ( ( p & 0xFF ) < ( r->c & 0xFF ) ) r->c = p;
+			if ( near_rgb(p, IN_RING_RGB, 0x20) ) {
+				r->c = p;
+				return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
 LOCAL void input_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
@@ -12812,7 +13746,7 @@ LOCAL void input_check( CONST TS_UUID *page )
 	SZ		asz = 0;
 	ID		k;
 	INT		fx, fy, px, py;
-	UW		c;
+	UW		c, ring;
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -12837,55 +13771,63 @@ LOCAL void input_check( CONST TS_UUID *page )
 	in_abc = asked_for("/r?q=abc", 8000);
 	tm_printf((UB*)"  typed and sent: %s\n", in_abc ? "/r?q=abc" : "(nothing)");
 
-	/* the wheel over the page */
-	tk_dly_tsk(1500);
-	c = screen_px(px, py);
+	/* the wheel over the page, once "/r" (red at its top) is on the screen */
+	c = px_wait1(&wp, 400, 150, 0xC80000, 8, SCREEN_WAIT, "before the wheel");
 	in_red = near_rgb(c, 0xC80000, 8) ? 1 : 0;
 	hid_ev(HID_EV_MOVE, 0, px, py, 0, 0);
 	hid_ev(HID_EV_WHEEL, HID_WHEEL_V, px, py, 0, -3);
-	tk_dly_tsk(1500);
-	tm_printf((UB*)"  before the wheel 0x%06x, after 0x%06x\n", c, screen_px(px, py));
-	in_blue = near_rgb(screen_px(px, py), 0x0000C8, 8) ? 1 : 0;
+	c = px_wait1(&wp, 400, 150, 0x0000C8, 8, SCREEN_WAIT, "after the wheel");
+	in_blue = near_rgb(c, 0x0000C8, 8) ? 1 : 0;
 
 	/* the window's bar: where the view is, and the track above the knob pressed */
 	{
-		T_OBWBARS	bs;
-		INT		bx = wp.wright + 4, by = wp.wtop + 4;
+		IN_BAR		b;
+		INT		bx = wp.wright + 4, by = wp.wtop + 4, t;
 
-		knl_memset(&bs, 0, sizeof(bs));
-		k = ob_opn_obj(&win, OB_OP_READ);
-		if ( k > 0 ) {
-			(void)ob_rea_rec(k, OB_WR_BARS, 0, &bs, sizeof(bs), &asz);
-			ob_cls_obj(k);
-		}
-		tm_printf((UB*)"  the bar: %d..%d of %d..%d\n", bs.bar[OB_BAR_R].clo, bs.bar[OB_BAR_R].chi,
-			  bs.bar[OB_BAR_R].lo, bs.bar[OB_BAR_R].hi);
-		in_bar = ( bs.bar[OB_BAR_R].hi > bs.bar[OB_BAR_R].chi && bs.bar[OB_BAR_R].clo > 0 ) ? 1 : 0;
+		b.win = &win;
+		b.px = px;
+		b.py = py;
+		b.up = FALSE;
+		t = screen_wait(in_bar_at, &b, SCREEN_WAIT);
+		tm_printf((UB*)"  the bar: %d..%d of %d..%d (%d ms)\n", b.bs.bar[OB_BAR_R].clo, b.bs.bar[OB_BAR_R].chi,
+			  b.bs.bar[OB_BAR_R].lo, b.bs.bar[OB_BAR_R].hi, ( t < 0 ) ? SCREEN_WAIT : t);
+		in_bar = ( t >= 0 ) ? 1 : 0;
 		/* halfway between the track's top and the knob's */
-		if ( bs.bar[OB_BAR_R].hi > 0 ) by = wp.wtop + ( wp.wbottom - wp.wtop ) * bs.bar[OB_BAR_R].clo / bs.bar[OB_BAR_R].hi / 2;
+		if ( b.bs.bar[OB_BAR_R].hi > 0 ) by = wp.wtop + ( wp.wbottom - wp.wtop ) * b.bs.bar[OB_BAR_R].clo / b.bs.bar[OB_BAR_R].hi / 2;
 		hid_ev(HID_EV_MOVE, 0, bx, by, 0, 0);
 		hid_ev(HID_EV_BTN_DOWN, 0, bx, by, 0, 0);
 		hid_ev(HID_EV_BTN_UP, 0, bx, by, 0, 0);
-		tk_dly_tsk(1500);
-		knl_memset(&bs, 0, sizeof(bs));
-		k = ob_opn_obj(&win, OB_OP_READ);
-		if ( k > 0 ) {
-			(void)ob_rea_rec(k, OB_WR_BARS, 0, &bs, sizeof(bs), &asz);
-			ob_cls_obj(k);
-		}
-		tm_printf((UB*)"  after the track pressed: %d..%d, 0x%06x\n", bs.bar[OB_BAR_R].clo,
-			  bs.bar[OB_BAR_R].chi, screen_px(px, py));
-		in_bar_up = ( bs.bar[OB_BAR_R].clo == 0
-			      && near_rgb(screen_px(px, py), 0xC80000, 8) ) ? 1 : 0;
+		b.up = TRUE;
+		t = screen_wait(in_bar_at, &b, SCREEN_WAIT);
+		tm_printf((UB*)"  after the track pressed: %d..%d, 0x%06x (%d ms)\n", b.bs.bar[OB_BAR_R].clo,
+			  b.bs.bar[OB_BAR_R].chi, b.c, ( t < 0 ) ? SCREEN_WAIT : t);
+		in_bar_up = ( t >= 0 ) ? 1 : 0;
 	}
 
-	/* back to the form; 日本語 in romaji */
+	/* back to the form ("/f", white where "/r" is red); 日本語 in romaji */
 	type_key(0x50, HID_MOD_LALT);
-	tk_dly_tsk(2000);
-	hid_ev(HID_EV_MOVE, 0, fx, fy, 0, 0);
-	hid_ev(HID_EV_BTN_DOWN, 0, fx, fy, 0, 0);
-	hid_ev(HID_EV_BTN_UP, 0, fx, fy, 0, 0);
-	tk_dly_tsk(300);
+	(void)px_wait1(&wp, 400, 150, 0xFFFFFF, 8, SCREEN_WAIT, "back on the form");
+	{
+		IN_RING		f;
+		INT		t;
+
+		f.wp = &wp;
+		(void)in_ring(&f);
+		ring = f.c;
+		hid_ev(HID_EV_MOVE, 0, fx, fy, 0, 0);
+		hid_ev(HID_EV_BTN_DOWN, 0, fx, fy, 0, 0);
+		hid_ev(HID_EV_BTN_UP, 0, fx, fy, 0, 0);
+		/*
+		 * a key goes to the converter only once the browser has been told by
+		 * the renderer that a field has the focus (BrEngine::editable); until
+		 * then it goes to the page as it is. Told in the renderer's state
+		 * that goes with the frame that shows the focus
+		 */
+		t = screen_wait(in_ring, &f, SCREEN_WAIT);
+		tm_printf((UB*)"  the field's edge before the press 0x%06x, focused 0x%06x (%d ms)\n", ring, f.c,
+			  ( t < 0 ) ? SCREEN_WAIT : t);
+		tk_dly_tsk(300);
+	}
 	(void)wm_msg_mode(WM_MODE_ROMAN);
 	type_key(0x04, 0);
 	type_key(0x0C, 0);
@@ -12898,7 +13840,7 @@ LOCAL void input_check( CONST TS_UUID *page )
 	tm_printf((UB*)"  converted and sent: %s\n", in_kana ? "/r?q=abc%E3%81%82%E3%81%84" : "(nothing)");
 
 	/* a link to be opened in another window, with no opener: a browser of its own asks for it */
-	tk_dly_tsk(1500);
+	(void)px_wait1(&wp, 400, 150, 0xC80000, 8, SCREEN_WAIT, "the result shown");
 	{
 		SYSTIM	t0, t1;
 
@@ -12938,7 +13880,7 @@ LOCAL void test_blink_input( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	in_abc = in_kana = in_blank = FALSE;
 	in_red = in_blue = in_bar = in_bar_up = -1;
 	KT_ASSERT_EQ(run_browser(&page, "trace\nready=" BRREADY "\nquit=60000\napart=quit=4000\n", "/boot/BINPUT.PPM",
@@ -13080,7 +14022,7 @@ LOCAL void test_blink_caret( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=20000\n", NULL, caret_field), 0);
 	n = read_title();
 	tm_printf((UB *)"  in 英語: %s\n", brmeta);
@@ -13096,6 +14038,142 @@ LOCAL void test_blink_caret( void )
 	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=18000\n", NULL, caret_address), 0);
 	tm_printf((UB *)"  the address edited: %s\n", caret_addr ? "/xaret" : "(not asked for)");
 	KT_ASSERT(caret_addr);
+	dt_quit();
+	wm_update();
+	srv_end();
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+}
+
+/*
+ * Ctrl+L while a field of the page has the focus (BROWSER_BLINK=1): the
+ * keys come as a keyboard gives them, Ctrl as a key of its own before L
+ * and let go after it. The page "/ctrl" asks for "/fv<the field's value>"
+ * at each change of its field. "a" typed after a press on the field goes
+ * there ("/fva"); then Ctrl+L takes the address, End and "x" make it
+ * "/ctrlx" and Enter goes there; nothing more reaches the field. In 英語;
+ * again in 日本語 (romaji), the mode changed just before Ctrl+L; with the
+ * keys on QEMU's USB keyboard, through the keyboard's reports and what
+ * the attributes do with them; and over the whole screen (F11), where the
+ * panel is hidden: Ctrl+L brings the window back so that its address is
+ * seen as it is typed.
+ */
+LOCAL BOOL	ctrll_field, ctrll_addr, ctrll_leak, ctrll_jp, ctrll_usb;
+LOCAL BOOL	ctrll_full, ctrll_was_full, ctrll_now_full;
+LOCAL INT	ctrll_from;
+
+/* Whether the page's window is over the whole screen now */
+LOCAL BOOL ctrll_window_full( CONST TS_UUID *page )
+{
+	TS_UUID		win;
+	T_OBWPOS	wp;
+	SZ		asz = 0;
+	ID		k;
+
+	if ( !window_of(page, &win) ) return FALSE;
+	k = ob_opn_obj(&win, OB_OP_READ);
+	if ( k <= 0 ) return FALSE;
+	knl_memset(&wp, 0, sizeof(wp));
+	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
+	ob_cls_obj(k);
+	return (BOOL)( ( wp.flags & OB_WP_FULL ) != 0 );
+}
+
+/* Keys pressed on QEMU's USB keyboard (the monitor's sendkey): the report as a keyboard sends it */
+LOCAL void ctrll_send( CONST char *keys )
+{
+	tm_printf((UB *)"KTEST QMP {\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":"
+		  "\"sendkey %s\"}}\n", keys);
+	tk_dly_tsk(400);
+}
+
+LOCAL void ctrll_keys( CONST TS_UUID *page )
+{
+	INT	i;
+
+	ctrll_from = srv_seen;
+	(void)wm_msg_mode(WM_MODE_ALPH | WM_MODE_ROMAN);
+	caret_press(page);
+	if ( ctrll_usb ) {
+		ctrll_send("a");
+	} else {
+		type_key(0x04, 0);			/* a: the field's */
+	}
+	ctrll_field = asked_for("/fva", 8000);
+	if ( ctrll_jp ) (void)wm_msg_mode(WM_MODE_ROMAN);
+	if ( ctrll_full ) {
+		type_key(0x44, 0);			/* F11: over the whole screen, the panel hidden */
+		tk_dly_tsk(1500);
+		ctrll_was_full = ctrll_window_full(page);
+	}
+	tk_dly_tsk(200);
+	if ( ctrll_usb ) {
+		ctrll_send("ctrl-l");
+		tk_dly_tsk(300);
+		ctrll_send("end");
+		ctrll_send("x");
+		ctrll_send("ret");
+	} else {
+		hid_ev(HID_EV_KEY_DOWN, 0xE0, 0, 0, HID_MOD_LCTRL, 0);	/* Ctrl held */
+		type_key(0x0F, HID_MOD_LCTRL);		/* L */
+		hid_ev(HID_EV_KEY_UP, 0xE0, 0, 0, 0, 0);
+		tk_dly_tsk(ctrll_full ? 1500 : 300);
+		if ( ctrll_full ) ctrll_now_full = ctrll_window_full(page);
+		type_key(KC_END, 0);
+		type_key(0x1B, 0);			/* x */
+		type_key(0x28, 0);			/* Enter */
+	}
+	ctrll_addr = asked_for("/ctrlx", 8000);
+	ctrll_leak = FALSE;
+	for ( i = ctrll_from; i < srv_seen && i < SEEN_MAX; i++ ) {
+		if ( srv_path[i][0] == '/' && srv_path[i][1] == 'f' && srv_path[i][2] == 'v'
+		  && knl_strcmp(srv_path[i], "/fva") != 0 ) {
+			tm_printf((UB *)"  the field had: %s\n", srv_path[i]);
+			ctrll_leak = TRUE;
+		}
+	}
+	(void)wm_msg_mode(WM_MODE_ALPH | WM_MODE_ROMAN);
+}
+
+LOCAL void test_blink_ctrll( void )
+{
+	T_FSTAT	st;
+	TS_UUID	page, d;
+	INT	i, pass;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( !make_page("http://127.0.0.1:18343/ctrl", &page) ) return;
+	if ( !srv_start(HTTP_PORT + 263) ) {
+		(void)ob_del_obj(&page);
+		KT_SKIP("no network stack");
+	}
+	KT_ASSERT_ER(dt_start(), E_OK);
+	for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) {
+		tk_dly_tsk(100);
+	}
+	KT_ASSERT(i < 100);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
+	for ( pass = 0; pass < 4; pass++ ) {
+		ctrll_jp = ( pass == 1 );
+		ctrll_usb = ( pass == 2 );
+		ctrll_full = ( pass == 3 );
+		ctrll_field = ctrll_addr = ctrll_leak = ctrll_was_full = ctrll_now_full = FALSE;
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=24000\n", NULL, ctrll_keys), 0);
+		tm_printf((UB *)"  %s: the field %s, the address %s%s\n",
+			  ctrll_full ? "全画面" : ctrll_usb ? "USB のキーボード" : ctrll_jp ? "日本語" : "英語",
+			  ctrll_field ? "typed in" : "not typed in", ctrll_addr ? "/ctrlx" : "(not asked for)",
+			  ctrll_leak ? ", and the field took keys after Ctrl+L" : "");
+		KT_ASSERT(ctrll_field);
+		KT_ASSERT(ctrll_addr);
+		KT_ASSERT(!ctrll_leak);
+		if ( ctrll_full ) {
+			tm_printf((UB *)"  全画面: before Ctrl+L %s, after it %s\n", ctrll_was_full ? "full" : "not full",
+				  ctrll_now_full ? "still full" : "in its window");
+			KT_ASSERT(ctrll_was_full);
+			KT_ASSERT(!ctrll_now_full);
+		}
+	}
 	dt_quit();
 	wm_update();
 	srv_end();
@@ -13156,7 +14234,7 @@ LOCAL void test_blink_hwheel( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=25000\n", "/boot/BHWHEEL.PPM", hwheel_check), 0);
 	dt_quit();
 	wm_update();
@@ -13292,7 +14370,7 @@ LOCAL void test_blink_barstep( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	bs_end[0] = bs_end[1] = -1;
 	bs_back[0] = bs_back[1] = bs_late[0] = bs_late[1] = -1;
 	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=25000\n", "/boot/BBARSTEP.PPM", barstep_check), 0);
@@ -13347,13 +14425,27 @@ LOCAL void hide_count( CONST T_OBWPOS *wp, CONST UW *rgb, INT n, INT *out, CONST
 	tm_printf((UB*)"\n");
 }
 
+/* After the wheel: no pixel of the band ('arg', PX_NONE) and some of each image in the view */
+LOCAL BOOL hide_scrolled( void *arg )
+{
+	PX_COUNT	img = *(PX_COUNT *)arg;
+
+	img.rgb = hide_img;
+	img.n = 3;
+	img.out = hide_imgs[hide_run];
+	img.want = PX_SOME;
+	/* both counted each time, so that what is judged is from the same look */
+	return (BOOL)( px_counted(arg) & px_counted(&img) );
+}
+
 LOCAL void hide_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
 	T_OBWPOS	wp;
+	PX_COUNT	c;
 	SZ		asz = 0;
 	ID		k;
-	INT		i, px, py;
+	INT		i, t, px, py;
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -13363,7 +14455,17 @@ LOCAL void hide_check( CONST TS_UUID *page )
 	ob_cls_obj(k);
 	px = wp.wleft + 360;
 	py = wp.wtop + BAR_H + 330;
-	tk_dly_tsk(1500);
+	/* every box of the band drawn */
+	knl_memset(&c, 0, sizeof(c));
+	c.wp = &wp;
+	c.tol = 8;
+	c.step = 2;
+	c.rgb = hide_box;
+	c.n = HIDE_BOXES;
+	c.out = hide_before[hide_run];
+	c.want = PX_SOME;
+	t = screen_wait(px_counted, &c, SCREEN_WAIT);
+	tm_printf((UB*)"  the band looked for %d ms\n", ( t < 0 ) ? SCREEN_WAIT : t);
 	hide_count(&wp, hide_box, HIDE_BOXES, hide_before[hide_run], "the band before");
 	hid_ev(HID_EV_MOVE, 0, px, py, 0, 0);
 	tk_dly_tsk(300);
@@ -13371,23 +14473,43 @@ LOCAL void hide_check( CONST TS_UUID *page )
 		hid_ev(HID_EV_WHEEL, HID_WHEEL_V, px, py, 0, -1);
 		tk_dly_tsk(300);
 	}
-	tk_dly_tsk(3000);
+	/* no pixel of the band left, and every image of the rows in the view drawn */
+	c.out = hide_after[hide_run];
+	c.want = PX_NONE;
+	t = screen_wait(hide_scrolled, &c, SCREEN_WAIT);
+	tm_printf((UB*)"  the band gone and the images looked for %d ms\n", ( t < 0 ) ? SCREEN_WAIT : t);
 	hide_count(&wp, hide_box, HIDE_BOXES, hide_after[hide_run], "the band after the wheel");
 	hide_count(&wp, hide_img, 3, hide_imgs[hide_run], "the images in the view");
 	hid_ev(HID_EV_BTN_DOWN, 0, px, py, 0, 0);
 	hid_ev(HID_EV_BTN_UP, 0, px, py, 0, 0);
-	tk_dly_tsk(350);
+	/*
+	 * the pop-up is on the screen from the frame after the click is taken
+	 * until 700 ms after it: looked at as soon as both its boxes are seen,
+	 * since a renderer drawing on the GPU of a loaded machine takes longer
+	 * than a fixed wait to show that frame
+	 */
+	for ( i = 0; i < 40; i++ ) {
+		tk_dly_tsk(50);
+		if ( count_px(&wp, hide_pop[0], 8, 2) > 0 && count_px(&wp, hide_pop[1], 8, 2) > 0 ) break;
+	}
+	tm_printf((UB*)"  the pop-up looked for %d ms\n", ( i + 1 ) * 50);
 	hide_count(&wp, hide_pop, 2, hide_pop_on[hide_run], "the pop-up shown");
-	tk_dly_tsk(2500);
+	/* no pixel of the pop-up left once it has gone */
+	c.rgb = hide_pop;
+	c.n = 2;
+	c.out = hide_pop_off[hide_run];
+	c.want = PX_NONE;
+	t = screen_wait(px_counted, &c, SCREEN_WAIT);
+	tm_printf((UB*)"  the pop-up's going looked for %d ms\n", ( t < 0 ) ? SCREEN_WAIT : t);
 	hide_count(&wp, hide_pop, 2, hide_pop_off[hide_run], "the pop-up gone");
 }
 
 LOCAL void test_blink_hide( void )
 {
 	static CONST char *CONST lines[HIDE_RUNS] = {
-		"check=" HIDE_CHECK "\nready=" BRREADY "\nquit=45000\n",
-		"gpu=on\nready=" BRREADY "\nquit=45000\n",
-		"process=single\nready=" BRREADY "\nquit=45000\n",
+		"check=" HIDE_CHECK "\nready=" BRREADY "\nquitwhen=\nquit=90000\n",
+		"gpu=on\nready=" BRREADY "\nquitwhen=\nquit=90000\n",
+		"process=single\nready=" BRREADY "\nquitwhen=\nquit=90000\n",
 	};
 	static CONST char *CONST shots[HIDE_RUNS] = { "/boot/BHIDE0.PPM", "/boot/BHIDE1.PPM", "/boot/BHIDE2.PPM" };
 	T_FSTAT	st;
@@ -13408,7 +14530,7 @@ LOCAL void test_blink_hide( void )
 		tk_dly_tsk(100);
 	}
 	KT_ASSERT(i < 100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	(void)fs_unlink(HIDE_CHECK);
 	knl_memset(hide_before, 0xFF, sizeof(hide_before));
 	knl_memset(hide_after, 0xFF, sizeof(hide_after));
@@ -13530,7 +14652,8 @@ LOCAL void test_blink_keep( void )
 		KT_SKIP("no network stack");
 	}
 	srv_body[0] = '\0';
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=6000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=posted q=abc&r=%E6%97%A5%E6%9C%AC\nquit=60000\n",
+				 NULL, NULL), 0);
 	for ( i = 0; i < srv_seen && i < SEEN_MAX; i++ ) {
 		if ( knl_strcmp(srv_path[i], "/p") == 0 ) posted = TRUE;
 	}
@@ -13648,14 +14771,14 @@ LOCAL void test_blink_cookieshare( void )
 	KT_ASSERT(find_text(brmeta, n, "SIDJS=login") > 0);
 
 	/* a browser started later, in the same session */
-	KT_ASSERT_EQ(run_browser(&c, "ready=" BRREADY "\nquit=3000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&c, "ready=" BRREADY "\nquitwhen=SIDJS=login\nquitwhen=SS=sess\nquit=60000\n", NULL, NULL), 0);
 	n = read_title();
 	tm_printf((UB *)"  later: %s\n", brmeta);
 	KT_ASSERT(find_text(brmeta, n, "SIDJS=login") > 0);
 	KT_ASSERT(find_text(brmeta, n, "SS=sess") > 0);
 
 	/* and after the machine started again */
-	KT_ASSERT_EQ(run_browser(&c, "ready=" BRREADY "\nquit=3000\nnewboot\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&c, "ready=" BRREADY "\nquitwhen=SIDJS=login\nquit=60000\nnewboot\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	tm_printf((UB *)"  restarted: %s\n", brmeta);
@@ -13718,7 +14841,8 @@ LOCAL void test_blink_storeshare( void )
 	KT_ASSERT(find_text(brmeta, n, "ev=1") > 0);
 	KT_ASSERT(find_text(brmeta, n, "sb=1") > 0);
 	KT_ASSERT(find_text(brmeta, n, "idb=v1") > 0);
-	KT_ASSERT_EQ(run_browser(&c, "ready=" BRREADY "\nquit=6000\nnewboot\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&c, "ready=" BRREADY "\nquitwhen=sb=1\nquitwhen=tick=yes\nquitwhen=idb=v1\nquitwhen=sw=1\n"
+				 "quit=60000\nnewboot\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	tm_printf((UB *)"  later: %s\n", brmeta);
@@ -13803,7 +14927,7 @@ LOCAL void test_blink_storebusy( void )
 		KT_ASSERT_EQ(run_browser(&b, "ready=" BRREADY "\nquit=60000\n", NULL, store_hold_end), 0);
 		if ( store_held > 0 ) ob_cls_obj(store_held);
 		store_held = 0;
-		KT_ASSERT_EQ(run_browser(&b, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+		KT_ASSERT_EQ(run_browser(&b, "ready=" BRREADY "\nquitwhen=zz=old\nquitwhen=yy=new\nquit=60000\n", NULL, NULL), 0);
 		n = read_title();
 		tm_printf((UB *)"  %s\n", brmeta);
 		KT_ASSERT(find_text(brmeta, n, "zz=old") > 0);
@@ -13831,11 +14955,18 @@ LOCAL INT	gl_mid = -1, gl_corner = -1, gl_low = -1;
 
 LOCAL void media_check( CONST TS_UUID *page )
 {
+	static CONST PX_AT at[3] = {
+		{ 40 + 32, 100 + 36, 0xFF0000, 8 },	/* the triangle's middle */
+		{ 40 + 3, 100 + 3, 0x0080FF, 8 },	/* the clear colour at a corner */
+		/* near the triangle's lower left corner: red when it stands the right way up */
+		{ 40 + 20, 100 + 45, 0xFF0000, 8 },
+	};
+	static CONST char *CONST name[3] = { "WebGL middle", "WebGL corner", "WebGL lower left" };
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
-	UW		mid, corner, low;
+	INT		ok[3];
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -13843,14 +14974,11 @@ LOCAL void media_check( CONST TS_UUID *page )
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	mid = screen_px(wp.wleft + 40 + 32, wp.wtop + BAR_H + 100 + 36);
-	corner = screen_px(wp.wleft + 40 + 3, wp.wtop + BAR_H + 100 + 3);
-	/* near the triangle's lower left corner: red when it stands the right way up */
-	low = screen_px(wp.wleft + 40 + 20, wp.wtop + BAR_H + 100 + 45);
-	tm_printf((UB*)"  WebGL: middle 0x%06x, corner 0x%06x, lower left 0x%06x\n", mid, corner, low);
-	gl_mid = near_rgb(mid, 0xFF0000, 8) ? 1 : 0;
-	gl_corner = near_rgb(corner, 0x0080FF, 8) ? 1 : 0;
-	gl_low = near_rgb(low, 0xFF0000, 8) ? 1 : 0;
+	/* looked at until the canvas's frame is drawn */
+	px_wait(&wp, at, 3, PX_EVERY, ok, name, SCREEN_WAIT);
+	gl_mid = ok[0];
+	gl_corner = ok[1];
+	gl_low = ok[2];
 }
 
 /*
@@ -13979,7 +15107,7 @@ LOCAL void test_blink_menu( void )
 	for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) {
 		tk_dly_tsk(100);
 	}
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	menu_seen = -1;
 	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=30000\n", NULL, menu_check), 0);
 	dt_quit();
@@ -14121,7 +15249,7 @@ LOCAL void test_blink_home( void )
 	for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) {
 		tk_dly_tsk(100);
 	}
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	home_set = -1;
 	KT_ASSERT_EQ(run_browser(&page, "then=http://127.0.0.1:18094/next\nready=" BRREADY "\nquit=30000\n",
 				 NULL, home_check), 0);
@@ -14203,14 +15331,22 @@ LOCAL BOOL stuck_window( CONST TS_UUID *page, T_OBWPOS *wp )
 	return TRUE;
 }
 
-/* The menu shown and put away, then Esc: whether the page came, stopped */
-LOCAL BOOL stuck_menu_stop( CONST TS_UUID *page )
+/*
+ * The menu shown and put away, then Esc: whether the page came, stopped.
+ * The page's path asked of the server once more than 'before' first: the
+ * window object is there as the browser starts, before its window is up
+ * and takes the presses, which a slow start (its first renderer) can
+ * keep for more than the 2 s stuck_window waits
+ */
+LOCAL BOOL stuck_menu_stop( CONST TS_UUID *page, CONST char *path, INT before )
 {
 	T_OBWPOS	wp;
 	T_FSTAT		st;
 	INT		x, y, i;
 	BOOL		up;
 
+	for ( i = 0; i < 300 && seen_count(path) <= before; i++ ) tk_dly_tsk(100);
+	tm_printf((UB*)"  %s %s within %d ms\n", path, i < 300 ? "asked for" : "not asked for", i * 100);
 	if ( !stuck_window(page, &wp) ) return FALSE;
 	x = ( wp.wleft + wp.wright ) / 2;
 	y = wp.wtop + 100;
@@ -14276,20 +15412,22 @@ LOCAL void test_blink_stuck( void )
 	}
 	KT_ASSERT_ER(dt_start(), E_OK);
 	for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) tk_dly_tsk(100);
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 
 	/* the server never answers: the menu, then 中止 */
+	i = seen_count("/hang");
 	pid = br_launch(&hang, "ready=" BRREADY "\nquit=4000\n");
 	KT_ASSERT(pid > 0);
 	if ( pid > 0 ) {
-		KT_ASSERT(stuck_menu_stop(&hang));
+		KT_ASSERT(stuck_menu_stop(&hang, "/hang", i));
 		KT_ASSERT(ended_within(pid, 20000));
 	}
 	/* the script never ends: the menu, then 中止 */
+	i = seen_count("/busy");
 	pid = br_launch(&busy, "ready=" BRREADY "\nquit=4000\n");
 	KT_ASSERT(pid > 0);
 	if ( pid > 0 ) {
-		KT_ASSERT(stuck_menu_stop(&busy));
+		KT_ASSERT(stuck_menu_stop(&busy, "/busy", i));
 		KT_ASSERT(ended_within(pid, 20000));
 	}
 	/* the server never answers: Ctrl+E */
@@ -14483,7 +15621,7 @@ LOCAL void test_blink_tool( void )
 	for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) {
 		tk_dly_tsk(100);
 	}
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	tool_ok = 0;
 	tool_z = -1;
 	KT_ASSERT_EQ(run_browser(&page, "trace\nready=" BRREADY "\nquit=60000\n", NULL, tool_check), 0);
@@ -14511,7 +15649,9 @@ LOCAL void test_blink_media( void )
 		KT_SKIP("no network stack");
 	}
 	gl_mid = gl_corner = gl_low = -1;
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=6000\n", "/boot/BMEDIA.PPM", media_check), 0);
+	/* the title's end comes once the player has read the sound's length */
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen= audio 5 ba\nquit=60000\n", "/boot/BMEDIA.PPM",
+				 media_check), 0);
 	srv_end();
 	KT_ASSERT_EQ(gl_mid, 1);
 	KT_ASSERT_EQ(gl_corner, 1);
@@ -14554,13 +15694,18 @@ LOCAL void test_blink_media( void )
 #define BRGPU		"/boot/BRGPU.TXT"
 
 LOCAL INT	gp_ok[7];
+LOCAL UW	gp_mask = PX_EVERY;	/* the places gpu_check waits for */
+LOCAL BOOL	gp_after_kill;		/* the GPU process ended by "menu=killgpu": its drawing again looked at */
+/* the title "/g" ends with; the browser runs until it says so ("quitwhen=") and quits then */
+#define GP_TITLE	"cv 250.160.0/0.0.200/0.200.0/250.160.0 gl video shown"
+#define GPP_TITLE	"cv 250.160.0/0.0.200/0.200.0/250.160.0 gl"	/* in the GPU process, the video aside */
 LOCAL CONST char *CONST gp_name[7] = {
 	"box", "image", "canvas orange", "canvas circle", "WebGL", "video", "gradient"
 };
 
 LOCAL void gpu_check( CONST TS_UUID *page )
 {
-	static CONST struct { INT x, y; UW rgb; INT tol; } at[7] = {
+	static CONST PX_AT at[7] = {
 		{ 20 + 50, 100 + 25, 0x00A050, 4 },		/* the box */
 		{ 140 + 32, 100 + 32, 0x0000C8, 8 },		/* the image */
 		{ 20 + 10, 180 + 10, 0xFAA000, 4 },		/* the canvas's orange */
@@ -14574,21 +15719,18 @@ LOCAL void gpu_check( CONST TS_UUID *page )
 	SZ		asz = 0;
 	ID		k;
 	INT		i;
-	UW		px;
 
 	for ( i = 0; i < 7; i++ ) gp_ok[i] = -1;
-	tk_dly_tsk(2000);		/* the video's frames coming */
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
 	if ( k <= 0 ) return;
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	for ( i = 0; i < 7; i++ ) {
-		px = screen_px(wp.wleft + at[i].x, wp.wtop + BAR_H + at[i].y);
-		gp_ok[i] = near_rgb(px, at[i].rgb, at[i].tol) ? 1 : 0;
-		tm_printf((UB*)"  %s: 0x%06x (0x%06x within %d)\n", gp_name[i], px, at[i].rgb, at[i].tol);
-	}
+	/* after the GPU process was ended, not what was on the screen before it */
+	if ( gp_after_kill ) tk_dly_tsk(2000);
+	/* looked at until each is drawn, the video's frames among them */
+	px_wait(&wp, at, 7, gp_mask, gp_ok, gp_name, SCREEN_WAIT);
 }
 
 LOCAL void test_blink_gpu( void )
@@ -14611,7 +15753,9 @@ LOCAL void test_blink_gpu( void )
 		KT_SKIP("no network stack");
 	}
 	(void)fs_unlink(BRGPU);
-	KT_ASSERT_EQ(run_browser(&page, "gpu=on\ngpucheck=" BRGPU "\nready=" BRREADY "\nquit=12000\n",
+	/* on the renderer's own GPU thread, without the GPU process (test_blink_gpuproc rasters there) */
+	KT_ASSERT_EQ(run_browser(&page, "gpuproc=off\ngpu=on\ngpucheck=" BRGPU "\nready=" BRREADY "\nquitwhen=" GP_TITLE
+				 "\nquit=60000\n",
 				 "/boot/BGPU.PPM", gpu_check), 0);
 	srv_end();
 	for ( i = 0; i < 7; i++ ) KT_ASSERT_EQ(gp_ok[i], 1);
@@ -14624,7 +15768,7 @@ LOCAL void test_blink_gpu( void )
 		title[i] = '\0';
 		tm_printf((UB*)"  title: %s\n", title);
 	}
-	KT_ASSERT(find_text(brmeta, n, "\"title\": \"cv 250.160.0/0.0.200/0.200.0/250.160.0 gl video shown\"") > 0);
+	KT_ASSERT(find_text(brmeta, n, "\"title\": \"" GP_TITLE "\"") > 0);
 
 	/* views, pixels, those that differed, by more than 48, the most; frames as planes, as RGB; canvases */
 	for ( i = 0; i < 8; i++ ) v[i] = -1;
@@ -14724,11 +15868,16 @@ LOCAL INT	ifr_red = -1, ifr_blue = -1;
 
 LOCAL void iframe_check( CONST TS_UUID *page )
 {
+	static CONST PX_AT at[2] = {
+		{ 100, 50, 0xC80000, 0 },	/* "/ifc" */
+		{ 320, 50, 0x0000C8, 0 },	/* the srcdoc's */
+	};
+	static CONST char *CONST name[2] = { "iframe /ifc", "iframe srcdoc" };
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
-	UW		a, b;
+	INT		ok[2];
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -14736,11 +15885,10 @@ LOCAL void iframe_check( CONST TS_UUID *page )
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	a = screen_px(wp.wleft + 100, wp.wtop + BAR_H + 50);
-	b = screen_px(wp.wleft + 320, wp.wtop + BAR_H + 50);
-	tm_printf((UB*)"  iframes: 0x%06x, 0x%06x\n", a, b);
-	ifr_red = ( a == 0xC80000 );
-	ifr_blue = ( b == 0x0000C8 );
+	/* looked at until both frames are drawn */
+	px_wait(&wp, at, 2, PX_EVERY, ok, name, SCREEN_WAIT);
+	ifr_red = ok[0];
+	ifr_blue = ok[1];
 }
 
 LOCAL void test_blink_iframe( void )
@@ -14757,7 +15905,8 @@ LOCAL void test_blink_iframe( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=9000\n", "/boot/IFRAME.PPM", iframe_check), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=if child cm sd\nquit=60000\n", "/boot/IFRAME.PPM",
+				 iframe_check), 0);
 	srv_end();
 	KT_ASSERT_EQ(seen_count("/ifc"), 1);
 	KT_ASSERT_EQ(ifr_red, 1);
@@ -14980,7 +16129,8 @@ LOCAL void test_blink_cache( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=6000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=cs hello hello c1 1/x true true false\nquit=60000\n",
+				 NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "\"title\": \"cs hello hello c1 1/x true true false\"") > 0);
@@ -15010,7 +16160,12 @@ LOCAL void test_blink_cachekeep( void )
 		srv_end();
 		return;
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=20000\n", NULL, NULL), 0);
+	/*
+	 * the pool given (64MB, an origin 48MB): the test disk's volume has
+	 * some 16MB free, and a put that leaves less than the free space the
+	 * quota keeps (1% of the volume, design 14.4.5.1) is refused
+	 */
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=csk filled 25\nquit=60000\nquotapool=65536\n", NULL, NULL), 0);
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "\"title\": \"csk filled 25\"") > 0);
 	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
@@ -15018,7 +16173,7 @@ LOCAL void test_blink_cachekeep( void )
 		srv_end();
 		return;
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=csk 25 tiny body\nquit=30000\nquotapool=65536\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "\"title\": \"csk 25 tiny body\"") > 0);
@@ -15052,7 +16207,8 @@ LOCAL void test_blink_cachefull( void )
 		srv_end();
 		return;
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=60000\nquotapool=16384\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=csfull filled 11 keys 11 QuotaExceededError\nquit=60000\n"
+				 "quotapool=16384\n", NULL, NULL), 0);
 	n = read_title();
 	at = find_text(brmeta, n, "\"title\": \"csfull");
 	tm_printf((UB *)"  fill: %s\n", at >= 0 ? brmeta + at : "(no title)");
@@ -15062,7 +16218,8 @@ LOCAL void test_blink_cachefull( void )
 		srv_end();
 		return;
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=30000\nquotapool=16384\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=csfull 11 whole 11 bad 0\nquit=60000\nquotapool=16384\n",
+				 NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	at = find_text(brmeta, n, "\"title\": \"csfull");
@@ -15639,6 +16796,233 @@ LOCAL void test_blink_drag( void )
 }
 
 /*
+ * The address field carried out (BROWSER_BLINK=1): the field of the tool
+ * panel of a window showing "/ud" is pressed and the pointer carried onto
+ * a figure opened with 基本図形編集 (a process that is asked first whether
+ * it takes the link there, OB_E_ASK). The browser makes a page object from
+ * the base and the figure takes its link. The object is named after the
+ * page's title, its record 0 is the address, its applist names the browser
+ * and the basic text editor, and its metadata keeps the title.
+ */
+#define UD_URL		"http://127.0.0.1:18351/ud"
+#define UD_NAME		"URLドラッグ & 実身"
+#define UD_LOG		8192
+
+LOCAL TS_UUID	ud_fig, ud_made;
+LOCAL BOOL	ud_got;
+LOCAL char	ud_log[UD_LOG + 1];
+
+/*
+ * Waited for (tries tenths of a second) until the console says w after
+ * pos; the rest of its line. Read on in pieces, the end of each kept
+ * before the next, as the browser says much while it runs.
+ */
+#define UD_TAIL		160
+
+LOCAL BOOL ud_wait( UD pos, CONST char *w, char *rest, INT max, INT tries )
+{
+	INT	i = 0, n, k, at, tail = 0;
+	UD	p = pos;
+
+	while ( i < tries ) {
+		k = tm_log_read(&p, (UB *)ud_log + tail, UD_LOG - UD_TAIL);
+		if ( k <= 0 ) {
+			tk_dly_tsk(100);
+			i++;
+			continue;
+		}
+		n = tail + k;
+		ud_log[n] = '\0';
+		at = find_text(ud_log, n, w);
+		if ( at >= 0 ) {
+			at += (INT)knl_strlen(w);
+			if ( rest != NULL ) {
+				for ( k = 0; k < max - 1 && at + k < n && ud_log[at + k] != '\n'; k++ ) rest[k] = ud_log[at + k];
+				rest[k] = '\0';
+			}
+			return TRUE;
+		}
+		tail = ( n < UD_TAIL ) ? n : UD_TAIL;
+		for ( k = 0; k < tail; k++ ) ud_log[k] = ud_log[n - tail + k];
+	}
+	tm_printf((UB *)"  waited in vain for \"%s\"\n", w);
+	return FALSE;
+}
+
+/* The tool panel of the window win: the window that names it as its own ("sub"); its place */
+LOCAL BOOL ud_panel( CONST TS_UUID *win, T_OBWPOS *wp )
+{
+	TS_UUID	*list;
+	char	us[40], want[64];
+	UB	j[512];
+	INT	cnt, i;
+	SZ	asz = 0;
+	BOOL	yes = FALSE;
+	ID	kw;
+
+	ts_uuid_to_str(win, us, sizeof(us));
+	tm_sprintf((UB *)want, (UB *)"\"sub\":\"%s\"", us);
+	if ( ( cnt = kt_lst_obj(OB_T_WINDOW, 0, &list) ) < 0 ) return FALSE;
+	for ( i = 0; i < cnt && !yes; i++ ) {
+		kw = ob_opn_obj(&list[i], OB_OP_ATRRD | OB_OP_READ);
+		if ( kw <= 0 ) continue;
+		if ( ob_get_atr(kw, j, sizeof(j) - 1, &asz) >= E_OK && find_text((char *)j, (INT)asz, want) >= 0 ) {
+			knl_memset(wp, 0, sizeof(*wp));
+			yes = (BOOL)( ob_rea_rec(kw, OB_WR_PLACE, 0, wp, sizeof(*wp), &asz) >= E_OK );
+		}
+		ob_cls_obj(kw);
+	}
+	Kfree(list);
+	return yes;
+}
+
+LOCAL void urldrag_check( CONST TS_UUID *page )
+{
+	TS_UUID		win, fwin;
+	T_OBWPOS	tp, fp;
+	T_DPRECT	mr;
+	T_WMWIN		w;
+	char		line[96];
+	SZ		asz = 0;
+	ID		k;
+	INT		bw, x, y, tx, ty, fw, fh, i;
+	UD		pos = 0;
+
+	if ( !window_of(page, &win) || !window_of(&ud_fig, &fwin) ) {
+		KT_ASSERT(FALSE);
+		return;
+	}
+	bw = wm_obj_wid(&win);
+	KT_ASSERT(bw > 0);
+	if ( bw <= 0 || wm_ref(bw, &w) < E_OK ) return;
+	if ( !ud_panel(&win, &tp) ) {
+		KT_ASSERT(FALSE);
+		return;
+	}
+	/*
+	 * The figure beside the browser's window, made narrower when the
+	 * screen has less room there, so that nothing covers it
+	 */
+	wm_screen_main_rect(&mr);
+	k = ob_opn_obj(&fwin, OB_OP_READ | OB_OP_WRITE);
+	KT_ASSERT(k > 0);
+	if ( k <= 0 ) return;
+	knl_memset(&fp, 0, sizeof(fp));
+	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &fp, sizeof(fp), &asz);
+	fw = fp.right - fp.left;
+	fh = fp.bottom - fp.top;
+	if ( fw > mr.right - w.outer.right - 20 ) fw = mr.right - w.outer.right - 20;
+	KT_ASSERT(fw >= 120);
+	fp.left = w.outer.right + 10;
+	fp.top = w.outer.top + 40;
+	fp.right = fp.left + fw;
+	fp.bottom = fp.top + fh;
+	fp.flags = OB_WP_SHOWN;
+	(void)ob_wri_rec(k, OB_WR_PLACE, 0, &fp, sizeof(fp), &asz);
+	tk_dly_tsk(200);
+	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &fp, sizeof(fp), &asz);
+	ob_cls_obj(k);
+	tm_printf((UB *)"  the browser at %d,%d-%d,%d, its panel's work area at %d,%d-%d,%d, the figure's at %d,%d-%d,%d\n",
+		  w.outer.left, w.outer.top, w.outer.right, w.outer.bottom, tp.wleft, tp.wtop, tp.wright, tp.wbottom,
+		  fp.wleft, fp.wtop, fp.wright, fp.wbottom);
+	/* the browser in front again, its panel shown */
+	(void)wm_focus(bw);
+	tk_dly_tsk(800);
+
+	/* pressed on the address in the field, and carried to the middle of the figure */
+	x = tp.wleft + 6 + 32 * 4 + 4 + 40;
+	y = ( tp.wtop + tp.wbottom ) / 2;
+	tx = ( fp.wleft + fp.wright ) / 2;
+	ty = ( fp.wtop + fp.wbottom ) / 2;
+	while ( tm_log_read(&pos, (UB *)ud_log, UD_LOG) > 0 ) ;
+	hid_ev(HID_EV_MOVE, 0, x, y, 0, 0);
+	tk_dly_tsk(200);
+	hid_ev(HID_EV_BTN_DOWN, 0, x, y, 0, 0);
+	for ( i = 1; i <= 10; i++ ) {
+		tk_dly_tsk(150);
+		hid_ev(HID_EV_MOVE, 0, x + ( tx - x ) * i / 10, y + ( ty - y ) * i / 10, 0, 0);
+	}
+	tk_dly_tsk(300);
+	hid_ev(HID_EV_BTN_UP, 0, tx, ty, 0, 0);
+	KT_ASSERT(ud_wait(pos, "figure: asked to take links at ", NULL, 0, 100));
+	KT_ASSERT(ud_wait(pos, "figure: dropped 1", NULL, 0, 100));
+	if ( ud_wait(pos, "browser: page object ", line, sizeof(line), 100) ) {
+		tm_printf((UB *)"  browser: page object %s\n", line);
+		KT_ASSERT(find_text(line, (INT)knl_strlen(line), "its link put (0)") > 0);
+		line[TS_UUID_STRLEN] = '\0';
+		ud_got = (BOOL)( ts_str_to_uuid(line, &ud_made) >= E_OK );
+	}
+	KT_ASSERT(ud_got);
+	/* the figure closed without being saved: the test deletes the object itself */
+	(void)ob_del_obj(&fwin);
+	tk_dly_tsk(500);
+}
+
+LOCAL void test_blink_urldrag( void )
+{
+	CONST char	*fj = "{\"name\":\"KTURL先\",\"applist\":{\"basic-figure-editor\":{\"name\":\"x\",\"defaultOpen\":true}},"
+			      "\"window\":{\"pos\":{\"x\":20,\"y\":380},\"width\":320,\"height\":200}}";
+	CONST char	*fx = "<tad version=\"1.0\" encoding=\"UTF-8\"><figure></figure></tad>\n";
+	T_FSTAT		st;
+	T_OBCRE		c;
+	T_DTANS		an;
+	TS_UUID		page;
+	SZ		asz = 0;
+	INT		n, rec = -1, i;
+	ID		k;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	ud_got = FALSE;
+	if ( !make_page(UD_URL, &page) ) return;
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)fj;
+	c.jsonsz = (SZ)knl_strlen(fj);
+	KT_ASSERT_ER(ob_cre_obj(&c, &ud_fig), E_OK);
+	k = ob_opn_obj(&ud_fig, OB_OP_ALL);
+	KT_ASSERT(k > 0);
+	if ( k > 0 ) {
+		KT_ASSERT_ER(ob_apd_rec(k, OB_RT_TAD, 0, &rec), E_OK);
+		KT_ASSERT_ER(ob_wri_rec(k, rec, 0, fx, (SZ)knl_strlen(fx), &asz), E_OK);
+		ob_cls_obj(k);
+	}
+	if ( !srv_start(HTTP_PORT + 271) ) {
+		(void)ob_del_obj(&page);
+		(void)ob_del_obj(&ud_fig);
+		KT_SKIP("no network stack");
+	}
+	if ( desk_up() ) {
+		TS_UUID	fwin;
+
+		/* the figure opened as the desktop opens it: 基本図形編集's process */
+		KT_ASSERT_ER(ask_open(&ud_fig, &an, NULL), E_OK);
+		for ( i = 0; i < 50 && !window_of(&ud_fig, &fwin); i++ ) tk_dly_tsk(100);
+		KT_ASSERT(i < 50);
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=12000\n", NULL, urldrag_check), 0);
+		desk_down();
+	}
+	srv_end();
+	if ( ud_got ) {
+		n = read_meta(&ud_made);
+		tm_printf((UB *)"  its metadata: %s\n", brmeta);
+		KT_ASSERT(find_text(brmeta, n, "\"name\": \"" UD_NAME "\"") > 0);
+		KT_ASSERT(find_text(brmeta, n, "\"web-browser\"") > 0);
+		KT_ASSERT(find_text(brmeta, n, "\"basic-text-editor\"") > 0);
+		KT_ASSERT(find_text(brmeta, n, "\"title\": \"" UD_NAME "\"") > 0);
+		n = read_text(&ud_made);
+		tm_printf((UB *)"  its record 0: %s\n", brmeta);
+		KT_ASSERT(find_text(brmeta, n, "<p>" UD_URL "</p>") > 0);
+		KT_ASSERT(find_text(brmeta, n, "filename=\"URLドラッグ &amp; 実身\"") > 0);
+		(void)ob_del_obj(&ud_made);
+	}
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+	(void)ob_del_obj(&ud_fig);
+}
+
+/*
  * MediaSession (BROWSER_BLINK=1): "/ms" sets its metadata and action
  * handlers; the menu's 〈メディア〉〈再生/一時停止〉 and 〈次の曲〉 ("menu="
  * lines) reach it as play (the session said it was paused) and
@@ -15817,7 +17201,8 @@ LOCAL void test_blink_owl( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=12000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=sup=true\nquitwhen=wgl=WebGL_1.0:255,0,0,255\n"
+				 "quitwhen=loafd=ge50\nquitwhen=loafs=\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "sup=true") > 0);
@@ -15861,7 +17246,9 @@ LOCAL void test_blink_glw( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=22000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=font=done\nquitwhen=qs=SyntaxError\n"
+				 "quitwhen=main=0,255,0,255\nquitwhen=mainn=many\nquitwhen=bad=0\n"
+				 "quitwhen=w0=255,0,0,255:many:0:nofence:\nquitwhen=w1=\nquit=60000\n", NULL, NULL), 0);
 	KT_ASSERT(asked_for("/glw.woff2", 100));
 	srv_end();
 	n = read_title();
@@ -15930,7 +17317,7 @@ LOCAL void test_blink_csp( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=cse cookie=yes\nquit=60000\n", NULL, NULL), 0);
 	KT_ASSERT(asked_for("/csq", 100));
 	srv_end();
 	n = read_title();
@@ -15957,7 +17344,10 @@ LOCAL void test_blink_hist( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=25000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=len1=1 \nquitwhen=len2=2 \nquitwhen=back1=ok\n"
+				 "quitwhen=back2=/hst-a\nquitwhen=ntb=back_forward\nquitwhen=ntr=reload\nquitwhen=redir=1\n"
+				 "quitwhen=st=299_Funky_Reason\nquitwhen=sm0=0 \nquitwhen=sm1=300\nquitwhen=wraf=number:true\n"
+				 "quitwhen=prog=yes\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "len1=1 ") > 0);
@@ -16330,12 +17720,22 @@ LOCAL INT reds( INT x0, INT y0, INT x1, INT y1 )
 	return n;
 }
 
+/* Whether the field's words have the red underline of a misspelling (as asserted) */
+LOCAL BOOL spell_marked( void *arg )
+{
+	CONST T_OBWPOS	*wp = (CONST T_OBWPOS *)arg;
+
+	spell_field = reds(wp->wleft + 10, wp->wtop + BAR_H + 10, wp->wleft + 410, wp->wtop + BAR_H + 52);
+	return (BOOL)( spell_field > 10 );
+}
+
 LOCAL void spell_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
+	INT		t;
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -16343,16 +17743,18 @@ LOCAL void spell_check( CONST TS_UUID *page )
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	tk_dly_tsk(3000);
+	/* the page drawn (the field's white after its words) before it is clicked */
+	(void)px_wait1(&wp, 380, 30, 0xFFFFFF, 0, SCREEN_WAIT, "the field");
 	hid_ev(HID_EV_MOVE, 0, wp.wleft + 380, wp.wtop + BAR_H + 30, 0, 0);	/* into the field, after its words */
 	hid_ev(HID_EV_BTN_DOWN, 0, wp.wleft + 380, wp.wtop + BAR_H + 30, 0, 0);
 	hid_ev(HID_EV_BTN_UP, 0, wp.wleft + 380, wp.wtop + BAR_H + 30, 0, 0);
 	tk_dly_tsk(1000);
 	type_key(0x2C, 0);		/* a space at the end of the field */
-	tk_dly_tsk(4000);
-	spell_field = reds(wp.wleft + 10, wp.wtop + BAR_H + 10, wp.wleft + 410, wp.wtop + BAR_H + 52);
+	/* looked at until the field's words are underlined */
+	t = screen_wait(spell_marked, &wp, SCREEN_WAIT);
 	spell_plain = reds(wp.wleft + 10, wp.wtop + BAR_H + 100, wp.wleft + 410, wp.wtop + BAR_H + 142);
-	tm_printf((UB *)"  red under the field %d, under the paragraph %d\n", spell_field, spell_plain);
+	tm_printf((UB *)"  red under the field %d (%d ms), under the paragraph %d\n", spell_field,
+		  ( t < 0 ) ? SCREEN_WAIT : t, spell_plain);
 }
 
 LOCAL void test_blink_spell( void )
@@ -16370,7 +17772,7 @@ LOCAL void test_blink_spell( void )
 	}
 	spell_field = spell_plain = -1;
 	if ( desk_up() ) {
-		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=12000\n", NULL, spell_check), 0);
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=\nquit=60000\n", NULL, spell_check), 0);
 		desk_down();
 	}
 	srv_end();
@@ -16728,6 +18130,206 @@ LOCAL void test_blink_dir( void )
 }
 
 /*
+ * The browser's stores with a long log (BROWSER_BLINK=1). The HTTP cache's
+ * log in the user's object of the stores is made hundreds of megabytes of
+ * dead bytes -- one entry put again and again, then deleted -- as a log
+ * grows where the entries put again and deleted are not counted out of
+ * what is kept. The network process reads it a part at a time at its
+ * start: the page's fetch through the cache is answered, and the save at
+ * the end writes the log afresh, small again.
+ */
+#define SLOG_REC	3		/* the HTTP cache in the user's object of the stores */
+#define SLOG_ALT	19		/* its other record */
+#define SLOG_USERS	13		/* the users' objects, in the storage object */
+#define SLOG_VAL	( 1024 * 1024 )	/* the bytes of each entry put */
+#define SLOG_MOST	320		/* entries put, at most */
+#define SLOG_PIECE	( 256 * 1024 )
+
+LOCAL UW slog_crc( UW c, CONST UB *p, SZ n )
+{
+	SZ	i;
+	INT	k;
+
+	c ^= 0xffffffffU;
+	for ( i = 0; i < n; i++ ) {
+		c ^= p[i];
+		for ( k = 0; k < 8; k++ ) c = ( c >> 1 ) ^ ( 0xedb88320U & ( 0U - ( c & 1U ) ) );
+	}
+	return c ^ 0xffffffffU;
+}
+
+LOCAL void slog_put32( UB *p, UW v )
+{
+	p[0] = (UB)v;
+	p[1] = (UB)( v >> 8 );
+	p[2] = (UB)( v >> 16 );
+	p[3] = (UB)( v >> 24 );
+}
+
+/* The size of record 'rec' of the open object, -1 when there is none */
+LOCAL D slog_rec_size( ID k, INT rec )
+{
+	T_OBREC	r[32];
+	INT	cnt = 0, i;
+
+	if ( ob_lst_rec(k, r, 32, &cnt) < E_OK ) return -1;
+	for ( i = 0; i < cnt && i < 32; i++ ) {
+		if ( r[i].recno == rec ) return (D)r[i].size;
+	}
+	return -1;
+}
+
+/* The user's object of the stores, the first the storage object's record 13 lists */
+LOCAL BOOL slog_user_object( TS_UUID *out )
+{
+	TS_UUID	st;
+	UB	buf[12 + 4 + 32 * 4];
+	SZ	got = 0;
+	ID	k;
+
+	if ( ts_str_to_uuid(SYSDEF_BROWSER_STORAGE, &st) < E_OK ) return FALSE;
+	k = ob_opn_obj(&st, OB_OP_R);
+	if ( k <= 0 ) return FALSE;
+	if ( ob_rea_rec(k, SLOG_USERS, 0, buf, sizeof(buf), &got) < E_OK ) got = 0;
+	ob_cls_obj(k);
+	if ( got < 12 + 4 + 32 || buf[0] != 'B' || buf[1] != 'R' || buf[2] != 'S' || buf[3] != '1'
+	     || buf[12] != 'B' || buf[13] != 'R' || buf[14] != 'U' || buf[15] != '1' ) return FALSE;
+	knl_memcpy(out, buf + 16 + 16, sizeof(*out));
+	return TRUE;
+}
+
+/*
+ * The cache's log made 'nput' entries of the key "junk", SLOG_VAL bytes
+ * each, then its deletion, under generation 1, the other record emptied:
+ * TRUE when it is written
+ */
+LOCAL BOOL slog_fill( CONST TS_UUID *obj, INT nput )
+{
+	UB	*seg, del[24], head[32];
+	SZ	segsz = 20 + 4 + SLOG_VAL, asz;
+	UD	end;
+	UW	c;
+	T_OBREC	r[32];
+	INT	cnt = 0, i, recno;
+	SZ	at;
+	ID	k;
+	BOOL	ok;
+
+	seg = (UB *)Kmalloc(segsz);
+	if ( seg == NULL ) return FALSE;
+	knl_memset(seg, 0, segsz);
+	seg[0] = 1;
+	slog_put32(seg + 4, 1);
+	slog_put32(seg + 8, 4);
+	slog_put32(seg + 12, SLOG_VAL);
+	knl_memcpy(seg + 20, "junk", 4);
+	c = slog_crc(0, seg, 16);
+	c = slog_crc(c, seg + 20, 4 + SLOG_VAL);
+	slog_put32(seg + 16, c);
+	knl_memset(del, 0, sizeof(del));
+	del[0] = 2;
+	slog_put32(del + 4, 1);
+	slog_put32(del + 8, 4);
+	knl_memcpy(del + 20, "junk", 4);
+	c = slog_crc(0, del, 16);
+	c = slog_crc(c, del + 20, 4);
+	slog_put32(del + 16, c);
+	end = (UD)segsz * (UD)nput + sizeof(del);
+	knl_memset(head, 0, sizeof(head));
+	knl_memcpy(head, "BRS2", 4);
+	slog_put32(head + 4, 1);
+	slog_put32(head + 8, (UW)end);
+	slog_put32(head + 12, (UW)( end >> 32 ));
+	slog_put32(head + 28, slog_crc(0, head, 28));
+
+	k = ob_opn_obj(obj, OB_OP_R | OB_OP_WRITE | OB_OP_RECORD);
+	if ( k <= 0 ) {
+		Kfree(seg);
+		return FALSE;
+	}
+	ok = ob_lst_rec(k, r, 32, &cnt) >= E_OK;
+	for ( i = cnt; ok && i <= SLOG_ALT; i++ ) {
+		recno = -1;
+		ok = ob_apd_rec(k, OB_RT_SYSDATA, 0, &recno) >= E_OK && recno == i;
+	}
+	ok = ok && ob_trn_rec(k, SLOG_ALT, 0) >= E_OK;
+	for ( i = 0; ok && i < nput; i++ ) {
+		for ( at = 0; ok && at < segsz; at += SLOG_PIECE ) {
+			SZ	part = ( segsz - at > SLOG_PIECE ) ? SLOG_PIECE : segsz - at;
+
+			asz = 0;
+			ok = ob_wri_rec(k, SLOG_REC, (D)( 32 + (UD)segsz * (UD)i + (UD)at ), seg + at, part, &asz) >= E_OK
+			     && asz == part;
+		}
+	}
+	asz = 0;
+	ok = ok && ob_wri_rec(k, SLOG_REC, (D)( 32 + (UD)segsz * (UD)nput ), del, sizeof(del), &asz) >= E_OK
+	     && asz == sizeof(del);
+	asz = 0;
+	ok = ok && ob_wri_rec(k, SLOG_REC, 0, head, sizeof(head), &asz) >= E_OK && asz == sizeof(head)
+	     && ob_trn_rec(k, SLOG_REC, (UD)( 32 + end )) >= E_OK;
+	ob_cls_obj(k);
+	Kfree(seg);
+	return ok;
+}
+
+LOCAL void test_blink_storelog( void )
+{
+	T_FSTAT	st;
+	T_OBVOL	v;
+	TS_UUID	page, obj;
+	D	a, b;
+	INT	n, nput;
+	ID	k;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( !make_page("http://127.0.0.1:18352/slog", &page) ) return;
+	if ( !srv_start(HTTP_PORT + 272) ) {
+		(void)ob_del_obj(&page);
+		KT_SKIP("no network stack");
+	}
+	if ( !desk_up() ) {
+		srv_end();
+		(void)ob_del_obj(&page);
+		return;
+	}
+	/* the first run: the user's object of the stores made, a page fetched through the cache */
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+	n = read_title();
+	KT_ASSERT(find_text(brmeta, n, "slog slogbody") > 0);
+	KT_ASSERT(slog_user_object(&obj));
+	/* as much of a long log as the volume has room for twice over, up to SLOG_MOST megabytes */
+	nput = 0;
+	if ( ob_ref_vol(&obj, &v) >= E_OK && v.bsize != 0 ) {
+		UD	room = (UD)v.bfree * v.bsize / 2 / ( SLOG_VAL + 24 );
+
+		nput = ( room > SLOG_MOST ) ? SLOG_MOST : (INT)room;
+	}
+	tm_printf((UB *)"KTEST storelog: a log of %d MB of dead entries\n", nput);
+	KT_ASSERT(nput >= 64 && slog_fill(&obj, nput));
+	/* the second run reads it: the network process answers the page's fetch */
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=20000\n", NULL, NULL), 0);
+	n = read_title();
+	KT_ASSERT(find_text(brmeta, n, "slog slogbody") > 0);
+	desk_down();
+	srv_end();
+	/* the save at its end wrote the log afresh: what is kept, not the dead bytes */
+	a = b = -1;
+	k = ob_opn_obj(&obj, OB_OP_R);
+	KT_ASSERT(k > 0);
+	if ( k > 0 ) {
+		a = slog_rec_size(k, SLOG_REC);
+		b = slog_rec_size(k, SLOG_ALT);
+		ob_cls_obj(k);
+	}
+	tm_printf((UB *)"KTEST storelog: records %ld and %ld bytes after the run\n", (long)a, (long)b);
+	KT_ASSERT(a >= 0 && b >= 0 && a + b < 4 * 1024 * 1024);
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+}
+
+/*
  * The interfaces to a machine's devices (BROWSER_BLINK=1): "/dev" is told
  * what this machine has (no battery: charging and full; a wake lock;
  * the US layout; no related apps, no second screen; no sensor), and a
@@ -16793,7 +18395,7 @@ LOCAL void test_blink_devices( void )
 	KT_ASSERT(find_text(brmeta, n, "midi=0") > 0);
 	KT_ASSERT(find_text(brmeta, n, "hid=0") > 0);
 	KT_ASSERT(find_text(brmeta, n, "usb=0") > 0);
-	KT_ASSERT(find_text(brmeta, n, "pads=4,0") > 0);
+	KT_ASSERT(find_text(brmeta, n, "pads=8,0") > 0);		/* eight places from Chromium 158 (kItemsLengthCap) */
 	KT_ASSERT(find_text(brmeta, n, "hidreq=0") > 0);
 	KT_ASSERT(find_text(brmeta, n, "usbreq=NotFoundError") > 0);
 	KT_ASSERT(find_text(brmeta, n, "ori=landscape-primary lock=NotSupportedError") > 0);
@@ -16886,7 +18488,8 @@ LOCAL void test_blink_cookie( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=get=1 doc=true ev=c:3 all=3 del=true\nquit=60000\n",
+				 NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "get=1 doc=true ev=c:3 all=3 del=true") > 0);
@@ -16913,7 +18516,8 @@ LOCAL void test_blink_rtc( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=40000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=sdp=ok dc=open msg=hello back=pong:hello track=video\n"
+				 "quitwhen=frames=some\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "sdp=ok dc=open msg=hello back=pong:hello track=video") > 0);
@@ -16946,15 +18550,47 @@ LOCAL void share_press( INT x, INT y )
 	tk_dly_tsk(200);
 }
 
+/* Whether a panel of the share's size is up */
+LOCAL BOOL share_panel_up( void *arg )
+{
+	T_DPRECT	r;
+	INT		pid;
+
+	(void)arg;
+	for ( pid = 1; pid <= kt_panel_last(); pid++ ) {
+		if ( wm_panel_rect(pid, &r) < E_OK ) continue;
+		if ( r.right - r.left < SHARE_PN_W - 8 || r.right - r.left > SHARE_PN_W + 8 ) continue;
+		if ( r.bottom - r.top < SHARE_PN_H - 8 || r.bottom - r.top > SHARE_PN_H + 8 ) continue;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+LOCAL BOOL share_panel_gone( void *arg )
+{
+	return (BOOL)!share_panel_up(arg);
+}
+
 LOCAL void share_answer( CONST T_OBWPOS *wp, INT row, BOOL sound, BOOL ok )
 {
-	INT	x, y;
+	INT	x, y, t;
 
-	tk_dly_tsk(2000);
+	/* the panel up once the page has asked, and drawn */
+	t = screen_wait(share_panel_up, NULL, SCREEN_WAIT);
+	tm_printf((UB *)"  the panel of what to share looked for %d ms\n", ( t < 0 ) ? SCREEN_WAIT : t);
+	tk_dly_tsk(300);
 	panel_corner(wp, SHARE_PN_W, SHARE_PN_H, &x, &y);
 	if ( row > 0 ) share_press(x + 100, y + 64 + 28 * row);
 	if ( sound ) share_press(x + 30, y + 316);
-	share_press(x + ( ok ? 404 : 308 ), y + 349);
+	/*
+	 * the button pressed until the panel goes: a loaded machine may put the
+	 * panel up before its parts take a press
+	 */
+	for ( t = 0; t < SCREEN_WAIT; t += 5000 ) {
+		share_press(x + ( ok ? 404 : 308 ), y + 349);
+		if ( screen_wait(share_panel_gone, NULL, 5000) >= 0 ) break;
+		tm_printf((UB *)"  the panel of what to share is still up: its button pressed again\n");
+	}
 }
 
 LOCAL void meet_check( CONST TS_UUID *page )
@@ -16977,9 +18613,7 @@ LOCAL void meet_check( CONST TS_UUID *page )
 	hid_ev(HID_EV_MOVE, 0, x, y, 0, 0);
 	hid_ev(HID_EV_BTN_DOWN, 0, x, y, 0, 0);
 	hid_ev(HID_EV_BTN_UP, 0, x, y, 0, 0);
-	tk_dly_tsk(3500);
 	share_answer(&wp, 0, FALSE, TRUE);	/* the whole screen, as it comes up */
-	tk_dly_tsk(3000);
 }
 
 LOCAL void test_blink_meet( void )
@@ -16997,7 +18631,9 @@ LOCAL void test_blink_meet( void )
 		KT_SKIP("no network stack");
 	}
 	if ( desk_up() ) {
-		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=60000\n", NULL, meet_check), 0);
+		/* the calls of each codec take some 7 s; " end" after the last, the share's answer apart */
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen= end\nquitwhen=share=monitor,\nquit=300000\n", NULL,
+					 meet_check), 0);
 		desk_down();
 	}
 	srv_end();
@@ -17923,7 +19559,9 @@ LOCAL void test_blink_coi( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=15000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=coi=true sab=function wasmshared=true worker=true,42\n"
+				 "quitwhen=corpyes=load corpno=error frameyes=fy frameno=null\n"
+				 "quitwhen=idbq=ok idbv=2,s/t idbdel=ok end\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	tm_printf((UB*)"  %s\n", brmeta);
@@ -17999,6 +19637,9 @@ LOCAL void test_blink_api3( void )
  * OpenGL ES backend (compatibility) and a device, runs a compute shader
  * (1 2 3 40 to 3 5 7 81) and draws a red triangle over green in a canvas,
  * which drawImage copies into a 2D canvas, with no error of the device.
+ * The canvas's texture of the first frame, drawn into two frames later,
+ * must have been destroyed when its frame ended: its submit fails
+ * validation, as the decoder of Chromium's GPU process makes it.
  * On the screen, the WebGPU canvas must show the triangle and the green.
  * Without OpenGL ES the page is given no adapter.
  */
@@ -18006,30 +19647,25 @@ LOCAL INT	wg_ok[2];
 
 LOCAL void wgpu_check( CONST TS_UUID *page )
 {
-	static CONST struct { INT x, y; UW rgb; INT tol; } at[2] = {
+	static CONST PX_AT at[2] = {
 		{ 20 + 8, 20 + 56, 0xFF0000, 8 },		/* the triangle */
 		{ 20 + 56, 20 + 8, 0x008000, 8 },		/* the green */
 	};
+	static CONST char *CONST name[2] = { "webgpu canvas 0", "webgpu canvas 1" };
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
 	INT		i;
-	UW		px;
 
 	for ( i = 0; i < 2; i++ ) wg_ok[i] = -1;
-	tk_dly_tsk(3000);
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
 	if ( k <= 0 ) return;
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	for ( i = 0; i < 2; i++ ) {
-		px = screen_px(wp.wleft + at[i].x, wp.wtop + BAR_H + at[i].y);
-		wg_ok[i] = near_rgb(px, at[i].rgb, at[i].tol) ? 1 : 0;
-		tm_printf((UB*)"  webgpu canvas %d: 0x%06x (0x%06x within %d)\n", i, px, at[i].rgb, at[i].tol);
-	}
+	px_wait(&wp, at, 2, PX_EVERY, wg_ok, name, SCREEN_WAIT);
 }
 
 LOCAL void test_blink_webgpu( void )
@@ -18062,6 +19698,7 @@ LOCAL void test_blink_webgpu( void )
 	KT_ASSERT(find_text(brmeta, n, "cs=3.5.7.81") > 0);
 	KT_ASSERT(find_text(brmeta, n, "px=255.0.0/0.12") > 0);
 	KT_ASSERT(find_text(brmeta, n, "errs=0") > 0);
+	KT_ASSERT(find_text(brmeta, n, "expired=destroyed") > 0);
 	for ( i = 0; i < 2; i++ ) KT_ASSERT_EQ(wg_ok[i], 1);
 	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
 }
@@ -18127,6 +19764,7 @@ LOCAL void not_came( CONST char *what )
 
 LOCAL void win_check( CONST TS_UUID *page )
 {
+	static CONST T_OBWPOS screen_at;	/* points of the screen, from its top left */
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
@@ -18154,9 +19792,10 @@ LOCAL void win_check( CONST TS_UUID *page )
 			 * in romaji, committed with Enter
 			 */
 			if ( window_titled("child", FALSE, 20000) == 0 ) not_came("the window the page opened");
-			tk_dly_tsk(300);		/* its first drawing */
 			x = wp.left + 40 + 140;
 			y = wp.top + 40 + 110;
+			/* its first drawing: the field's white where it is pressed */
+			(void)px_wait1(&screen_at, x, y - BAR_H, 0xFFFFFF, 8, SCREEN_WAIT, "the window's field");
 			hid_ev(HID_EV_MOVE, 0, x, y, 0, 0);
 			hid_ev(HID_EV_BTN_DOWN, 0, x, y, 0, 0);
 			hid_ev(HID_EV_BTN_UP, 0, x, y, 0, 0);
@@ -18230,8 +19869,8 @@ LOCAL void test_blink_windows( void )
 	}
 	(void)fs_unlink(BRTAPART);
 	if ( desk_up() ) {
-		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=30000\napart=title=" BRTAPART "\napart=quit=6000\n",
-					 NULL, win_check), 0);
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=apart=\nquit=150000\napart=title=" BRTAPART
+					 "\napart=quit=6000\n", NULL, win_check), 0);
 		/* the browser of its own, ended by its quit= */
 		for ( i = 0; i < 150 && fs_stat(BRTAPART, &st) < EX_OK; i++ ) tk_dly_tsk(100);
 		desk_down();
@@ -18692,7 +20331,8 @@ LOCAL void test_blink_api4( void )
 	KT_ASSERT(find_text(brmeta, n, "press=cpu:") > 0);
 	KT_ASSERT(find_text(brmeta, n, "mstp=16x8") > 0);
 	KT_ASSERT(find_text(brmeta, n, "eye=#c80000") > 0);
-	KT_ASSERT_EQ(run_browser(&page2, "ready=" BRREADY "\nquit=5000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page2, "ready=" BRREADY "\nquitwhen=kept=opfs text|hello\nquitwhen=left=0\nquit=60000\n",
+				 NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "kept=opfs text|hello") > 0);
@@ -19299,7 +20939,7 @@ LOCAL void test_blink_users( void )
 
 	/* the first user: what the older browser left is theirs, and the shared record gives it up */
 	put_shared_local("http://127.0.0.1:18263");
-	KT_ASSERT_ER(knl_ob_session(crd[0]), E_OK);
+	KT_ASSERT_ER(kt_session(crd[0]), E_OK);
 	n = keep_run(&chk, "quit=6000\n", NULL);
 	tm_printf((UB *)"  the first user finds: %s; the shared record %d bytes\n", brmeta, shared_local_size());
 	KT_ASSERT(find_text(brmeta, n, "l=1") > 0);
@@ -19309,17 +20949,17 @@ LOCAL void test_blink_users( void )
 	KT_ASSERT(find_text(brmeta, n, "chk c=1 l=1 i=1 k=1 w=1 f=1") > 0);
 
 	/* the second: nothing of the first's */
-	KT_ASSERT_ER(knl_ob_session(crd[1]), E_OK);
+	KT_ASSERT_ER(kt_session(crd[1]), E_OK);
 	n = keep_run(&chk, "quit=6000\n", NULL);
 	tm_printf((UB *)"  the second user finds: %s\n", brmeta);
 	KT_ASSERT(find_text(brmeta, n, "chk c=0 l=0 i=0 k=0 w=0 f=0") > 0);
 
 	/* and the first still has theirs */
-	KT_ASSERT_ER(knl_ob_session(crd[0]), E_OK);
+	KT_ASSERT_ER(kt_session(crd[0]), E_OK);
 	n = keep_run(&chk, "quit=6000\n", NULL);
 	KT_ASSERT(find_text(brmeta, n, "chk c=1 l=1 i=1 k=1 w=1 f=1") > 0);
 
-	KT_ASSERT_ER(knl_ob_session(NULL), E_OK);
+	KT_ASSERT_ER(kt_session(NULL), E_OK);
 	srv_end();
 	for ( i = 0; i < 2; i++ ) Kfree(crd[i]);
 	(void)ob_del_obj(&set);
@@ -19681,7 +21321,7 @@ LOCAL void test_blink_dlmime( void )
 		/* with the desktop up, as a person works: the keys go to the window pressed */
 		KT_ASSERT_ER(dt_start(), E_OK);
 		for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) tk_dly_tsk(100);
-		tk_dly_tsk(1000);
+		KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 		dm_stopped = FALSE;
 		/* the page shown is the one of its renderer ended: the run's own end is not looked at */
 		(void)run_browser(&pg, "ready=" BRREADY "\nquit=20000\n", NULL, dm_stop);
@@ -19902,12 +21542,23 @@ LOCAL void test_blink_autofill( void )
  */
 LOCAL INT	pdf_white = -1, pdf_grey = -1;
 
+/* Whether the PDF's page and its ground are both drawn (as asserted) */
+LOCAL BOOL pdf_drawn( void *arg )
+{
+	CONST T_OBWPOS	*wp = (CONST T_OBWPOS *)arg;
+
+	pdf_white = count_px(wp, 0xFFFFFF, 4, 4);
+	pdf_grey = count_px(wp, 0x525659, 4, 4);
+	return (BOOL)( pdf_white > 1000 && pdf_grey > 1000 );
+}
+
 LOCAL void pdf_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
+	INT		t;
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -19915,10 +21566,9 @@ LOCAL void pdf_check( CONST TS_UUID *page )
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	tk_dly_tsk(2000);
-	pdf_white = count_px(&wp, 0xFFFFFF, 4, 4);
-	pdf_grey = count_px(&wp, 0x525659, 4, 4);
-	tm_printf((UB*)"  the PDF's page %d, its ground %d pixels\n", pdf_white, pdf_grey);
+	t = screen_wait(pdf_drawn, &wp, SCREEN_WAIT);
+	tm_printf((UB*)"  the PDF's page %d, its ground %d pixels (%d ms)\n", pdf_white, pdf_grey,
+		  ( t < 0 ) ? SCREEN_WAIT : t);
 }
 
 LOCAL void test_blink_pdf( void )
@@ -19940,12 +21590,13 @@ LOCAL void test_blink_pdf( void )
 		(void)ob_del_obj(&page2);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", NULL, pdf_check), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=hello.pdf\nquit=60000\n", NULL, pdf_check), 0);
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "hello.pdf") > 0);
 	KT_ASSERT(pdf_white > 1000);
 	KT_ASSERT(pdf_grey > 1000);
-	KT_ASSERT_EQ(run_browser(&page2, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page2, "ready=" BRREADY "\nquitwhen=pdfp true 5 2 PDF Viewer application/pdf\n"
+				 "quitwhen=frame:1\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "pdfp true 5 2 PDF Viewer application/pdf") > 0);
@@ -19973,10 +21624,11 @@ LOCAL void test_blink_mchunk( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=6000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=has=undefined\nquit=60000\n", NULL, NULL), 0);
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "has=undefined") > 0);
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=14000\nfeatures=MediaSourceExtensionsForWebCodecs\n",
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=has=function\nquitwhen=chunks=10\nquitwhen=buf=1.0\n"
+				 "quitwhen=play=64x48\nquit=60000\nfeatures=MediaSourceExtensionsForWebCodecs\n",
 				 NULL, NULL), 0);
 	srv_end();
 	n = read_title();
@@ -20006,7 +21658,9 @@ LOCAL void test_blink_ai( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=8000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=ld=available\nquitwhen=ja=ja:true\nquitwhen=en=en:true\n"
+				 "quitwhen=tr=unavailable\nquitwhen=sum=unavailable\nquitwhen=lm=unavailable\nquitwhen=sc=\n"
+				 "quitwhen=w=undefined,undefined,undefined\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "ld=available") > 0);
@@ -20183,7 +21837,7 @@ LOCAL void test_blink_aa( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=6000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=off=false,0,hard\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	if ( fs_stat("/boot/GLPROG.ELF", &st) >= EX_OK ) {
@@ -20238,6 +21892,37 @@ LOCAL BOOL snd_records( void )
  */
 IMPORT CONST UB	kt_speech_hello[], kt_speech_hello_end[];
 
+/*
+ * The synthesis's dictionary shared (lib/libtts, 6.5.9): once the page
+ * has spoken Japanese, the memory objects' pages and the processes that
+ * map them, beside the memory free, against what they were before the
+ * browser started. The browser and its renderer map the one dictionary.
+ */
+IMPORT INT knl_obmem_stat( UD *p_pages, UD *p_mapped, ID pid, UD *p_pid_pages );
+LOCAL UD	sp_free0, sp_ob0;
+
+LOCAL void speech_share_said( void )
+{
+	UD	ob = 0, mine = 0;
+	INT	pid, maps = 0;
+
+	(void)knl_obmem_stat(&ob, NULL, 0, NULL);
+	tm_printf((UB *)"  speech: free %d MB less, memory objects %d MB more\n",
+		  (INT)( ( ( sp_free0 > knl_pf_free_count(-1) ) ? sp_free0 - knl_pf_free_count(-1) : 0 ) * PAGE_SIZE >> 20 ),
+		  (INT)( ( ( ob > sp_ob0 ) ? ob - sp_ob0 : 0 ) * PAGE_SIZE >> 20 ));
+	for ( pid = 1; pid < CNF_PID_MAX; pid++ ) {
+		TS_UUID	pu, pg;
+
+		if ( knl_prc_uuid(pid, &pu, &pg) < E_OK ) continue;
+		(void)knl_obmem_stat(NULL, NULL, pid, &mine);
+		if ( ( mine * PAGE_SIZE >> 20 ) >= 100 ) {
+			tm_printf((UB *)"  speech: process %d maps %d MB of memory objects\n", pid, (INT)( mine * PAGE_SIZE >> 20 ));
+			maps++;
+		}
+	}
+	tm_printf((UB *)"  speech: %d processes map the dictionary\n", maps);
+}
+
 LOCAL void speech_check( CONST TS_UUID *page )
 {
 	static UB	chunk[4800 * 4];
@@ -20262,6 +21947,8 @@ LOCAL void speech_check( CONST TS_UUID *page )
 		at += 1600;
 		tk_dly_tsk(100);
 	}
+	tk_dly_tsk(20000);		/* the Japanese spoken by then */
+	speech_share_said();
 }
 
 LOCAL void test_blink_speech( void )
@@ -20280,6 +21967,8 @@ LOCAL void test_blink_speech( void )
 		KT_SKIP("no network stack");
 	}
 	knl_snd_loopback(TRUE);
+	sp_free0 = knl_pf_free_count(-1);
+	(void)knl_obmem_stat(&sp_ob0, NULL, 0, NULL);
 	if ( desk_up() ) {
 		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=60000\n", NULL, speech_check), 0);
 		desk_down();
@@ -20319,7 +22008,10 @@ LOCAL void test_blink_webnn( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=12000\nfeatures=MachineLearningNeuralNetwork\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=ml=object\nquitwhen=lim=true\nquitwhen=out=1,3,0,1\n"
+				 "quitwhen=soft=0.119,0.881,0.119,0.881\nquitwhen=conv=5,7,11,5\nquitwhen=pool=1,2,3,1\n"
+				 "quitwhen=isum=11,15,37\nquitwhen=icast=1,-5,7\nquit=60000\n"
+				 "features=MachineLearningNeuralNetwork\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "ml=object") > 0);
@@ -20356,7 +22048,8 @@ LOCAL void test_blink_wgw( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=30000\nfeatures=WebGLOnWebGPU\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=ctx=made\nquitwhen=clear=0.255.0.255\n"
+				 "quitwhen=tri=255.0.0.255\nquitwhen=err=0\nquit=60000\nfeatures=WebGLOnWebGPU\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "ctx=made") > 0);
@@ -20389,7 +22082,8 @@ LOCAL void test_blink_glgpu( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=30000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=gl2gpu=0.255.0.255\nquitwhen=gpu2gl=255.0.0.255\n"
+				 "quit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "gl2gpu=0.255.0.255") > 0);
@@ -20428,7 +22122,8 @@ LOCAL void test_blink_v3dfall( void )
 		KT_SKIP("no network stack");
 	}
 	(void)fs_unlink(GPUFAKE);
-	KT_ASSERT_EQ(run_browser(&page, "gpufake=" GPUFAKE "\nready=" BRREADY "\nquit=12000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "gpufake=" GPUFAKE "\nready=" BRREADY "\nquitwhen=px=255.0.0.255\nquitwhen=ren=\n"
+				 "quitwhen=softpipe\nquitwhen=two=0.255.0.255\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "px=255.0.0.255") > 0);
@@ -20674,7 +22369,9 @@ LOCAL void test_blink_av1( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=12000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=ct=probably\nquitwhen=mse=true\nquitwhen=wc=true\n"
+				 "quitwhen=mc480=true:\nquitwhen=play=480x360:true\nquitwhen=enc=true\nquitwhen=chunk=key:true\n"
+				 "quitwhen=mr=true\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "ct=probably") > 0);
@@ -20709,7 +22406,10 @@ LOCAL void test_blink_mseav1( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=30000\n", NULL, NULL), 0);
+	/* the streams play one after another; over=1 is said after the last */
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=tmp4=true\nquitwhen=twebm=true\nquitwhen=tvp9=true\n"
+				 "quitwhen=mc=true:true\nquitwhen=mp4=320x240:true\nquitwhen=webm=480x360:true\n"
+				 "quitwhen=bad=error\nquitwhen=vp9=64x48:true\nquitwhen=over=1\nquit=90000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "tmp4=true") > 0);
@@ -20735,12 +22435,20 @@ LOCAL void test_blink_mseav1( void )
  */
 LOCAL INT	find_orange = -1;
 
+/* Whether the active match's orange is on the screen (as asserted) */
+LOCAL BOOL find_marked( void *arg )
+{
+	find_orange = count_px((CONST T_OBWPOS *)arg, 0xFF9632, 24, 2);
+	return (BOOL)( find_orange > 50 );
+}
+
 LOCAL void find_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
+	INT		was, t;
 
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
@@ -20748,13 +22456,15 @@ LOCAL void find_check( CONST TS_UUID *page )
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	tk_dly_tsk(1500);
+	/* the page drawn (its white ground) before it is clicked */
+	(void)px_wait1(&wp, 400, 300, 0xFFFFFF, 0, SCREEN_WAIT, "the page");
 	hid_ev(HID_EV_MOVE, 0, wp.wleft + 400, wp.wtop + BAR_H + 300, 0, 0);
 	hid_ev(HID_EV_BTN_DOWN, 0, wp.wleft + 400, wp.wtop + BAR_H + 300, 0, 0);
 	hid_ev(HID_EV_BTN_UP, 0, wp.wleft + 400, wp.wtop + BAR_H + 300, 0, 0);
 	tk_dly_tsk(800);
+	was = panels_up();
 	type_key(0x09, 0x01);			/* Ctrl+F */
-	tk_dly_tsk(1500);
+	if ( !panel_came(was, SCREEN_WAIT) ) not_came("the panel of the words");
 	type_key(0x04, 0);			/* "apple" */
 	type_key(0x13, 0);
 	type_key(0x13, 0);
@@ -20762,15 +22472,16 @@ LOCAL void find_check( CONST TS_UUID *page )
 	type_key(0x08, 0);
 	tk_dly_tsk(300);
 	type_key(0x28, 0);			/* 了解 */
-	tk_dly_tsk(1500);
+	/* each step waited for on the message line, which says the active match of the three */
+	if ( !msg_came("1 / 3", SCREEN_WAIT) ) not_came("the first match");
 	type_key(0x3C, 0);			/* F3 */
-	tk_dly_tsk(1200);
+	if ( !msg_came("2 / 3", SCREEN_WAIT) ) not_came("the second match");
 	type_key(0x3C, 0);			/* F3 */
-	tk_dly_tsk(1200);
+	if ( !msg_came("3 / 3", SCREEN_WAIT) ) not_came("the third match");
 	type_key(0x3C, 0x02);			/* Shift+F3 */
-	tk_dly_tsk(1500);
-	find_orange = count_px(&wp, 0xFF9632, 24, 2);
-	tm_printf((UB*)"  the active match's orange: %d pixels\n", find_orange);
+	if ( !msg_came("2 / 3", SCREEN_WAIT) ) not_came("the second match again");
+	t = screen_wait(find_marked, &wp, SCREEN_WAIT);
+	tm_printf((UB*)"  the active match's orange: %d pixels (%d ms)\n", find_orange, ( t < 0 ) ? SCREEN_WAIT : t);
 }
 
 LOCAL void test_blink_find( void )
@@ -20788,7 +22499,9 @@ LOCAL void test_blink_find( void )
 		KT_SKIP("no network stack");
 	}
 	if ( desk_up() ) {
-		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=14000\n", NULL, find_check), 0);
+		/* the view scrolled to the second match, the third, the second again */
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=find 12\nquitwhen=,27\nquitwhen=,12\nquit=90000\n",
+					 NULL, find_check), 0);
 		desk_down();
 	}
 	srv_end();
@@ -21015,6 +22728,20 @@ LOCAL void test_blink_wv( void )
 				}
 				KT_ASSERT_ER(ob_del_obj(&page4), E_OK);
 			}
+			/* the same stream in H.264, which the CDM decodes (SW_SECURE_DECODE) as it does a service's */
+			/* past the stream's clear lead, so that the encrypted samples of the sound are decrypted too */
+			if ( make_page("http://127.0.0.1:18170/wvplay?avc&t=20", &page4) ) {
+				srv_seen = 0;
+				KT_ASSERT_EQ(run_browser(&page4, "ready=" BRREADY "\nquit=400000\nsecure=http://127.0.0.1:18170\n",
+							 NULL, wvplay_check), 0);
+				n = read_title();
+				tm_printf((UB *)"  the H.264 playback: %s\n", brmeta);
+				if ( find_text(brmeta, n, "wvplay noshaka") < 0 ) {
+					KT_ASSERT(find_text(brmeta, n, "wvplay ok") > 0);
+					KT_ASSERT(find_text(brmeta, n, "codec=avc1") > 0);
+				}
+				KT_ASSERT_ER(ob_del_obj(&page4), E_OK);
+			}
 			/* the Clear Key stream of the same video, the decryptor called from the pipeline's thread too */
 			if ( make_page("http://127.0.0.1:18170/wvplay?ck", &page5) ) {
 				srv_seen = 0;
@@ -21025,6 +22752,24 @@ LOCAL void test_blink_wv( void )
 				if ( find_text(brmeta, n, "wvplay noshaka") < 0 ) {
 					KT_ASSERT(find_text(brmeta, n, "wvplay ok") > 0);
 					KT_ASSERT(find_text(brmeta, n, "drm=org.w3.clearkey") > 0);
+				}
+				KT_ASSERT_ER(ob_del_obj(&page5), E_OK);
+			}
+			/*
+			 * the Clear Key stream in H.264 with its MediaKeys in the CDM process
+			 * ("cdmtest=on"), whose decoder there takes only VP8 and VP9: the
+			 * samples are decrypted there alone (Cdm.Decrypt) and decoded here,
+			 * the way a library CDM's sound is
+			 */
+			if ( make_page("http://127.0.0.1:18170/wvplay?ckavc&t=20", &page5) ) {
+				srv_seen = 0;
+				KT_ASSERT_EQ(run_browser(&page5, "ready=" BRREADY "\nquit=400000\nsecure=http://127.0.0.1:18170\n"
+							 "cdmtest=on\n", NULL, wvplay_check), 0);
+				n = read_title();
+				tm_printf((UB *)"  the Clear Key playback in H.264, decrypted in the CDM process: %s\n", brmeta);
+				if ( find_text(brmeta, n, "wvplay noshaka") < 0 ) {
+					KT_ASSERT(find_text(brmeta, n, "wvplay ok") > 0);
+					KT_ASSERT(find_text(brmeta, n, "codec=avc1") > 0);
 				}
 				KT_ASSERT_ER(ob_del_obj(&page5), E_OK);
 			}
@@ -21072,7 +22817,9 @@ LOCAL void test_blink_face( void )
 		KT_SKIP("no network stack");
 	}
 	if ( desk_up() ) {
-		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=9000\n", NULL, NULL), 0);
+		KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=face done\n"
+					 "quitwhen=absent=false:undefined:false:undefined:undefined\nquitwhen=fonts=1:1:1:1\n"
+					 "quitwhen=managed=object:function\nquit=60000\n", NULL, NULL), 0);
 		desk_down();
 	}
 	srv_end();
@@ -21450,7 +23197,8 @@ LOCAL void test_blink_gpuproc( void )
 	}
 	(void)fs_unlink(BRGPU);
 	(void)fs_unlink(BRPROCS);
-	KT_ASSERT_EQ(run_browser(&page, "gpuproc=on\ngpu=on\ngpucheck=" BRGPU "\nready=" BRREADY "\nquit=12000\nprocs=" BRPROCS "\n",
+	KT_ASSERT_EQ(run_browser(&page, "gpuproc=on\ngpu=on\ngpucheck=" BRGPU "\nready=" BRREADY "\nquitwhen=" GPP_TITLE
+				 "\nquit=60000\nprocs=" BRPROCS "\n",
 				 "/boot/BGPUP.PPM", gpu_check), 0);
 	srv_end();
 	for ( i = 0; i < 7; i++ ) KT_ASSERT_EQ(gp_ok[i], 1);
@@ -21493,7 +23241,7 @@ LOCAL void test_blink_gpuproc( void )
 	KT_ASSERT(v[7] > 0);
 	n = read_title();
 	tm_printf((UB*)"  the title: %s\n", brmeta);
-	KT_ASSERT(find_text(brmeta, n, "cv 250.160.0/0.0.200/0.200.0/250.160.0 gl") > 0);
+	KT_ASSERT(find_text(brmeta, n, GPP_TITLE) > 0);
 	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
 }
 
@@ -21548,8 +23296,13 @@ LOCAL void test_blink_gsurf( void )
 		KT_SKIP("no network stack");
 	}
 	(void)fs_unlink(BRGSURF);
+	/* the canvases and WebGL (2, 3, 4) are not waited for: see below */
+	gp_mask = PX_EVERY & ~( ( 1U << 2 ) | ( 1U << 3 ) | ( 1U << 4 ) );
+	gp_after_kill = TRUE;
 	KT_ASSERT_EQ(run_browser(&page, "gpuproc=on\ngpu=on\nmenu=killgpu\nready=" BRREADY "\nquit=16000\nprocs=" BRGSURF "\n",
 				 "/boot/BGSURF.PPM", gpu_check), 0);
+	gp_mask = PX_EVERY;
+	gp_after_kill = FALSE;
 	srv_end();
 	/*
 	 * the page's own drawing, rastered again in the new GPU process; what
@@ -21679,31 +23432,28 @@ LOCAL void gpl_watch( INT stacd, void *exinf )
 
 LOCAL void gpl_check( CONST TS_UUID *page )
 {
-	static CONST struct { INT x, y; UW rgb; INT tol; } at[3] = {
+	static CONST PX_AT at[3] = {
 		{ 20 + 50, 100 + 25, 0x00A050, 4 },		/* the box */
 		{ 20 + 10, 180 + 10, 0xFAA000, 4 },		/* the canvas's orange */
 		{ 20 + 64, 180 + 80, 0x0000C8, 4 },		/* its circle */
 	};
+	static CONST char *CONST name[3] = { "0", "1", "2" };
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
 	INT		i;
-	UW		px;
 
 	for ( i = 0; i < 3; i++ ) gpl_ok[i] = -1;
-	tk_dly_tsk(1500);		/* the canvas drawn again on the processor */
+	tk_dly_tsk(1500);		/* the GPU lost before the screen is looked at */
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
 	if ( k <= 0 ) return;
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	for ( i = 0; i < 3; i++ ) {
-		px = screen_px(wp.wleft + at[i].x, wp.wtop + BAR_H + at[i].y);
-		gpl_ok[i] = near_rgb(px, at[i].rgb, at[i].tol) ? 1 : 0;
-		tm_printf((UB*)"  %d: 0x%06x (0x%06x within %d)\n", i, px, at[i].rgb, at[i].tol);
-	}
+	/* until the canvas is drawn again on the processor */
+	px_wait(&wp, at, 3, PX_EVERY, gpl_ok, name, SCREEN_WAIT);
 }
 
 /* The procs line that begins with 'what': its numbers after "old=", "new=", "none=" and the views before and after */
@@ -21931,30 +23681,25 @@ LOCAL INT	glo_ok[2];
 
 LOCAL void glo_check( CONST TS_UUID *page )
 {
-	static CONST struct { INT x, y; UW rgb; INT tol; } at[2] = {
+	static CONST PX_AT at[2] = {
 		{ 20 + 32, 20 + 8, 0x0000FF, 8 },		/* the upper half */
 		{ 20 + 32, 20 + 56, 0x00FF00, 8 },		/* the lower half */
 	};
+	static CONST char *CONST name[2] = { "webgl canvas 0", "webgl canvas 1" };
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
 	INT		i;
-	UW		px;
 
 	for ( i = 0; i < 2; i++ ) glo_ok[i] = -1;
-	tk_dly_tsk(3000);
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
 	if ( k <= 0 ) return;
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	for ( i = 0; i < 2; i++ ) {
-		px = screen_px(wp.wleft + at[i].x, wp.wtop + BAR_H + at[i].y);
-		glo_ok[i] = near_rgb(px, at[i].rgb, at[i].tol) ? 1 : 0;
-		tm_printf((UB*)"  webgl canvas %d: 0x%06x (0x%06x within %d)\n", i, px, at[i].rgb, at[i].tol);
-	}
+	px_wait(&wp, at, 2, PX_EVERY, glo_ok, name, SCREEN_WAIT);
 }
 
 LOCAL void test_blink_glproc( void )
@@ -21979,7 +23724,9 @@ LOCAL void test_blink_glproc( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT(glp_run(&page, "gpuproc=on\ngpu=on\nready=" BRREADY "\nquit=30000\n", &rc));
+	/* each of the page's contexts and the two workers says its part as it ends */
+	KT_ASSERT(glp_run(&page, "gpuproc=on\ngpu=on\nready=" BRREADY "\nquitwhen=main=0,255,0,255\nquitwhen=mainn=many\n"
+			  "quitwhen=bad=0\nquitwhen=w0=255,0,0,255:many:0:nofence:\nquitwhen=w1=\nquit=60000\n", &rc));
 	KT_ASSERT_EQ(rc, 0);
 	srv_end();
 	n = read_title();
@@ -22004,7 +23751,8 @@ LOCAL void test_blink_glproc( void )
 		KT_SKIP("no network stack");
 	}
 	rc = -2;
-	KT_ASSERT(glp_run(&page, "gpuproc=on\ngpu=on\nready=" BRREADY "\nquit=30000\n", &rc));
+	KT_ASSERT(glp_run(&page, "gpuproc=on\ngpu=on\nready=" BRREADY "\nquitwhen=gl2gpu=0.255.0.255\n"
+			  "quitwhen=gpu2gl=255.0.0.255\nquit=60000\n", &rc));
 	KT_ASSERT_EQ(rc, 0);
 	srv_end();
 	n = read_title();
@@ -22022,19 +23770,29 @@ LOCAL void test_blink_glproc( void )
 		KT_SKIP("no network stack");
 	}
 	rc = -2;
-	KT_ASSERT(glp_run(&page, "gpuproc=on\ngpu=on\nmenu=killgpu\nready=" BRREADY "\nquit=8000\n", &rc));
+	/* the run ends once the context is restored and cleared green on the new GPU process */
+	KT_ASSERT(glp_run(&page, "gpuproc=on\ngpu=on\nmenu=killgpu\nready=" BRREADY "\nquitwhen=gl1=yes\nquitwhen=err=\n"
+			  "quitwhen=gl2=yes\nquitwhen=gl2px=0.0.255.255\nquitwhen=lost=1\nquitwhen=restored=1\n"
+			  "quitwhen= px=0.255.0.255\nquit=60000\n", &rc));
 	KT_ASSERT_EQ(rc, 0);
 	srv_end();
 	n = read_title();
 	tm_printf((UB *)"  the title: %s\n", brmeta);
 	KT_ASSERT(glp_seen[0] >= 1);
-	KT_ASSERT(glp_seen[3] >= 1);
 	KT_ASSERT(glp_seen[4] >= 1);
 	/* the page's canvas shown from shared images of the GPU process, none read back (stage 6) */
 	KT_ASSERT(glp_seen[5] >= 1);
 	KT_ASSERT_EQ(glp_seen[6], 0);
 	KT_ASSERT(find_text(brmeta, n, "gl1=yes") > 0);
-	KT_ASSERT(find_text(brmeta, n, "err=1282") > 0);
+	/*
+	 * ANGLE checks a vertex buffer's size itself only when the driver has
+	 * no robust buffer access (GL_KHR_robust_buffer_access_behavior). The
+	 * drivers here (softpipe, v3d, iris) have it: the draw is left to the
+	 * driver's bounds, getError is 0 and nothing is told. Without it, the
+	 * draw is refused with INVALID_OPERATION and its line.
+	 */
+	KT_ASSERT(( find_text(brmeta, n, "err=1282") > 0 && glp_seen[3] >= 1 ) ||
+		  ( find_text(brmeta, n, "glp err=0 ") > 0 && glp_seen[3] == 0 ));
 	KT_ASSERT(find_text(brmeta, n, "gl2=yes") > 0);
 	KT_ASSERT(find_text(brmeta, n, "gl2px=0.0.255.255") > 0);
 	KT_ASSERT(find_text(brmeta, n, "lost=1") > 0);
@@ -22079,38 +23837,34 @@ LOCAL INT	gltx_ok[2];
 
 LOCAL void gltx_check( CONST TS_UUID *page )
 {
-	static CONST struct { INT x, y; UW rgb; INT tol; } at[2] = {
+	static CONST PX_AT at[2] = {
 		{ 20 + 32, 20 + 8, 0x0000C8, 8 },		/* the upper half: the PNG */
 		{ 20 + 32, 20 + 56, 0x00FF00, 8 },		/* the lower half */
 	};
+	static CONST char *CONST name[2] = { "webgl canvas 0", "webgl canvas 1" };
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
 	INT		i;
-	UW		px;
 
 	for ( i = 0; i < 2; i++ ) gltx_ok[i] = -1;
-	tk_dly_tsk(8000);
 	if ( !window_of(page, &win) ) return;
 	k = ob_opn_obj(&win, OB_OP_READ);
 	if ( k <= 0 ) return;
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	for ( i = 0; i < 2; i++ ) {
-		px = screen_px(wp.wleft + at[i].x, wp.wtop + BAR_H + at[i].y);
-		gltx_ok[i] = near_rgb(px, at[i].rgb, at[i].tol) ? 1 : 0;
-		tm_printf((UB*)"  webgl canvas %d: 0x%06x (0x%06x within %d)\n", i, px, at[i].rgb, at[i].tol);
-	}
+	/* the canvas as the frames after the textures draw it (1.5 s after the page's checks) */
+	px_wait(&wp, at, 2, PX_EVERY, gltx_ok, name, SCREEN_WAIT);
 }
 
 LOCAL void test_blink_gltex( void )
 {
-	static CONST char *CONST how[2] = { "gpu=on\n", "gpuproc=on\ngpu=on\n" };
+	static CONST char *CONST how[2] = { "gpuproc=off\ngpu=on\n", "gpuproc=on\ngpu=on\n" };
 	T_FSTAT	st;
 	TS_UUID	page;
-	char	lines[160];
+	char	lines[320];
 	INT	n, k, at, raf, rc;
 
 	if ( fs_stat(SKPROG, &st) < EX_OK ) {
@@ -22127,7 +23881,9 @@ LOCAL void test_blink_gltex( void )
 			(void)ob_del_obj(&page);
 			KT_SKIP("no network stack");
 		}
-		tm_sprintf((UB *)lines, (UB *)"%sready=" BRREADY "\nquit=20000\n", how[k]);
+		/* the page says raf= last, after the textures, once it has counted the frames for 2 s */
+		tm_sprintf((UB *)lines, (UB *)"%sready=" BRREADY "\nquitwhen=gl1=yes\nquitwhen=gl2=yes\nquitwhen=texbad=none\n"
+			   "quitwhen=texok=15\nquitwhen=err1=0\nquitwhen=err2=0\nquitwhen=raf=\nquit=60000\n", how[k]);
 		rc = -2;
 		KT_ASSERT(glp_run_check(&page, lines, NULL, gltx_check, &rc));
 		KT_ASSERT_EQ(rc, 0);
@@ -22191,8 +23947,8 @@ LOCAL void test_blink_gpuwgpu( void )
 		KT_SKIP("no network stack");
 	}
 	glp_words = gwg_words;
-	ok = glp_run_check(&page, "gpuproc=on\ngpu=on\nready=" BRREADY "\nquit=20000\n", "/boot/BGWGPU.PPM", wgpu_check,
-			   &rc);
+	ok = glp_run_check(&page, "gpuproc=on\ngpu=on\nready=" BRREADY "\nquitwhen=adapter=compatibility\nquitwhen=cs=3.5.7.81\n"
+			   "quitwhen=px=255.0.0/0.12\nquitwhen=errs=0\nquit=60000\n", "/boot/BGWGPU.PPM", wgpu_check, &rc);
 	glp_words = glp_gl;
 	KT_ASSERT(ok);
 	KT_ASSERT_EQ(rc, 0);
@@ -22248,7 +24004,8 @@ LOCAL void test_blink_mpck( void )
 	if ( desk_up() ) {
 		rc = run_browser(&page, "then=http://localhost:18270/mck2\nthen=http://127.0.0.1:18270/mck3\n"
 				 "menu=killnetwork\nmenu=reload\n"
-				 "ready=" BRREADY "\nquit=30000\nprocs=" BRPROCS "\n", NULL, NULL);
+				 "ready=" BRREADY "\nquitwhen=SIDJS=login\nquitwhen=SS=sess\nquitwhen=js=a\nquitwhen=n=2\n"
+				 "quit=90000\nprocs=" BRPROCS "\n", NULL, NULL);
 		desk_down();
 	}
 	srv_end();
@@ -22412,13 +24169,18 @@ LOCAL void test_blink_mpsock( void )
  * The sandbox of the browser's processes (design 14.13.9): "/mp1" of
  * 127.0.0.1, then "/mp2" of localhost, each in a renderer of its own.
  * While the browser runs, its children's process objects are read
- * (tessronos.process.sandbox): every renderer is shut out of the groups
- * of TS_SBX_RENDERER_STORE, the network process of those of
- * TS_SBX_NETWORK, both with the calls refused (the default
- * "sandbox=refuse"). The console has no line of a call refused for a
- * sandbox ("sandbox want=") in a build that says the refusals
- * (OB_DENY_LOG: make OACVLOG=1 or UITEST=1).
+ * (tessronos.process.sandbox): with the browser's defaults, every
+ * renderer is shut out of the groups of TS_SBX_RENDERER_STORE
+ * (SBX_RENDERER_DEFAULT), the network process of those of
+ * TS_SBX_NETWORK, the GPU process (when there is one) of those of
+ * TS_SBX_GPUPROC, each refused a call it is shut out of
+ * ("sandbox=refuse"). The console has no line of a call
+ * refused for a sandbox ("sandbox want=") in a build that says the
+ * refusals (OB_DENY_LOG: make OACVLOG=1 or UITEST=1). The tests that
+ * count the kernel's refusals of a process run with "sandbox=refuse", so
+ * that a refusal is counted rather than ending the process.
  */
+#define SBX_RENDERER_DEFAULT	TS_SBX_RENDERER_STORE
 #define SBX_TAIL	160
 #define SBX_LOG		( 16 * 1024 )
 #define SBX_SEEN	16
@@ -22431,6 +24193,22 @@ LOCAL INT	sbx_rend, sbx_net, sbx_odd, sbx_kill;
 LOCAL ID	sbx_seen[SBX_SEEN];
 LOCAL INT	sbx_nseen;
 LOCAL INT	sbx_want_rend;	/* the set a renderer is to be in */
+LOCAL INT	sbx_gpu;		/* GPU processes seen in TS_SBX_GPUPROC */
+LOCAL ID	sbx_gpu_pid;		/* the last of them */
+LOCAL INT	sbx_cdm;		/* CDM processes seen in TS_SBX_CDM */
+LOCAL ID	sbx_cdm_pid;		/* the last of them */
+LOCAL UW	sbx_cdm_ref[TS_SBX_NGROUP + 2];	/* its refusals, as last read while it ran */
+LOCAL BOOL	sbx_cdm_made;		/* a renderer's MediaKeys was made in the CDM process */
+LOCAL BOOL	sbx_cdm_frame;		/* the CDM process laid a decoded frame in its buffer */
+LOCAL BOOL	sbx_cdm_decoder;	/* the pipeline took the CDM's decoder */
+LOCAL UW	sbx_gpu_ref[TS_SBX_NGROUP + 2];	/* its refusals, as last read while it ran */
+#define SBX_RENDS	8
+LOCAL ID	sbx_rend_pid[SBX_RENDS];	/* the renderers seen in their set */
+LOCAL UW	sbx_rend_ref[SBX_RENDS][TS_SBX_NGROUP + 2];	/* their refusals, as last read */
+LOCAL INT	sbx_nrend;
+#define SBX_WATCH	4
+LOCAL CONST char *sbx_watch[SBX_WATCH];	/* lines of the console counted (test_blink_vdecgpu) */
+LOCAL INT	sbx_watched[SBX_WATCH];
 
 /* The console since the last look: the lines of calls refused for a sandbox counted and said */
 LOCAL void sbx_read_log( void )
@@ -22444,6 +24222,9 @@ LOCAL void sbx_read_log( void )
 		if ( k <= 0 ) break;
 		n = sbx_tail + k;
 		sbx_log[n] = '\0';
+		if ( find_text(sbx_log, n, "browser: eme: a CDM in the CDM process") >= 0 ) sbx_cdm_made = TRUE;
+		if ( find_text(sbx_log, n, "browser: media: CDM frame 320x240") >= 0 ) sbx_cdm_frame = TRUE;
+		if ( find_text(sbx_log, n, "video decoder DecryptingVideoDecoder") >= 0 ) sbx_cdm_decoder = TRUE;
 		for ( from = 0; ( at = find_text(sbx_log + from, n - from, w) ) >= 0; from = at + 1 ) {
 			at += from;
 			if ( at + (INT)sizeof(w) - 1 <= sbx_tail ) continue;	/* counted with the read before */
@@ -22455,6 +24236,14 @@ LOCAL void sbx_read_log( void )
 			knl_memcpy(line, sbx_log + s, (SZ)( e - s ));
 			line[e - s] = '\0';
 			tm_printf((UB *)"  refused: %s\n", line);
+		}
+		for ( i = 0; i < SBX_WATCH; i++ ) {
+			if ( sbx_watch[i] == NULL ) continue;
+			for ( from = 0; ( at = find_text(sbx_log + from, n - from, sbx_watch[i]) ) >= 0; from = at + 1 ) {
+				at += from;
+				if ( at + (INT)knl_strlen(sbx_watch[i]) <= sbx_tail ) continue;
+				sbx_watched[i]++;
+			}
 		}
 		sbx_tail = ( n < SBX_TAIL ) ? n : SBX_TAIL;
 		for ( i = 0; i < sbx_tail; i++ ) sbx_log[i] = sbx_log[n - sbx_tail + i];
@@ -22495,11 +24284,70 @@ LOCAL void sbx_look( void )
 		if ( sbx_nseen < SBX_SEEN ) sbx_seen[sbx_nseen++] = pids[i];
 		tm_printf((UB *)"  pid %d: tessronos.process.sandbox %x (how %x)\n", (INT)pids[i], set,
 			  (INT)( s >> TS_SBX_HOW_SHIFT ));
-		if ( set == sbx_want_rend ) sbx_rend++;
-		else if ( set == TS_SBX_NETWORK ) sbx_net++;
-		else if ( set != TS_SBX_GPUPROC ) sbx_odd++;
+		if ( set == sbx_want_rend ) {
+			sbx_rend++;
+			if ( sbx_nrend < SBX_RENDS ) sbx_rend_pid[sbx_nrend++] = pids[i];
+		} else if ( set == TS_SBX_NETWORK ) sbx_net++;
+		else if ( set == TS_SBX_CDM ) {
+			sbx_cdm++;
+			sbx_cdm_pid = pids[i];
+		}
+		else if ( set == TS_SBX_GPUPROC ) {
+			sbx_gpu++;
+			sbx_gpu_pid = pids[i];
+		} else sbx_odd++;
 		if ( ( ( s >> TS_SBX_HOW_SHIFT ) & TS_SBX_REFUSE ) == 0 ) sbx_kill++;
 	}
+	/* the GPU process's refusals, counted by the kernel in every build, read while it is there */
+	if ( sbx_gpu_pid > 0 ) {
+		UW	out[TS_SBX_NGROUP + 2];
+
+		if ( knl_prc_sbx_refused_of(sbx_gpu_pid, out) ) knl_memcpy(sbx_gpu_ref, out, sizeof(out));
+	}
+	/* and the CDM process's */
+	if ( sbx_cdm_pid > 0 ) {
+		UW	out[TS_SBX_NGROUP + 2];
+
+		if ( knl_prc_sbx_refused_of(sbx_cdm_pid, out) ) knl_memcpy(sbx_cdm_ref, out, sizeof(out));
+	}
+	/* and the renderers' */
+	for ( i = 0; i < sbx_nrend; i++ ) {
+		UW	out[TS_SBX_NGROUP + 2];
+
+		if ( knl_prc_sbx_refused_of(sbx_rend_pid[i], out) ) knl_memcpy(sbx_rend_ref[i], out, sizeof(out));
+	}
+}
+
+/* The renderers' refusals counted by the kernel, in all and those of the GPU and the devices */
+LOCAL UW sbx_rend_refused( UW *gpu_dev )
+{
+	INT	i, g;
+	UW	all = 0, gd = 0;
+
+	for ( i = 0; i < sbx_nrend; i++ ) {
+		all += sbx_rend_ref[i][0];
+		for ( g = 0; g < TS_SBX_NGROUP; g++ ) {
+			if ( ( 1U << g ) & ( TS_SBX_GPU | TS_SBX_DEV ) ) gd += sbx_rend_ref[i][1 + g];
+		}
+	}
+	*gpu_dev = gd;
+	return all;
+}
+
+/* The counts of the watch reset, the renderers forgotten: a browser's run from here on */
+LOCAL void sbx_begin( INT want_rend )
+{
+	sbx_pos = 0;
+	while ( tm_log_read(&sbx_pos, (UB *)sbx_log, SBX_LOG) > 0 ) ;
+	sbx_tail = sbx_breaks = sbx_rend = sbx_net = sbx_odd = sbx_kill = sbx_nseen = sbx_gpu = 0;
+	sbx_gpu_pid = 0;
+	knl_memset(sbx_gpu_ref, 0, sizeof(sbx_gpu_ref));
+	sbx_cdm = 0;
+	sbx_cdm_pid = 0;
+	sbx_nrend = 0;
+	knl_memset(sbx_rend_ref, 0, sizeof(sbx_rend_ref));
+	knl_memset(sbx_watched, 0, sizeof(sbx_watched));
+	sbx_want_rend = want_rend;
 }
 
 LOCAL void sbx_check( CONST TS_UUID *page )
@@ -22534,8 +24382,8 @@ LOCAL void test_blink_sbx( void )
 	/* the console from here on */
 	sbx_pos = 0;
 	while ( tm_log_read(&sbx_pos, (UB *)sbx_log, SBX_LOG) > 0 ) ;
-	sbx_tail = sbx_breaks = sbx_rend = sbx_net = sbx_odd = sbx_kill = sbx_nseen = 0;
-	sbx_want_rend = TS_SBX_RENDERER_STORE;
+	sbx_tail = sbx_breaks = sbx_rend = sbx_net = sbx_odd = sbx_kill = sbx_nseen = sbx_gpu = 0;
+	sbx_want_rend = SBX_RENDERER_DEFAULT;
 	if ( desk_up() ) {
 		rc = run_browser(&page, "then=http://localhost:18277/mp2\nready=" BRREADY "\nquit=24000\n", NULL, sbx_check);
 		desk_down();
@@ -22544,11 +24392,12 @@ LOCAL void test_blink_sbx( void )
 	KT_ASSERT(asked_for("/mp1", 1000));
 	KT_ASSERT(asked_for("/mp2", 1000));
 	srv_end();
-	tm_printf((UB *)"  in a sandbox: %d renderers, %d network, %d of another set, %d ended by a call; "
-		  "%d calls refused\n", sbx_rend, sbx_net, sbx_odd, sbx_kill, sbx_breaks);
+	tm_printf((UB *)"  in a sandbox: %d renderers, %d network, %d GPU, %d of another set, %d ended by a call; "
+		  "%d calls refused\n", sbx_rend, sbx_net, sbx_gpu, sbx_odd, sbx_kill, sbx_breaks);
 	KT_ASSERT(sbx_rend >= 2);
 	KT_ASSERT(sbx_net >= 1);
 	KT_ASSERT_EQ(sbx_odd, 0);
+	/* every process seen refused a call it is shut out of, not ended by it */
 	KT_ASSERT_EQ(sbx_kill, 0);
 #ifdef OB_DENY_LOG
 	KT_ASSERT_EQ(sbx_breaks, 0);
@@ -22557,6 +24406,429 @@ LOCAL void test_blink_sbx( void )
 #endif
 	KT_ASSERT_EQ(rc, 0);
 	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+}
+
+/*
+ * The GPU process in its sandbox (design 14.13.9, 14.13.10; make GL=1):
+ * test_blink_sbx's pages with "gpuproc=on" and "gpu=on", so that the
+ * pages are rastered in the GPU process and the window is shown from
+ * its BOs, which it makes with no name (ob_cre_key). The GPU process is
+ * shut out of the groups of TS_SBX_GPUPROC with the calls refused
+ * ("sandbox=refuse", so that a refusal is counted), and the kernel
+ * counted no refusal of it; the renderers are in TS_SBX_RENDERER_GPUPROC
+ * and out of the objects (no GPU and no devices: the GPU and the
+ * machine's video decoders are the GPU process's), the kernel counted no
+ * refusal of them either, and the network process is in its set as in
+ * test_blink_sbx.
+ */
+LOCAL void test_blink_sbxgpu( void )
+{
+	T_FSTAT	st;
+	TS_UUID	page;
+	INT	rc = -2;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( fs_stat("/boot/GLPROG.ELF", &st) < EX_OK ) {
+		KT_SKIP("the browser is built without OpenGL ES (make GL=1)");
+	}
+	if ( boot_word("ktsingle") ) {
+		KT_SKIP("one process: there is no GPU process");
+	}
+	if ( !make_page("http://127.0.0.1:18277/mp1", &page) ) return;
+	if ( !srv_start(HTTP_PORT + 197) ) {
+		(void)ob_del_obj(&page);
+		KT_SKIP("no network stack");
+	}
+	knl_memset(sbx_watch, 0, sizeof(sbx_watch));
+	sbx_begin(TS_SBX_RENDERER_GPUPROC);
+	(void)fs_unlink(BRPROCS);
+	if ( desk_up() ) {
+		rc = run_browser(&page, "gpuproc=on\ngpu=on\nsandbox=refuse\nthen=http://localhost:18277/mp2\nready=" BRREADY
+				 "\nquit=24000\nprocs=" BRPROCS "\n", NULL, sbx_check);
+		desk_down();
+	}
+	sbx_read_log();
+	KT_ASSERT(asked_for("/mp1", 1000));
+	KT_ASSERT(asked_for("/mp2", 1000));
+	srv_end();
+	procs_text[0] = '\0';
+	{
+		INT fd = fs_open(BRPROCS, O_RDONLY);
+
+		if ( fd >= 0 ) {
+			INT got = fs_read(fd, procs_text, sizeof(procs_text) - 1);
+			procs_text[got > 0 ? got : 0] = '\0';
+			(void)fs_close(fd);
+		}
+	}
+	(void)fs_unlink(BRPROCS);
+	tm_printf((UB *)"  what the processes did:\n%s", procs_text);
+	tm_printf((UB *)"  in a sandbox: %d renderers, %d network, %d GPU, %d of another set, %d ended by a call; "
+		  "%d calls refused; the GPU process %d refused %d (the last call 0x%x)\n", sbx_rend, sbx_net, sbx_gpu,
+		  sbx_odd, sbx_kill, sbx_breaks, (INT)sbx_gpu_pid, (INT)sbx_gpu_ref[0],
+		  (INT)sbx_gpu_ref[TS_SBX_NGROUP + 1]);
+	{
+		UW gd, all = sbx_rend_refused(&gd);
+
+		tm_printf((UB *)"  the renderers refused %d (%d of the GPU and the devices)\n", (INT)all, (INT)gd);
+		KT_ASSERT_EQ((INT)gd, 0);
+		KT_ASSERT_EQ((INT)all, 0);
+	}
+	KT_ASSERT(find_text(procs_text, (INT)knl_strlen(procs_text), "gpu pid=") >= 0);
+	KT_ASSERT(find_text(procs_text, (INT)knl_strlen(procs_text), "gsurf how=copied") >= 0);
+	KT_ASSERT(sbx_rend >= 2);
+	KT_ASSERT(sbx_net >= 1);
+	KT_ASSERT(sbx_gpu >= 1);
+	KT_ASSERT_EQ(sbx_odd, 0);
+	KT_ASSERT_EQ(sbx_kill, 0);
+	KT_ASSERT_EQ((INT)sbx_gpu_ref[0], 0);
+#ifdef OB_DENY_LOG
+	KT_ASSERT_EQ(sbx_breaks, 0);
+#endif
+	KT_ASSERT_EQ(rc, 0);
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+}
+
+
+/*
+ * The machine's video decoders in the GPU process (design 14.6.7,
+ * 14.13.9; make GL=1), "gpuproc=on" and "gpu=on": the page of /vd decodes
+ * four H.264 frames with WebCodecs, three times. QEMU has no decoder, so
+ * the GPU process is made to say it has one ("vdecfake=h264": FFmpeg in
+ * the GPU process in its place): the renderer's stream is decoded there
+ * and the frames come back in its memory. With "vdecfake=h264fail2" the
+ * second buffer fails there, and the renderer goes on with FFmpeg from
+ * the key frame, without giving the frame shown already again. Without
+ * it, the GPU process holds no decoder, and the renderer decodes on the
+ * processor as before. Each time the four frames have the same sums, the
+ * renderers are in TS_SBX_RENDERER_GPUPROC (no GPU and no devices) and
+ * the GPU process in TS_SBX_GPUPROC, the kernel counted no refusal of
+ * them, and a build that says the refusals (make OACVLOG=1) said none.
+ * The stand-in's FFmpeg in the GPU process opens a file by its path as
+ * it starts, which the sandbox refuses: with it, only the GPU process's
+ * refusals of the GPU and the devices are to be none.
+ */
+LOCAL INT vdec_run( CONST char *more, char *title, INT size )
+{
+	TS_UUID	page;
+	INT	rc = -2, n, at, e;
+	char	lines[256];
+
+	title[0] = '\0';
+	if ( !make_page("http://127.0.0.1:18342/vd", &page) ) return -3;
+	/* refused rather than ended, so that a refusal is counted */
+	knl_strcpy(lines, "gpuproc=on\ngpu=on\nsandbox=refuse\n");
+	knl_strcat(lines, more);
+	knl_strcat(lines, "ready=" BRREADY "\nquit=20000\n");
+	sbx_begin(TS_SBX_RENDERER_GPUPROC);
+	if ( desk_up() ) {
+		rc = run_browser(&page, lines, NULL, sbx_check);
+		desk_down();
+	}
+	sbx_read_log();
+	n = read_title();
+	at = find_text(brmeta, n, "\"title\": \"vd ");
+	if ( at >= 0 ) {
+		at += 10;
+		for ( e = at; e < n && brmeta[e] != '"' && e - at < size - 1; e++ ) ;
+		knl_memcpy(title, brmeta + at, (SZ)( e - at ));
+		title[e - at] = '\0';
+	}
+	{
+		UW gd, all = sbx_rend_refused(&gd);
+
+		tm_printf((UB *)"  %s: \"%s\"; %d renderers, %d GPU, %d of another set, %d ended; the renderers refused %d "
+			  "(%d of the GPU and the devices), the GPU process %d; %d refusals said\n", more[0] ? more : "no decoder",
+			  title, sbx_rend, sbx_gpu, sbx_odd, sbx_kill, (INT)all, (INT)gd, (INT)sbx_gpu_ref[0], sbx_breaks);
+		KT_ASSERT(sbx_rend >= 1);
+		KT_ASSERT(sbx_gpu >= 1);
+		KT_ASSERT_EQ(sbx_odd, 0);
+		KT_ASSERT_EQ(sbx_kill, 0);
+		KT_ASSERT_EQ((INT)gd, 0);
+		KT_ASSERT_EQ((INT)all, 0);
+		/* none of the GPU and the devices; the stand-in (FFmpeg) may look for files, which is refused */
+		KT_ASSERT_EQ((INT)( sbx_gpu_ref[1 + 2] + sbx_gpu_ref[1 + 3] ), 0);
+		if ( more[0] == 0 ) KT_ASSERT_EQ((INT)sbx_gpu_ref[0], 0);
+#ifdef OB_DENY_LOG
+		if ( more[0] == 0 ) KT_ASSERT_EQ(sbx_breaks, 0);
+#endif
+	}
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+	return rc;
+}
+
+LOCAL void test_blink_vdecgpu( void )
+{
+	T_FSTAT	st;
+	char	t[3][128];
+	INT	rc, i;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( fs_stat("/boot/GLPROG.ELF", &st) < EX_OK ) {
+		KT_SKIP("the browser is built without OpenGL ES (make GL=1)");
+	}
+	if ( boot_word("ktsingle") ) {
+		KT_SKIP("one process: there is no GPU process");
+	}
+	if ( !srv_start(HTTP_PORT + 262) ) {
+		KT_SKIP("no network stack");
+	}
+	sbx_watch[0] = "h264 on the machine's decoder in the GPU process";
+	sbx_watch[1] = "the frames come from the GPU process in its memory";
+	sbx_watch[2] = "the rest by the processor";
+	sbx_watch[3] = "video decoders: none";
+
+	/* the stream decoded in the GPU process, the frames in its memory */
+	rc = vdec_run("vdecfake=h264\n", t[0], sizeof(t[0]));
+	KT_ASSERT_EQ(rc, 0);
+	KT_ASSERT(sbx_watched[0] >= 1);
+	KT_ASSERT_EQ(sbx_watched[1], 1);
+	KT_ASSERT_EQ(sbx_watched[2], 0);
+
+	/* the second buffer failed there: the rest in the renderer, from the key frame */
+	rc = vdec_run("vdecfake=h264fail2\n", t[1], sizeof(t[1]));
+	KT_ASSERT_EQ(rc, 0);
+	KT_ASSERT(sbx_watched[0] >= 1);
+	KT_ASSERT_EQ(sbx_watched[1], 1);
+	KT_ASSERT_EQ(sbx_watched[2], 1);
+
+	/* no decoder in the GPU process: the renderer's FFmpeg as before */
+	rc = vdec_run("", t[2], sizeof(t[2]));
+	KT_ASSERT_EQ(rc, 0);
+	KT_ASSERT_EQ(sbx_watched[0], 0);
+	KT_ASSERT_EQ(sbx_watched[1], 0);
+	KT_ASSERT(sbx_watched[3] >= 1);
+	srv_end();
+
+	knl_memset(sbx_watch, 0, sizeof(sbx_watch));
+	for ( i = 0; i < 3; i++ ) {
+		KT_ASSERT(find_text(t[i], (INT)knl_strlen(t[i]), "vd dec=4 320x") == 0);
+	}
+	KT_ASSERT_EQ(knl_strcmp(t[0], t[2]), 0);
+	KT_ASSERT_EQ(knl_strcmp(t[1], t[2]), 0);
+}
+
+/*
+ * WebTransport over the network process (design 14.5.1, 14.13.8; NET=user,
+ * make ... KT_WT_HOST=<the host's address>): the page of the host's
+ * tools/browser/wt_echo_server.py (TCP 8790) opens a WebTransport session to
+ * the server's UDP 4433, names its self-signed certificate by its SHA-256
+ * (serverCertificateHashes), echoes a bidirectional stream, a
+ * unidirectional one and a datagram, and closes. The socket is the
+ * network process's (Network.Bind), so the renderer, which is shut out of
+ * the network, has no line of a call refused for a sandbox in a build that
+ * says the refusals (OB_DENY_LOG: make OACVLOG=1).
+ */
+#ifdef KT_WT_HOST
+LOCAL void wt_check( CONST TS_UUID *page )
+{
+	INT	t;
+
+	(void)page;
+	for ( t = 0; t < 24000; t += 250 ) {
+		sbx_look();
+		sbx_read_log();
+		tk_dly_tsk(250);
+	}
+}
+
+LOCAL void test_blink_webtransport( void )
+{
+	T_FSTAT	st;
+	UW	addr = 0, mask = 0, gw = 0;
+	INT	rc, n;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( boot_word("ktsingle") ) {
+		KT_SKIP("one process: no network process");
+	}
+	if ( so_getifaddr(&addr, &mask, &gw) < E_OK ) {
+		KT_SKIP("no network stack");
+	}
+	addr = user_net_addr();
+	KT_ASSERT(( lwip_ntohl(addr) >> 24 ) == 10);
+	sbx_pos = 0;
+	while ( tm_log_read(&sbx_pos, (UB *)sbx_log, SBX_LOG) > 0 ) ;
+	sbx_tail = sbx_breaks = sbx_rend = sbx_net = sbx_odd = sbx_kill = sbx_nseen = 0;
+	sbx_want_rend = SBX_RENDERER_DEFAULT;
+	rc = run_browser(NULL, "http://" KT_WT_HOST ":8790/wt.html\nsecure=http://" KT_WT_HOST ":8790\nready=" BRREADY
+			 "\nquit=26000\n", NULL, wt_check);
+	sbx_read_log();
+	n = read_title();
+	tm_printf((UB *)"  title: %s\n", brmeta);
+	tm_printf((UB *)"  in a sandbox: %d renderers, %d network, %d of another set; %d calls refused\n",
+		  sbx_rend, sbx_net, sbx_odd, sbx_breaks);
+	KT_ASSERT(find_text(brmeta, n, "wt ready bidi=bidi-hello uni=uni-hello dgram=dgram closed") > 0);
+	KT_ASSERT(sbx_rend >= 1);
+	KT_ASSERT(sbx_net >= 1);
+	KT_ASSERT_EQ(sbx_odd, 0);
+#ifdef OB_DENY_LOG
+	KT_ASSERT_EQ(sbx_breaks, 0);
+#else
+	tm_printf((UB *)"  the refusals are not said in this build (make OACVLOG=1)\n");
+#endif
+	KT_ASSERT_EQ(rc, 0);
+}
+#else
+LOCAL void test_blink_webtransport( void )
+{
+	KT_SKIP("no WebTransport server on the host (NET=user, make KT_WT_HOST)");
+}
+#endif
+
+/*
+ * The browser's check of what the person gave and chose (design 14.13.9):
+ * a renderer taken over by its page asks the browser for what the
+ * person was never asked for -- the microphone, the camera, a share's
+ * sound and pictures, a USB device (QEMU's USB serial, which no class
+ * driver takes, plugged into the hub's fourth port) as one chosen and as
+ * a gamepad, and a serial port ("menu=deviceprobe", br_rproc_device_probe).
+ * The browser refuses each and says so; the renderer's line has what came
+ * of each.
+ */
+#define DPB_LOG		( 8 * 1024 )
+
+LOCAL UD	dpb_pos;
+LOCAL char	dpb_lines[DPB_LOG];	/* the lines kept of the console: the probe's and the refusals */
+LOCAL INT	dpb_n;
+
+/* The console since the last look: its lines of the probe and of the refusals kept */
+LOCAL void dpb_read( void )
+{
+	static char	buf[4096 + 1];
+	static char	line[512];
+	static INT	ll;
+	INT		k, i;
+
+	while ( ( k = tm_log_read(&dpb_pos, (UB *)buf, 4096) ) > 0 ) {
+		for ( i = 0; i < k; i++ ) {
+			if ( buf[i] != '\n' ) {
+				if ( ll < (INT)sizeof(line) - 1 ) line[ll++] = buf[i];
+				continue;
+			}
+			line[ll] = '\0';
+			if ( ( find_text(line, ll, "browser: probe:") >= 0 || find_text(line, ll, ": refused") >= 0 )
+			     && dpb_n + ll + 2 < DPB_LOG ) {
+				knl_memcpy(dpb_lines + dpb_n, line, (SZ)ll);
+				dpb_n += ll;
+				dpb_lines[dpb_n++] = '\n';
+				dpb_lines[dpb_n] = '\0';
+			}
+			ll = 0;
+		}
+	}
+}
+
+LOCAL void dpb_check( CONST TS_UUID *page )
+{
+	INT	t;
+
+	(void)page;
+	for ( t = 0; t < 20000 && find_text(dpb_lines, dpb_n, "browser: probe:") < 0; t += 250 ) {
+		dpb_read();
+		tk_dly_tsk(250);
+	}
+	tk_dly_tsk(1000);
+	dpb_read();
+}
+
+/* The number after 'word' in the probe's line, -999 when there is none */
+LOCAL INT dpb_value( CONST char *word )
+{
+	INT	at = find_text(dpb_lines, dpb_n, "browser: probe:"), w, v = 0, neg = 0;
+	CONST char *q;
+
+	if ( at < 0 ) return -999;
+	w = find_text(dpb_lines + at, dpb_n - at, word);
+	if ( w < 0 ) return -999;
+	q = dpb_lines + at + w + knl_strlen(word);
+	while ( *q == ' ' ) q++;
+	if ( *q == '-' ) {
+		neg = 1;
+		q++;
+	}
+	if ( *q < '0' || *q > '9' ) return -999;
+	for ( ; *q >= '0' && *q <= '9'; q++ ) v = v * 10 + ( *q - '0' );
+	return neg ? -v : v;
+}
+
+LOCAL void test_blink_devprobe( void )
+{
+	T_FSTAT		st;
+	T_USBSTAT	us;
+	TS_UUID		page;
+	UW		gen;
+	INT		rc = -2, t;
+	BOOL		plugged = FALSE;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( boot_word("ktsingle") ) {
+		KT_SKIP("one process: no renderer for the browser to check");
+	}
+	if ( ts_usb_stat(&us) >= E_OK ) {
+		gen = us.gen;
+		tm_printf((UB*)"KTEST QMP {\"execute\":\"chardev-add\",\"arguments\":{\"id\":\"dpb1\","
+			  "\"backend\":{\"type\":\"file\",\"data\":{\"in\":\"/dev/zero\",\"out\":\"/dev/null\"}}}}\n");
+		tk_dly_tsk(300);
+		tm_printf((UB*)"KTEST QMP {\"execute\":\"device_add\",\"arguments\":"
+			  "{\"driver\":\"usb-serial\",\"bus\":\"xhci.0\",\"port\":\"4.4\",\"chardev\":\"dpb1\",\"id\":\"dpb\"}}\n");
+		for ( t = 0; t < 50 && ts_usb_stat(&us) >= E_OK && us.gen == gen; t++ ) tk_dly_tsk(100);
+		plugged = us.gen != gen;
+		tk_dly_tsk(500);
+	}
+	if ( !make_page("http://127.0.0.1:18295/mp1", &page) ) return;
+	if ( !srv_start(HTTP_PORT + 215) ) {
+		(void)ob_del_obj(&page);
+		KT_SKIP("no network stack");
+	}
+	dpb_pos = 0;
+	while ( tm_log_read(&dpb_pos, (UB *)dpb_lines, DPB_LOG) > 0 ) ;
+	dpb_n = 0;
+	dpb_lines[0] = '\0';
+	if ( desk_up() ) {
+		rc = run_browser(&page, "menu=deviceprobe\nready=" BRREADY "\nquit=20000\n", NULL, dpb_check);
+		desk_down();
+	}
+	dpb_read();
+	srv_end();
+	tm_printf((UB *)"  what the console said:\n%s", dpb_lines);
+	KT_ASSERT(dpb_value("mic") == -1);
+	KT_ASSERT(dpb_value("cam") == -1);
+	KT_ASSERT(dpb_value("mon") == -1);
+	KT_ASSERT(dpb_value("screen") == -1);
+	KT_ASSERT(dpb_value("window") == -1);
+	KT_ASSERT(find_text(dpb_lines, dpb_n, "asked for the microphone, not given to its site: refused") >= 0);
+	KT_ASSERT(find_text(dpb_lines, dpb_n, "asked for the camera, not given to its site: refused") >= 0);
+	KT_ASSERT(find_text(dpb_lines, dpb_n, "asked for a sound the person did not share with it: refused") >= 0);
+	KT_ASSERT(find_text(dpb_lines, dpb_n, "asked for the pictures of the screen the person did not choose") >= 0);
+	KT_ASSERT(find_text(dpb_lines, dpb_n, "asked for the pictures of a window the person did not choose") >= 0);
+	if ( plugged ) {
+		KT_ASSERT(dpb_value("usb") < 0);
+		KT_ASSERT(dpb_value("gamepad") < 0);
+		KT_ASSERT(find_text(dpb_lines, dpb_n, "as chosen, which it is not: refused") >= 0);
+		KT_ASSERT(find_text(dpb_lines, dpb_n, "as a gamepad, which it is not: refused") >= 0);
+	} else {
+		tm_printf((UB *)"  no USB device plugged in: the USB's refusal not looked at\n");
+	}
+	if ( find_text(dpb_lines, dpb_n, "(0 ports)") < 0 ) {
+		KT_ASSERT(dpb_value("serial") <= 0);
+		KT_ASSERT(find_text(dpb_lines, dpb_n, "not chosen for its site: refused") >= 0);
+	}
+	KT_ASSERT_EQ(rc, 0);
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+	if ( plugged ) {
+		tm_printf((UB*)"KTEST QMP {\"execute\":\"device_del\",\"arguments\":{\"id\":\"dpb\"}}\n");
+		tk_dly_tsk(1000);
+		tm_printf((UB*)"KTEST QMP {\"execute\":\"chardev-remove\",\"arguments\":{\"id\":\"dpb1\"}}\n");
+	}
 }
 
 /*
@@ -22675,8 +24947,9 @@ LOCAL void test_blink_mpstore( void )
 	for ( run = 0; run < MPS_RUNS; run++ ) {
 		rc = -2;
 		if ( desk_up() ) {
-			rc = run_browser(&page[run], run == 0 ? "ready=" BRREADY "\nquit=300000\n"
-							      : "ready=" BRREADY "\nquit=150000\n", NULL, NULL);
+			/* a pool of the test's: the quota does not look at the test disk's small volume */
+			rc = run_browser(&page[run], run == 0 ? "ready=" BRREADY "\nquit=300000\nquotapool=65536\n"
+							      : "ready=" BRREADY "\nquit=150000\nquotapool=65536\n", NULL, NULL);
 			desk_down();
 		}
 		n = read_title();
@@ -22691,11 +24964,14 @@ LOCAL void test_blink_mpstore( void )
 }
 
 /*
- * The renderers shut out of the objects too ("sandbox_renderer=noobj"):
- * the pages of test_blink_mpkeep keep and find their storage, each
- * renderer is in TS_SBX_RENDERER_STORE with TS_SBX_OBJ, and the console
- * says what calls were refused (OB_DENY_LOG: make OACVLOG=1), the
- * renderers' to be none.
+ * The renderers shut out of the objects ("sandbox_renderer=noobj", the
+ * default) without the GPU process ("gpuproc=off"), on a machine with no
+ * video decoders for the renderer to open (QEMU): the pages of
+ * test_blink_mpkeep keep and find their storage, each renderer is in
+ * TS_SBX_RENDERER_STORE with TS_SBX_OBJ, and the console says what calls
+ * were refused (OB_DENY_LOG: make OACVLOG=1), the renderers' to be none.
+ * They are refused rather than ending the process ("sandbox=refuse"),
+ * so that each is seen.
  */
 LOCAL void test_blink_sbxobj( void )
 {
@@ -22722,7 +24998,8 @@ LOCAL void test_blink_sbxobj( void )
 	sbx_tail = sbx_breaks = sbx_rend = sbx_net = sbx_odd = sbx_kill = sbx_nseen = 0;
 	sbx_want_rend = TS_SBX_RENDERER_STORE | TS_SBX_OBJ;
 	if ( desk_up() ) {
-		rc = run_browser(&page, "sandbox_renderer=noobj\nready=" BRREADY "\nquit=32000\n", NULL, sbx_check);
+		rc = run_browser(&page, "gpuproc=off\nsandbox_renderer=noobj\nsandbox=refuse\nready=" BRREADY "\nquit=32000\n",
+				 NULL, sbx_check);
 		desk_down();
 	}
 	sbx_read_log();
@@ -23005,6 +25282,96 @@ LOCAL void test_blink_mpeme( void )
 }
 
 /*
+ * The CDM process (design 14.13.9): Clear Key's MediaKeys served through it
+ * as Widevine's are ("cdmtest=on": the media library's Clear Key decrypts
+ * there, and VP9 is decoded there into its buffers, which it shares with
+ * the renderer). "/emk1?r=1" plays the encrypted video, leaves it within
+ * the site and plays it again ("emk done s=11"), the renderer shut out of
+ * the objects too ("sandbox_renderer=noobj", the default; the calls
+ * refused rather than ending the process, "sandbox=refuse", so that a
+ * refusal of the CDM process's is counted). The MediaKeys are made in
+ * the CDM process, the pipeline takes the decrypting decoder whose frames
+ * the CDM process laid in its buffers, the CDM process is in TS_SBX_CDM
+ * with the calls refused and the kernel counted no refusal of it, and the
+ * console has no line of a call refused (OB_DENY_LOG: make OACVLOG=1).
+ */
+LOCAL void cdmproc_check( CONST TS_UUID *page )
+{
+	INT	t;
+
+	(void)page;
+	for ( t = 0; t < 120000 && !asked_for("/emkend", 1); t += 250 ) {
+		sbx_look();
+		sbx_read_log();
+		tk_dly_tsk(250);
+	}
+	sbx_look();
+	sbx_read_log();
+	tk_dly_tsk(500);
+	type_key(0x08, 0x01);				/* Ctrl+E: the window closed */
+}
+
+LOCAL void test_blink_cdmproc( void )
+{
+	T_FSTAT	st;
+	TS_UUID	page;
+	INT	n, i, rc = -2;
+
+	if ( fs_stat(SKPROG, &st) < EX_OK ) {
+		KT_SKIP("the engine is not built (make BROWSER=1)");
+	}
+	if ( boot_word("ktsingle") ) {
+		KT_SKIP("one process: there is no CDM process");
+	}
+	if ( !make_page("http://127.0.0.1:18333/emk1?r=1", &page) ) return;
+	if ( !srv_start(HTTP_PORT + 253) ) {
+		(void)ob_del_obj(&page);
+		KT_SKIP("no network stack");
+	}
+	sbx_pos = 0;
+	while ( tm_log_read(&sbx_pos, (UB *)sbx_log, SBX_LOG) > 0 ) ;
+	sbx_tail = sbx_breaks = sbx_rend = sbx_net = sbx_odd = sbx_kill = sbx_nseen = sbx_gpu = sbx_cdm = 0;
+	sbx_gpu_pid = sbx_cdm_pid = 0;
+	sbx_cdm_made = sbx_cdm_frame = sbx_cdm_decoder = FALSE;
+	knl_memset(sbx_cdm_ref, 0, sizeof(sbx_cdm_ref));
+	sbx_want_rend = TS_SBX_RENDERER_STORE | TS_SBX_OBJ;
+	(void)fs_unlink(BRPROCS);
+	if ( desk_up() ) {
+		rc = run_browser(&page, "cdmtest=on\nsandbox_renderer=noobj\nsandbox=refuse\nready=" BRREADY "\nquit=180000\nprocs=" BRPROCS
+				 "\n", NULL, cdmproc_check);
+		desk_down();
+	}
+	sbx_read_log();
+	srv_end();
+	n = read_title();
+	tm_printf((UB *)"  the title: %s\n", brmeta);
+	i = mpeme_procs();
+	tm_printf((UB *)"  in a sandbox: %d renderers, %d network, %d CDM, %d of another set, %d ended by a call; "
+		  "%d calls refused; the CDM process %d refused %d (the last call 0x%x); made there %d, its frames %d, "
+		  "its decoder %d\n", sbx_rend, sbx_net, sbx_cdm, sbx_odd, sbx_kill, sbx_breaks, (INT)sbx_cdm_pid,
+		  (INT)sbx_cdm_ref[0], (INT)sbx_cdm_ref[TS_SBX_NGROUP + 1], (INT)sbx_cdm_made, (INT)sbx_cdm_frame,
+		  (INT)sbx_cdm_decoder);
+	KT_ASSERT(find_text(brmeta, n, "emk done s=11") > 0);
+	KT_ASSERT(find_text(procs_text, i, "gone pid=") < 0);
+	KT_ASSERT(sbx_rend >= 1);
+	KT_ASSERT(sbx_cdm >= 1);
+	KT_ASSERT(sbx_cdm_made);
+	KT_ASSERT(sbx_cdm_frame);
+	KT_ASSERT(sbx_cdm_decoder);
+	KT_ASSERT_EQ(sbx_odd, 0);
+	KT_ASSERT_EQ(sbx_kill, 0);
+	KT_ASSERT_EQ((INT)sbx_cdm_ref[0], 0);
+#ifdef OB_DENY_LOG
+	KT_ASSERT_EQ(sbx_breaks, 0);
+#else
+	tm_printf((UB *)"  the refusals are not said in this build (make OACVLOG=1)\n");
+#endif
+	KT_ASSERT_EQ(rc, 0);
+	(void)fs_unlink(BRPROCS);
+	KT_ASSERT_ER(ob_del_obj(&page), E_OK);
+}
+
+/*
  * The frames a CDM decodes (Widevine's decrypting decoder, 14.6.3.1), as
  * the browser makes them media::VideoFrames over the CDM's buffer: five
  * layouts of I420 in a buffer ("cdmframe=", br_eme_cdm_frame_check). The
@@ -23076,6 +25443,26 @@ LOCAL void ui_click( INT x, INT y, UINT button, UINT mods )
 	hid_ev(HID_EV_BTN_UP, button, x, y, mods, 0);
 }
 
+/*
+ * The panel the page's window put up (more than 'was' up) answered with a
+ * key, and waited for to go. The keys go to the window that has the focus:
+ * the browser of its own may take it from the page's window while its own
+ * window comes up, so the page's window is given the focus before each
+ * key, and the key is given again while the panel stays up.
+ */
+LOCAL void ui_panel_answer( CONST TS_UUID *win, INT was, UINT key )
+{
+	INT	t, i;
+
+	for ( t = 0; t < SCREEN_WAIT && panels_up() > was; t += 300 + 5000 ) {
+		(void)wm_focus(wm_obj_wid(win));
+		tk_dly_tsk(300);					/* the focus taken */
+		type_key(key, 0);
+		for ( i = 0; i < 50 && panels_up() > was; i++ ) tk_dly_tsk(100);
+	}
+	if ( panels_up() > was ) tm_printf((UB *)"  the panel did not go\n");
+}
+
 LOCAL void ui_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
@@ -23131,24 +25518,21 @@ LOCAL void ui_check( CONST TS_UUID *page )
 	tk_dly_tsk(300);						/* the focus taken */
 	k = panels_up();
 	type_key(0x3E, 0);						/* F5: held */
-	if ( panel_came(k, 15000) ) {
-		tk_dly_tsk(300);
-		type_key(0x29, 0);					/* 取消 */
+	if ( panel_came(k, SCREEN_WAIT) ) {
+		ui_panel_answer(&win, k, 0x29);				/* 取消 */
 	} else {
 		not_came("the panel of beforeunload");
 	}
-	for ( x0 = 0; x0 < 100 && panels_up() > k; x0++ ) tk_dly_tsk(100);
 	/* the panel gone, the keys may have gone to the browser of its own (still up): the page's window again */
 	(void)wm_focus(wm_obj_wid(&win));
 	tk_dly_tsk(300);						/* the focus taken */
 	type_key(0x3E, 0);						/* F5 */
-	if ( panel_came(k, 15000) ) {
-		tk_dly_tsk(300);
-		type_key(0x28, 0);					/* 了解: loaded again */
+	if ( panel_came(k, SCREEN_WAIT) ) {
+		ui_panel_answer(&win, k, 0x28);				/* 了解: loaded again */
 	} else {
 		not_came("the panel of beforeunload, again");
 	}
-	if ( !title_came(&win, "nt=reload", 15000) ) not_came("the page loaded again");
+	if ( !title_came(&win, "nt=reload", SCREEN_WAIT) ) not_came("the page loaded again");
 }
 
 LOCAL void test_blink_ui( void )
@@ -23169,7 +25553,9 @@ LOCAL void test_blink_ui( void )
 	(void)fs_unlink(BRADDR);
 	(void)fs_unlink(BRTAPART);
 	if ( desk_up() ) {
-		KT_ASSERT_EQ(run_browser(&page, "trace\nready=" BRREADY "\nquit=45000\naddr=" BRADDR "\napart=title=" BRTAPART
+		KT_ASSERT_EQ(run_browser(&page, "trace\nready=" BRREADY "\nquitwhen=fe=true\nquitwhen=ctx=1\n"
+					 "quitwhen=dpr=1.100000023841858,1\nquitwhen=copy_me\nquitwhen=fs=in:true:true\n"
+					 "quitwhen=fx=out:true\nquitwhen=bu=2\nquitwhen=nt=reload\nquit=300000\naddr=" BRADDR "\napart=title=" BRTAPART
 					 "\napart=quit=4000\n", "/boot/BRUI.PPM", ui_check), 0);
 		for ( i = 0; i < 100 && fs_stat(BRTAPART, &st) < EX_OK; i++ ) tk_dly_tsk(100);
 		desk_down();
@@ -23241,34 +25627,50 @@ LOCAL void test_blink_mpa( void )
 LOCAL INT	api5_green = -1;
 LOCAL BOOL	api5_badge;
 
-LOCAL void api5_check( CONST TS_UUID *page )
-{
+typedef struct {
 	TS_UUID		win;
 	T_OBWPOS	wp;
+	UB		j[512];		/* the window's attributes last read */
+} API5_LOOK;
+
+/* Whether the paint worklet's green is drawn and the window's name has the badge (as asserted) */
+LOCAL BOOL api5_done( void *arg )
+{
+	API5_LOOK	*a = (API5_LOOK *)arg;
 	SZ		asz = 0;
 	ID		k;
-	UB		j[512];
 
-	api5_green = -1;
-	api5_badge = FALSE;
-	if ( !window_of(page, &win) ) return;
-	tk_dly_tsk(6000);
-	k = ob_opn_obj(&win, OB_OP_READ);
-	if ( k <= 0 ) return;
-	knl_memset(&wp, 0, sizeof(wp));
-	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
-	ob_cls_obj(k);
-	api5_green = count_px(&wp, 0x00A000, 8, 2);
-	tm_printf((UB*)"  paint worklet's green: %d pixels\n", api5_green);
-	k = ob_opn_obj(&win, OB_OP_ATRRD);
+	api5_green = count_px(&a->wp, 0x00A000, 8, 2);
+	a->j[0] = '\0';
+	k = ob_opn_obj(&a->win, OB_OP_ATRRD);
 	if ( k > 0 ) {
-		if ( ob_get_atr(k, j, sizeof(j) - 1, &asz) >= E_OK ) {
-			j[asz] = '\0';
-			tm_printf((UB*)"  window: %s\n", j);
-			api5_badge = find_text((char *)j, (INT)asz, "\"name\":\"(3) api5") >= 0;
+		if ( ob_get_atr(k, a->j, sizeof(a->j) - 1, &asz) >= E_OK ) {
+			a->j[asz] = '\0';
+			api5_badge = find_text((char *)a->j, (INT)asz, "\"name\":\"(3) api5") >= 0;
 		}
 		ob_cls_obj(k);
 	}
+	return (BOOL)( api5_green > 300 && api5_badge );
+}
+
+LOCAL void api5_check( CONST TS_UUID *page )
+{
+	static API5_LOOK	a;
+	SZ		asz = 0;
+	ID		k;
+	INT		t;
+
+	api5_green = -1;
+	api5_badge = FALSE;
+	if ( !window_of(page, &a.win) ) return;
+	k = ob_opn_obj(&a.win, OB_OP_READ);
+	if ( k <= 0 ) return;
+	knl_memset(&a.wp, 0, sizeof(a.wp));
+	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &a.wp, sizeof(a.wp), &asz);
+	ob_cls_obj(k);
+	t = screen_wait(api5_done, &a, SCREEN_WAIT);
+	tm_printf((UB*)"  paint worklet's green: %d pixels (%d ms)\n", api5_green, ( t < 0 ) ? SCREEN_WAIT : t);
+	tm_printf((UB*)"  window: %s\n", a.j);
 }
 
 LOCAL void test_blink_api5( void )
@@ -23285,7 +25687,10 @@ LOCAL void test_blink_api5( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=14000\nfeatures=AnimationWorklet\n", NULL, api5_check), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=pw=ok\nquitwhen=aws=object:function\n"
+				 "quitwhen=aw=0.5:running\nquitwhen=sah=v1,v2,1,held,cached,directory,true,blobsa,sab:true\n"
+				 "quitwhen=sens=NotReadableError\nquitwhen=sensors=function:function:function\n"
+				 "quitwhen=badge=set\nquit=60000\nfeatures=AnimationWorklet\n", NULL, api5_check), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "pw=ok") > 0);
@@ -23313,23 +25718,30 @@ LOCAL void test_blink_api5( void )
  */
 LOCAL INT	clipa_red = -1;
 
+/* Whether the box clipped by its animation shows its red (as asserted) */
+LOCAL BOOL clipa_drawn( void *arg )
+{
+	clipa_red = count_px((CONST T_OBWPOS *)arg, 0xC80000, 8, 2);
+	return (BOOL)( clipa_red > 300 );
+}
+
 LOCAL void clipa_check( CONST TS_UUID *page )
 {
 	TS_UUID		win;
 	T_OBWPOS	wp;
 	SZ		asz = 0;
 	ID		k;
+	INT		t;
 
 	clipa_red = -1;
 	if ( !window_of(page, &win) ) return;
-	tk_dly_tsk(3000);
 	k = ob_opn_obj(&win, OB_OP_READ);
 	if ( k <= 0 ) return;
 	knl_memset(&wp, 0, sizeof(wp));
 	(void)ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	ob_cls_obj(k);
-	clipa_red = count_px(&wp, 0xC80000, 8, 2);
-	tm_printf((UB*)"  clipped box's red: %d pixels\n", clipa_red);
+	t = screen_wait(clipa_drawn, &wp, SCREEN_WAIT);
+	tm_printf((UB*)"  clipped box's red: %d pixels (%d ms)\n", clipa_red, ( t < 0 ) ? SCREEN_WAIT : t);
 }
 
 LOCAL void test_blink_clipa( void )
@@ -23346,7 +25758,8 @@ LOCAL void test_blink_clipa( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=10000\n", NULL, clipa_check), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=cp=moved\nquitwhen=tr=running\nquitwhen=n=3\n"
+				 "quitwhen=end=ok\nquit=60000\n", NULL, clipa_check), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "cp=moved") > 0);
@@ -23385,7 +25798,8 @@ LOCAL void test_blink_capture( void )
 	}
 	mic = snd_records();
 	tm_printf((UB*)"  the machine %s\n", mic ? "has a microphone" : "has no microphone");
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=12000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=devs=\nquitwhen=gum=NotFoundError\n"
+				 "quitwhen=mr=data,video/webm\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, mic ? "devs=1" : "devs=0") > 0);
@@ -23418,7 +25832,8 @@ LOCAL void test_blink_codecs( void )
 		(void)ob_del_obj(&page);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=15000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=wc sup=11 hevc=000 hv10=000 mse=01001 dinfo=001000 enc=3 dec=3r"
+				 " aenc=1 adec=1 img=20x10\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "\"title\": \"wc sup=11 hevc=000 hv10=000 mse=01001 dinfo=001000 enc=3 dec=3r aenc=1 adec=1 img=20x10\"") > 0);
@@ -23577,10 +25992,12 @@ LOCAL void test_blink_idb( void )
 		(void)ob_del_obj(&page2);
 		KT_SKIP("no network stack");
 	}
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=5000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=idb1 g20 n4 i3 kA,3,2,1 b:blob data\nquit=60000\n",
+				 NULL, NULL), 0);
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "\"title\": \"idb1 g20 n4 i3 kA,3,2,1 b:blob data\"") > 0);
-	KT_ASSERT_EQ(run_browser(&page2, "ready=" BRREADY "\nquit=4000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page2, "ready=" BRREADY "\nquitwhen=idb2 v2 n4 second a.arr.b.c b:blob data"
+				 " f:f.txt:1234567890000:file data L200000\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	n = read_title();
 	KT_ASSERT(find_text(brmeta, n, "\"title\": \"idb2 v2 n4 second a.arr.b.c b:blob data "
@@ -23663,7 +26080,7 @@ LOCAL void test_blink_ipv6( void )
 		KT_SKIP("no network stack");
 	}
 	srv_family = AF_INET6;
-	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquit=3000\n", NULL, NULL), 0);
+	KT_ASSERT_EQ(run_browser(&page, "ready=" BRREADY "\nquitwhen=posted (GET)\nquit=60000\n", NULL, NULL), 0);
 	srv_end();
 	srv_family = AF_INET;
 	KT_ASSERT(srv_seen >= 1 && knl_strcmp(srv_path[0], "/p") == 0);
@@ -23800,7 +26217,7 @@ LOCAL void test_blink_frame( void )
 	for ( i = 0; i < 100 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) {
 		tk_dly_tsk(100);
 	}
-	tk_dly_tsk(1000);
+	KT_ASSERT(kt_desk_settled());	/* the windows the start opens by itself are up first */
 	(void)fs_unlink(BRCHECK);
 	knl_memset(frame_sp, 0, sizeof(frame_sp));
 	/* the tests keep it off, and the window manager builds the whole screen while it was never laid */
@@ -23952,6 +26369,11 @@ LOCAL void test_blink_drag( void )
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
 }
 
+LOCAL void test_blink_urldrag( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
 LOCAL void test_blink_session( void )
 {
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
@@ -24008,6 +26430,11 @@ LOCAL void test_blink_fsa( void )
 }
 
 LOCAL void test_blink_dir( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
+LOCAL void test_blink_storelog( void )
 {
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
 }
@@ -24222,6 +26649,11 @@ LOCAL void test_blink_cdmframe( void )
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
 }
 
+LOCAL void test_blink_cdmproc( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
 LOCAL void test_blink_mpck( void )
 {
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
@@ -24237,6 +26669,11 @@ LOCAL void test_blink_sbx( void )
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
 }
 
+LOCAL void test_blink_webtransport( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
 LOCAL void test_blink_mpkeep( void )
 {
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
@@ -24248,6 +26685,21 @@ LOCAL void test_blink_mpstore( void )
 }
 
 LOCAL void test_blink_sbxobj( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
+LOCAL void test_blink_sbxgpu( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
+LOCAL void test_blink_vdecgpu( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
+LOCAL void test_blink_devprobe( void )
 {
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
 }
@@ -24338,6 +26790,11 @@ LOCAL void test_blink_autofill( void )
 }
 
 LOCAL void test_blink_caret( void )
+{
+	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
+}
+
+LOCAL void test_blink_ctrll( void )
 {
 	KT_SKIP("the browser is built without Blink (BROWSER_BLINK=1)");
 }
@@ -24600,6 +27057,7 @@ EXPORT void ktest_v8( void )
 	V8_RUN(test_blink_image);
 	V8_RUN(test_blink_input);
 	V8_RUN(test_blink_caret);
+	V8_RUN(test_blink_ctrll);
 	V8_RUN(test_blink_hwheel);
 	V8_RUN(test_blink_barstep);
 	V8_RUN(test_blink_hide);
@@ -24633,6 +27091,7 @@ EXPORT void ktest_v8( void )
 	V8_RUN(test_blink_codecs);
 	V8_RUN(test_blink_print);
 	V8_RUN(test_blink_drag);
+	V8_RUN(test_blink_urldrag);
 	V8_RUN(test_blink_session);
 	V8_RUN(test_blink_sw);
 	V8_RUN(test_blink_swidle);
@@ -24676,13 +27135,18 @@ EXPORT void ktest_v8( void )
 	V8_RUN(test_blink_mpleave);
 	V8_RUN(test_blink_mpnav);
 	V8_RUN(test_blink_mpeme);
+	V8_RUN(test_blink_cdmproc);
 	V8_RUN(test_blink_cdmframe);
 	V8_RUN(test_blink_mpck);
 	V8_RUN(test_blink_mpsock);
 	V8_RUN(test_blink_sbx);
+	V8_RUN(test_blink_webtransport);
 	V8_RUN(test_blink_mpkeep);
 	V8_RUN(test_blink_mpstore);
 	V8_RUN(test_blink_sbxobj);
+	V8_RUN(test_blink_sbxgpu);
+	V8_RUN(test_blink_vdecgpu);
+	V8_RUN(test_blink_devprobe);
 	V8_RUN(test_blink_ui);
 	V8_RUN(test_blink_face);
 	V8_RUN(test_blink_find);
@@ -24714,6 +27178,7 @@ EXPORT void ktest_v8( void )
 	V8_RUN(test_blink_glgpu);
 	V8_RUN(test_blink_v3dfall);
 	V8_RUN(test_blink_dir);
+	V8_RUN(test_blink_storelog);
 	V8_RUN(test_blink_mic);
 	V8_RUN(test_blink_wam);
 	V8_RUN(test_blink_cam);

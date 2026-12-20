@@ -1,0 +1,63 @@
+# キーで部品を選んで押す (design 11.34.2), for tools/ui_run.py: in the panel of 基本文章編集
+# running as a process (文字サイズ > 数値指定: one box, then 取消 and 設定), Tab moves from the
+# box to 取消, Shift+Tab back to the box and on round to 設定, and Space presses the one
+# chosen: the panel is answered. Once more with Tab to 取消 and Space: put away. The shots
+# (pk_*) show the button chosen framed inside its edge.
+# The menu opens with the item chosen last on the pointer's row, its rows 20 apart (閉じる,
+# a line, 保存, 表示, 編集, 書体, 文字修飾, 文字サイズ 140 below 閉じる); a menu beside it
+# opens with its first row on the row it hangs from (数値指定 320 below). Opened again,
+# 文字サイズ is on the pointer's row (250) and 数値指定 320 below it.
+# Keys: Tab 2B, Shift 02, Space 2C.
+mkbig doc 30
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 30
+wait 800
+logmark
+drag 160 170 420 170
+expectsince document: drew
+logmark
+click 300 250 1
+expectsince document: menu
+wait 400
+move 330 390
+wait 300
+move 440 390
+wait 400
+move 440 710
+wait 300
+click 440 710
+expectsince document: text panel open
+wait 1000
+shot pk_open
+key 2B
+wait 500
+shot pk_tab
+key 2B 02
+wait 300
+key 2B 02
+wait 500
+shot pk_backtab
+logmark
+key 2C
+expectsince document: text panel answered
+wait 500
+logmark
+click 300 250 1
+expectsince document: menu
+wait 400
+move 330 250
+wait 300
+move 440 250
+wait 400
+move 440 570
+wait 300
+click 440 570
+expectsince document: text panel open
+wait 1000
+logmark
+key 2B
+wait 300
+key 2C
+expectsince document: text panel put away
+absent !OACV!

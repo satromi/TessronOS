@@ -9,7 +9,7 @@
 
 /*
  *	face.h
- *	Faces (書体) as objects, for process programs (docs/tessronos/10-display.md 10.3).
+ *	Faces (書体) as objects, for process programs (docs/design/10-display.md 10.3).
  *
  *	The 書体箱 (SYSDEF_FONT_BOX) links to one object a face. The
  *	object's record 1 is the font file (OpenType or TrueType), and its

@@ -2,5 +2,6 @@
 <document>
 <p>システム環境設定</p>
 <p>このマシンの機器(画面サイズ、ネットワークアダプタ、USB接続機器、ディスク、ビデオ、キーボード、サウンド)と電源、背景と配色、書体、バージョンを見て変える小物。システムの実身と機器の設定の実身を読み書きする。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="019ab372-4302-7ae6-b537-1f100ceb335b_0.xtad" vobjid="01a0d8c4-52b6-7c1b-acd4-c5f7ff644775" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

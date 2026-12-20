@@ -10,7 +10,7 @@
 /*
  *	cle/v3d_packet_helpers.h
  *	What the generated packet packing (../v3d_packet_v71_pack.h) calls,
- *	for the kernel (docs/tessronos/13-gpu.md 13.6.4).
+ *	for the kernel (docs/design/13-gpu.md 13.6.4).
  *
  *	The kernel is built without the floating point registers. Every
  *	helper that packs an integer field is plain shifting; the fixed

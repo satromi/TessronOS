@@ -6,12 +6,17 @@
 Two ports: --port answers in plain JSON, --port + 1 as an event stream
 (text/event-stream), as the MCP servers the samples of 仮身サンプル talk to
 answer (protocol version 2026-07-28, no sessions: the MCP-Protocol-Version,
-Mcp-Method and Mcp-Name headers must say what the body says). Besides the
-MCP endpoint /mcp, on either port:
+Mcp-Method and Mcp-Name headers must say what the body says). --port + 2
+answers as --port does, over TLS (HTTP/1.1 by ALPN), with the certificate
+of tests/claude_test_tls for 10.0.2.2, 127.0.0.1 and localhost, signed by
+the test CA there: the HTTPS a Linux program's curl (OpenSSL) makes, in
+the test of the script 「Claude Codeを入れる」. Besides the MCP endpoint
+/mcp, on any port:
 
   GET /hello      a text in chunks (Transfer-Encoding: chunked)
   GET /todos/1    a JSON object, as jsonplaceholder has it
   GET /headers    the request's headers, as JSON
+  GET /claude-test-ca.pem   the test CA's certificate (its key is not kept)
 
 What each request was is written to standard error, the Authorization
 header by its first letters only.
@@ -20,6 +25,7 @@ header by its first letters only.
 import argparse
 import json
 import os
+import ssl
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,7 +86,80 @@ def route(msg, server_name):
     return 200, {'jsonrpc': '2.0', 'id': msg.get('id'), 'result': result}
 
 
-def make_handler(sse, quiet):
+# The copies of Alpine Linux's mirror lxpkg's tests fetch from (tools/lx/testmirror.sh), under the
+# directory served: alpine as it is; alpine-badidx and alpine-badapk hold only the files changed for
+# the tests that must refuse them, the rest is answered from alpine.
+MIRRORS = ('alpine', 'alpine-badidx', 'alpine-badapk')
+
+
+def mirror_file(root, path):
+    """The file of a mirror copy the path names, or None."""
+    if root is None:
+        return None
+    top, _, rest = path.lstrip('/').partition('/')
+    if top not in MIRRORS or not rest:
+        return None
+    for d in ((top, 'alpine') if top != 'alpine' else ('alpine',)):
+        full = os.path.realpath(os.path.join(root, d, rest))
+        if full.startswith(os.path.join(root, d) + os.sep) and os.path.isfile(full):
+            return full
+    return None
+
+
+# The fake of Claude Code's installer and its files (tools/tests/claude_test, made by its mk.py),
+# for the test of the script 「Claude Codeを入れる」: answered under /claude-test/
+CLAUDE_TEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests', 'claude_test')
+
+
+def claude_test_file(path):
+    """The file of the fake installer the path names, or None."""
+    top, _, rest = path.lstrip('/').partition('/')
+    if top != 'claude-test' or not rest or rest.endswith('.py'):
+        return None
+    full = os.path.realpath(os.path.join(CLAUDE_TEST, rest))
+    if full.startswith(os.path.realpath(CLAUDE_TEST) + os.sep) and os.path.isfile(full):
+        return full
+    return None
+
+
+# The certificate and key the TLS port answers with, and the CA that signed it
+CLAUDE_TLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests', 'claude_test_tls')
+
+
+class TLSServer(ThreadingHTTPServer):
+    """The plain server's requests over TLS, the handshake in the request's own thread."""
+
+    def __init__(self, addr, handler, ctx):
+        super().__init__(addr, handler)
+        self.ctx = ctx
+
+    def finish_request(self, request, client_address):
+        try:
+            tls = self.ctx.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            self.RequestHandlerClass(tls, client_address, self)
+        finally:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
+
+def tls_context():
+    """The TLS port's context, or None when the certificate is not there."""
+    cert = os.path.join(CLAUDE_TLS, 'server.pem')
+    key = os.path.join(CLAUDE_TLS, 'server.key')
+    if not (os.path.isfile(cert) and os.path.isfile(key)):
+        return None
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    ctx.set_alpn_protocols(['http/1.1'])
+    return ctx
+
+
+def make_handler(sse, quiet, root=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -123,6 +202,18 @@ def make_handler(sse, quiet):
             elif self.path == '/headers':
                 self.note('headers')
                 self.send(200, 'application/json', json.dumps(dict(self.headers.items())).encode('utf-8'))
+            elif self.path == '/claude-test-ca.pem':
+                self.note('claude-test CA')
+                with open(os.path.join(CLAUDE_TLS, 'ca.pem'), 'rb') as f:
+                    self.send(200, 'application/x-pem-file', f.read())
+            elif claude_test_file(self.path):
+                self.note('claude-test')
+                with open(claude_test_file(self.path), 'rb') as f:
+                    self.send(200, 'application/octet-stream', f.read())
+            elif mirror_file(root, self.path):
+                self.note('mirror')
+                with open(mirror_file(root, self.path), 'rb') as f:
+                    self.send(200, 'application/octet-stream', f.read())
             else:
                 self.note('404')
                 self.send(404, 'text/plain', b'not here\n')
@@ -156,14 +247,22 @@ def make_handler(sse, quiet):
     return Handler
 
 
-def serve(host, port, quiet=False):
-    """Both servers, each in a thread of its own; returns at once."""
+def serve(host, port, quiet=False, root=None):
+    """The servers, each in a thread of its own; returns at once. root: where the mirror copies are."""
+    if root is not None:
+        root = os.path.realpath(root)
     for p, sse in ((port, False), (port + 1, True)):
-        srv = ThreadingHTTPServer((host, p), make_handler(sse, quiet))
+        srv = ThreadingHTTPServer((host, p), make_handler(sse, quiet, root))
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ctx = tls_context()
+    if ctx is not None:
+        srv = TLSServer((host, port + 2), make_handler(False, quiet, root), ctx)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     if not quiet:
-        sys.stderr.write('httpd_test: plain JSON on %s:%d, event stream on %s:%d\n' % (host, port, host, port + 1))
+        sys.stderr.write('httpd_test: plain JSON on %s:%d, event stream on %s:%d%s\n'
+                         % (host, port, host, port + 1, ', TLS on %s:%d' % (host, port + 2) if ctx else ''))
 
 
 def main():

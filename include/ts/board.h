@@ -10,11 +10,11 @@
 /*
  *	board.h
  *	Which board the system runs on, and what of it the drivers have to
- *	know (docs/tessronos/03-platform.md 3.5)
+ *	know (docs/design/03-platform.md 3.5)
  *
  *	The Raspberry Pi 4 family (the Pi 4 Model B, the Pi 400 and the
  *	Compute Module 4) has an image of its own and is told apart the same
- *	way (docs/tessronos/03-platform.md 3.6).
+ *	way (docs/design/03-platform.md 3.6).
  *
  *	One kernel image serves the Raspberry Pi 5 and the Compute Module 5,
  *	with its eMMC or without (Lite, which uses the carrier's SD slot).

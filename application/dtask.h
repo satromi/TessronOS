@@ -298,4 +298,27 @@ static __inline__ void dq_tv_asker( T_TVASK *a, DQTV *d, DTASK *q, CONST TS_UUID
 }
 #endif /* __TS_TVVOP_H__ */
 
+/*
+ * 印刷 asked without waiting (ts/tvwork.h, TV_PRINTS): rq sent with the
+ * parts added since the last request, over the window win, the pages of
+ * up kept until the desktop answers and fn(er, arg) is called. A part
+ * that could not be kept makes it E_NOMEM, the pages thrown away, as
+ * does any request that cannot be sent. There for a program that
+ * includes <ts/tvwork.h> before this.
+ */
+#ifdef __TS_TVWORK_H__
+static __inline__ ER dq_print( DTASK *q, TV_PRINTS *p, T_UIPRN *up, T_DTREQ *rq, CONST TS_UUID *win,
+			       ID port, TW_PRINTED fn, void *arg )
+{
+	ER	er = q->er;
+
+	q->er = E_OK;
+	q->asz = 0;
+	if ( er >= E_OK ) er = tw_print_ask(p, up, rq, q->tail, q->tailsz, win, port, fn, arg);
+	else ui_prn_close(up);
+	q->tailsz = 0;
+	return er;
+}
+#endif /* __TS_TVWORK_H__ */
+
 #endif /* __APP_DTASK_H__ */

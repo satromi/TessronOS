@@ -1,0 +1,104 @@
+# コンソール (design 11.29): the selection of the terminal's text, the tray and the addresses on
+# the screen (lterm/lt_clip.c), for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_
+# DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 CMDS=1 build (BusyBox on /boot). BusyBox's sh
+# runs on the console's pseudo terminal. A link of OSC 8 clicked asks for the browser with its
+# address; a long address echoed wraps over three rows, and dragged over and copied with Ctrl+C it
+# comes to the tray as one line; clicked, it goes to the browser. Ctrl+V types the tray's text to
+# the shell; to a program that turned bracketed paste on (cat -v after CSI ? 2004 h) it comes
+# between ESC [200~ and ESC [201~. OSC 52 puts its text in the tray. What lterm does is said under
+# DLOG of APP ("lterm: tray put [...]", "lterm: paste", "lterm: osc52", "lterm: browser asked for").
+# The rows are 18 dots high from y 121 in the window at 100,80; a letter is 7 dots wide from x 114.
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+# 半角
+key 35
+cpfile /boot/busybox.static /tmp/busybox
+want ok 1115944
+text /tmp/busybox sh
+key 28
+expect console: started on a pty
+wait 1500
+# a link of OSC 8 on the second row: the text LINK8 leads to https://example.net/osc8-target
+logmark
+text printf '
+key 87
+text 033]8;;https://example.net/osc8-target
+key 87
+text 007LINK8
+key 87
+text 033]8;;
+key 87
+text 007
+key 87
+text n'
+key 28
+expectsince LINK8
+wait 500
+click 125 139
+expectsince lterm: browser asked for https://example.net/osc8-target (
+wait 500
+click 420 400
+wait 200
+# a long address over three rows (the command on rows 3 to 5, what echo wrote on 6 to 8)
+logmark
+text echo https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789
+key 28
+wait 1000
+drag 115 211 600 247
+wait 300
+shot console_clip_sel
+key 06 01
+expectsince lterm: tray put [https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789] (1)
+absent console: started as a process
+# the address clicked: to the browser as one
+logmark
+click 300 229
+expectsince lterm: browser asked for https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789 (
+wait 500
+click 420 400
+wait 200
+# Ctrl+V: the tray's text typed to the shell, which runs it as a command not found
+logmark
+key 19 01
+expectsince lterm: paste
+key 28
+expectsince not found
+wait 500
+# bracketed paste turned on by the program: what cat -v reads is between the marks
+logmark
+text printf '
+key 87
+text 033[?2004h'
+key 28
+wait 300
+text cat -v
+key 28
+wait 500
+key 19 01
+expectsince bytes bracketed
+key 28
+expectsince ^[[200~https://example.com/oauth/
+expectsince 0123456789^[[201~
+key 07 01
+wait 500
+text printf '
+key 87
+text 033[?2004l'
+key 28
+wait 300
+# OSC 52: the program's text put in the tray (base64 of hello-osc52)
+logmark
+text printf '
+key 87
+text 033]52;c;aGVsbG8tb3NjNTI=
+key 87
+text 007'
+key 28
+expectsince lterm: osc52 11 bytes
+expectsince lterm: tray put [hello-osc52] (1)
+wait 300
+shot console_clip_end
+absent !OACV!

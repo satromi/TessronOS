@@ -373,38 +373,109 @@ EXPORT void mc_view_default( MCVIEW *v )
 	v->names = TRUE;
 }
 
-EXPORT void mc_print_default( MCPRINT *p, CONST UB *layout )
+LOCAL UB	empty_text[1];		/* the text of a setting that has none: shared, never given back */
+
+EXPORT BOOL mc_print_text( UB **slot, CONST UB *s, INT n )
+{
+	UB	*t;
+	INT	k;
+
+	for ( k = 0; k < n && s != NULL && s[k] != 0; k++ ) ;
+	if ( k == 0 ) t = empty_text;
+	else {
+		t = (UB *)mc_alloc(k + 1);
+		if ( t == NULL ) return FALSE;
+		m_copy(t, s, k);
+		t[k] = 0;
+	}
+	if ( *slot != NULL && *slot != empty_text ) mc_free(*slot);
+	*slot = t;
+	return TRUE;
+}
+
+EXPORT void mc_print_free( MCPRINT *p )
+{
+	if ( p->layout != NULL && p->layout != empty_text ) mc_free(p->layout);
+	if ( p->head != NULL && p->head != empty_text ) mc_free(p->head);
+	if ( p->foot != NULL && p->foot != empty_text ) mc_free(p->foot);
+	m_zero(p, sizeof(*p));
+	p->layout = p->head = p->foot = empty_text;
+}
+
+EXPORT BOOL mc_print_default( MCPRINT *p, CONST UB *layout )
 {
 	INT	n = mc_len(layout);
+	BOOL	ok;
 
 	m_zero(p, sizeof(*p));
-	if ( n >= MC_LAYOUT_NAME ) n = MC_LAYOUT_NAME - 1;
-	if ( layout != NULL ) m_copy(p->layout, layout, n);
-	p->layout[n] = 0;
+	p->layout = p->head = p->foot = empty_text;
+	ok = mc_print_text(&p->layout, layout, n);
 	p->across = 1;
 	p->down = ( n == 0 ) ? 0 : 1;	/* the list: as many rows as the page holds */
 	p->gapx = 0;
 	p->gapy = 0;
 	p->paper = MC_PAPER_A4;
 	p->margin[0] = p->margin[1] = p->margin[2] = p->margin[3] = 20;
+	return ok;
 }
 
 EXPORT MCPRINT *mc_print_of( MCDB *db, CONST UB *layout )
 {
 	INT	i, n = mc_len(layout);
 
+	MCPRINT	*p;
+
 	for ( i = 0; i < db->npr; i++ ) {
-		if ( same(db->pr[i].layout, mc_len(db->pr[i].layout), layout, n) ) return &db->pr[i];
+		if ( same(db->pr[i]->layout, mc_len(db->pr[i]->layout), layout, n) ) return db->pr[i];
 	}
-	if ( db->npr >= MC_PRINT_MAX ) return &db->pr[MC_PRINT_MAX - 1];
-	mc_print_default(&db->pr[db->npr], layout);
-	return &db->pr[db->npr++];
+	if ( db->npr >= db->prcap ) {
+		INT	cap = ( db->prcap > 0 ) ? db->prcap * 2 : 8;
+		MCPRINT	**np = (MCPRINT **)mc_alloc((INT)sizeof(MCPRINT *) * cap);
+
+		if ( np == NULL ) {
+			/* without memory: the settings of the layout as they are made new, not kept */
+			mc_print_free(&db->spare);
+			(void)mc_print_default(&db->spare, layout);
+			return &db->spare;
+		}
+		if ( db->npr > 0 ) m_copy(np, db->pr, (INT)sizeof(MCPRINT *) * db->npr);
+		mc_free(db->pr);
+		db->pr = np;
+		db->prcap = cap;
+	}
+	p = (MCPRINT *)mc_alloc((INT)sizeof(MCPRINT));
+	if ( p == NULL || !mc_print_default(p, layout) ) {
+		if ( p != NULL ) mc_free(p);
+		mc_print_free(&db->spare);
+		(void)mc_print_default(&db->spare, layout);
+		return &db->spare;
+	}
+	db->pr[db->npr++] = p;
+	return p;
 }
 
 EXPORT void mc_init( MCDB *db )
 {
 	m_zero(db, sizeof(*db));
 	mc_view_default(&db->view);
+}
+
+EXPORT BOOL mc_fields_room( MCDB *db, INT n )
+{
+	INT	cap;
+	MCFIELD	*nf;
+
+	if ( n <= db->fcap ) return TRUE;
+	cap = ( db->fcap > 0 ) ? db->fcap * 2 : 16;
+	while ( cap < n ) cap *= 2;
+	nf = (MCFIELD *)mc_alloc((INT)sizeof(MCFIELD) * cap);
+	if ( nf == NULL ) return FALSE;
+	m_zero(nf, (INT)sizeof(MCFIELD) * cap);
+	if ( db->nf > 0 ) m_copy(nf, db->f, (INT)sizeof(MCFIELD) * db->nf);
+	mc_free(db->f);
+	db->f = nf;
+	db->fcap = cap;
+	return TRUE;
 }
 
 LOCAL void card_free( MCCARD *c )
@@ -422,8 +493,15 @@ EXPORT void mc_clear( MCDB *db )
 	INT	i;
 
 	for ( i = 0; i < db->n; i++ ) card_free(db->c[i]);
+	for ( i = 0; i < db->npr; i++ ) {
+		mc_print_free(db->pr[i]);
+		mc_free(db->pr[i]);
+	}
+	mc_print_free(&db->spare);
 	mc_free(db->c);
 	mc_free(db->layout);
+	mc_free(db->f);
+	mc_free(db->pr);
 	mc_init(db);
 }
 
@@ -450,7 +528,7 @@ LOCAL BOOL room( MCDB *db )
 	INT	cap;
 
 	if ( db->n < db->cap ) return TRUE;
-	if ( db->n >= MC_CARD_MAX ) return FALSE;
+	if ( db->cap > 0x3FFFFFFF / (INT)sizeof(MCCARD *) ) return FALSE;
 	cap = ( db->cap > 0 ) ? db->cap * 2 : 64;
 	nc = (MCCARD **)mc_alloc((INT)sizeof(MCCARD *) * cap);
 	if ( nc == NULL ) return FALSE;
@@ -562,8 +640,7 @@ EXPORT ER mc_set( MCDB *db, MCCARD *c, INT f, CONST UB *v, INT len )
 			if ( v[0] != '<' ) return E_PAR;
 			nv = dup_bytes(v, len);
 		} else {
-			INT	max = ( fd->max > 0 && fd->max <= MC_TEXT_MAX ) ? fd->max : MC_TEXT_MAX;
-			INT	k = mc_tron_fit(v, len, max), i;
+			INT	k = mc_tron_fit(v, len, ( fd->max > 0 ) ? fd->max : 1), i;
 
 			nv = dup_bytes(v, k);
 			for ( i = 0; nv != NULL && i < k; i++ ) {
@@ -598,6 +675,27 @@ EXPORT INT mc_shown( CONST MCDB *db, CONST MCCARD *c, INT f, UB *out, INT max )
 	m_copy(out, v, n);
 	out[n] = 0;
 	return n;
+}
+
+EXPORT UB *mc_shown_all( CONST MCDB *db, CONST MCCARD *c, INT f, INT *p_n )
+{
+	CONST UB	*v = mc_get(c, f);
+
+	*p_n = 0;
+	if ( v == NULL || f >= db->nf ) return NULL;
+	if ( db->f[f].type == MC_T_LINK ) {
+		UB	*nm = mc_link_name_all(v, mc_len(v), p_n);
+
+		if ( nm == NULL && mc_link_name(v, mc_len(v), NULL, 0) > 0 ) *p_n = -1;
+		return nm;
+	}
+	{
+		INT	n = mc_len(v);
+		UB	*d = dup_bytes(v, n);
+
+		*p_n = ( d != NULL ) ? n : -1;
+		return d;
+	}
 }
 
 EXPORT UB *mc_link_name_all( CONST UB *el, INT len, INT *p_n )
@@ -636,11 +734,8 @@ EXPORT INT mc_link_count( CONST MCDB *db )
 EXPORT ER mc_fields_check( CONST MCFIELD *f, INT n, INT *p_at )
 {
 	INT	k, j;
+	UD	card = 4;			/* a card's bytes in the record: its head and items */
 
-	if ( n > MC_FIELD_MAX ) {
-		*p_at = MC_FIELD_MAX;
-		return E_LIMIT;
-	}
 	for ( k = 0; k < n; k++ ) {
 		INT	len = mc_len(f[k].name), i;
 		UINT	c;
@@ -657,10 +752,13 @@ EXPORT ER mc_fields_check( CONST MCFIELD *f, INT n, INT *p_at )
 			if ( same(f[j].name, mc_len(f[j].name), f[k].name, len) ) return E_OBJ;
 		}
 		if ( f[k].type < MC_T_TEXT || f[k].type > MC_T_LINK ) return E_PAR;
-		if ( f[k].type == MC_T_TEXT && ( f[k].max < 1 || f[k].max > MC_TEXT_MAX ) ) return E_LIMIT;
+		if ( f[k].type == MC_T_TEXT && f[k].max < 1 ) return E_LIMIT;
 		if ( f[k].type == MC_T_NUM && ( f[k].max < 1 || f[k].max > MC_NUM_MAX ) ) return E_LIMIT;
 		if ( f[k].type == MC_T_LINK && ( f[k].max < 1 || f[k].max > MC_LINK_LETTERS ) ) return E_LIMIT;
 		if ( f[k].width < 0 || f[k].width > MC_WIDTH_MAX ) return E_LIMIT;
+		/* the card's size is a word of 32 bits in the record (and an INT here) */
+		card += ( f[k].type == MC_T_NUM ) ? 8 : ( f[k].type == MC_T_LINK ) ? 48 : 2 * ( (UD)f[k].max + 1 );
+		if ( card > 0x7FFFFFF0ULL ) return E_LIMIT;
 	}
 	*p_at = -1;
 	return E_OK;
@@ -671,7 +769,41 @@ EXPORT ER mc_fields_check( CONST MCFIELD *f, INT n, INT *p_at )
  * out (its length; 0 empty, -1 a link kept as it is); *p_lost when
  * something did not come over.
  */
-LOCAL INT convert( CONST MCDB *db, CONST MCCARD *c, INT of, CONST MCFIELD *nf, UB *out, INT max, BOOL *p_lost )
+#define CV_NOMEM	( -2 )		/* convert: no memory for the value */
+
+/* Room for n bytes in a buffer made larger as it is wanted: FALSE without memory */
+LOCAL BOOL cv_room( UB **p_buf, INT *p_cap, INT n )
+{
+	UB	*b;
+
+	if ( n <= *p_cap ) return TRUE;
+	b = (UB *)mc_alloc(n);
+	if ( b == NULL ) return FALSE;
+	mc_free(*p_buf);
+	*p_buf = b;
+	*p_cap = n;
+	return TRUE;
+}
+
+LOCAL INT convert_in( CONST MCDB *db, CONST MCCARD *c, INT of, CONST MCFIELD *nf, UB *out, INT max, BOOL *p_lost );
+
+/*
+ * convert_in with out made as large as the value needs (*p_buf, *p_cap
+ * bytes, kept for the next): CV_NOMEM without memory for it
+ */
+LOCAL INT convert( CONST MCDB *db, CONST MCCARD *c, INT of, CONST MCFIELD *nf, UB **p_buf, INT *p_cap, BOOL *p_lost )
+{
+	CONST UB	*v = mc_get(c, of);
+	INT		n = mc_len(v);
+
+	if ( v != NULL && db->f[of].type == MC_T_LINK && nf->type == MC_T_TEXT ) n = mc_link_name(v, n, NULL, 0);
+	if ( n < MC_NUM_MAX * 2 ) n = MC_NUM_MAX * 2;
+	*p_lost = FALSE;
+	if ( !cv_room(p_buf, p_cap, n + 8) ) return CV_NOMEM;
+	return convert_in(db, c, of, nf, *p_buf, *p_cap, p_lost);
+}
+
+LOCAL INT convert_in( CONST MCDB *db, CONST MCCARD *c, INT of, CONST MCFIELD *nf, UB *out, INT max, BOOL *p_lost )
 {
 	CONST UB	*v = mc_get(c, of);
 	INT		n = mc_len(v), ot = db->f[of].type;
@@ -723,17 +855,17 @@ LOCAL INT convert( CONST MCDB *db, CONST MCCARD *c, INT of, CONST MCFIELD *nf, U
 
 EXPORT INT mc_format_loss( CONST MCDB *db, CONST MCFIELD *f, CONST INT *from, INT n, BOOL *lose )
 {
-	UB	*buf = (UB *)mc_alloc(MC_VALUE_MAX + 8);
-	INT	i, k, count = 0;
+	UB	*buf = NULL;
+	INT	i, k, count = 0, cap = 0;
 
 	for ( k = 0; k < n; k++ ) lose[k] = FALSE;
-	if ( buf == NULL ) return 0;
 	for ( k = 0; k < n; k++ ) {
 		if ( from[k] < 0 || from[k] >= db->nf ) continue;
 		for ( i = 0; i < db->n && !lose[k]; i++ ) {
 			BOOL	lost;
 
-			(void)convert(db, db->c[i], from[k], &f[k], buf, MC_VALUE_MAX, &lost);
+			/* without memory to look, it is taken to lose something */
+			if ( convert(db, db->c[i], from[k], &f[k], &buf, &cap, &lost) == CV_NOMEM ) lost = TRUE;
 			if ( lost ) lose[k] = TRUE;
 		}
 		if ( lose[k] ) count++;
@@ -744,41 +876,70 @@ EXPORT INT mc_format_loss( CONST MCDB *db, CONST MCFIELD *f, CONST INT *from, IN
 
 EXPORT ER mc_format_set( MCDB *db, CONST MCFIELD *f, CONST INT *from, INT n )
 {
-	UB	*buf = (UB *)mc_alloc(MC_VALUE_MAX + 8);
-	UB	**nv;
-	INT	i, k;
+	UB	*buf = NULL;
+	UB	***all;
+	INT	i, k, cap = 0, cnt = ( n > 0 ) ? n : 1;
 	ER	er = E_OK;
 
-	if ( buf == NULL ) return E_NOMEM;
+	/*
+	 * Every card's new values made first, and only then put in: without
+	 * memory for them all, nothing is changed. A link that stays a link
+	 * is taken as it is (ALL_KEEP), when they are put in.
+	 */
+#define ALL_KEEP	( (UB *)1 )
+	if ( !mc_fields_room(db, n) ) return E_NOMEM;
+	all = (UB ***)mc_alloc((INT)sizeof(UB **) * ( db->n > 0 ? db->n : 1 ));
+	if ( all == NULL ) return E_NOMEM;
+	m_zero(all, (INT)sizeof(UB **) * ( db->n > 0 ? db->n : 1 ));
 	for ( i = 0; i < db->n && er >= E_OK; i++ ) {
 		MCCARD	*c = db->c[i];
-		INT	cnt = ( n > 0 ) ? n : 1;
 
-		nv = (UB **)mc_alloc((INT)sizeof(UB *) * cnt);
-		if ( nv == NULL ) {
+		all[i] = (UB **)mc_alloc((INT)sizeof(UB *) * cnt);
+		if ( all[i] == NULL ) {
 			er = E_NOMEM;
 			break;
 		}
-		m_zero(nv, (INT)sizeof(UB *) * cnt);
-		for ( k = 0; k < n; k++ ) {
+		m_zero(all[i], (INT)sizeof(UB *) * cnt);
+		for ( k = 0; k < n && er >= E_OK; k++ ) {
 			BOOL	lost;
 			INT	len;
 
 			if ( from[k] < 0 || from[k] >= db->nf ) continue;
-			len = convert(db, c, from[k], &f[k], buf, MC_VALUE_MAX, &lost);
-			if ( len < 0 ) {
-				nv[k] = c->v[from[k]];
-				c->v[from[k]] = NULL;
-			} else if ( len > 0 ) {
-				nv[k] = dup_bytes(buf, len);
+			len = convert(db, c, from[k], &f[k], &buf, &cap, &lost);
+			if ( len == CV_NOMEM ) {
+				er = E_NOMEM;
+			} else if ( len < 0 ) {
+				all[i][k] = ALL_KEEP;
+			} else if ( len > 0 && ( all[i][k] = dup_bytes(buf, len) ) == NULL ) {
+				er = E_NOMEM;
 			}
+		}
+	}
+	mc_free(buf);
+	for ( i = 0; i < db->n; i++ ) {
+		MCCARD	*c = db->c[i];
+
+		if ( all[i] == NULL ) continue;
+		for ( k = 0; k < n; k++ ) {
+			if ( all[i][k] != ALL_KEEP ) continue;
+			all[i][k] = NULL;
+			if ( er >= E_OK ) {
+				all[i][k] = c->v[from[k]];
+				c->v[from[k]] = NULL;
+			}
+		}
+		if ( er < E_OK ) {
+			for ( k = 0; k < n; k++ ) mc_free(all[i][k]);
+			mc_free(all[i]);
+			continue;
 		}
 		for ( k = 0; k < c->nv; k++ ) mc_free(c->v[k]);
 		mc_free(c->v);
-		c->v = nv;
+		c->v = all[i];
 		c->nv = cnt;
 	}
-	mc_free(buf);
+	mc_free(all);
+#undef ALL_KEEP
 	if ( er < E_OK ) return er;
 	for ( k = 0; k < n; k++ ) db->f[k] = f[k];
 	db->nf = n;

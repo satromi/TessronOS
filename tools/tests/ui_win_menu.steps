@@ -1,0 +1,97 @@
+# The window's default menu (design 11.2.6), for tools/ui_run.py on a build with
+# make TTS=1 GL=1: the programs that had no menu of their own open it with the
+# second button -- 閉じる, and the tail every window's menu ends with (ウインドウ
+# under the pointer opens its list of windows) -- and are closed with 閉じる.
+# A menu opens with 閉じる under the pointer; the items are 24 dots high and a
+# line 12, so ウインドウ is 36 dots below it (60 when 機能 has something to list,
+# as it has for ウインドウ一覧).
+#
+# 画面読み上げ: UI_ATTR_MENU, the menu shown by ui_event; its panel bare
+open 01a0d8c4-5360-7a70-8d81-9fab0c1d6060
+# the first time, the desktop asks whether it may look at the parts: 許可
+wait 2500
+click 855 438
+expect screenreader: ready
+wait 800
+win 画面読み上げ
+shot wm_sr_open
+click 690 320 1
+move 700 330
+wait 150
+move 700 356
+wait 800
+shot wm_sr_menu
+move 700 330
+wait 150
+move 692 322
+wait 300
+click 692 322
+expect screenreader: closed
+# ウインドウ一覧: SYSDEF_MENU_PLAIN as its menu_def
+open 01a0d8c4-52e2-7c63-9d74-e8f9a0b1c2d3
+expect winlist: up
+wait 800
+win ウインドウ一覧
+shot wm_wl_open
+click 900 400 1
+move 910 410
+wait 150
+move 910 460
+wait 800
+shot wm_wl_menu
+move 910 410
+wait 150
+move 902 402
+wait 300
+click 902 402
+expect winlist: closed
+# 歯車: its own menu (閉じる, 止める, the tail); 止める ticked, then 閉じる
+open 01a0d8c4-52e0-7a41-9b52-c6d7e8f9a0b1
+expect glgears: softpipe
+wait 2000
+win 歯車
+click 300 300 1
+move 310 310
+wait 150
+move 310 336
+wait 300
+click 310 336
+expect glgears: stopped
+wait 1000
+shot wm_gl_stop1
+wait 1500
+shot wm_gl_stop2
+shotsame wm_gl_stop1 wm_gl_stop2 140 140 440 400
+click 300 300 1
+move 310 310
+wait 150
+move 310 324
+wait 800
+# opened again with 止める (chosen last) under the pointer: 閉じる 36 dots above
+shot wm_gl_menu
+move 310 300
+wait 150
+move 302 264
+wait 300
+logmark
+click 302 264
+expectsincein 10 frames in
+# 基本印刷's 画面表示: ui_plain_menu; 閉じる puts it away as 終了 does. The text
+# open at the start printed (Ctrl+P), 画面表示 from 印刷設定
+logmark
+click 600 450
+wait 300
+key 13 01
+expectsince bprint: panel 印刷設定
+wait 1000
+click 658 511
+expectsince bprint: preview of
+wait 3000
+click 640 420 1
+wait 600
+shot wm_bp_menu
+click 640 420
+expectsince bprint: preview put away
+wait 1000
+shot wm_bp_closed
+absent !OACV!

@@ -46,6 +46,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -903,9 +904,9 @@ LOCAL void watermarks_tell( UBINT g )
 		k += tm_sprintf((UB *)t + k, (CONST UB *)" trans %08x; cursor WM", in_w(g + GPU_PLANE_WM_TRANS(p)));
 		for ( l = 0; l < 8; l++ ) k += tm_sprintf((UB *)t + k, (CONST UB *)" %08x", in_w(g + GPU_CUR_WM(p, l)));
 		k += tm_sprintf((UB *)t + k, (CONST UB *)" trans %08x", in_w(g + GPU_CUR_WM_TRANS(p)));
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 	}
-	tm_printf((UB *)"idle: display timings: transcoder A htotal %08x hsync %08x vtotal %08x link M %08x N %08x; "
+	DLOG(SYS, (UB *)"idle: display timings: transcoder A htotal %08x hsync %08x vtotal %08x link M %08x N %08x; "
 		  "eDP htotal %08x hsync %08x vtotal %08x link M %08x N %08x; DPLL_CTRL1 %08x, CDCLK_CTL %08x\n",
 		  in_w(g + GPU_TRANS_A), in_w(g + GPU_TRANS_A + 8), in_w(g + GPU_TRANS_A + 0x0c),
 		  in_w(g + GPU_TRANS_A + 0x40), in_w(g + GPU_TRANS_A + 0x44), in_w(g + GPU_TRANS_EDP),
@@ -964,7 +965,7 @@ LOCAL void devices_tell( CONST char *when )
 		k += tm_sprintf((UB *)t + k, (CONST UB *)"; no Intel display at 0:2.0");
 	}
 	k += knl_nvme_power_text(t + k);
-	tm_printf((UB *)"%s\n", t);
+	DLOG(SYS, (UB *)"%s\n", t);
 	if ( g != 0 ) watermarks_tell(g);
 	knl_igfx_dc_pause(FALSE);
 
@@ -1013,7 +1014,7 @@ LOCAL void devices_tell( CONST char *when )
 						(INT)( ( m >> 16 ) & 0x3ff ), (INT)( 1U << ( 5 * ( ( m >> 26 ) & 7 ) ) ));
 			}
 		}
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 	}
 }
 
@@ -1046,7 +1047,7 @@ LOCAL void idlelog_task( INT stacd, void *exinf )
 
 		k = tm_sprintf((UB *)t, (CONST UB *)"idle: at %d s", (INT)( knl_get_mono_ns() / 1000000000ULL ));
 		k += knl_cpuidle_wake_text(t + k);
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 		k = tm_sprintf((UB *)t, (CONST UB *)"idle: platform at %d s", (INT)( knl_get_mono_ns() / 1000000000ULL ));
 		if ( intel ) {
 			k += smi_text(t + k);
@@ -1056,7 +1057,7 @@ LOCAL void idlelog_task( INT stacd, void *exinf )
 		}
 		k += timer_fire_text(t + k);
 		k += knl_usb_pm_text(t + k);
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 
 		/* idle for IDLE_TELL_PERIODS periods in a row: the devices told once more */
 		for ( i = 0; i < knl_num_prc; i++ ) {
@@ -1095,11 +1096,11 @@ LOCAL BOOL states_find( void )
 	if ( a < 6 || b != 0x756e6547U || d != 0x49656e69U || c != 0x6c65746eU ) return FALSE;
 	cpuid(1, 0, &a, &b, &c, &d);
 	if ( c & 0x80000000U ) {
-		tm_printf((UB *)"cpuidle: a virtual machine: HLT\n");
+		DLOG(SYS, (UB *)"cpuidle: a virtual machine: HLT\n");
 		return FALSE;
 	}
 	if ( ( c & ( 1U << 3 ) ) == 0 ) {
-		tm_printf((UB *)"cpuidle: no MWAIT: HLT\n");
+		DLOG(SYS, (UB *)"cpuidle: no MWAIT: HLT\n");
 		return FALSE;
 	}
 	model = ( ( ( a >> 8 ) & 0xf ) == 6 ) ? ( ( ( a >> 4 ) & 0xf ) | ( ( a >> 12 ) & 0xf0 ) ) : 0;
@@ -1112,20 +1113,20 @@ LOCAL BOOL states_find( void )
 		}
 	}
 	if ( tab == NULL ) {
-		tm_printf((UB *)"cpuidle: model %02x not in the tables: HLT\n", model);
+		DLOG(SYS, (UB *)"cpuidle: model %02x not in the tables: HLT\n", model);
 		return FALSE;
 	}
 	if ( knl_bootarg(knl_bootargs, "intel_idle.max_cstate", v, sizeof(v)) ) {
 		limit = 0;
 		for ( k = 0; v[k] >= '0' && v[k] <= '9'; k++ ) limit = limit * 10 + ( v[k] - '0' );
 		if ( limit == 0 ) {
-			tm_printf((UB *)"cpuidle: intel_idle.max_cstate=0: HLT\n");
+			DLOG(SYS, (UB *)"cpuidle: intel_idle.max_cstate=0: HLT\n");
 			return FALSE;
 		}
 	}
 	cpuid(5, 0, &a, &b, &c, &subs);
 	if ( ( c & 3 ) != 3 || subs == 0 ) {
-		tm_printf((UB *)"cpuidle: MWAIT without break on interrupt (CPUID 5 ECX %08x EDX %08x): HLT\n", c, subs);
+		DLOG(SYS, (UB *)"cpuidle: MWAIT without break on interrupt (CPUID 5 ECX %08x EDX %08x): HLT\n", c, subs);
 		return FALSE;
 	}
 	cpuid(6, 0, &a, &b, &c, &d);
@@ -1154,7 +1155,7 @@ LOCAL BOOL states_find( void )
 	}
 	if ( st_n == 1 ) {
 		st_n = 0;
-		tm_printf((UB *)"cpuidle: none of the states is usable (CPUID 5 EDX %08x): HLT\n", subs);
+		DLOG(SYS, (UB *)"cpuidle: none of the states is usable (CPUID 5 EDX %08x): HLT\n", subs);
 		return FALSE;
 	}
 	/* how long state 0 polls: the first target residency of at least POLL_MIN_NS, at most POLL_MAX_NS */
@@ -1168,7 +1169,7 @@ LOCAL BOOL states_find( void )
 		INT	n = 0;
 
 		for ( i = 0; i < st_n; i++ ) n += tm_sprintf((UB *)t + n, (CONST UB *)" %s", st[i].name);
-		tm_printf((UB *)"cpuidle: model %02x, states%s (CPUID 5 EDX %08x)%s%s; the promotion to C1E %s "
+		DLOG(SYS, (UB *)"cpuidle: model %02x, states%s (CPUID 5 EDX %08x)%s%s; the promotion to C1E %s "
 			  "(POWER_CTL %08x); package C-state limit (MSR E2h) %08x; the choice by the expected sleep, "
 			  "tick %d ms\n", model, t, subs, arat ? "" : ", no ARAT: none deeper than C1",
 			  nonstop ? "" : ", the TSC stops: none deeper than C2", c1e_off ? "turned off" : "as it is",

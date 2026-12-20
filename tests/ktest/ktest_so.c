@@ -31,6 +31,7 @@
 #ifdef __x86_64__
 #include <ts/dt.h>
 #endif
+#include <ts/httpchunk.h>
 
 #define TEST_PORT	17000
 #define LOOPBACK	0x7f000001UL		/* 127.0.0.1 */
@@ -2164,8 +2165,339 @@ LOCAL void test_long_names( void )
 }
 #endif /* TS_NETSTACK_NETBSD */
 
+/* ---------------------------------------------------------------- answers checked against their requests */
+
+#define FAKE_PORT	17123		/* the fake time server's port, and the one after it for the other socket */
+#define FAKE_STK	(16 * 1024)
+
+LOCAL volatile INT	fake_mode;	/* what the fake server answers */
+LOCAL volatile BOOL	fake_done;
+LOCAL volatile INT	fake_asked;
+
+/* A task of its own with a stack the stack's calls are at home in */
+LOCAL ID fake_start( FP task )
+{
+	T_CTSK	ctsk;
+	ID	tid;
+
+	knl_memset(&ctsk, 0, sizeof(ctsk));
+	ctsk.tskatr = TA_HLNG | TA_RNG0;
+	ctsk.task = task;
+	ctsk.itskpri = 19;
+	ctsk.stksz = FAKE_STK;
+	fake_done = FALSE;
+	fake_asked = 0;
+	tid = tk_cre_tsk(&ctsk);
+	if ( tid > 0 ) (void)tk_sta_tsk(tid, 0);
+	return tid;
+}
+
+LOCAL void fake_wait( void )
+{
+	INT	i;
+
+	for ( i = 0; i < 100 && !fake_done; i++ ) tk_dly_tsk(50);
+}
+
+LOCAL D unix_ms_now( void )
+{
+	SYSTIM	t;
+
+	(void)tk_get_tim(&t);
+	return ( ( (D)t.hi << 32 ) | t.lo ) + 473385600000LL;
+}
+
+LOCAL void ntp_put( UB *p, D ms )
+{
+	UD	sec = (UD)( ms / 1000 ) + 2208988800ULL;
+	UD	frac = ( (UD)( ms % 1000 ) << 32 ) / 1000;
+
+	p[0] = (UB)( sec >> 24 ); p[1] = (UB)( sec >> 16 ); p[2] = (UB)( sec >> 8 ); p[3] = (UB)sec;
+	p[4] = (UB)( frac >> 24 ); p[5] = (UB)( frac >> 16 ); p[6] = (UB)( frac >> 8 ); p[7] = (UB)frac;
+}
+
+LOCAL D	fake_good_ms, fake_bad_ms;
+
+/*
+ * The fake time server, for one request: mode 0 answers first with the
+ * wrong originate time, then from another port with the right one, both
+ * with a time a year ahead; then rightly, with fake_good_ms. Mode 1
+ * answers rightly but with stratum 0 (a kiss of death).
+ */
+LOCAL void fake_ntp( INT stacd, void *exinf )
+{
+	struct sockaddr_in	me, other, peer;
+	socklen_t		len;
+	struct pollfd		pf;
+	UB			q[48], r[48];
+	INT			s, s2, i;
+
+	s = so_socket(AF_INET, SOCK_DGRAM, 0);
+	s2 = so_socket(AF_INET, SOCK_DGRAM, 0);
+	addr_set(&me, LOOPBACK, FAKE_PORT);
+	addr_set(&other, LOOPBACK, FAKE_PORT + 1);
+	if ( s < 0 || s2 < 0 || so_bind(s, (struct sockaddr *)&me, sizeof(me)) < E_OK
+	  || so_bind(s2, (struct sockaddr *)&other, sizeof(other)) < E_OK ) {
+		goto out;
+	}
+	pf.fd = s;
+	pf.events = POLLIN;
+	pf.revents = 0;
+	if ( so_poll(&pf, 1, 5000) != 1 ) goto out;
+	len = sizeof(peer);
+	if ( so_recvfrom(s, q, sizeof(q), 0, (struct sockaddr *)&peer, &len) != 48 ) goto out;
+	fake_asked++;
+	knl_memset(r, 0, sizeof(r));
+	r[0] = ( 0 << 6 ) | ( 4 << 3 ) | 4;	/* a server */
+	r[1] = ( fake_mode == 1 ) ? 0 : 2;
+	for ( i = 0; i < 8; i++ ) r[24 + i] = q[40 + i] ^ 0x5a;
+	ntp_put(r + 32, fake_bad_ms);
+	ntp_put(r + 40, fake_bad_ms);
+	if ( fake_mode == 0 ) {
+		(void)so_sendto(s, r, 48, 0, (struct sockaddr *)&peer, sizeof(peer));
+		for ( i = 0; i < 8; i++ ) r[24 + i] = q[40 + i];
+		(void)so_sendto(s2, r, 48, 0, (struct sockaddr *)&peer, sizeof(peer));
+		tk_dly_tsk(50);
+	}
+	for ( i = 0; i < 8; i++ ) r[24 + i] = q[40 + i];
+	ntp_put(r + 32, fake_good_ms);
+	ntp_put(r + 40, fake_good_ms);
+	(void)so_sendto(s, r, 48, 0, (struct sockaddr *)&peer, sizeof(peer));
+out:
+	if ( s >= 0 ) so_close(s);
+	if ( s2 >= 0 ) so_close(s2);
+	fake_done = TRUE;
+	tk_exd_tsk();
+}
+
+IMPORT ER knl_sntp_ask( CONST struct sockaddr_in *srv, D *p_off );
+
+/*
+ * SNTP's answers matched to the request (so_sntp.c): one with another
+ * originate time, and one from another port, are passed over, and the
+ * right one taken; one of stratum 0 is refused.
+ */
+LOCAL void test_sntp_check( void )
+{
+	struct sockaddr_in	srv;
+	D			off = 0, want;
+
+	if ( !have_stack ) KT_SKIP("no stack");
+	addr_set(&srv, LOOPBACK, FAKE_PORT);
+	fake_good_ms = unix_ms_now();
+	if ( fake_good_ms < 1767225600000LL ) fake_good_ms = 1767225600000LL;	/* 2026, past the 2020 the answer must be after */
+	fake_good_ms += 5000;
+	fake_bad_ms = fake_good_ms + 365LL * 86400000LL;
+	fake_mode = 0;
+	KT_ASSERT(fake_start((FP)fake_ntp) > 0);
+	tk_dly_tsk(20);
+	KT_ASSERT_ER(knl_sntp_ask(&srv, &off), E_OK);
+	fake_wait();
+	KT_ASSERT_EQ(fake_asked, 1);
+	want = fake_good_ms - unix_ms_now();
+	tm_printf((UB *)"  the offset taken %d ms, the right answer's %d ms\n", (INT)off, (INT)want);
+	KT_ASSERT(off - want < 1000 && want - off < 1000);
+
+	fake_mode = 1;
+	KT_ASSERT(fake_start((FP)fake_ntp) > 0);
+	tk_dly_tsk(20);
+	KT_ASSERT_ER(knl_sntp_ask(&srv, &off), E_OBJ);
+	fake_wait();
+}
+
+#if TS_NETSTACK_NETBSD
+#define FAKE_DNS_PORT	53
+#define FAKE_DNS_OTHER	17153
+
+LOCAL INT dns_name( UB *b, INT at, CONST char *nm )
+{
+	INT	i = 0, lab;
+
+	while ( nm[i] != '\0' ) {
+		lab = at++;
+		while ( nm[i] != '\0' && nm[i] != '.' ) b[at++] = (UB)nm[i++];
+		b[lab] = (UB)( at - lab - 1 );
+		if ( nm[i] == '.' ) i++;
+	}
+	b[at++] = 0;
+	return at;
+}
+
+/* A record of the answer: owner, type, class IN, a TTL of 60 s, its data */
+LOCAL INT dns_rr( UB *b, INT at, CONST char *owner, UH type, CONST UB *rd, INT rdlen )
+{
+	at = dns_name(b, at, owner);
+	b[at++] = (UB)( type >> 8 ); b[at++] = (UB)type;
+	b[at++] = 0; b[at++] = 1;
+	b[at++] = 0; b[at++] = 0; b[at++] = 0; b[at++] = 60;
+	b[at++] = (UB)( rdlen >> 8 ); b[at++] = (UB)rdlen;
+	knl_memcpy(b + at, rd, rdlen);
+	return at + rdlen;
+}
+
+LOCAL INT dns_head( UB *b, CONST UB *q, UH an, CONST char *qname )
+{
+	INT	at;
+
+	b[0] = q[0];
+	b[1] = q[1];
+	b[2] = 0x81;			/* an answer, recursion desired */
+	b[3] = 0x80;			/* recursion available, no error */
+	b[4] = 0; b[5] = 1;
+	b[6] = (UB)( an >> 8 ); b[7] = (UB)an;
+	b[8] = b[9] = b[10] = b[11] = 0;
+	at = dns_name(b, 12, qname);
+	b[at++] = 0; b[at++] = 1;	/* A */
+	b[at++] = 0; b[at++] = 1;	/* IN */
+	return at;
+}
+
+#define DNS_QNAME	"kt-check.test"
+
+/*
+ * The fake name server, for one question: an answer from another port;
+ * one with the ID but another question; then the answer, with a record
+ * of another name, an address of the name asked beside its alias, the
+ * alias, and the alias's address, which alone is to be taken.
+ */
+LOCAL void fake_dns( INT stacd, void *exinf )
+{
+	static UB		q[512], r[1024];
+	struct sockaddr_in	me, other, peer;
+	socklen_t		len;
+	struct pollfd		pf;
+	UB			cn[300];
+	char			qn[256], an[300];
+	static CONST UB		a_bad1[4] = { 6, 6, 6, 1 }, a_bad2[4] = { 6, 6, 6, 2 };
+	static CONST UB		a_bad3[4] = { 6, 6, 6, 3 }, a_bad4[4] = { 6, 6, 6, 4 }, a_good[4] = { 10, 9, 8, 7 };
+	INT			s, s2, n, at, cl;
+
+	s = so_socket(AF_INET, SOCK_DGRAM, 0);
+	s2 = so_socket(AF_INET, SOCK_DGRAM, 0);
+	addr_set(&me, LOOPBACK, FAKE_DNS_PORT);
+	addr_set(&other, LOOPBACK, FAKE_DNS_OTHER);
+	if ( s < 0 || s2 < 0 || so_bind(s, (struct sockaddr *)&me, sizeof(me)) < E_OK
+	  || so_bind(s2, (struct sockaddr *)&other, sizeof(other)) < E_OK ) {
+		goto out;
+	}
+	pf.fd = s;
+	pf.events = POLLIN;
+	pf.revents = 0;
+	if ( so_poll(&pf, 1, 5000) != 1 ) goto out;
+	len = sizeof(peer);
+	n = so_recvfrom(s, q, sizeof(q), 0, (struct sockaddr *)&peer, &len);
+	if ( n < 12 ) goto out;
+	fake_asked++;
+	fake_mode = lwip_ntohs(peer.sin_port);		/* the port the question came from */
+	for ( at = 12, cl = 0; at < n && q[at] != 0 && cl + q[at] + 2 < (INT)sizeof(qn); at += q[at] + 1 ) {
+		if ( cl > 0 ) qn[cl++] = '.';
+		knl_memcpy(qn + cl, q + at + 1, q[at]);
+		cl += q[at];
+	}
+	qn[cl] = '\0';
+	knl_strcpy(an, "alias.");
+	knl_strcpy(an + 6, qn);
+
+	at = dns_head(r, q, 1, qn);
+	at = dns_rr(r, at, qn, 1, a_bad1, 4);
+	(void)so_sendto(s2, r, at, 0, (struct sockaddr *)&peer, sizeof(peer));
+
+	at = dns_head(r, q, 1, "other.test");
+	at = dns_rr(r, at, "other.test", 1, a_bad2, 4);
+	(void)so_sendto(s, r, at, 0, (struct sockaddr *)&peer, sizeof(peer));
+	tk_dly_tsk(50);
+
+	cl = dns_name(cn, 0, an);
+	at = dns_head(r, q, 4, qn);
+	at = dns_rr(r, at, "evil.test", 1, a_bad3, 4);
+	at = dns_rr(r, at, qn, 5, cn, cl);
+	at = dns_rr(r, at, qn, 1, a_bad4, 4);
+	at = dns_rr(r, at, an, 1, a_good, 4);
+	(void)so_sendto(s, r, at, 0, (struct sockaddr *)&peer, sizeof(peer));
+out:
+	if ( s >= 0 ) so_close(s);
+	if ( s2 >= 0 ) so_close(s2);
+	fake_done = TRUE;
+	tk_exd_tsk();
+}
+
+IMPORT ER knl_so_dns_query( CONST char *name, INT family, T_SOADDR **p_addrs, INT *p_n );
+
+/*
+ * DNS answers matched to the question (so_dns.c, RFC 5452): one from
+ * another port, one with another question, and records of names not
+ * asked are passed over; of the answer, only the address of the end of
+ * the chain of aliases is taken. Two lookups ask from different ports.
+ */
+LOCAL void test_dns_check( void )
+{
+	T_SOADDR	*a = NULL;
+	INT		n = 0, port1;
+	UW		want = lwip_htonl(0x0a090807);
+
+	if ( !have_stack ) KT_SKIP("no stack");
+	KT_ASSERT_ER(so_setdns(0, lwip_htonl(LOOPBACK)), E_OK);
+	KT_ASSERT(fake_start((FP)fake_dns) > 0);
+	tk_dly_tsk(20);
+	KT_ASSERT_ER(knl_so_dns_query(DNS_QNAME, AF_INET, &a, &n), E_OK);
+	fake_wait();
+	KT_ASSERT_EQ(fake_asked, 1);
+	KT_ASSERT_EQ(n, 1);
+	if ( n == 1 && a != NULL ) KT_ASSERT(*(UW *)a[0].addr == want);
+	if ( a != NULL ) Kfree(a);
+	port1 = fake_mode;
+
+	/* another lookup, of a name not kept: from another port */
+	a = NULL;
+	KT_ASSERT(fake_start((FP)fake_dns) > 0);
+	tk_dly_tsk(20);
+	(void)knl_so_dns_query("kt-check2.test", AF_INET, &a, &n);
+	fake_wait();
+	if ( a != NULL ) Kfree(a);
+	tm_printf((UB *)"  asked from ports %d and %d\n", port1, fake_mode);
+	KT_ASSERT(port1 >= 1024 && fake_mode >= 1024);
+	KT_ASSERT(port1 != fake_mode);
+	(void)so_setdns(0, 0);
+}
+#endif
+
+/* A chunked body put together into a buffer of its own: its length, or -1 */
+LOCAL long chunk_try( CONST char *s, UB *out )
+{
+	long	n = (long)knl_strlen(s);
+
+	knl_memcpy(out, s, (SZ)n);
+	return ts_http_unchunk(out, n);
+}
+
+/*
+ * The chunked bodies that the programs speaking HTTP put together: a
+ * whole one with an extension reads as the bytes of its chunks; a size
+ * of more digits than any number holds, one larger than what is left,
+ * a size with no digits, a chunk without its CR LF and a body without
+ * its last chunk are all refused.
+ */
+LOCAL void test_http_chunk( void )
+{
+	UB	b[96];
+
+	KT_ASSERT_EQ((INT)chunk_try("4\r\nWiki\r\n5;ext=1\r\npedia\r\n0\r\n\r\n", b), 9);
+	KT_ASSERT(b[0] == (UB)'W' && b[4] == (UB)'p' && b[8] == (UB)'a');
+	KT_ASSERT_EQ((INT)chunk_try("0\r\n\r\n", b), 0);
+	KT_ASSERT_EQ((INT)chunk_try("ffffffffffffffffffff1\r\nabc\r\n0\r\n\r\n", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("8000000000000000\r\nabc\r\n0\r\n\r\n", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("10\r\nabc\r\n0\r\n\r\n", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("3\r\nabc", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("\r\nabc\r\n0\r\n\r\n", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("3\r\nabcX\n0\r\n\r\n", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("3\nabc\r\n0\r\n\r\n", b), -1);
+	KT_ASSERT_EQ((INT)chunk_try("3\r\nabc\r\n", b), -1);
+	KT_ASSERT_EQ((INT)ts_http_unchunk(b, -1), -1);
+}
+
 EXPORT void ktest_so( void )
 {
+	KT_RUN(test_http_chunk);
 	KT_RUN(test_stack);
 	KT_RUN(test_udp);
 	KT_RUN(test_tcp);
@@ -2180,7 +2512,9 @@ EXPORT void ktest_so( void )
 	KT_RUN(test_msg);
 	KT_RUN(test_ioctl);
 	KT_RUN(test_names);
+	KT_RUN(test_sntp_check);
 #if TS_NETSTACK_NETBSD
+	KT_RUN(test_dns_check);
 	KT_RUN(test_ip6_loop);
 	KT_RUN(test_ip6_v6only);
 	KT_RUN(test_ip6_names);

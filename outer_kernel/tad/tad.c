@@ -1034,6 +1034,99 @@ EXPORT ER tad_write_mem( CONST T_TAD *doc, UB *buf, SZ size, SZ *p_asize )
 	return ( o.over ) ? E_NOMEM : E_OK;
 }
 
+/* nd and everything within it, as the walk of tad_write_mem writes them */
+LOCAL void wr_tree( TADOUT *o, CONST T_TADNODE *top )
+{
+	CONST T_TADNODE	*nd = top;
+
+	for ( ;; ) {
+		wr_open(o, nd);
+		if ( nd->kind == TAD_ND_ELEM && !nd->empty && nd->first != NULL ) {
+			nd = nd->first;
+			continue;
+		}
+		for ( ;; ) {
+			wr_close(o, nd);
+			if ( nd == top ) return;
+			if ( nd->next != NULL ) {
+				nd = nd->next;
+				break;
+			}
+			nd = nd->parent;
+		}
+	}
+}
+
+EXPORT ER tad_write_node( CONST T_TADNODE *nd, UB *buf, SZ size, SZ *p_asize )
+{
+	TADOUT	o;
+
+	if ( nd == NULL || p_asize == NULL ) {
+		return E_PAR;
+	}
+	o.buf  = buf;
+	o.size = size;
+	o.used = 0;
+	o.over = FALSE;
+	wr_tree(&o, nd);
+	*p_asize = o.used;
+	return ( o.over ) ? E_NOMEM : E_OK;
+}
+
+/*
+ * Before nd's first child: for each of nd and its ancestors, from the
+ * top, the siblings before it whole and its start tag. After its last
+ * child: nd's end tag, and for nd and each ancestor going up, the
+ * siblings after it whole and then the ancestor's end tag. The text
+ * tad_write_mem writes is what is before, nd's children, what is after.
+ */
+LOCAL void wr_before( TADOUT *o, CONST T_TAD *doc, CONST T_TADNODE *nd )
+{
+	CONST T_TADNODE	*sib;
+
+	sib = ( nd->parent != NULL ) ? nd->parent->first : doc->head;
+	if ( nd->parent != NULL ) wr_before(o, doc, nd->parent);
+	for ( ; sib != NULL && sib != nd; sib = sib->next ) {
+		wr_tree(o, sib);
+	}
+	wr_open(o, nd);
+}
+
+LOCAL void wr_after( TADOUT *o, CONST T_TADNODE *nd )
+{
+	CONST T_TADNODE	*sib;
+
+	for ( ; nd != NULL; nd = nd->parent ) {
+		wr_close(o, nd);
+		for ( sib = nd->next; sib != NULL; sib = sib->next ) {
+			wr_tree(o, sib);
+		}
+	}
+}
+
+EXPORT ER tad_write_around( CONST T_TAD *doc, CONST T_TADNODE *nd, UINT which,
+			    UB *buf, SZ size, SZ *p_asize )
+{
+	TADOUT	o;
+
+	if ( doc == NULL || nd == NULL || p_asize == NULL || nd->kind != TAD_ND_ELEM ) {
+		return E_PAR;
+	}
+	o.buf  = buf;
+	o.size = size;
+	o.used = 0;
+	o.over = FALSE;
+	if ( which == TAD_WR_BEFORE ) {
+		wr_before(&o, doc, nd);
+	} else if ( which == TAD_WR_AFTER ) {
+		wr_after(&o, nd);
+	} else {
+		return E_PAR;
+	}
+	*p_asize = o.used;
+	return ( o.over ) ? E_NOMEM : E_OK;
+}
+
 /*
  * Put the document in a record of an open object (a key of the object
  * layer, design 18.3) and cut the record to it. The reference counts of

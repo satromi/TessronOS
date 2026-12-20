@@ -1,0 +1,67 @@
+# コンソール (design 11.29): a Linux program run from the command line, on a pseudo terminal of its
+# own as a program of the POSIX layer is (con_job.c, lt_takes_pty). For tools/ui_run.py with the
+# kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 CMDS=1 build (tsh, mkdir, ln)
+# that has Alpine Linux's BusyBox on /boot (tools/lx/testroot.sh). The desktop copies the static
+# BusyBox to /tmp/busybox as the person's, executable, so that the file layer marks it a Linux program
+# (tessronos.exec.abi "linux"). busybox sh -c writes on its standard output and its standard error;
+# busybox sh with no command is an interactive shell: its input, output and error are the terminal, it
+# reads a line typed, writes what it says, and ends with the code typed. A symbolic link to it made
+# in HOME's .local/bin runs by its name. What the program wrote on
+# the terminal comes to the console's record as "console: pty [...]" (DLOG of APP), and the console
+# says how it was started ("console: started on a pty"; "started as a process" would be the old
+# way, with no descriptors at all).
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+text pwd
+key 28
+expect /bin
+# 半角
+key 35
+# /boot is the system's: the desktop copies it for the person (cpfile, UITEST only)
+cpfile /boot/busybox.static /tmp/busybox
+want ok 1115944
+# the standard output and the standard error of a Linux program
+logmark
+text /tmp/busybox sh -c "echo out$((40+2)); echo err$((40+3)) >&2"
+key 28
+expectsince console: started on a pty
+expectsince out42
+expectsince err43
+wait 1000
+absent console: started as a process
+# an interactive shell: its standard input a terminal, a line typed read, the code typed its end
+logmark
+text /tmp/busybox sh
+key 28
+expectsince console: started on a pty
+wait 1500
+text [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo tty$((3+4))
+key 28
+expectsince tty7
+text echo hi$((5*6))
+key 28
+expectsince hi30
+wait 300
+shot con_linux_sh
+text exit 7
+key 28
+expectsince busybox: 終了コード 7
+wait 500
+# a symbolic link in HOME's .local/bin, run by its name alone: found there before bin, as PATH
+# has it, and followed to the Linux program it leads to, which runs under the link's name (ash)
+logmark
+text tsh -c "mkdir -p $HOME/.local/bin; ln -s /tmp/busybox $HOME/.local/bin/ash; echo linked$((2+3))"
+key 28
+expectsince linked5
+wait 1000
+logmark
+text ash -c "echo viaLink$((6+1))"
+key 28
+expectsince console: started on a pty
+expectsince viaLink7
+wait 1000
+absent console: started as a process
+absent !OACV!

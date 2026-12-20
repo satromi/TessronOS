@@ -61,6 +61,13 @@ LOCAL void win_of( CONST HC_WIN *h, T_CPWIN *w )
 }
 
 LOCAL HR_GPU	*gpu_fn;
+LOCAL const uint64_t	*host_cov_tab;	/* the host's covers, radius 0..HC_ROUND_MAX (hc.h) */
+
+LOCAL UD host_cov( void *ctx, INT rad )
+{
+	(void)ctx;
+	return ( rad > 0 && rad <= HC_ROUND_MAX ) ? host_cov_tab[rad] : 0;
+}
 
 LOCAL UD gpu_of( void *ctx, CONST void *p, UD len )
 {
@@ -90,7 +97,9 @@ int hr_plan( uint8_t *back, unsigned pitch, HC_RECT box, int rows, const uint32_
 	env.gpu = gpu_of;
 	env.t1 = t1;
 	env.t2 = t2;
-	for ( i = 0; i <= CP_ROUND_MAX; i++ ) env.cov[i] = cov[i];
+	host_cov_tab = cov;
+	env.cov0 = cov[0];
+	env.cov = host_cov;
 	r = igt_rplan(&d, ground, gpitch, w, n, &env, rd, max, p_nrd);
 	for ( i = 0; i < *p_nrd; i++ ) {
 		out[i].fs = rd[i].fs;

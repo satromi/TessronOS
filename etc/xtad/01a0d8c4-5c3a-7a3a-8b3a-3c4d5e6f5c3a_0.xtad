@@ -1,0 +1,196 @@
+<tad version="1.0" encoding="UTF-8" filename="Claude Codeを入れる">
+<document>
+<p>// Claude Codeを入れる</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>Claude Code を、利用者が自分で外から取り寄せて入れるための台本です。</p>
+<p>//<tab/>Claude Code の実行形式はシステムに入っていません。この台本が次の順に進めます。</p>
+<p>//<tab/>1. 何をするかをパネルで示し、入れてよいかを尋ねます。</p>
+<p>//<tab/>2. Alpine Linux のパッケージ bash curl git ripgrep coreutils を lxpkg で入れます。</p>
+<p>//<tab/>　取り寄せ先は dl-cdn.alpinelinux.org です。管理者のパスワードを、デスクトップの</p>
+<p>//<tab/>　パネルが尋ねます(パスワードは台本には渡りません)。coreutils は、インストーラが</p>
+<p>//<tab/>　使う sha256sum と、Linux としての uname のために入れます。</p>
+<p>//<tab/>3. Claude Code の公式のインストーラ(https://claude.ai/install.sh)を取り寄せて</p>
+<p>//<tab/>　実行します。Claude Code はホーム(HOME。本人の実身で、ほかの人は読めません)の</p>
+<p>//<tab/>　.local/bin と .local/share に入り、サインインの情報は .claude に置かれます。</p>
+<p>//<tab/>4. claude が起動できることを確かめ、コード編集の仮身を本人の箱に置きます。</p>
+<p>//<tab/>サインインはしません。入れた後に、コード編集の端末で claude を起動して、</p>
+<p>//<tab/>ご自分でサインインしてください。</p>
+<p>//</p>
+<p>// 途中の出力:</p>
+<p>//<tab/>プログラムの出力は、メッセージ行に1行ずつ出し、全部を「TACLの実行記録」に残します。</p>
+<p>//<tab/>失敗したときは、どこで失敗したか、出力の最後の3行、次にすることをパネルで知らせます。</p>
+<p>//<tab/>パネルの〈実行記録を開く〉で、出力の全部を基本文章編集で読めます。</p>
+<p>//</p>
+<p>// 必要な権限:</p>
+<p>//<tab/>spawn:lxpkg、spawn:bash(プログラムを起動する)、network(起動したプログラムが</p>
+<p>//<tab/>ネットワークを使う)、object(本人の箱に仮身を置く)。</p>
+<p>//<tab/>初めて動かすときに、許可を尋ねるパネルが出ます。</p>
+<p>//</p>
+<p>// 試験のときだけ: 引数の mirror(試験用の lxpkg の取り寄せ先)、installer(インストーラの URL)と</p>
+<p>// cacert(インストーラの https を確かめる試験用の認証局の証明書の URL。curl に CURL_CA_BUNDLE で渡す)</p>
+<p></p>
+<p>import { run } from 'btron:prog';</p>
+<p>import { place } from 'btron:obj';</p>
+<p>import { ask, tellLog, message } from 'btron:desk';</p>
+<p>import { box } from 'btron:user';</p>
+<p></p>
+<p>// 本人の箱に置く、コード編集の仮身</p>
+<p>const codeEdit = <link id="01a0d8c4-5620-7a01-8b12-3c4d5e6f5620_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c300000001d" tbcol="#ffffff" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="92" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1"/>;</p>
+<p></p>
+<p>const PKGS = ['bash', 'curl', 'git', 'ripgrep', 'coreutils'];</p>
+<p></p>
+<p>// 引数: {"mirror": …, "installer": …, "cacert": …} か、コンソールの "mirror=…" "installer=…" "cacert=…"</p>
+<p>function options() {</p>
+<p><tab/>const a = tacl.args;</p>
+<p><tab/>const o = {};</p>
+<p><tab/>if (Array.isArray(a)) {</p>
+<p><tab/><tab/>for (const w of a) {</p>
+<p><tab/><tab/><tab/>const i = String(w).indexOf('=');</p>
+<p><tab/><tab/><tab/>if (i &gt; 0) o[String(w).slice(0, i)] = String(w).slice(i + 1);</p>
+<p><tab/><tab/>}</p>
+<p><tab/>} else if (a !== null &amp;&amp; typeof a === 'object') {</p>
+<p><tab/><tab/>Object.assign(o, a);</p>
+<p><tab/>}</p>
+<p><tab/>return o;</p>
+<p>}</p>
+<p></p>
+<p>// パネルの1行に収まるように分ける(半角1桁、全角2桁で数える)</p>
+<p>function wrap(s, cols = 54) {</p>
+<p><tab/>const out = [];</p>
+<p><tab/>let line = '', w = 0;</p>
+<p><tab/>for (const ch of String(s)) {</p>
+<p><tab/><tab/>const cw = ch.codePointAt(0) &lt; 0x100 ? 1 : 2;</p>
+<p><tab/><tab/>if (w + cw &gt; cols) {</p>
+<p><tab/><tab/><tab/>out.push(line);</p>
+<p><tab/><tab/><tab/>line = '　';</p>
+<p><tab/><tab/><tab/>w = 2;</p>
+<p><tab/><tab/>}</p>
+<p><tab/><tab/>line += ch;</p>
+<p><tab/><tab/>w += cw;</p>
+<p><tab/>}</p>
+<p><tab/>if (line !== '' &amp;&amp; line !== '　') out.push(line);</p>
+<p><tab/>return out;</p>
+<p>}</p>
+<p></p>
+<p>// パネルの1行に収まらない分を「…」にする(出力の行は折り返さず1行ずつ見せる)</p>
+<p>function cut(s, cols = 52) {</p>
+<p><tab/>let line = '', w = 0;</p>
+<p><tab/>for (const ch of String(s)) {</p>
+<p><tab/><tab/>const cw = ch.codePointAt(0) &lt; 0x100 ? 1 : 2;</p>
+<p><tab/><tab/>if (w + cw &gt; cols - 1) return `${line}…`;</p>
+<p><tab/><tab/>line += ch;</p>
+<p><tab/><tab/>w += cw;</p>
+<p><tab/>}</p>
+<p><tab/>return line;</p>
+<p>}</p>
+<p></p>
+<p>// why は失敗の理由、out はプログラムの出力の最後の行(空でないもの)、next は次にすること</p>
+<p>class StepError extends Error {</p>
+<p><tab/>constructor(step, why, next, out = []) {</p>
+<p><tab/><tab/>super(`${step}: ${why}${out.length &gt; 0 ? `: ${out[out.length - 1]}` : ''}`);</p>
+<p><tab/><tab/>this.step = step;</p>
+<p><tab/><tab/>this.why = why;</p>
+<p><tab/><tab/>this.next = next;</p>
+<p><tab/><tab/>this.out = out;</p>
+<p><tab/>}</p>
+<p>}</p>
+<p></p>
+<p>function say(s) {</p>
+<p><tab/>console.log(s);</p>
+<p><tab/>message(s);</p>
+<p>}</p>
+<p></p>
+<p>// 次にすること。プログラムの終了コードで変わるときは { 3: …, 4: …, else: … } で渡す</p>
+<p>function nextOf(next, code) {</p>
+<p><tab/>if (typeof next === 'string') return next;</p>
+<p><tab/>return Object.prototype.hasOwnProperty.call(next, code) ? next[code] : next.else;</p>
+<p>}</p>
+<p></p>
+<p>// 1つの段階: プログラムを起動し、出力を1行ずつ出して、終わりを待つ</p>
+<p>async function step(name, prog, args, next) {</p>
+<p><tab/>say(`【${name}】`);</p>
+<p><tab/>let r;</p>
+<p><tab/>try {</p>
+<p><tab/><tab/>r = await run(prog, args, { onLine: (l) =&gt; { console.log(l); if (l !== '') message(`${name}: ${l}`); } });</p>
+<p><tab/>} catch (e) {</p>
+<p><tab/><tab/>throw new StepError(name, e.message, nextOf(next, null));</p>
+<p><tab/>}</p>
+<p><tab/>if (r.code !== 0) throw new StepError(name, `終了コード ${r.code}`, nextOf(next, r.code), r.tail);</p>
+<p><tab/>return r;</p>
+<p>}</p>
+<p></p>
+<p>// インストーラを、Linux としての uname で動かす。インストーラは uname -s が Linux でないと止まるが、</p>
+<p>// システムの /bin/uname は TessronOS のコマンドで TessronOS と答える。/bin/uname は置き換えない:</p>
+<p>// システムのプログラムが動かすコマンドは TessronOS のものとし、lxpkg も同じ名前のパッケージのファイルを</p>
+<p>// 置かない(5.10.14)。そこで coreutils の uname(Linux のシステムコール uname を呼び、互換レイヤが</p>
+<p>// Linux と答える)を関数にし、export -f でインストーラの bash とその子にだけ渡す</p>
+<p>function installerLine(url, cacert) {</p>
+<p><tab/>const q = (s) =&gt; `'${s.replace(/'/g, `'\\''`)}'`;</p>
+<p><tab/>const ca = cacert !== '' ? [`curl -fsSL ${q(cacert)} -o "$HOME/.claude/test-ca.pem"`,</p>
+<p><tab/><tab/><tab/><tab/><tab/>'export CURL_CA_BUNDLE="$HOME/.claude/test-ca.pem"'] : [];</p>
+<p><tab/>return [</p>
+<p><tab/><tab/>'set -e',</p>
+<p><tab/><tab/>'uname() { /bin/coreutils --coreutils-prog=uname "$@"; }',</p>
+<p><tab/><tab/>'export -f uname',</p>
+<p><tab/><tab/>'mkdir -p "$HOME/.claude"',</p>
+<p><tab/><tab/>...ca,</p>
+<p><tab/><tab/>`curl -fsSL ${q(url)} -o "$HOME/.claude/install.sh"`,</p>
+<p><tab/><tab/>'bash "$HOME/.claude/install.sh"',</p>
+<p><tab/>].join('\n');</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const opt = options();</p>
+<p><tab/>const installer = typeof opt.installer === 'string' &amp;&amp; opt.installer !== '' ? opt.installer : 'https://claude.ai/install.sh';</p>
+<p><tab/>const cacert = typeof opt.cacert === 'string' ? opt.cacert : '';</p>
+<p></p>
+<p><tab/>const yes = await ask(</p>
+<p><tab/><tab/>'Claude Codeを入れます。次のことをします：',</p>
+<p><tab/><tab/>`・パッケージ ${PKGS.join(' ')} を入れる`,</p>
+<p><tab/><tab/>'　(dl-cdn.alpinelinux.org から。管理者の確認あり)',</p>
+<p><tab/><tab/>'・Claude Codeの公式のインストーラを実行する',</p>
+<p><tab/><tab/>'　(claude.ai から。ホームの .local に入ります)',</p>
+<p><tab/><tab/>'・コード編集を起動する仮身を本人の箱に置く',</p>
+<p><tab/><tab/>'サインインは、入れた後にご自分で行います',</p>
+<p><tab/><tab/>'入れますか');</p>
+<p><tab/>if (!yes) {</p>
+<p><tab/><tab/>say('Claude Codeを入れるのをやめました');</p>
+<p><tab/><tab/>return 'canceled';</p>
+<p><tab/>}</p>
+<p></p>
+<p><tab/>try {</p>
+<p><tab/><tab/>const add = (typeof opt.mirror === 'string' &amp;&amp; opt.mirror !== '') ? ['-m', opt.mirror, 'add', ...PKGS] : ['add', ...PKGS];</p>
+<p><tab/><tab/>// lxpkg の終了コード: 3 はミラーに届かない(接続、TLS、HTTP)、4 は管理者の権限が得られない</p>
+<p><tab/><tab/>await step('パッケージを入れる', 'lxpkg', add, {</p>
+<p><tab/><tab/><tab/>3: 'ネットワークの接続を確かめて、もう一度実行してください',</p>
+<p><tab/><tab/><tab/>4: '管理者のパスワードを確かめて、もう一度実行してください',</p>
+<p><tab/><tab/><tab/>else: '出力を確かめて、もう一度実行してください',</p>
+<p><tab/><tab/>});</p>
+<p><tab/><tab/>await step('インストーラを実行する', 'bash', ['-c', installerLine(installer, cacert)],</p>
+<p><tab/><tab/><tab/>   '出力を確かめてください。空きメモリ512MBほどとディスクの空きが要ります');</p>
+<p><tab/><tab/>const v = await step('claude を確かめる', 'bash', ['-c', 'command -v claude &amp;&amp; claude --version'],</p>
+<p><tab/><tab/><tab/><tab/>     'コード編集の端末で ls ~/.local/bin を確かめてください');</p>
+<p><tab/><tab/>say(`claude: ${v.lines.filter((l) =&gt; l.trim() !== '').join(' ')}`);</p>
+<p><tab/><tab/>const home = box();</p>
+<p><tab/><tab/>if (!home.links().some((o) =&gt; o !== null &amp;&amp; o.uuid === codeEdit.uuid)) place(home, codeEdit);</p>
+<p><tab/>} catch (e) {</p>
+<p><tab/><tab/>const s = e instanceof StepError ? e : new StepError('準備', e.message, 'もう一度実行してください');</p>
+<p><tab/><tab/>say(`失敗: ${s.message}`);</p>
+<p><tab/><tab/>// パネルの9行に収める: 題、理由、出力の最後の3行、次にすること2行まで、実行記録のこと</p>
+<p><tab/><tab/>await tellLog(`「${s.step}」で失敗しました`, ...wrap(s.why).slice(0, 4 - Math.min(s.out.length, 3)),</p>
+<p><tab/><tab/><tab/>      ...s.out.slice(-3).map((l) =&gt; cut(`　${l}`)), ...wrap(s.next).slice(0, 2),</p>
+<p><tab/><tab/><tab/>      '出力の全部は〈実行記録を開く〉で読めます');</p>
+<p><tab/><tab/>throw s;</p>
+<p><tab/>}</p>
+<p></p>
+<p><tab/>say('Claude Codeを入れました');</p>
+<p><tab/>await tellLog('Claude Codeを入れました',</p>
+<p><tab/><tab/>   'コード編集を開き、端末で claude と打つと起動します',</p>
+<p><tab/><tab/>   'サインインは、最初の起動の画面でご自分で行います',</p>
+<p><tab/><tab/>   '本人の箱にコード編集の仮身を置きました',</p>
+<p><tab/><tab/>   '出力の全部は〈実行記録を開く〉で読めます');</p>
+<p><tab/>return 'installed';</p>
+<p>}</p>
+</document>
+</tad>

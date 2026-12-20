@@ -84,7 +84,7 @@ IMPORT void WriteBarrier( void );
 
 /*
  * Barriers and cache maintenance for drivers and the common parts of
- * the kernel, inline (docs/tessronos/04-kernel.md 4.8). What a driver
+ * the kernel, inline (docs/design/04-kernel.md 4.8). What a driver
  * needs of the processor around a device is said with these, so that
  * another architecture gives its own meaning to the same names.
  *

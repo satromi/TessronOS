@@ -69,6 +69,20 @@ SYSCALL ER tk_ena_dsp( void )
 #endif /* USE_FUNC_TK_ENA_DSP */
 
 #if TK_SUPPORT_REGOPS
+/*
+ * Whether a processor holds the task's register context: it runs there,
+ * or its registers are still being saved. Only with none are they in its
+ * stack to be read or written. Read under the scheduler's lock, which a
+ * processor takes to give itself a task (knl_dispatch_pick); a processor
+ * that lets go of a task clears the mark after the registers are saved.
+ */
+Inline BOOL knl_reg_running( TCB *tcb )
+{
+	return ( __atomic_load_n(&tcb->runprc, __ATOMIC_ACQUIRE) != 0 );
+}
+#endif /* TK_SUPPORT_REGOPS */
+
+#if TK_SUPPORT_REGOPS
 #ifdef USE_FUNC_TK_SET_REG
 /* ------------------------------------------------------------------------ */
 /*
@@ -90,7 +104,10 @@ SYSCALL ER tk_set_reg( ID tskid,
 	KLK_SCHED();
 	if ( tcb->state == TS_NONEXIST ) {
 		ercd = E_NOEXS;
+	} else if ( knl_reg_running(tcb) ) {
+		ercd = E_OBJ;
 	} else {
+		if ( tcb->state == TS_DORMANT ) knl_dormant_context(tcb);	/* the registers it will start with */
 		knl_set_reg(tcb, pk_regs, pk_eit, pk_cregs);
 	}
 	KLK_UNSCHED();
@@ -120,7 +137,10 @@ SYSCALL ER tk_get_reg( ID tskid, T_REGS *pk_regs, T_EIT *pk_eit, T_CREGS *pk_cre
 	KLK_SCHED();
 	if ( tcb->state == TS_NONEXIST ) {
 		ercd = E_NOEXS;
+	} else if ( knl_reg_running(tcb) ) {
+		ercd = E_OBJ;
 	} else {
+		if ( tcb->state == TS_DORMANT ) knl_dormant_context(tcb);	/* the registers it will start with */
 		knl_get_reg(tcb, pk_regs, pk_eit, pk_cregs);
 	}
 	KLK_UNSCHED();
@@ -226,13 +246,18 @@ SYSCALL ER td_set_reg( ID tskid, CONST T_REGS *regs, CONST T_EIT *eit, CONST T_C
 		return E_OBJ;
 	}
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_SCHED();
 	if ( tcb->state == TS_NONEXIST ) {
 		ercd = E_NOEXS;
+	} else if ( knl_reg_running(tcb) ) {
+		ercd = E_OBJ;
 	} else {
+		if ( tcb->state == TS_DORMANT ) knl_dormant_context(tcb);	/* the registers it will start with */
 		knl_set_reg(tcb, regs, eit, cregs);
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNSCHED();
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }
@@ -255,13 +280,18 @@ SYSCALL ER td_get_reg( ID tskid, T_REGS *regs, T_EIT *eit, T_CREGS *cregs )
 		return E_OBJ;
 	}
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_SCHED();
 	if ( tcb->state == TS_NONEXIST ) {
 		ercd = E_NOEXS;
+	} else if ( knl_reg_running(tcb) ) {
+		ercd = E_OBJ;
 	} else {
+		if ( tcb->state == TS_DORMANT ) knl_dormant_context(tcb);	/* the registers it will start with */
 		knl_get_reg(tcb, regs, eit, cregs);
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNSCHED();
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

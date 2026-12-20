@@ -471,7 +471,25 @@ static void add_seg( MSFIG *f, MSX *g, DET *d )
 	s->frag_notext = piece(f, g, cut, ncut, &s->fraglen_notext);
 }
 
-static void collect( MSFIG *f, MSX *g )
+/* Whether a group is a segment, or has one somewhere inside it */
+static BOOL has_seg( MSX *g )
+{
+	MSX	*c;
+
+	if ( detect(g).ok ) return TRUE;
+	for ( c = g->first; c != NULL; c = c->next ) {
+		if ( msx_is(c, "group") && has_seg(c) ) return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * A group of the figure: a segment when it is named, else what it holds
+ * is the ground (back), whole when no segment is inside it, else shape
+ * by shape around the segments, so that a group of shapes with no
+ * "@name" text is drawn as the figure draws it
+ */
+static void collect( MSFIG *f, MSX *g, MSBUF *back, const char *xml )
 {
 	DET	d = detect(g);
 	MSX	*c;
@@ -480,8 +498,13 @@ static void collect( MSFIG *f, MSX *g )
 		add_seg(f, g, &d);
 		return;
 	}
+	if ( !has_seg(g) ) {
+		mb_putn(back, xml + g->start, g->end - g->start);
+		return;
+	}
 	for ( c = g->first; c != NULL; c = c->next ) {
-		if ( msx_is(c, "group") ) collect(f, c);
+		if ( msx_is(c, "group") ) collect(f, c, back, xml);
+		else if ( c->tag != NULL && is_shape(c) && !msx_is(c, "link") ) mb_putn(back, xml + c->start, c->end - c->start);
 	}
 }
 
@@ -596,7 +619,7 @@ ER ms_fig_read( MSFIG *f, const char *xml, INT len )
 	for ( c = fig->first; c != NULL; c = c->next ) {
 		if ( c->tag == NULL || !is_shape(c) ) continue;
 		if ( msx_is(c, "group") ) {
-			collect(f, c);
+			collect(f, c, &back, xml);
 			continue;
 		}
 		if ( msx_is(c, "link") ) {

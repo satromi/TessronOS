@@ -9,7 +9,7 @@
 
 /*
  *	glapp.h
- *	OpenGL ES in a window of one's own (docs/tessronos/13-gpu.md 13.6.3)
+ *	OpenGL ES in a window of one's own (docs/design/13-gpu.md 13.6.3)
  *
  *	A program linked with OpenGL ES (make GL=1: the static library of
  *	tools/mesa/build.sh) includes <EGL/egl.h> and <GLES2/gl2.h> or

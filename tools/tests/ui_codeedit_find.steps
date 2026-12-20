@@ -1,0 +1,105 @@
+# コード編集の検索/置換、行へ移動、タブの幅、改行、文字コード (design 11.36.8), for
+# tools/ui_run.py: opened on the box コード編集テスト. In main.c "include" taken by the pointer
+# is what Ctrl+F looks for at first; 次へ finds line 2, then line 1 again from the start, 前へ
+# goes back round to line 2; すべて置換 with nothing to put in replaces both and one 取消 puts
+# both back; Ctrl+G goes to line 5; 〈表示〉〈タブの幅〉〈4〉. crlf.txt made LF throughout by
+# 〈改行〉〈LF〉 and taken back. sjis.txt of the box src is said to read as Shift_JIS, and
+# 〈文字コード〉〈シフトJIS〉 reads it so. Nothing is saved. Each menu opens with the item chosen
+# last under the pointer (編集, then 表示, then 改行), so the rows move from one to the next.
+openapp 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 {"tessronos-codeedit":{}}
+expect codeedit: opened 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 rows 3
+waitwin コード編集テスト - コード編集
+win コード編集テスト - コード編集
+wait 500
+dclick 120 81
+expect codeedit: file opened main.c lines 10 bytes 161
+logmark
+drag 338 106 389 106
+expectsince codeedit: selected 1.1-1.8
+key 09 01
+expectsince codeedit: find on
+wait 800
+shot cefind_panel
+logmark
+click 530 337
+expectsince codeedit: found 2.1
+click 530 337
+expectsince codeedit: found 1.1 round
+click 443 337
+expectsince codeedit: found 2.1 round
+shot cefind_found
+logmark
+click 700 337
+expectsince codeedit: replaced all 2 lines 10 dirty 1
+shot cefind_all
+click 783 337
+expectsince codeedit: find off
+logmark
+click 600 250 1
+wait 600
+move 610 310
+wait 600
+move 700 310
+wait 300
+move 710 350
+wait 300
+click 710 350
+expectsince codeedit: undo 0 lines 10 dirty 0
+logmark
+key 0A 01
+expectsince codeedit: goto panel
+wait 800
+shot cefind_goto
+key 2A
+key 22
+key 28
+expectsince codeedit: went to 5
+logmark
+click 600 250 1
+wait 600
+move 610 290
+wait 600
+move 700 290
+wait 300
+move 710 350
+wait 600
+move 870 350
+wait 300
+move 880 370
+wait 300
+click 880 370
+expectsince codeedit: tab 4
+logmark
+dclick 120 105
+expect codeedit: file opened crlf.txt lines 4
+click 600 250 1
+wait 600
+move 610 290
+wait 600
+move 700 290
+wait 300
+move 710 290
+wait 300
+click 710 290
+expectsince codeedit: eol lf lines 4 dirty 1
+logmark
+dclick 120 129
+expect codeedit: box opened 01a0d8c4-5633-7d34-8e45-6f7081925633 rows 5
+dclick 140 177
+expectsince codeedit: looks like shift_jis
+wait 800
+shot cefind_sjis_warn
+key 28
+click 600 250 1
+wait 600
+move 610 230
+wait 600
+move 700 230
+wait 300
+move 710 250
+wait 300
+click 710 250
+expectsince codeedit: recoded sjis.txt as shift_jis lines 3 geta 0
+wait 300
+shot cefind_sjis
+absent !OACV!

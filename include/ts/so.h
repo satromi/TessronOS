@@ -321,6 +321,32 @@ IMPORT INT  knl_so_send_wait( INT s, CONST void *data, SZ size, INT flags );
 /* The error code of a BSD errno value (SO_ERROR's) */
 IMPORT ER   knl_so_errcode( INT e );
 
+/*
+ * For the Linux layer (design 5.10.13).
+ *	knl_so_errno	the errno value (the numbers of sodef.h) of the
+ *			calling task's last so_ call, which clears it as it
+ *			starts: 0 when it went well or failed before the
+ *			stack was asked. An error code says less than errno
+ *	knl_so_watch	fn(arg) called at every change of socket s (data
+ *			come, room to send, connected, gone, an error, a
+ *			connection to accept), from inside the stack with
+ *			the socket's lock held: fn only wakes who waits, and
+ *			neither waits nor calls into the stack. fn NULL
+ *			stops it, and so does so_close; once either has
+ *			returned, fn is not called for s any more.
+ *			E_NOSPT on the lwIP stack
+ */
+IMPORT INT  knl_so_errno( void );
+IMPORT ER   knl_so_watch( INT s, void (*fn)( void *arg ), void *arg );
+
+/*
+ * /etc/resolv.conf and /etc/hosts (so_etc.c): the task that writes them
+ * started as the stack comes up, and told that the settings changed
+ * (from knl_so_netchg; never waits)
+ */
+IMPORT ER   knl_so_etc_start( void );
+IMPORT void knl_so_etc_kick( void );
+
 #ifdef __cplusplus
 }
 #endif

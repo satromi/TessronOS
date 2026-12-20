@@ -35,6 +35,8 @@
 #include <ts/hid.h>
 #include <ts/tray.h>
 #include <ts/vobjsz.h>
+#include <ts/tvwork.h>
+#include <ts/shc.h>
 #include "calc_tad.h"
 #include "calc_eng.h"
 
@@ -62,6 +64,7 @@
 #define PN_PAGE		3
 #define PN_CLOSE	4
 #define PN_WARN		5			/* what could not be done, told */
+#define PN_WORK		7			/* a long work going on: what, how far, 中止 (TW_P_*) */
 
 #define CP_FIND_TEXT	11
 #define CP_FIND_REP	12
@@ -163,6 +166,9 @@ extern void say( CONST char *s );
 extern void event( CONST T_OBNTM *m );
 extern void command( CONST char *code, INT index, D value );
 extern CONST CXSIDE *line_side( void );			/* the line the next frame is drawn with */
+extern BOOL sheet_held( void );				/* opening, something held down, a cell being typed in */
+extern void take_range( INT col, INT row, INT acol, INT arow );	/* the cells taken: col, row in hand */
+extern void take_chart( INT i );
 extern INT  g_panel_dx, g_panel_dy;			/* where the 操作パネル stands against the window */
 extern BOOL g_panel_said;				/* the object says where it stands */
 
@@ -203,6 +209,7 @@ extern BOOL panel_on( void );
 extern BOOL panel_is( CONST TS_UUID *u );		/* a notice from the panel's window */
 extern BOOL panel_event( CONST T_OBNTM *m );		/* FALSE: what the panel leaves to the sheet */
 extern void panel_draw( void );
+extern void panel_field( void );		/* the box made to follow the cell in hand, as each notice is answered */
 extern INT  panel_test( INT *p_all );			/* calc_test.c: the parts checked; how many passed */
 
 /* ---------------------------------------------------------------- calc_obj.c */
@@ -211,7 +218,40 @@ extern void shown_all( void );				/* every cell's words taken from the engine */
 extern void cell_text( INT col, INT row, CONST UB *text );	/* a cell given what is typed */
 extern void cell_clear( INT col, INT row );
 extern ER   load( void );
+extern ER   load_into( CXSHEET *s, TV_WORK *w );		/* the work of opening: the record read into s */
+extern void load_take( CXSHEET *s );			/* what load_into read made g_s */
 extern ER   save( void );
+extern BOOL print_event( CONST T_OBNTM *m );		/* 印刷's answer (m NULL: whether it came without its notice) */
+extern void prints_drop( void );			/* closing: the answers not waited for */
+/* The engine's work: a formula worked out again, saving (calc_obj.c) */
+extern void eng_async( BOOL on );			/* the window worked: the engine's work on a task of its own */
+extern BOOL eng_busy( void );
+extern BOOL eng_saving( void );
+extern INT  eng_event( CONST T_OBNTM *m );		/* tw_event of the work; its end put in the sheet */
+extern void eng_hold( CONST T_OBNTM *m );		/* held until the work has ended */
+extern BOOL eng_next( T_OBNTM *m );			/* the next held, once it has */
+extern void eng_wait( void );				/* until it has ended, here */
+extern void eng_end( void );				/* closing */
+extern void save_start( BOOL close_after );		/* 保存 by the work; the window closed after when asked */
+/*
+ * What an operation changed, said wherever the sheet is changed: the
+ * sheet is then not saved, and when the operation ends (content_sync)
+ * what changed is written to the content object other programs read
+ * (ts/shc.h, design 10.11.3). changed names the cells of r, or none (r
+ * NULL) when only the sizes, the joins, the charts or the paper changed,
+ * which are looked at whenever anything did; changed_all says that
+ * every cell may have moved (rows or columns put in or taken out).
+ */
+extern void changed( CONST CXRANGE *r );
+extern void changed_cell( INT col, INT row );
+extern void changed_all( void );
+extern void shown_changed( void );			/* what cells show changed: the charts drawn from them */
+extern void content_start( ID winkey );			/* made, and said in the window of winkey (0 none) */
+extern void content_sync( void );			/* the operation's end: what it changed written as one */
+extern BOOL content_busy( void );			/* the content being written anew, in parts: content_sync to go on */
+extern void content_reqs( void );			/* what other processes asked, at the end of a turn (ts/shc.h SHC_Q_*) */
+extern void content_end( void );
+extern CONST T_SHCW *content_writer( void );	/* the elements, when they say all of the sheet; else NULL */
 extern INT  meta_of( CONST TS_UUID *u );
 /* an object's name, whole, to free; "" in memory of its own when it cannot be read, NULL without memory */
 extern UB *name_of( CONST TS_UUID *u );
@@ -227,6 +267,7 @@ extern void carry_out( INT x0, INT y0, BOOL twice );
 extern void copy_cells( BOOL cut );
 extern void paste_cells( BOOL take );
 extern BOOL tray_has( void );
+extern T_TRSTSV *tray_stsv( void );
 extern void tray_menu( ID mid );
 extern void paper_ask( void );
 extern void new_vobjid( TS_UUID *u );
@@ -235,6 +276,7 @@ extern void new_vobjid( TS_UUID *u );
 
 extern void chart_xml( CTBUF *b, CONST CXSHEET *s, INT i, void *arg );	/* as the record keeps it */
 extern void chart_draw( INT i );
+extern char *fit_text( CONST UB *s, INT px, INT width );	/* cut to width with "…", in memory of its own (free it); NULL none */
 extern BOOL chart_insert( INT kind );
 extern BOOL chart_frag( CTBUF *b, INT i );
 extern void chart_print( CTBUF *b, CONST CXSHEET *s, INT i, INT dx, INT dy, void *arg );	/* on a page of 印刷 */

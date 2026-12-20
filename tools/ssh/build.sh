@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# tools/ssh/build.sh — the SSH client's library (docs/tessronos/11-desktop.md): libssh2 on the
+# tools/ssh/build.sh — the SSH client's library (docs/design/11-desktop.md): libssh2 on the
 # repository's Mbed TLS (lib/mbedtls, as lib/libtls configures it), built as a program is built.
 #
 #   ARCH=x86_64 (the default)	~/tessronos-ssh-x64/libssh2.a

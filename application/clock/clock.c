@@ -27,6 +27,8 @@
 #include <tk/syscall.h>
 #include <ts/uapp.h>
 #include <ts/sysdef.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define PORT_NAME	"clock.port"
 #define TICK_MS		250
@@ -61,7 +63,7 @@ LOCAL void put_num( CONST char *what, INT v )
 	while ( i > 0 ) b[n++] = d[--i];
 	b[n++] = '\n';
 	b[n] = 0;
-	tm_putstring(b);
+	DLOG(APP, b);
 }
 
 /* The clock's reading, "2026-09-25T18:30:12+09:00", cut to what is shown */
@@ -192,7 +194,7 @@ int main( void )
 	c.json = (CONST UB *)win_json;
 	c.jsonsz = s_len(win_json);
 	if ( ob_cre_obj(&c, &win) < E_OK ) {
-		tm_putstring((CONST UB *)"clock: no window\n");
+		DLOG(APP, (CONST UB *)"clock: no window\n");
 		return 1;
 	}
 	kw = ob_opn_obj(&win, OB_OP_R | OB_OP_W | OB_OP_PROT);
@@ -207,14 +209,14 @@ int main( void )
 	memset(&req, 0, sizeof(req));
 	req.events = OB_E_CLOSE | OB_E_PRESS | OB_E_REDRAW | OB_E_DELETE;
 	if ( kw <= 0 || gid < 0 || port <= 0 || ob_ntf_evt(kw, OB_REC_ANY, &req, port) <= 0 ) {
-		tm_putstring((CONST UB *)"clock: the window cannot be used\n");
+		DLOG(APP, (CONST UB *)"clock: the window cannot be used\n");
 		put_num("  key", kw);
 		put_num("  gid", gid);
 		put_num("  port", port);
 		(void)ob_del_obj(&win);
 		return 2;
 	}
-	tm_putstring((CONST UB *)"clock: up\n");
+	DLOG(APP, (CONST UB *)"clock: up\n");
 
 	shown[0] = 0;
 	while ( !done ) {
@@ -247,7 +249,7 @@ int main( void )
 		}
 	}
 
-	tm_putstring((CONST UB *)"clock: closed\n");
+	DLOG(APP, (CONST UB *)"clock: closed\n");
 	ob_cls_obj(port);
 	(void)ob_del_obj(&ch);
 	ob_cls_obj(kclk);

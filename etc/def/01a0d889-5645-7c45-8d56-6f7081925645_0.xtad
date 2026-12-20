@@ -1,0 +1,11 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集の文字コード">
+<document>
+<p>コード編集の文字コード</p>
+<p>コード編集のメニューの〈文字コード〉。表示しているファイルを読む文字コード。選ぶとレコードを読み直して変換し、保存のときはその文字コードに戻して書く。メニューの定義。</p>
+</document>
+<menu>
+<item code="enc.utf8">UTF-8</item>
+<item code="enc.sjis">シフトJIS</item>
+<item code="enc.eucjp">EUC-JP</item>
+</menu>
+</tad>

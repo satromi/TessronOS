@@ -1,4 +1,4 @@
-# The Wi-Fi's saved networks in ネットワーク設定 (docs/tessronos/09-network.md 9.6.6, 9.6.7;
+# The Wi-Fi's saved networks in ネットワーク設定 (docs/design/09-network.md 9.6.6, 9.6.7;
 # 11-desktop.md), for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1
 # UITEST=1 WIFI=1 and the test disk of a KTEST=1 WIFI=1 build. QEMU has no Wi-Fi card: the
 # UI test's wifitest gives the Wi-Fi manager a card for the tests, with a scan's four networks

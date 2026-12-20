@@ -168,6 +168,99 @@ EXPORT SZ knl_Ifree_bytes( void )
 	return (SZ)knl_imacb->memsz - knl_imalloc_used;
 }
 
+/* How large the heap is, set aside at start (CNF_IMALLOC_SIZE less its marks) */
+EXPORT SZ knl_Iheap_bytes( void )
+{
+	return (SZ)knl_imacb->memsz;
+}
+
+/*
+ * Shrinkers: those who keep memory of the heap they can do without (the
+ * block caches of the volumes), asked to give some back when the heap
+ * has no room for a request; the request is then tried once more. A
+ * shrinker is called with the heap's lock let go, and only by a task
+ * that may wait (not in a handler, with dispatching allowed and the
+ * interrupts not masked): it may take the locks of what it keeps, but
+ * without waiting for them (TMO_POL), because the one asking may hold
+ * them already. It gives back with knl_Ifree and asks for nothing.
+ * `want` is the bytes asked for; it returns the bytes given back.
+ */
+#define IM_SHRINKERS	8
+
+LOCAL SZ	(*im_shrinker[IM_SHRINKERS])( SZ want );
+
+EXPORT ER knl_Ishrinker_regist( SZ (*fn)( SZ want ) )
+{
+	INT	i;
+
+	if ( fn == NULL ) {
+		return E_PAR;
+	}
+	for ( i = 0; i < IM_SHRINKERS; i++ ) {
+		SZ	(*none)( SZ ) = NULL;
+
+		if ( __atomic_load_n(&im_shrinker[i], __ATOMIC_ACQUIRE) == fn ) {
+			return E_OK;
+		}
+		if ( __atomic_compare_exchange_n(&im_shrinker[i], &none, fn, FALSE,
+						  __ATOMIC_RELEASE, __ATOMIC_ACQUIRE) ) {
+			return E_OK;
+		}
+		if ( none == fn ) {
+			return E_OK;
+		}
+	}
+	return E_LIMIT;
+}
+
+#if defined(USE_KTEST) && USE_KTEST
+/*
+ * For the tests only: a request this says fails is taken, on its first
+ * try, as if the heap had no room for it, so that the shrinkers are
+ * asked without the heap being used up. Called only where a shrinker
+ * may be (a task, dispatching allowed).
+ */
+EXPORT BOOL	(*knl_Imalloc_fault)( SZ size ) = NULL;
+#endif
+
+/*
+ * The shrinkers asked for a request of `want` bytes: whether they were.
+ * The request is tried again even when they gave nothing back: a
+ * shrinker passes over a cache whose lock another holds -- another
+ * shrinker, for one, giving back at the same time.
+ */
+LOCAL BOOL im_shrink( SZ want )
+{
+	SZ	got = 0;
+	INT	i;
+	BOOL	asked = FALSE;
+
+	if ( in_ddsp() ) {
+		return FALSE;			/* a handler, or dispatching not allowed */
+	}
+	for ( i = 0; i < IM_SHRINKERS && got < want; i++ ) {
+		SZ	(*fn)( SZ ) = __atomic_load_n(&im_shrinker[i], __ATOMIC_ACQUIRE);
+
+		if ( fn != NULL ) {
+			got += (*fn)(want - got);
+			asked = TRUE;
+		}
+	}
+	return asked;
+}
+
+/*
+ * The shrinkers asked for bytes of pages the page allocator has none of
+ * (knl_alloc_pages): what they keep of pages besides the heap's (the
+ * pages of the images of Linux programs no process holds) is given back
+ * the same way. Whether they were asked; not in a handler nor with
+ * dispatching kept off.
+ */
+EXPORT BOOL knl_Ishrink( SZ want )
+{
+	return im_shrink(want);
+}
+
 /*
  * Large blocks. The kernel heap is an area of a fixed size, set aside
  * at start; what one document, picture or table needs may be larger
@@ -317,13 +410,15 @@ LOCAL void im_big_free( void *ptr )
 
 /* ------------------------------------------------------------------------ */
 
+
 /*
  * Memory allocate
  */
+LOCAL void *im_heap_get( SZ size );
+
 EXPORT void* knl_Imalloc( SZ size )
 {
-	QUEUE	*q, *aq, *aq2;
-	UINT	imask;
+	void	*m;
 
 	/* If it is smaller than the minimum fragment size,
 	   allocate the minimum size to it. */
@@ -338,6 +433,24 @@ EXPORT void* knl_Imalloc( SZ size )
 		}
 		/* no pages for it: from the heap, as far as it goes */
 	}
+#if defined(USE_KTEST) && USE_KTEST
+	if ( knl_Imalloc_fault != NULL && !in_ddsp() && (*knl_Imalloc_fault)(size) ) {
+		m = NULL;			/* as if the heap had no room: the tests of the shrinkers */
+	} else
+#endif
+	m = im_heap_get(size);
+	if ( m == NULL && im_shrink(size) ) {
+		m = im_heap_get(size);		/* once more, on what the shrinkers gave back */
+	}
+	return m;
+}
+
+/* An area of the heap, its lock taken here; NULL when none is large enough */
+LOCAL void *im_heap_get( SZ size )
+{
+	QUEUE	*q, *aq, *aq2;
+	UINT	imask;
+
 	if ( size < (SZ)MIN_FRAGMENT ) {
 		size = (SZ)MIN_FRAGMENT;
 	} else {

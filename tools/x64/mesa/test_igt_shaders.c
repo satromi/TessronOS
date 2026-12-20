@@ -10,7 +10,7 @@
 /*
  *	test_igt_shaders.c
  *	The compositing shaders for Intel's render engine checked on the
- *	host, before any machine runs them (docs/tessronos/13-gpu.md
+ *	host, before any machine runs them (docs/design/13-gpu.md
  *	13.11.14).
  *
  *	Each shader is built as gen_igt_shaders.c builds it -- cp_stages.h's

@@ -533,6 +533,8 @@ EXPORT ER om_rea_doc( CONST TS_UUID *uuid, INT recno, CONST T_TADLIM *lim, T_TAD
 	return er;
 }
 
+IMPORT void knl_objal_note( CONST TS_UUID *box, CONST TS_UUID *u );	/* peripheral_kernel/fs/objalias.c */
+
 /*
  * Write the document back and settle what its edits owe the reference
  * counts, both in one transaction of the volume where the volume keeps
@@ -587,6 +589,12 @@ EXPORT ER om_wri_doc( CONST TS_UUID *uuid, INT recno, T_TAD *doc )
 	}
 	ob_cls_obj(key);
 	if ( er >= E_OK ) {
+		/* the links that went, written: the box's second names of them go too (objalias.c) */
+		for ( i = 0; i < n; i++ ) {
+			if ( tad_lnk_delta(doc, i, &target, &delta) >= E_OK && delta < 0 ) {
+				knl_objal_note(uuid, &target);
+			}
+		}
 		tad_lnk_clr_delta(doc);
 	}
 

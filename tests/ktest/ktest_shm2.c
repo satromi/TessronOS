@@ -183,13 +183,25 @@ LOCAL void test_pages( void )
 		}
 	}
 	KT_ASSERT(!listed);
-	/* one found by its name cannot be one without */
+	/* one found by its name as well: found while it is held, gone with its last key */
 	knl_memset(&c, 0, sizeof(c));
 	c.type = OB_T_STORAGE;
 	c.sub = OB_S_MEMORY;
 	c.flags = OB_F_TRANSIENT | OB_F_GLOBAL;
 	c.name = (CONST UB *)"shm2 named";
-	KT_ASSERT_ER(ob_cre_obj(&c, &buf[0]), E_PAR);
+	KT_ASSERT_ER(ob_cre_obj(&c, &buf[0]), E_OK);
+	{
+		TS_UUID	f;
+		ID	nk = ob_opn_obj(&buf[0], OB_OP_ALL);
+
+		KT_ASSERT(nk > 0);
+		KT_ASSERT_ER(ob_fnd_nam((CONST UB *)"shm2 named", &f), E_OK);
+		KT_ASSERT_EQ(ts_uuid_cmp(&f, &buf[0]), 0);
+		KT_ASSERT_ER(ob_cre_obj(&c, &buf[1]), E_OBJ);	/* the name is taken */
+		if ( nk > 0 ) ob_cls_obj(nk);
+		KT_ASSERT_ER(ob_ref_obj(&buf[0], &r), E_NOEXS);
+		KT_ASSERT(ob_fnd_nam((CONST UB *)"shm2 named", &f) < E_OK);
+	}
 
 	ob_cls_obj(k);
 	KT_ASSERT_ER(ob_ref_obj(&u, &r), E_NOEXS);

@@ -58,6 +58,8 @@
 #include <ts/sysdef.h>
 #include <ts/fquit.h>
 #include "wmobj.h"
+#include "obj/obj.h"
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- numbers */
 
@@ -87,11 +89,20 @@
 #define FQ_REFRESH_MS	1000	/* the list of processes looked at again */
 #define FQ_BUSY_MS	1000	/* fq_work held up this long: the console says what the window would */
 
-#define FQ_IN_MAX	64	/* events kept for the window */
+#define FQ_IN_FIRST	64	/* room for the window's events at first; doubled as it fills */
+/*
+ * A thing said is kept whole, in memory of its own; FQ_MSG_MAX is the
+ * room of what is kept when there is no memory for that (cut at a
+ * letter's end), and of the words this file makes itself, which are of
+ * a known length.
+ */
 #define FQ_MSG_MAX	256
-#define FQ_NAME_MAX	64
-#define FQ_DESK_TSK	32	/* the desktop's tasks stopped at a time */
-#define FQ_UNSAVED_MAX	160
+/*
+ * The desktop's tasks are stopped all of them, in a table as long as
+ * they are many; only when there is no memory for it are they stopped
+ * through this many kept aside, the rest said on the console.
+ */
+#define FQ_DESK_SPARE	32
 
 /* The window: its panels in the data box SYSDEF_BOX_FQUIT, and their parts */
 #define PN_MAIN		1	/* the window's own */
@@ -122,11 +133,12 @@ IMPORT UB	__dt_bss_start[], __dt_bss_end[];
 
 typedef struct {
 	ID	pid;
-	UB	name[FQ_NAME_MAX];
+	UB	*name;			/* whole (knl_prc_name_dup), NULL none */
 	BOOL	sys;
 	BOOL	ending;
 	BOOL	killed;
 	INT	incall;
+	UW	wait;			/* ending: the wait (TTW_*) a task inside a call stays in, 0 none */
 	INT	nwin;
 	UD	cpu_ms;
 	UD	memsz;
@@ -147,24 +159,36 @@ LOCAL volatile BOOL fq_grab = FALSE;	/* the window is up and the desktop reads n
 /* From the keys to fq_task */
 LOCAL INT	fq_n_quit = 0, fq_n_list = 0;
 
-/* Events for the window */
-LOCAL T_HIDEV	fq_in[FQ_IN_MAX];
+/*
+ * Events for the window: a ring put to from the input's interrupt, which
+ * cannot allocate, and taken from by fq_task. The task makes the ring
+ * twice as large whenever it finds it more than half full, or finds that
+ * events were lost because it was full; the larger ring takes the place
+ * of the old one under the ring's lock. Events lost are counted and said
+ * on the console once for each time the ring ran full.
+ */
+LOCAL T_HIDEV	fq_in_first[FQ_IN_FIRST];
+LOCAL T_HIDEV	*fq_in = fq_in_first;
+LOCAL INT	fq_in_cap = FQ_IN_FIRST;
 LOCAL INT	fq_in_h = 0, fq_in_t = 0;
+LOCAL UW	fq_in_lost = 0;		/* events the full ring let go, not said yet */
 
 /* Jobs for fq_work */
 LOCAL struct {
 	BOOL	say;
+	char	*textp;			/* what is to be said, whole (Kmalloc); NULL: text holds it */
 	char	text[FQ_MSG_MAX];
 	ID	end;			/* a process to end */
 	BOOL	end_sel;		/* the row chosen in the window */
 	BOOL	open;			/* the window opened, or closed when up */
 	BOOL	restart;		/* the desktop's tasks stopped: the rest done, and it started */
-	ID	tids[FQ_DESK_TSK];
+	ID	*tids;			/* ntid of them: Kmalloc, or fq_tids_spare; taken by who does the rest */
 	INT	ntid;
 	ID	main;
 } fq_job;
 
 LOCAL volatile UD fq_busy_at = 0;	/* ms fq_work took up what it is doing, 0 idle */
+LOCAL ID	fq_tids_spare[FQ_DESK_SPARE];
 
 /* The desktop */
 LOCAL CONST T_FQDESK *fq_desk = NULL;
@@ -246,18 +270,44 @@ LOCAL void fq_wake_work( void )
  * Something said: to the console now, and to the message line by
  * fq_work. Called from either task.
  */
+/* A copy of words whole, in memory of its own: NULL without memory */
+LOCAL char *fq_dup( CONST char *s )
+{
+	SZ	n = (SZ)knl_strlen(s);
+	char	*d = (char *)Kmalloc(n + 1);
+
+	if ( d != NULL ) knl_memcpy(d, s, n + 1);
+	return d;
+}
+
 LOCAL void fq_say( CONST char *text )
 {
 	UINT	imask;
+	char	*whole = fq_dup(text), *was;
 
-	tm_printf((UB *)"TessronOS: 強制終了: %s\n", text);
+	DLOG(WM, (UB *)"TessronOS: 強制終了: %s\n", text);
 	ISpinLock(&fq_lock, &imask);
-	fq_copy(fq_job.text, text, FQ_MSG_MAX);
+	was = fq_job.textp;
+	fq_job.textp = whole;
+	if ( whole == NULL ) {
+		fq_copy(fq_job.text, text, FQ_MSG_MAX);	/* no memory: what fits */
+	}
 	fq_job.say = TRUE;
 	fq_copy(fq_said_text, text, FQ_MSG_MAX);
 	fq_said++;
 	ISpinUnlock(&fq_lock, &imask);
+	if ( was != NULL ) Kfree(was);
 	fq_wake_work();
+}
+
+/* What is to be said taken under the lock (whole, or *p_cut copied into buf): the caller Kfrees what it answers */
+LOCAL char *fq_said_take( char *buf )
+{
+	char	*t = fq_job.textp;
+
+	fq_job.textp = NULL;
+	if ( t == NULL ) fq_copy(buf, fq_job.text, FQ_MSG_MAX);
+	return t;
 }
 
 /* ---------------------------------------------------------------- the keys */
@@ -282,14 +332,57 @@ LOCAL void fq_in_put( CONST T_HIDEV *ev )
 	INT	next;
 
 	ISpinLock(&fq_lock, &imask);
-	next = ( fq_in_t + 1 ) % FQ_IN_MAX;
+	next = ( fq_in_t + 1 ) % fq_in_cap;
 	if ( next == fq_in_h ) {
-		fq_in_h = ( fq_in_h + 1 ) % FQ_IN_MAX;	/* the oldest goes */
+		fq_in_h = ( fq_in_h + 1 ) % fq_in_cap;	/* full: the oldest goes, and is counted */
+		fq_in_lost++;
 	}
 	fq_in[fq_in_t] = *ev;
 	fq_in_t = next;
 	ISpinUnlock(&fq_lock, &imask);
 	fq_wake_work();
+}
+
+/* The ring made twice as large when it is more than half full or ran full (fq_task, not under the lock) */
+LOCAL void fq_in_grow( void )
+{
+	T_HIDEV	*nr, *was = NULL;
+	UINT	imask;
+	INT	cap, used, i;
+	UW	lost;
+
+	ISpinLock(&fq_lock, &imask);
+	cap = fq_in_cap;
+	used = ( fq_in_t - fq_in_h + cap ) % cap;
+	lost = fq_in_lost;
+	ISpinUnlock(&fq_lock, &imask);
+	if ( lost == 0 && used * 2 <= cap ) {
+		return;
+	}
+	nr = (T_HIDEV *)Kmalloc(sizeof(T_HIDEV) * (SZ)cap * 2);
+	ISpinLock(&fq_lock, &imask);
+	lost = fq_in_lost;
+	fq_in_lost = 0;
+	if ( nr != NULL && fq_in_cap == cap ) {
+		/* the events kept, oldest first, into the larger ring */
+		for ( i = 0; fq_in_h != fq_in_t; i++ ) {
+			nr[i] = fq_in[fq_in_h];
+			fq_in_h = ( fq_in_h + 1 ) % cap;
+		}
+		if ( fq_in != fq_in_first ) was = fq_in;
+		fq_in = nr;
+		fq_in_cap = cap * 2;
+		fq_in_h = 0;
+		fq_in_t = i;
+		nr = NULL;
+	}
+	ISpinUnlock(&fq_lock, &imask);
+	if ( was != NULL ) Kfree(was);
+	if ( nr != NULL ) Kfree(nr);
+	if ( lost > 0 ) {
+		DLOG(WM, (UB *)"fquit: %d events for the window were lost while its ring of %d was full; it holds %d now\n",
+			  (INT)lost, cap, fq_in_cap);
+	}
 }
 
 LOCAL BOOL fq_in_take( T_HIDEV *ev )
@@ -300,7 +393,7 @@ LOCAL BOOL fq_in_take( T_HIDEV *ev )
 	ISpinLock(&fq_lock, &imask);
 	if ( fq_in_h != fq_in_t ) {
 		*ev = fq_in[fq_in_h];
-		fq_in_h = ( fq_in_h + 1 ) % FQ_IN_MAX;
+		fq_in_h = ( fq_in_h + 1 ) % fq_in_cap;
 		got = TRUE;
 	}
 	ISpinUnlock(&fq_lock, &imask);
@@ -439,9 +532,11 @@ LOCAL INT fq_desk_tasks( ID *tids, INT max, ID *p_main )
 
 	*p_main = main;
 	if ( main > 0 ) {
-		tids[n++] = main;
+		if ( n < max ) tids[n] = main;
+		n++;
 	}
-	for ( tid = 1; tid <= CNF_MAX_TSKID && n < max; tid++ ) {
+	/* every one counted, those that fit written */
+	for ( tid = 1; tid <= CNF_MAX_TSKID; tid++ ) {
 		TCB	*t;
 		T_RTSK	r;
 
@@ -451,29 +546,106 @@ LOCAL INT fq_desk_tasks( ID *tids, INT max, ID *p_main )
 		}
 		t = knl_tsk_tcb(tid);
 		if ( t != NULL && t->owner == 0 && in_desktop(t->task) ) {
-			tids[n++] = tid;
+			if ( n < max ) tids[n] = tid;
+			n++;
 		}
 	}
 	return n;
 }
 
-/* A task made dormant wherever it stands; one running on another processor is taken off first */
-LOCAL void fq_tsk_stop( ID tid )
+/*
+ * The desktop's tasks made dormant together, at a moment none of them
+ * holds a lock of the kernel's layers that the core does not give back
+ * as a task stops -- a volume's, the USB manager's, the input layer's, a
+ * disk's, the network stack's or one of its virtual processors
+ * (knl_klock_held) --, nor a mutex, which the core gives back but with
+ * what it guards (the windows', the objects', the desktop's own) left as
+ * the holder left it (knl_tsk_holds_mtx), so that what those locks
+ * guard is never left half changed and the lock never left held.
+ * The desktop calls the layers directly, with no boundary of a call to
+ * wait for, so each look stops them all (tk_sus_tsk) and checks them
+ * off their processors: all at a safe point, they are made dormant;
+ * otherwise they all go on, their waits that only wait for something to
+ * happen are cut so that they come out of the layers, and they are
+ * looked at again a little later. FALSE, every task going on as it was,
+ * when they do not come to such a point within FQ_HALT_MS; the task that
+ * held a lock last is in *p_held.
+ */
+#define FQ_HALT_MS	5000
+#define FQ_HALT_STEP	20		/* ms between the looks */
+#define TTW_CUT		( TTW_SLP | TTW_FLG | TTW_MBX | TTW_SMBF | TTW_RMBF )	/* as proc.c: not a delay */
+
+IMPORT INT	knl_klock_held( ID tid );	/* peripheral_kernel/sysman/proc.c */
+IMPORT BOOL	knl_tsk_holds_mtx( ID tid );
+IMPORT UW	knl_prc_stuck_wait( ID pid, ID *p_wid );
+
+LOCAL BOOL fq_live( ID tid )
 {
 	T_RTSK	r;
-	INT	n;
 
-	for ( n = 0; n < 200; n++ ) {
-		if ( tk_ref_tsk(tid, &r) < E_OK || r.tskstat == TTS_DMT ) {
-			return;
+	return (BOOL)( tk_ref_tsk(tid, &r) >= E_OK && r.tskstat != TTS_DMT );
+}
+
+LOCAL void fq_desk_go_on( CONST ID *tids, INT n )
+{
+	T_RTSK	r;
+	INT	i;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( tk_ref_tsk(tids[i], &r) >= E_OK && ( r.tskstat & TTS_SUS ) != 0 ) {
+			(void)tk_rsm_tsk(tids[i]);
 		}
-		if ( tk_ter_tsk(tid) >= E_OK ) {
-			return;
-		}
-		(void)tk_sus_tsk(tid);
-		tk_dly_tsk(1);
 	}
-	tm_printf((UB *)"TessronOS: 強制終了: task %d of the desktop could not be stopped\n", tid);
+}
+
+LOCAL BOOL fq_desk_halt( CONST ID *tids, INT n, ID *p_held )
+{
+	T_RTSK	r;
+	UD	until = fq_now() + FQ_HALT_MS;
+	INT	i, k;
+	BOOL	safe;
+
+	*p_held = 0;
+	for ( ;; ) {
+		for ( i = 0; i < n; i++ ) {
+			if ( fq_live(tids[i]) ) (void)tk_sus_tsk(tids[i]);
+		}
+		/* each off its processor: one running on another is taken off at its next dispatch */
+		for ( k = 0; k < 50; k++ ) {
+			for ( i = 0; i < n; i++ ) {
+				if ( tk_ref_tsk(tids[i], &r) >= E_OK && ( r.tskstat & TTS_RUN ) != 0 ) break;
+			}
+			if ( i == n ) break;
+			tk_dly_tsk(1);
+		}
+		safe = ( k < 50 );
+		for ( i = 0; i < n && safe; i++ ) {
+			if ( fq_live(tids[i]) && ( knl_klock_held(tids[i]) > 0 || knl_tsk_holds_mtx(tids[i]) ) ) {
+				safe = FALSE;
+				*p_held = tids[i];
+			}
+		}
+		if ( safe ) {
+			for ( i = 0; i < n; i++ ) {
+				if ( fq_live(tids[i]) && tk_ter_tsk(tids[i]) < E_OK ) {
+					tm_printf((UB *)"TessronOS: 強制終了: task %d of the desktop could not be stopped\n",
+						  tids[i]);
+				}
+			}
+			return TRUE;
+		}
+		fq_desk_go_on(tids, n);
+		if ( fq_now() >= until ) {
+			return FALSE;
+		}
+		for ( i = 0; i < n; i++ ) {
+			if ( tk_ref_tsk(tids[i], &r) >= E_OK && ( r.tskstat & TTS_WAI ) != 0
+			  && ( r.tskwait & TTW_CUT ) != 0 && ( r.tskwait & ~TTW_CUT ) == 0 ) {
+				(void)tk_rel_wai(tids[i]);
+			}
+		}
+		tk_dly_tsk(FQ_HALT_STEP);
+	}
 }
 
 /* The desktop's variables put back as they were when the machine started */
@@ -494,35 +666,60 @@ LOCAL ER fq_desk_reset( void )
 }
 
 /*
- * The desktop stopped (from either task): its tasks made dormant where
- * they stand -- the core lets go of the mutexes they hold -- and the rest
- * left to fq_work (fq_restart_rest). FALSE when there is no desktop.
+ * The desktop stopped (from either task): its tasks made dormant at a
+ * moment none holds a lock of the kernel's layers (fq_desk_halt), and
+ * the rest left to fq_work (fq_restart_rest). This is done here and not
+ * by fq_work, which may itself wait for a lock of the windows a stopped
+ * desktop holds. FALSE when there is no desktop, or when its tasks did
+ * not come to such a moment: the desktop then goes on as it was.
  */
 LOCAL BOOL fq_restart_stop( void )
 {
-	ID	tids[FQ_DESK_TSK], main;
-	INT	n, i;
+	ID	*tids, *was, main, watched, held;
+	INT	n, all, room;
 	UINT	imask;
+	char	msg[FQ_MSG_MAX];
 
 	if ( fq_desk == NULL ) {
 		fq_say("立ち上げ直すデスクトップがありません");
 		return FALSE;
 	}
-	n = fq_desk_tasks(tids, FQ_DESK_TSK, &main);
-	tm_printf((UB *)"TessronOS: 強制終了: the desktop is started again: %d task(s) of it stopped (main %d)\n",
+	/* every task of the desktop: counted, then listed in room for them and a few that may come meanwhile */
+	all = fq_desk_tasks(NULL, 0, &main);
+	room = all + 8;
+	tids = (ID *)Kmalloc(sizeof(ID) * (SZ)room);
+	if ( tids == NULL ) {
+		tids = fq_tids_spare;
+		room = FQ_DESK_SPARE;
+	}
+	all = fq_desk_tasks(tids, room, &main);
+	n = ( all < room ) ? all : room;
+	if ( all > n ) {
+		DLOG(WM, (UB *)"TessronOS: 強制終了: no memory to list the desktop's %d tasks: %d of them stopped\n",
+			  all, n);
+	}
+	DLOG(WM, (UB *)"TessronOS: 強制終了: the desktop is started again: %d task(s) of it to stop (main %d)\n",
 		  n, main);
+	watched = knl_wdog_watched();
 	knl_wdog_watch(0);
-	for ( i = 0; i < n; i++ ) {
-		fq_tsk_stop(tids[i]);
+	if ( !fq_desk_halt(tids, n, &held) ) {
+		knl_wdog_watch(watched);
+		if ( tids != fq_tids_spare ) Kfree(tids);
+		DLOG(WM, (UB *)"TessronOS: 強制終了: task %d of the desktop still holds a lock of the kernel's layers: "
+			  "the desktop is not started again\n", held);
+		(void)tm_sprintf((UB *)msg, (CONST UB *)"デスクトップのタスク(%d)がカーネルの中でロックを持ったまま戻らないため、"
+				 "立ち上げ直せませんでした", held);
+		fq_say(msg);
+		return FALSE;
 	}
 	ISpinLock(&fq_lock, &imask);
-	for ( i = 0; i < n; i++ ) {
-		fq_job.tids[i] = tids[i];
-	}
+	was = fq_job.restart ? fq_job.tids : NULL;	/* one not taken yet: this one is the newer */
+	fq_job.tids = tids;
 	fq_job.ntid = n;
 	fq_job.main = main;
 	fq_job.restart = TRUE;
 	ISpinUnlock(&fq_lock, &imask);
+	if ( was != NULL && was != fq_tids_spare && was != tids ) Kfree(was);
 	fq_wake_work();
 	return TRUE;
 }
@@ -530,7 +727,8 @@ LOCAL BOOL fq_restart_stop( void )
 /*
  * What the stopped tasks left, put in order (fq_work): their windows
  * with the panels and menus in them, their menus and their keys to
- * objects; the documents the desktop kept in memory let go (their
+ * objects; what the desktop's variables alone point at let go (its
+ * drop); the documents the desktop kept in memory let go (their
  * changes not saved are lost, as the person was told); the desktop's
  * variables put back; and the desktop started. The processes, their
  * windows among them, are not touched.
@@ -559,10 +757,14 @@ LOCAL void fq_restart_rest( CONST ID *tids, INT n, ID main )
 		(void)tk_del_tsk(fq_old_main);
 	}
 	fq_old_main = main;
+	/* none of its tasks runs now: what its variables alone point at is let go before they are put back */
+	if ( fq_desk != NULL && fq_desk->drop != NULL ) {
+		fq_desk->drop();
+	}
 	wm_obj_painter(NULL, NULL);
 	om_store_empty();
 	er = fq_desk_reset();
-	tm_printf((UB *)"TessronOS: 強制終了: %d window(s) and %d key(s) of the desktop closed\n", nwin, nkey);
+	DLOG(WM, (UB *)"TessronOS: 強制終了: %d window(s) and %d key(s) of the desktop closed\n", nwin, nkey);
 	if ( er >= E_OK && fq_desk != NULL ) {
 		fq_restarted++;
 		er = fq_desk->start();
@@ -577,21 +779,31 @@ LOCAL void fq_restart_rest( CONST ID *tids, INT n, ID main )
 }
 
 /* The documents with changes not saved, said for the question */
-LOCAL INT fq_unsaved( char *buf, INT max )
+LOCAL INT fq_unsaved( char **p_buf )
 {
-	UB	names[FQ_UNSAVED_MAX];
-	INT	n;
+	UB	*names = NULL;
+	INT	n = 0, len = 0;
+	char	*t;
 
-	names[0] = 0;
-	n = ( fq_desk != NULL && fq_desk->unsaved != NULL ) ? fq_desk->unsaved(names, sizeof(names)) : 0;
-	if ( n <= 0 ) {
-		fq_copy(buf, "保存していない変更はありません", max);
-	} else {
-		char	t[FQ_UNSAVED_MAX + 64];
-
-		(void)tm_sprintf((UB *)t, (CONST UB *)"保存していない%d個の文書(%s)の変更は失われます", n, names);
-		fq_copy(buf, t, max);
+	*p_buf = NULL;
+	/* the names whole: asked how long they are, then given room for them */
+	if ( fq_desk != NULL && fq_desk->unsaved != NULL ) {
+		n = fq_desk->unsaved(NULL, 0, &len);
+		if ( n > 0 && len > 0 && ( names = (UB *)Kmalloc((SZ)len + 1) ) != NULL ) {
+			n = fq_desk->unsaved(names, len + 1, &len);
+		}
 	}
+	if ( n <= 0 ) {
+		*p_buf = fq_dup("保存していない変更はありません");
+	} else {
+		t = (char *)Kmalloc((SZ)len + 96);
+		if ( t != NULL ) {
+			(void)tm_sprintf((UB *)t, (CONST UB *)"保存していない%d個の文書(%s)の変更は失われます", n,
+					 ( names != NULL ) ? (CONST char *)names : "");
+		}
+		*p_buf = t;
+	}
+	if ( names != NULL ) Kfree(names);
 	return n;
 }
 
@@ -673,27 +885,30 @@ LOCAL BOOL fq_settled( ID pid )
  */
 LOCAL void fq_end( ID pid )
 {
-	UB		name[FQ_NAME_MAX];
-	char		msg[FQ_MSG_MAX];
+	UB		*name;
+	char		*msg;
 	CONST char	*fmt;
 	T_PRCINFO	pi;
 	ER		er;
 
-	if ( pid <= 0 || knl_prc_info(pid, &pi) < E_OK || pi.done ) {
+	/* another user's is not the person's at the machine to end: as if it were not there */
+	if ( pid <= 0 || knl_prc_info(pid, &pi) < E_OK || pi.done
+	  || ( !pi.sys && !knl_obprc_at_machine(pid) ) ) {
 		fq_say("強制終了できるプロセスがありません");
 		return;
 	}
-	(void)knl_prc_name(pid, name, sizeof(name));
+	name = knl_prc_name_dup(pid, NULL);		/* whole */
 	if ( pi.sys ) {
 		er = E_OACV;
 		fmt = "%s(pid %d)はシステムのプロセスなので強制終了できません";
 	} else if ( pi.killed ) {
 		er = E_OBJ;
-		fmt = "%s(pid %d)は強制的に終わらせました。後始末を待っています";
+		fmt = "%s(pid %d)は強制的に終わらせました。カーネルの中のタスクが戻るのを待っています";
 	} else if ( pi.ending && pi.ending_ms >= FQ_KILL_AFTER_MS ) {
 		er = knl_prc_kill(pid);
-		fmt = ( er >= E_OK ) ? "%s(pid %d)の待ちを切り、強制的に終わらせました"
-		    :                  "%s(pid %d)を強制的に終わらせることができませんでした";
+		fmt = ( er >= E_OK )   ? "%s(pid %d)の待ちを切り、強制的に終わらせました"
+		    : ( er == E_BUSY ) ? "%s(pid %d)の待ちを切りました。カーネルの中で動いているタスクは、呼び出しから戻ったときに終わります"
+		    :                    "%s(pid %d)を強制的に終わらせることができませんでした";
 	} else if ( pi.ending ) {
 		er = E_OBJ;
 		fmt = "%s(pid %d)は終了の途中です。止まったままなら、もう一度強制終了すると強制的に終わらせます";
@@ -712,9 +927,16 @@ LOCAL void fq_end( ID pid )
 		    : ( er == E_OBJ )  ? "%s(pid %d)は終了の途中です。止まったままなら、もう一度強制終了すると強制的に終わらせます"
 		    :                    "%s(pid %d)を強制終了できませんでした";
 	}
-	(void)tm_sprintf((UB *)msg, (CONST UB *)fmt, name, pid);
-	fq_say(msg);
-	fw_status(msg);
+	msg = (char *)Kmalloc(( ( name != NULL ) ? (SZ)knl_strlen((CONST char *)name) : 0 ) + (SZ)knl_strlen(fmt) + 16);
+	if ( msg != NULL ) {
+		(void)tm_sprintf((UB *)msg, (CONST UB *)fmt, ( name != NULL ) ? (CONST char *)name : "", pid);
+		fq_say(msg);
+		fw_status(msg);
+		Kfree(msg);
+	} else {
+		fq_say("メモリが足りないため、強制終了の結果を表示できません");
+	}
+	if ( name != NULL ) Kfree(name);
 	(void)er;
 }
 
@@ -784,7 +1006,7 @@ LOCAL void fq_console_list( void )
  */
 LOCAL void fq_quit( void )
 {
-	char	msg[FQ_MSG_MAX], lost[FQ_MSG_MAX];
+	char	*msg, *lost = NULL;
 	UW	ms = 0;
 	ID	pid = 0;
 	BOOL	stuck;
@@ -819,10 +1041,17 @@ LOCAL void fq_quit( void )
 		return;
 	}
 	fq_armed_at = now;
-	(void)fq_unsaved(lost, sizeof(lost));
-	(void)tm_sprintf((UB *)msg, (CONST UB *)"デスクトップが%d秒応答していません。もう一度Shift+Pauseを押すと立ち上げ直します。%s",
-			 (INT)( ms / 1000 ), lost);
-	fq_say(msg);
+	(void)fq_unsaved(&lost);
+	msg = (char *)Kmalloc(( ( lost != NULL ) ? (SZ)knl_strlen(lost) : 0 ) + 160);
+	if ( msg != NULL ) {
+		(void)tm_sprintf((UB *)msg, (CONST UB *)"デスクトップが%d秒応答していません。もう一度Shift+Pauseを押すと立ち上げ直します。%s",
+				 (INT)( ms / 1000 ), ( lost != NULL ) ? lost : "");
+		fq_say(msg);
+		Kfree(msg);
+	} else {
+		fq_say("デスクトップが応答していません。もう一度Shift+Pauseを押すと立ち上げ直します");
+	}
+	if ( lost != NULL ) Kfree(lost);
 }
 
 /* Ctrl+Shift+Pause: the window opened, or closed when it is up */
@@ -1173,8 +1402,35 @@ LOCAL void fq_mem_text( char *b, UD bytes )
 	}
 }
 
-LOCAL CONST char *fq_state_text( CONST FQROW *r )
+/* The name of a wait of the core (TTW_*), as the person is shown it */
+LOCAL CONST char *fq_wait_name( UW w )
 {
+	return ( w & TTW_SEM ) ? "セマフォ"
+	     : ( w & TTW_MTX ) ? "ミューテックス"
+	     : ( w & TTW_FLG ) ? "イベントフラグ"
+	     : ( w & TTW_MBX ) ? "メールボックス"
+	     : ( w & ( TTW_SMBF | TTW_RMBF ) ) ? "メッセージバッファ"
+	     : ( w & ( TTW_MPF | TTW_MPL ) ) ? "メモリプール"
+	     : ( w & ( TTW_CAL | TTW_ACP | TTW_RDV ) ) ? "ランデブ"
+	     : ( w & TTW_DLY ) ? "時間"
+	     : ( w & TTW_SLP ) ? "起床"
+	     : "イベント";
+}
+
+/*
+ * The state of a row; a process left ending says which wait of the core
+ * one of its tasks stays in (knl_prc_stuck_wait), so that what holds it
+ * can be seen. b has FQ_STATE_MAX bytes.
+ */
+#define FQ_STATE_MAX	96
+
+LOCAL CONST char *fq_state_text( CONST FQROW *r, char *b )
+{
+	if ( ( r->killed || r->ending ) && r->incall > 0 && r->wait != 0 ) {
+		(void)tm_sprintf((UB *)b, (CONST UB *)"%s(%s待ちで止まっています)",
+				 r->killed ? "強制終了の後始末待ち" : "終了の途中", fq_wait_name(r->wait));
+		return b;
+	}
 	return r->killed ? "強制的に終わらせました。後始末を待っています"
 	     : ( r->ending && r->incall > 0 ) ? "終了の途中(システムコールの中で止まっています)"
 	     : r->ending ? "終了の途中"
@@ -1182,52 +1438,148 @@ LOCAL CONST char *fq_state_text( CONST FQROW *r )
 	     : "実行中";
 }
 
-/* The rows made again from the processes there are */
+/*
+ * The table of proc (OB_PRC_TABLE, design 18.8), read whole into memory
+ * of its own (Kfree it): its length, or an error
+ */
+LOCAL INT fq_table( UB **p_t )
+{
+	UB	*t = NULL, *nt;
+	SZ	have = 0, room = 0, got;
+	ID	key = ob_opn_obj(&ob_uuid_proc, OB_OP_READ);
+	ER	er = E_OK;
+
+	if ( key <= 0 ) {
+		return (INT)key;
+	}
+	for ( ;; ) {
+		if ( room - have < 1024 ) {
+			nt = (UB *)Kmalloc(room + 4096 + 1);
+			if ( nt == NULL ) {
+				er = E_NOMEM;
+				break;
+			}
+			if ( t != NULL ) {
+				knl_memcpy(nt, t, (INT)have);
+				Kfree(t);
+			}
+			t = nt;
+			room += 4096;
+		}
+		got = 0;
+		er = ob_rea_rec(key, OB_PRC_TABLE, (D)have, t + have, room - have, &got);
+		if ( er < E_OK || got <= 0 ) {
+			break;
+		}
+		have += got;
+	}
+	ob_cls_obj(key);
+	if ( er < E_OK && !( er == E_NOEXS && have > 0 ) ) {
+		if ( t != NULL ) Kfree(t);
+		return er;
+	}
+	t[have] = 0;
+	*p_t = t;
+	return (INT)have;
+}
+
+/* The column at *p of a line, up to a tab or the line's end: its start, *p moved past it */
+LOCAL UB *fq_col( UB *t, INT len, INT *p )
+{
+	UB	*s = t + *p;
+
+	while ( *p < len && t[*p] != '\t' && t[*p] != '\n' ) (*p)++;
+	if ( *p < len && t[*p] == '\t' ) {
+		t[(*p)++] = 0;
+	}
+	return s;
+}
+
+LOCAL D fq_num( CONST UB *s )
+{
+	D	v = 0;
+
+	while ( *s >= '0' && *s <= '9' ) v = v * 10 + ( *s++ - '0' );
+	return v;
+}
+
+LOCAL BOOL fq_has( CONST UB *s, UB c )
+{
+	while ( *s != 0 ) {
+		if ( *s++ == c ) return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * The rows made again from the processes there are: those whose end is
+ * not told yet, as proc's table lists them. The windows are counted
+ * here, with a wait on the window system's lock that gives up.
+ */
 LOCAL void fq_refresh( void )
 {
-	ID		*pids;
-	T_PRCINFO	pi;
-	INT		n, i, k = 0;
+	UB	*t = NULL;
+	INT	len, n = 0, i, k = 0, p;
 
-	/* a row for every process: the rows' room made as large as there are processes */
-	n = fq_pids(&pids);
-	if ( pids == NULL ) {
+	len = fq_table(&t);
+	if ( len < 0 ) {
 		return;				/* the rows as they were */
 	}
+	for ( i = 0; i < len; i++ ) {
+		if ( t[i] == '\n' ) n++;
+	}
+	/* the names of the rows before let go: only the rows below fq_nrow hold one */
+	for ( i = 0; i < fq_nrow; i++ ) {
+		if ( fq_row[i].name != NULL ) Kfree(fq_row[i].name);
+		fq_row[i].name = NULL;
+	}
+	fq_nrow = 0;
 	if ( n > fq_cap ) {
-		FQROW	*t = (FQROW *)Kmalloc(sizeof(FQROW) * (SZ)n);
+		FQROW	*nr = (FQROW *)Kcalloc((SZ)n, sizeof(FQROW));
 
-		if ( t == NULL ) {
-			Kfree(pids);
+		if ( nr == NULL ) {
+			Kfree(t);
 			return;
 		}
 		if ( fq_row != NULL ) Kfree(fq_row);
-		fq_row = t;
+		fq_row = nr;
 		fq_cap = n;
 	}
-	for ( i = 0; i < n && k < fq_cap; i++ ) {
+	for ( p = 0; p < len && t[p] != '\n'; p++ ) ;	/* past the names of the columns */
+	p++;
+	while ( p < len && k < fq_cap ) {
 		FQROW	*r = &fq_row[k];
-		INT	nw;
+		UB	*c[12], *nm;
+		INT	j, nw, nl;
 
-		if ( knl_prc_info(pids[i], &pi) < E_OK || pi.done ) {
-			continue;		/* its end told: only collecting it is left */
-		}
+		for ( j = 0; j < 12; j++ ) c[j] = fq_col(t, len, &p);
+		if ( p < len ) t[p++] = 0;		/* the line's end */
 		knl_memset(r, 0, sizeof(*r));
-		r->pid = pi.pid;
-		r->sys = pi.sys;
-		r->ending = pi.ending;
-		r->killed = pi.killed;
-		r->incall = pi.incall;
-		r->cpu_ms = pi.cpu_ms;
-		r->memsz = pi.memsz;
-		nw = knl_wmobj_count(pi.pid, FQ_LOCK_MS);
+		r->pid = (ID)fq_num(c[0]);
+		if ( r->pid <= 0 ) continue;
+		r->sys = fq_has(c[3], 's');
+		if ( !r->sys && !knl_obprc_at_machine(r->pid) ) {
+			continue;		/* another user's: not the person's at the machine to see or end */
+		}
+		r->ending = fq_has(c[3], 'e');
+		r->killed = fq_has(c[3], 'k');
+		r->incall = (INT)fq_num(c[4]);
+		if ( ( r->ending || r->killed ) && r->incall > 0 ) {
+			r->wait = knl_prc_stuck_wait(r->pid, NULL);
+		}
+		r->memsz = (UD)fq_num(c[6]);
+		r->cpu_ms = (UD)fq_num(c[7]);
+		nw = knl_wmobj_count(r->pid, FQ_LOCK_MS);
 		r->nwin = ( nw > 0 ) ? nw : 0;
-		(void)knl_prc_name(pi.pid, r->name, sizeof(r->name));
+		nl = (INT)knl_strlen((CONST char *)c[11]);
+		nm = ( nl > 0 ) ? (UB *)Kmalloc((SZ)nl + 1) : NULL;	/* whole; NULL: shown by its number */
+		if ( nm != NULL ) knl_memcpy(nm, c[11], nl + 1);
+		r->name = nm;
 		k++;
 	}
 	fq_nrow = k;
 	fq_refresh_at = fq_now();
-	Kfree(pids);
+	Kfree(t);
 }
 
 /* The row chosen in the list (0 up), -1 none */
@@ -1243,6 +1595,7 @@ LOCAL void fw_detail( void )
 {
 	INT	s = fw_sel();
 	char	b[48];
+	char	st[FQ_STATE_MAX];
 
 	if ( s < 0 ) {
 		fw_set_text(&fw_main, P_STATE, "");
@@ -1252,7 +1605,7 @@ LOCAL void fw_detail( void )
 		fw_off(&fw_main, P_END, TRUE);
 		return;
 	}
-	fw_set_text(&fw_main, P_STATE, fq_state_text(&fq_row[s]));
+	fw_set_text(&fw_main, P_STATE, fq_state_text(&fq_row[s], st));
 	(void)tm_sprintf((UB *)b, (CONST UB *)"%d", fq_row[s].nwin);
 	fw_set_text(&fw_main, P_NWIN, b);
 	fq_cpu_text(b, fq_row[s].cpu_ms);
@@ -1274,25 +1627,29 @@ LOCAL void fw_list( ID keep )
 	INT	i, v = 0;
 	FWPART	*p = fw_part(&fw_main, P_LIST);
 
-	/* room for every row's name, as long as the longest can be */
-	room = (SZ)( fq_nrow + 1 ) * ( FQ_NAME_MAX + 48 );
+	/* room for every row's name, each whole, and what is said after it */
+	room = 1;
+	for ( i = 0; i < fq_nrow; i++ ) {
+		room += ( ( fq_row[i].name != NULL ) ? (SZ)knl_strlen((CONST char *)fq_row[i].name) : 0 ) + 64;
+	}
 	buf = (UB *)Kmalloc(room);
 	if ( buf == NULL || p == NULL ) {
 		if ( buf != NULL ) Kfree(buf);
 		return;
 	}
 	for ( i = 0; i < fq_nrow; i++ ) {
-		char	one[FQ_NAME_MAX + 48];
-		SZ	k;
+		char	tail[64];
+		SZ	k, nl = ( fq_row[i].name != NULL ) ? (SZ)knl_strlen((CONST char *)fq_row[i].name) : 0;
 
-		(void)tm_sprintf((UB *)one, (CONST UB *)"%s (pid %d)%s", fq_row[i].name, fq_row[i].pid,
+		(void)tm_sprintf((UB *)tail, (CONST UB *)" (pid %d)%s", fq_row[i].pid,
 				 fq_row[i].killed ? "　強制的に終了" : fq_row[i].ending ? "　終了の途中" : "");
-		k = (SZ)knl_strlen(one);
-		if ( len + k + 1 > room ) {
+		k = (SZ)knl_strlen(tail);
+		if ( len + nl + k + 1 > room ) {
 			break;			/* not reached: the room was made for every row */
 		}
-		knl_memcpy(buf + len, one, k + 1);
-		len += k + 1;
+		if ( nl > 0 ) knl_memcpy(buf + len, fq_row[i].name, nl);
+		knl_memcpy(buf + len + nl, tail, k + 1);
+		len += nl + k + 1;
 		if ( fq_row[i].pid == keep ) {
 			v = i + 1;
 		}
@@ -1373,7 +1730,7 @@ LOCAL void fw_open( void )
 	}
 	wm_update();
 	fq_grab = knl_wdog_stuck(NULL, NULL);
-	tm_printf((UB *)"TessronOS: 強制終了: the window is up (%d processes)\n", fq_nrow);
+	DLOG(WM, (UB *)"TessronOS: 強制終了: the window is up (%d processes)\n", fq_nrow);
 }
 
 LOCAL void fw_ask_close( void )
@@ -1411,7 +1768,7 @@ LOCAL void fw_close( void )
 LOCAL void fw_ask_open( void )
 {
 	T_WMWIN	w;
-	char	lost[FQ_MSG_MAX];
+	char	*lost = NULL;
 	INT	x = 100, y = 100;
 
 	if ( fq_desk == NULL ) {
@@ -1430,23 +1787,25 @@ LOCAL void fw_ask_open( void )
 		return;
 	}
 	fw_asking = TRUE;
-	(void)fq_unsaved(lost, sizeof(lost));
+	(void)fq_unsaved(&lost);
 	fw_set_text(&fw_ask, Q_LINE1, "デスクトップを立ち上げ直します。");
-	fw_set_text(&fw_ask, Q_LINE2, lost);
+	fw_set_text(&fw_ask, Q_LINE2, ( lost != NULL ) ? lost : "保存していない変更は失われます");
 	fw_set_text(&fw_ask, Q_LINE3, "プロセスとして動くプログラムは、そのまま残ります。");
 	if ( fw_ask.wid > 0 ) {
 		(void)wm_raise(fw_ask.wid);
 		(void)wm_focus(fw_ask.wid);
 	}
 	wm_update();
-	tm_printf((UB *)"TessronOS: 強制終了: asked whether to start the desktop again: %s\n", lost);
+	DLOG(WM, (UB *)"TessronOS: 強制終了: asked whether to start the desktop again: %s\n",
+		  ( lost != NULL ) ? lost : "");
+	if ( lost != NULL ) Kfree(lost);
 }
 
 /* 〈立ち上げ直す〉 of the panel that asked */
 LOCAL void fw_restart( void )
 {
-	ID	tids[FQ_DESK_TSK], main;
-	INT	n, i;
+	ID	*tids, main;
+	INT	n;
 	UINT	imask;
 
 	fw_ask_close();
@@ -1455,12 +1814,17 @@ LOCAL void fw_restart( void )
 		return;
 	}
 	ISpinLock(&fq_lock, &imask);
-	n = fq_job.ntid;
+	n = fq_job.restart ? fq_job.ntid : 0;
 	main = fq_job.main;
-	for ( i = 0; i < n; i++ ) tids[i] = fq_job.tids[i];
+	tids = fq_job.restart ? fq_job.tids : NULL;
+	fq_job.tids = NULL;
 	fq_job.restart = FALSE;
 	ISpinUnlock(&fq_lock, &imask);
+	if ( tids == NULL ) {
+		return;			/* taken by fq_work already */
+	}
 	fq_restart_rest(tids, n, main);
+	if ( tids != fq_tids_spare ) Kfree(tids);
 	fw_front_until = fq_now() + FW_FRONT_MS;
 	fq_grab = ( fw_up && knl_wdog_stuck(NULL, NULL) );
 }
@@ -1497,7 +1861,7 @@ LOCAL void fw_menu( CONST T_OBNTM *m )
 	/* opened on the window and waited for: the window manager's objects work it as the input comes */
 	chosen = FALSE;
 	mn_winlist_fill(mid);			/* ウインドウ */
-	mn_tail_fill(mid);			/* 小物 and 実行 */
+	mn_tail_fill(mid, fw_main.wid);		/* 機能, 小物 and 実行 */
 	pid = ( fw_main.wid > 0 ) ? mn_opn_men(mid, fw_main.wid, m->x, m->y) : E_OBJ;
 	if ( pid >= 0 ) {
 		wm_panel_draw(pid);
@@ -1506,7 +1870,7 @@ LOCAL void fw_menu( CONST T_OBNTM *m )
 		wm_panel_close(pid);
 		wm_update();
 		chosen = (BOOL)( cmd > 0 && mn_get_sel(mid, cmd, &sel) >= E_OK
-				 && !mn_winlist_do(&sel) && !mn_tail_do(&sel) );
+				 && !mn_winlist_do(&sel) && !mn_tail_do(&sel, fw_main.wid) );
 	}
 	(void)mn_del_men(mid);
 	if ( !chosen ) {
@@ -1612,10 +1976,11 @@ LOCAL void fw_notices( void )
 }
 
 /*
- * With the desktop stopped, nobody reads the input and hands it to the
- * window manager's objects (wm_read_event, knl_wmobj_event), which work
- * the panels' parts and tell the notices. While the window is up, the
- * input layer gives every event here instead (knl_fq_input), and it is
+ * The input is handed to the window manager's objects (knl_wmobj_event),
+ * which work the panels' parts and tell the notices, by the window
+ * layer's own task (wminput.c), whether the desktop runs or not. While
+ * the window is up, the input layer gives every event here instead
+ * (knl_fq_input), whatever that task is doing, and it is
  * handed on the same way: addressed to the window it is over, or for a
  * key to the window asking or else the window, its place measured from
  * that window's work area. Only this window and the panel asking are
@@ -1676,11 +2041,11 @@ LOCAL void fq_show( CONST char *text )
 
 LOCAL void fq_work( INT stacd, void *exinf )
 {
-	char	text[FQ_MSG_MAX];
+	char	text[FQ_MSG_MAX], *whole = NULL;
 	T_HIDEV	ev;
-	ID	end, tids[FQ_DESK_TSK], main;
+	ID	end, *tids, main;
 	BOOL	say, sel, open, restart;
-	INT	n, i;
+	INT	n;
 	UINT	imask;
 
 	for ( ;; ) {
@@ -1691,16 +2056,15 @@ LOCAL void fq_work( INT stacd, void *exinf )
 
 		ISpinLock(&fq_lock, &imask);
 		say = fq_job.say;
-		if ( say ) {
-			fq_copy(text, fq_job.text, FQ_MSG_MAX);
-		}
+		whole = say ? fq_said_take(text) : NULL;
 		end = fq_job.end;
 		sel = fq_job.end_sel;
 		open = fq_job.open;
 		restart = fq_job.restart;
 		n = fq_job.ntid;
 		main = fq_job.main;
-		for ( i = 0; i < n && i < FQ_DESK_TSK; i++ ) tids[i] = fq_job.tids[i];
+		tids = restart ? fq_job.tids : NULL;
+		fq_job.tids = NULL;
 		fq_job.say = FALSE;
 		fq_job.end = 0;
 		fq_job.end_sel = FALSE;
@@ -1708,8 +2072,9 @@ LOCAL void fq_work( INT stacd, void *exinf )
 		fq_job.restart = FALSE;
 		ISpinUnlock(&fq_lock, &imask);
 
-		if ( restart ) {
+		if ( restart && tids != NULL ) {
 			fq_restart_rest(tids, n, main);
+			if ( tids != fq_tids_spare ) Kfree(tids);
 			fw_front_until = fq_now() + FW_FRONT_MS;
 		}
 		if ( end > 0 ) {
@@ -1727,6 +2092,7 @@ LOCAL void fq_work( INT stacd, void *exinf )
 			fw_end_sel();
 		}
 		/* the input taken while the desktop does not read it, handed on */
+		fq_in_grow();
 		while ( fq_in_take(&ev) ) {
 			if ( fw_up ) {
 				fw_feed(&ev);
@@ -1738,13 +2104,18 @@ LOCAL void fq_work( INT stacd, void *exinf )
 		/* what was said, after whatever else the same turn said */
 		ISpinLock(&fq_lock, &imask);
 		if ( fq_job.say ) {
-			fq_copy(text, fq_job.text, FQ_MSG_MAX);
+			if ( whole != NULL ) Kfree(whole);	/* the later one is said */
+			whole = fq_said_take(text);
 			fq_job.say = FALSE;
 			say = TRUE;
 		}
 		ISpinUnlock(&fq_lock, &imask);
 		if ( say ) {
-			fq_show(text);
+			fq_show(( whole != NULL ) ? whole : text);
+		}
+		if ( whole != NULL ) {
+			Kfree(whole);
+			whole = NULL;
 		}
 		if ( fw_up ) {
 			/* the input taken here only while the desktop does not read it */
@@ -1822,7 +2193,7 @@ EXPORT ER knl_fq_init( void )
 	(void)tk_sta_tsk(fq_tsk, 0);
 	(void)tk_sta_tsk(fq_wtsk, 0);
 	fq_ready = TRUE;
-	tm_printf((UB *)"TessronOS: 強制終了 is ready (desktop data %d bytes, zeroed %d bytes)\n",
+	DLOG(WM, (UB *)"TessronOS: 強制終了 is ready (desktop data %d bytes, zeroed %d bytes)\n",
 		  (INT)fq_dt_isz, (INT)( __dt_bss_end - __dt_bss_start ));
 
 	return E_OK;

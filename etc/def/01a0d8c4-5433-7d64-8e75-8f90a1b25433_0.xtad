@@ -1,7 +1,7 @@
 <tad version="1.0" encoding="UTF-8" filename="管理情報のデータボックス">
 <document>
 <p>管理情報のデータボックス</p>
-<p>管理情報のウインドウのパネルの定義。実身情報、使用者管理、付箋指定の三つのタグと、適用と取消のボタン。2 は利用者や機能付箋を一覧から選ぶパネル、3 と 4 は知らせのパネル。</p>
+<p>管理情報のウインドウのパネルの定義。実身情報、使用者管理、付箋指定の三つのタグと、適用と取消のボタン。2 は利用者や機能付箋を一覧から選ぶパネル、3 と 4 は知らせのパネル。付箋指定の機能付箋の一覧には、台本やプログラムの仮身をドロップでき、TACLの付箋を選ぶと、台本の許可、働く相手、この仮身だけに付けるかを決められる。</p>
 </document>
 <databox>
 <panel num="1" rect="0,0,476,436" title="管理情報" kind="bare">
@@ -61,10 +61,17 @@
 <label sheet="3" num="306" rect="22,48,132,70">既定の起動</label>
 <label sheet="3" num="51" rect="138,48,454,70"></label>
 <label sheet="3" num="307" rect="22,76,322,98">機能付箋</label>
-<list sheet="3" num="50" rect="22,100,454,250"></list>
-<button sheet="3" num="64" rect="22,258,114,284">追加</button>
-<button sheet="3" num="65" rect="120,258,212,284">削除</button>
+<list sheet="3" num="50" rect="22,100,454,214"></list>
+<button sheet="3" num="64" rect="22,220,104,246">追加</button>
+<button sheet="3" num="65" rect="110,220,192,246">削除</button>
+<button sheet="3" num="67" rect="198,220,280,246">上へ</button>
+<button sheet="3" num="68" rect="286,220,368,246">下へ</button>
+<label sheet="3" num="308" rect="22,254,110,276">台本の許可</label>
+<label sheet="3" num="53" rect="114,254,454,276"></label>
 <switch sheet="3" num="52" rect="22,298,142,320">起動固定</switch>
+<switch sheet="3" num="55" rect="152,298,392,320">この仮身だけに付ける</switch>
+<label sheet="3" num="309" rect="22,332,110,354">働く相手</label>
+<select sheet="3" num="54" rect="114,330,454,356" across="true" value="1"><name>この実身</name><name>この仮身を含む文書</name></select>
 <button num="90" rect="272,392,358,418" answer="cancel">取消</button>
 <button num="91" rect="368,392,454,418" answer="ok" emph="true">適用</button>
 </panel>

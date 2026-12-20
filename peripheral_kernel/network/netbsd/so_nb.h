@@ -48,6 +48,7 @@ IMPORT int	rump_tsnet_ifindex( CONST char *ifname );
 IMPORT int	rump_tsnet_ifname( int idx, char *buf );
 IMPORT int	rump_tsnet_ifup( CONST char *ifname, int up );
 IMPORT int	rump_tsnet_fionread( int fd, int *avail );
+IMPORT int	rump_tsnet_upcall( int fd, void (*fn)( void *arg ), void *arg );
 IMPORT void	*rump_tsnet_lwp_make( void );
 IMPORT void	rump_lwproc_curlwp_set( void *l );
 IMPORT void	rump_lwproc_curlwp_clear( void *l );
@@ -73,6 +74,12 @@ IMPORT void	knl_so_nb_ifdns( CONST UW *dns, INT n );
  * (*p_list, Kfree; NULL for none): how many, or E_OBJ, E_NOMEM
  */
 IMPORT INT	knl_so_addrs6_all( T_SOIF6 **p_list );
+
+/* for so_info.c: the stack's state read through its system calls */
+IMPORT BOOL	knl_so_nb_up( void );
+IMPORT INT	knl_so_nb_call( INT num, D *args, INT nargs, D *rv );
+IMPORT INT	knl_so_nb_fd( INT s );
+IMPORT INT	knl_so_nb_list( INT *nums, ID *owners, INT max );
 
 /*
  * A receive on a socket that may not block, with the address it came

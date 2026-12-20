@@ -5,7 +5,10 @@ adding to them when something could not be read whole, so that nothing
 of a damaged object is handed out again), every group head written with
 its counts and map CRCs, the node counts and free count of the
 superblock, both superblocks and the spares, the error mark cleared.
-The journal has been replayed by the time the volume is open.
+The journal has been replayed by the time the volume is open. On a
+volume of version 6 also the fields of version 6 an object block has
+wrong (fix_fields), and on any version the fields of the superblock
+kept for later features made 0.
 
 tidy: what the kernel finishes when it mounts a volume (ts_obj_tidy),
 walking the orphan tree in key order: an object deleted while open is
@@ -31,17 +34,53 @@ unless it is an orphan.
 from .btree import TREE_GC, TREE_OBJ, TREE_ORPHAN
 from .error import TsfsError
 from .groups import count_free
-from .layout import ST_CLEAN, ST_ERROR, now_tron
+from .check import H_FEATURE
+from .layout import NS_PER_S, ST_CLEAN, ST_ERROR, now_tron, ts_clamp
 from . import meta as metamod
-from .obj import (F_GARBAGE, F_ORPHAN, F_RELINK, F_SPARE, LK_EXTERNAL,
-                  OB_ICON, OB_LINK, OB_META, OB_NLINK, OB_PLACE, OB_RES,
+from .obj import (F_GARBAGE, F_ORPHAN, F_RELINK, F_SPARE, HEAD_SIZE,
+                  LK_EXTERNAL, OB_CSUM, OB_ICON, OB_INCOMPAT, OB_LINK,
+                  OB_MADE, OB_META, OB_NLINK, OB_OWNER, OB_PLACE, OB_RES,
                   LinkEntry, ObjectBlock, sort_links)
+
+
+def fix_fields(vol, checker):
+    """The fields of version 6 an object block has wrong, as the kernel's
+    ts_obj_fix_head puts them: with F_FMT6 the fields of version 5's
+    times made 0, each time's nanoseconds brought below 10^9 and its
+    seconds into their range, owner, group, mode and what says which of
+    them hold something made 0, and the kept fields; a block without
+    F_FMT6 is written as one of version 6 (to6, its times from the
+    fields of version 5). A feature of its own not known is left as it
+    is, and so is the block. Answers a list of what was done."""
+    done = []
+    n = 0
+    for u, info in sorted(checker.objs.items(), key=lambda x: x[0].bytes):
+        if not info.field or H_FEATURE in info.field or info.orphan:
+            continue
+        o = ObjectBlock.load(vol, info.blk, u)
+        if o.is6:
+            o.hdr[OB_MADE:OB_META] = bytes(OB_META - OB_MADE)
+            for which in range(4):
+                sec, nsec, _resv = o.time_raw(which)
+                if nsec >= NS_PER_S:
+                    nsec = NS_PER_S - 1
+                o._set6(which, ts_clamp((sec, nsec)))
+            o.hdr[OB_OWNER:OB_INCOMPAT] = bytes(OB_INCOMPAT - OB_OWNER)
+            o.hdr[OB_CSUM:HEAD_SIZE] = bytes(HEAD_SIZE - OB_CSUM)
+        o.store()
+        n += 1
+    if n:
+        done.append("the fields of version 6 of %d object block(s) were put "
+                    "right" % n)
+    return done
 
 
 def fix(vol, checker):
     """Rebuild the maps and heads from a finished check. Answers a list
     of what was done."""
     done = []
+    if vol.sb.v6:
+        done.extend(fix_fields(vol, checker))
     maps = vol.load_maps()
     want = checker.claimed_maps()
     changed = 0
@@ -80,6 +119,10 @@ def fix(vol, checker):
         sb.err_kind = 0
         sb.err_blk = 0
         done.append("the error mark was cleared")
+    if sb.rsv_fields():
+        sb.rsv_clear()
+        done.append("the fields of the superblock kept for later features "
+                    "were made 0")
     sb.state |= ST_CLEAN
     sb.fsck_time = now_tron()
     j = vol.journal
@@ -101,7 +144,9 @@ def fix(vol, checker):
 def links_of(o, raw, places, here):
     """The link table an object's records call for, as the kernel's
     lk_build makes it: the records of type 1 in their order, the links
-    each holds, a vobjid met before in the object left out; a target not
+    each holds and those the applist attributes of its links keep in
+    their data, then those of the metadata's applist (rid 0); a vobjid
+    met before in the object left out; a target not
     in `here` (the object index) external; the whole in the order of the
     entries' first 40 bytes."""
     lim = o.vol.sb.limits()
@@ -110,9 +155,15 @@ def links_of(o, raw, places, here):
     for e, rt, _sub in order:
         if rt != metamod.RT_XTAD or e.nbytes == 0:
             continue
-        if not metamod.scan_links(o.read_data(e.place), e.rid, found,
-                                  lim.max_link or None):
+        data = o.read_data(e.place)
+        if not (metamod.scan_links(data, e.rid, found, lim.max_link or None)
+                and metamod.scan_apl_links(data, "xtad", e.rid, found,
+                                           lim.max_link or None)):
             raise TsfsError("more than %d links" % lim.max_link)
+    # and those the applist of its metadata keeps in its data (design 11.35.3)
+    if not metamod.scan_apl_links(raw, "meta", metamod.RID_META, found,
+                                  lim.max_link or None):
+        raise TsfsError("more than %d links" % lim.max_link)
     return sort_links([LinkEntry(v, t, rid, 0 if t in here else LK_EXTERNAL)
                        for (v, t, rid) in found])
 

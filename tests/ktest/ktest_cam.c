@@ -579,9 +579,42 @@ LOCAL void test_uvc_board( void )
 	if ( cams == 0 ) KT_SKIP("no USB camera plugged in");
 }
 
+IMPORT INT knl_cam_black( UINT format, INT w, INT hgt, UB *out, INT max );
+
+/*
+ * The black picture a process of a session not on the screen is given
+ * (design 8.7.8): of the format and size of the mode, Y' 16 and the
+ * chroma 128 for the uncompressed ones, a JPEG from SOI to EOI for MJPEG;
+ * a short buffer gets what fits and the whole length is answered
+ */
+LOCAL void test_black( void )
+{
+	UB	*b = (UB *)Kmalloc(4096);
+	INT	n, i, bad = 0;
+
+	KT_ASSERT(b != NULL);
+	if ( b == NULL ) return;
+	n = knl_cam_black(CAMFMT_YUY2, 16, 8, b, 4096);
+	KT_ASSERT_EQ(n, 16 * 8 * 2);
+	for ( i = 0; i < n; i++ ) bad += ( b[i] != ( ( i & 1 ) ? 128 : 16 ) );
+	KT_ASSERT_EQ(bad, 0);
+	n = knl_cam_black(CAMFMT_UYVY, 16, 8, b, 4096);
+	KT_ASSERT(n == 256 && b[0] == 128 && b[1] == 16);
+	n = knl_cam_black(CAMFMT_NV12, 16, 8, b, 4096);
+	KT_ASSERT(n == 16 * 8 * 3 / 2 && b[0] == 16 && b[n - 1] == 128);
+	n = knl_cam_black(CAMFMT_MJPEG, 32, 24, b, 4096);
+	KT_ASSERT(n > 4 && n <= 4096);
+	KT_ASSERT(b[0] == 0xff && b[1] == 0xd8 && b[n - 2] == 0xff && b[n - 1] == 0xd9);
+	/* larger pictures make longer JPEGs; a short buffer is told the whole length */
+	KT_ASSERT(knl_cam_black(CAMFMT_MJPEG, 1280, 720, b, 16) > n);
+	KT_ASSERT_EQ(knl_cam_black(CAMFMT_YUY2, 1280, 720, b, 16), 1280 * 720 * 2);
+	Kfree(b);
+}
+
 EXPORT void ktest_cam( void )
 {
 	KT_RUN(test_nocam);
+	KT_RUN(test_black);
 	KT_RUN(test_loopback);
 	KT_RUN(test_object);
 	KT_RUN(test_uvc_iso);

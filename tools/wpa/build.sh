@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# tools/wpa/build.sh — the WPA2 and WPA3 handshakes of the kernel's Wi-Fi (docs/tessronos/
+# tools/wpa/build.sh — the WPA2 and WPA3 handshakes of the kernel's Wi-Fi (docs/design/
 # 09-network.md 9.6, 9.6.9): the supplicant's state machine of the 4-way and group key
 # handshakes, SAE (src/common/sae.c, dragonfly.c) and the protection of management frames,
 # taken from wpa_supplicant 2.11 as NetBSD 11.0 carries it (src.tgz, external/bsd/wpa/dist),
@@ -259,7 +259,7 @@ mod_test() {
 		$MOBJS -Wl,--allow-multiple-definition 2> "$T/cc-mod.log" || { tail -30 "$T/cc-mod.log"; exit 1; }
 	"$T/modtest"
 }
-# The access point's side of the Wi-Fi simulator (WIFI_SIM=1, docs/tessronos/09-network.md 9.6.12):
+# The access point's side of the Wi-Fi simulator (WIFI_SIM=1, docs/design/09-network.md 9.6.12):
 # hostapd's authenticator (src/ap) with its glue (device/net/wifi/sim/wsap_glue.c) and a copy of
 # the station's sources, glue and Mbed TLS of its own, into $OUT/wpaap.o (OUT is to be another
 # place than the station's). Only the knl_wsap_ names stay global; what the copy of the station's

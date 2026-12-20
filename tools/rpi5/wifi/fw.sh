@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# tools/rpi5/wifi/fw.sh — the files of the Raspberry Pi 5's Wi-Fi chip (CYW43455 on SDIO,
-# docs/private/rpi5_wifi_study.md 2.4): the firmware and the regulatory data (CLM) that
+# tools/rpi5/wifi/fw.sh — the files of the Raspberry Pi 5's Wi-Fi chip (CYW43455 on SDIO):
+# the firmware and the regulatory data (CLM) that
 # NetBSD's bwfm(4) loads into the chip, the settings of the Pi's board (NVRAM, a text), and
 # the licences they are distributed under, taken from linux-firmware at a fixed tag into a
 # directory of their own (~/tessronos-rpi5-wifi-fw), each checked against the SHA-256 and the

@@ -74,6 +74,7 @@
 #include <tk/tkernel.h>
 #include <tk/syslib.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/pcie.h>
 #include <ts/cam.h>
 #include "sysdepend/sysdepend.h"
@@ -378,7 +379,7 @@ lists:
 			c->lop[i][k] = (UW)( ( ( k < c->npages ) ? c->buf_pa[i] + (UD)k * 4096 : c->dummy_pa ) >> 12 );
 		}
 	}
-	tm_printf((UB *)"cio2: ring: FBPT at %lx, %d slots over %d buffers of %d bytes (%d pages, lines of %d bytes), "
+	DLOG(CAM, (UB *)"cio2: ring: FBPT at %lx, %d slots over %d buffers of %d bytes (%d pages, lines of %d bytes), "
 		  "buffer 0 at %lx\n", c->fbpt_pa, NSLOT, NBUF, c->flen, c->npages, c->bpl, c->buf_pa[0]);
 	return E_OK;
 }
@@ -483,7 +484,7 @@ LOCAL void hw_init( CIO2 *c )
 	/* the back end before the receiver in front of it */
 	wr(c, pb + MIPIBE_ENABLE, 1);
 	wr(c, pb + CSIRX_ENABLE, 1);
-	tm_printf((UB *)"cio2: port %d, %d lanes, link %d Hz: settle clock %d data %d (1/16 ns), RAW10 to DMA %d, "
+	DLOG(CAM, (UB *)"cio2: port %d, %d lanes, link %d Hz: settle clock %d data %d (1/16 ns), RAW10 to DMA %d, "
 		  "CDMAC0 %08x\n", c->sen->port, c->sen->lanes, hz, clk_settle, dat_settle, DMA_CHAN, rd(c, CDMAC0(DMA_CHAN)));
 }
 
@@ -498,7 +499,7 @@ LOCAL void hw_exit( CIO2 *c )
 	wr(c, pb + MIPIBE_ENABLE, 0);
 	wr(c, CDMAC0(DMA_CHAN), 0);
 	for ( i = 0; i < 500 && ( rd(c, CDMAC0(DMA_CHAN)) & CDMAC0_DMA_HALTED ) == 0; i++ ) tk_dly_tsk(4);
-	if ( i == 500 ) tm_printf((UB *)"cio2: DMA %d did not halt\n", DMA_CHAN);
+	if ( i == 500 ) DLOG(CAM, (UB *)"cio2: DMA %d did not halt\n", DMA_CHAN);
 	for ( i = 0; i < 4; i++ ) {
 		wr(c, PXM_FRF_CFG(i), rd(c, PXM_FRF_CFG(i)) | FRF_ABORT);
 		wr(c, PBM_FOPN_ABORT, rd(c, PBM_FOPN_ABORT) | FOPN_ABORT(i));
@@ -511,7 +512,7 @@ LOCAL void say_state( CIO2 *c, CONST char *when )
 {
 	UW	pb = PIPE(c->sen->port);
 
-	tm_printf((UB *)"cio2: %s: interrupts %d (completed %d, started %d, output errors %d, receiver errors %d); "
+	DLOG(CAM, (UB *)"cio2: %s: interrupts %d (completed %d, started %d, output errors %d, receiver errors %d); "
 		  "INT_STS %08x EXT_OE %08x EXT_IE %08x; port %d: CSIRX status %08x lanes HS %02x LP %06x, "
 		  "MIPI back end %08x, IRQ status %05x; CDMAC0 %08x CDMARI %08x FOPN %08x\n",
 		  when, c->nint, c->nioc, c->nios, c->noe, c->nie, rd(c, INT_STS), rd(c, INT_STS_EXT_OE),
@@ -555,7 +556,7 @@ LOCAL void say_frame( CIO2 *c, INT slot, UW bytes, UW fnum )
 	cam_isp_ipu3_unpack(raw, px, 8);
 	tk_get_tim(&t);
 	ms = ( ( (UD)t.hi << 32 ) | t.lo ) - ( ( (UD)c->t0.hi << 32 ) | c->t0.lo );
-	tm_printf((UB *)"cio2: frame %d after %d ms: slot %d, %d bytes (%d expected), its number %d; first pixels "
+	DLOG(CAM, (UB *)"cio2: frame %d after %d ms: slot %d, %d bytes (%d expected), its number %d; first pixels "
 		  "%d %d %d %d %d %d %d %d; means R %d G %d B %d (black %d), saturated %d of %d; exposure %d gain %d, "
 		  "white balance %d %d %d\n", c->frames, (INT)ms, slot, bytes, c->flen, fnum,
 		  px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7],
@@ -573,7 +574,7 @@ LOCAL void say_errors( CIO2 *c )
 	c->oe = c->ie = 0;
 	for ( p = 0; p < 4; p++ ) c->csi[p] = 0;
 	if ( c->said_err++ >= 8 ) return;
-	tm_printf((UB *)"cio2: errors at frame %d: DMA output %08x, receivers %08x (port %d: ECC %d, D-PHY %d, CRC %d, "
+	DLOG(CAM, (UB *)"cio2: errors at frame %d: DMA output %08x, receivers %08x (port %d: ECC %d, D-PHY %d, CRC %d, "
 		  "inter-frame data %d, packet short %d long %d), port %d IRQ %05x\n", c->frames, oe, ie, c->sen->port,
 		  ( ie >> ( 8 * c->sen->port ) ) & 0x05 ? 1 : 0, ( ie >> ( 8 * c->sen->port ) ) & 0x02 ? 1 : 0,
 		  ( ie >> ( 8 * c->sen->port ) ) & 0x08 ? 1 : 0, ( ie >> ( 8 * c->sen->port ) ) & 0x10 ? 1 : 0,
@@ -657,7 +658,7 @@ LOCAL ER cio2_start( T_CAMSRC *s )
 
 	tk_loc_mtx(c->mtx, TMO_FEVR);
 	if ( c->streaming ) {
-		tm_printf((UB *)"cio2: %s not started: %s is streaming, and there is one DMA channel\n",
+		DLOG(CAM, (UB *)"cio2: %s not started: %s is streaming, and there is one DMA channel\n",
 			  ( (SENSOR *)s->priv )->model, c->sen->model);
 		tk_unl_mtx(c->mtx);
 		return E_BUSY;
@@ -665,14 +666,14 @@ LOCAL ER cio2_start( T_CAMSRC *s )
 	c->sen = (SENSOR *)s->priv;
 	er = ring_alloc(c);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"cio2: no memory for the ring (%d)\n", (INT)er);
+		DLOG(CAM, (UB *)"cio2: no memory for the ring (%d)\n", (INT)er);
 		tk_unl_mtx(c->mtx);
 		return er;
 	}
 	er = knl_campwr_on(&c->sen->pwr);
 	if ( er >= E_OK ) er = c->sen->ops->setup(&c->sen->ov);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"cio2: the sensor does not start (%d)\n", (INT)er);
+		DLOG(CAM, (UB *)"cio2: the sensor does not start (%d)\n", (INT)er);
 		knl_campwr_off(&c->sen->pwr);
 		tk_unl_mtx(c->mtx);
 		return E_IO;
@@ -691,7 +692,7 @@ LOCAL ER cio2_start( T_CAMSRC *s )
 	er = c->sen->ops->stream(&c->sen->ov, TRUE);
 	c->streaming = TRUE;
 	c->sen->ops->say(&c->sen->ov, "streaming");
-	tm_printf((UB *)"cio2: streaming %dx%d %s from the sensor's %dx%d (stream on: %d)\n",
+	DLOG(CAM, (UB *)"cio2: streaming %dx%d %s from the sensor's %dx%d (stream on: %d)\n",
 		  c->sen->modes[c->sen->mode].width, c->sen->modes[c->sen->mode].height,
 		  c->sen->modes[c->sen->mode].format == CAMFMT_NV12 ? "NV12" : "YUY2", c->sen->ops->w, c->sen->ops->h, (INT)er);
 	tk_unl_mtx(c->mtx);
@@ -708,7 +709,7 @@ LOCAL void cio2_stop( T_CAMSRC *s )
 		(void)c->sen->ops->stream(&c->sen->ov, FALSE);
 		hw_exit(c);
 		knl_campwr_off(&c->sen->pwr);
-		tm_printf((UB *)"cio2: stopped: %d frames in, %d pictures made; interrupts %d (completed %d, started %d, "
+		DLOG(CAM, (UB *)"cio2: stopped: %d frames in, %d pictures made; interrupts %d (completed %d, started %d, "
 			  "output errors %d, receiver errors %d)\n", c->frames, c->made, c->nint, c->nioc, c->nios,
 			  c->noe, c->nie);
 	}
@@ -739,7 +740,7 @@ LOCAL BOOL find_cio2( CIO2 *c )
 	ts_pcie_enable(&c->pci);
 	c->base = ts_pcie_bar_base(&c->pci, 0);
 	if ( c->base == 0 || c->pci.bar_size[0] < CIO2_MMIO_SIZE ) {
-		tm_printf((UB *)"cio2: no memory window\n");
+		DLOG(CAM, (UB *)"cio2: no memory window\n");
 		return FALSE;
 	}
 	wr(c, D0I3C, D0I3C_RR);
@@ -750,10 +751,10 @@ LOCAL BOOL find_cio2( CIO2 *c )
 		knl_int_owner(c->intno, (UB *)"cama");
 		knl_int_count_at(c->intno, &c->nint);
 	} else {
-		tm_printf((UB *)"cio2: no message interrupt (%d)\n", c->irqkind);
+		DLOG(CAM, (UB *)"cio2: no message interrupt (%d)\n", c->irqkind);
 		return FALSE;
 	}
-	tm_printf((UB *)"TessronOS: cio2 8086:%04x at %d:%d.%d, registers at %lx, %s %d, D0i3 %x\n", c->pci.device,
+	DLOG(CAM, (UB *)"TessronOS: cio2 8086:%04x at %d:%d.%d, registers at %lx, %s %d, D0i3 %x\n", c->pci.device,
 		  c->pci.bus, c->pci.dev, c->pci.fn, (UD)c->pci.bar[0], ts_pcie_irq_name(c->irqkind), c->intno,
 		  rd(c, D0I3C));
 	return TRUE;
@@ -776,11 +777,11 @@ LOCAL ER read_sensor( SENSOR *s, void *dev, CONST char *model )
 		for ( k = i * 36, m = 0, line[0] = '\0'; k < i * 36 + 36 && k < s->ssdb_len; k++ ) {
 			m += tm_sprintf((UB *)line + m, (UB *)" %02x", s->ssdb[k]);
 		}
-		tm_printf((UB *)"cio2: %s %s SSDB %d-%d (%d bytes):%s\n", s->path, model, i * 36, i * 36 + 35,
+		DLOG(CAM, (UB *)"cio2: %s %s SSDB %d-%d (%d bytes):%s\n", s->path, model, i * 36, i * 36 + 35,
 			  s->ssdb_len, line);
 	}
 	if ( s->ssdb_len < 95 ) {
-		tm_printf((UB *)"cio2: %s: no SSDB (%d)\n", s->path, s->ssdb_len);
+		DLOG(CAM, (UB *)"cio2: %s: no SSDB (%d)\n", s->path, s->ssdb_len);
 		return E_NOEXS;
 	}
 	s->port = s->ssdb[28];
@@ -788,7 +789,7 @@ LOCAL ER read_sensor( SENSOR *s, void *dev, CONST char *model )
 	s->degree = s->ssdb[84];
 	s->mclk = (UW)s->ssdb[86] | ( (UW)s->ssdb[87] << 8 ) | ( (UW)s->ssdb[88] << 16 ) | ( (UW)s->ssdb[89] << 24 );
 	s->clid = s->ssdb[90];
-	tm_printf((UB *)"cio2: %s %s: version %d, SKU %d, CSI-2 port %d, %d lanes, highest lane rate %d, "
+	DLOG(CAM, (UB *)"cio2: %s %s: version %d, SKU %d, CSI-2 port %d, %d lanes, highest lane rate %d, "
 		  "input clock %d Hz (port %d), turned %d, power controller %d, ROM %d, VCM %d, flash %d, privacy LED %d, "
 		  "platform %d.%d\n",
 		  s->path, model, s->ssdb[0], s->ssdb[1], s->port, s->lanes,
@@ -796,13 +797,13 @@ LOCAL ER read_sensor( SENSOR *s, void *dev, CONST char *model )
 		  s->mclk, s->ssdb[94], s->degree, s->clid, s->ssdb[78], s->ssdb[79], s->ssdb[82], s->ssdb[83],
 		  s->ssdb[80], s->ssdb[81]);
 	if ( knl_acpica_i2c(dev, &s->addr, &s->hz, s->ctrl, sizeof(s->ctrl), NULL, NULL, 0, NULL, NULL) != 0 ) {
-		tm_printf((UB *)"cio2: %s: no I2C connection\n", s->path);
+		DLOG(CAM, (UB *)"cio2: %s: no I2C connection\n", s->path);
 		return E_NOEXS;
 	}
 	(void)knl_acpica_int(knl_acpica_handle(s->ctrl), "_ADR", &adr);
-	tm_printf((UB *)"cio2: %s: I2C %02x on %s (%x), %d Hz\n", s->path, s->addr, s->ctrl, (UW)adr, s->hz);
+	DLOG(CAM, (UB *)"cio2: %s: I2C %02x on %s (%x), %d Hz\n", s->path, s->addr, s->ctrl, (UW)adr, s->hz);
 	for ( i = 0; i < 4 && knl_acpica_dep(dev, i, dep, sizeof(dep)) == 0; i++ ) {
-		tm_printf((UB *)"cio2: %s: _DEP %d: %s\n", s->path, i, dep);
+		DLOG(CAM, (UB *)"cio2: %s: _DEP %d: %s\n", s->path, i, dep);
 		if ( s->pwr.kind == 0 && knl_acpica_buf(knl_acpica_handle(dep), "CLDB", (UB *)line, 32) >= 3 ) {
 			(void)knl_campwr_find(&s->pwr, dep);
 		}
@@ -833,11 +834,11 @@ LOCAL ER probe_sensor( SENSOR *s )
 	INT	k;
 
 	if ( s->pwr.kind != CAMPWR_DISCRETE && !( s->pwr.kind == CAMPWR_TPS68470 && s->pwr.pmic_ok ) ) {
-		tm_printf((UB *)"cio2: %s: no power controller this can drive\n", s->path);
+		DLOG(CAM, (UB *)"cio2: %s: no power controller this can drive\n", s->path);
 		return E_NOSPT;
 	}
 	if ( s->mclk != s->ops->mclk ) {
-		tm_printf((UB *)"cio2: %s: an input clock of %d Hz; the sensor's settings are for %d\n", s->path, s->mclk,
+		DLOG(CAM, (UB *)"cio2: %s: an input clock of %d Hz; the sensor's settings are for %d\n", s->path, s->mclk,
 			  s->ops->mclk);
 	}
 	for ( k = 0; k < 2; k++ ) {
@@ -866,17 +867,17 @@ LOCAL BOOL add_camera( CIO2 *c, void *dev, CONST T_SENSOPS *ops )
 	n->mode = -1;
 	n->ov.bars = setting_is("cam", "bars");
 	if ( n->lanes == 0 || n->lanes > 4 || n->port > 3 ) {
-		tm_printf((UB *)"cio2: %s: port %d with %d lanes cannot be\n", n->path, n->port, n->lanes);
+		DLOG(CAM, (UB *)"cio2: %s: port %d with %d lanes cannot be\n", n->path, n->port, n->lanes);
 		goto no;
 	}
 	if ( n->lanes < ops->minlanes ) {
-		tm_printf((UB *)"cio2: %s: the SSDB says %d lanes; the sensor's settings need %d\n", n->path, n->lanes,
+		DLOG(CAM, (UB *)"cio2: %s: the SSDB says %d lanes; the sensor's settings need %d\n", n->path, n->lanes,
 			  ops->minlanes);
 		goto no;
 	}
 	if ( n->lanes > ops->maxlanes || n->lanes == 3 ) {
 		/* the sensor sends on the first lanes of those wired: the receiver takes as many as it sends */
-		tm_printf((UB *)"cio2: %s: the SSDB says %d lanes; the sensor's settings use %d\n", n->path, n->lanes,
+		DLOG(CAM, (UB *)"cio2: %s: the SSDB says %d lanes; the sensor's settings use %d\n", n->path, n->lanes,
 			  ops->minlanes);
 		n->lanes = ops->minlanes;
 	}
@@ -884,9 +885,9 @@ LOCAL BOOL add_camera( CIO2 *c, void *dev, CONST T_SENSOPS *ops )
 	/* the SSDB's "turned": 1 half round; cam_turn=0 or 1 says otherwise, for looking at a picture upside down */
 	n->ov.turned = (BOOL)( n->degree == 1 );
 	if ( setting("cam_turn", v, sizeof(v)) ) n->ov.turned = (BOOL)( v[0] == '1' );
-	tm_printf((UB *)"cio2: %s: %s read %s\n", n->path, ops->model, n->ov.turned ? "half turned" : "as it stands");
+	DLOG(CAM, (UB *)"cio2: %s: %s read %s\n", n->path, ops->model, n->ov.turned ? "half turned" : "as it stands");
 	if ( probe_sensor(n) < E_OK ) {
-		tm_printf((UB *)"cio2: %s: no %s answered: no camera\n", n->path, ops->model);
+		DLOG(CAM, (UB *)"cio2: %s: no %s answered: no camera\n", n->path, ops->model);
 		goto no;
 	}
 	for ( i = 0; i < NMODES; i++ ) {
@@ -912,7 +913,7 @@ LOCAL BOOL add_camera( CIO2 *c, void *dev, CONST T_SENSOPS *ops )
 	n->src.priv = n;
 	n->src.unit = -1;
 	if ( knl_cam_attach(&n->src) < 0 ) goto no;
-	tm_printf((UB *)"TessronOS: cio2: %s %s on port %d (%d lanes), %d modes, unit %d\n", n->path, ops->model,
+	DLOG(CAM, (UB *)"TessronOS: cio2: %s %s on port %d (%d lanes), %d modes, unit %d\n", n->path, ops->model,
 		  n->port, n->lanes, NMODES, n->src.unit);
 	if ( c->sen == NULL ) c->sen = n;
 	return TRUE;
@@ -939,7 +940,7 @@ EXPORT INT knl_cio2_init( void )
 
 			if ( d == NULL ) break;
 			(void)knl_acpica_path(d, path, sizeof(path));
-			tm_printf((UB *)"cio2: %s %s (%s)%s\n", path, sensors[i].hid, sensors[i].model,
+			DLOG(CAM, (UB *)"cio2: %s %s (%s)%s\n", path, sensors[i].hid, sensors[i].model,
 				  sensors[i].ops != NULL ? "" : ": not driven");
 			if ( sensors[i].ops != NULL && nf < NSENSOR ) {
 				found[nf].dev = d;
@@ -952,7 +953,7 @@ EXPORT INT knl_cio2_init( void )
 	c = (CIO2 *)Kcalloc(1, sizeof(CIO2));
 	if ( c == NULL ) return 0;
 	if ( !find_cio2(c) ) {
-		tm_printf((UB *)"cio2: no IPU3 CSI-2 receiver (8086:%04x)\n", CIO2_DEVICE);
+		DLOG(CAM, (UB *)"cio2: no IPU3 CSI-2 receiver (8086:%04x)\n", CIO2_DEVICE);
 		Kfree(c);
 		return 0;
 	}

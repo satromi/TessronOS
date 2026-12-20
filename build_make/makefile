@@ -19,7 +19,17 @@
 #       別の目的物一式で建てる。同じ木で 2 つの作業を並行させるときに使う。
 #       中間の生成物は $(OBJ_ROOT)/<target><id>/ と $(OBJ_ROOT)/user_<id>/(WSL の ext4)に、
 #       イメージ・パッケージ・試験用ディスクは obj/<target><id>/ に、カーネルは tessronos<id>.* に分かれる。
-#       BUILD_ID の違うビルドは同時に走らせてよい(tools/mklock.sh build、docs/tessronos/12-development.md 12.2.1)
+#       BUILD_ID の違うビルドは同時に走らせてよい(tools/mklock.sh build、docs/design/12-development.md 12.2.1)
+
+# TessronOS の lx(カーネルのリリースの名前が -tessronos で終わる)の上では、/bin/sh は TessronOS のシェル
+# tsh か無いので、レシピと $(shell) は lxpkg の bash で実行する(設計書 12.2.3)。シェルが要らないように
+# /proc から読む。WSL では今までどおり /bin/sh
+ifneq ($(filter %-tessronos,$(if $(wildcard /proc/sys/kernel/osrelease),$(file < /proc/sys/kernel/osrelease))),)
+SHELL := /bin/bash
+# システムのコマンド(CMDS=1 の grep、sed、tar など)と同じ名前の GNU のものは、lxpkg が
+# /lib/lxpkg/bin に置く。ビルドはそちらを先に使う
+export PATH := /lib/lxpkg/bin:$(PATH)
+endif
 
 TARGET   ?= _QEMU_VIRT_
 BUILD_ID ?=
@@ -27,7 +37,7 @@ EXE_FILE := tessronos$(BUILD_ID)
 
 # アーキテクチャは TARGET から決まる。ARCH はツールチェーンと命令セットの基準を、
 # ARCH_CORE はコア依存のソースとヘッダの置き場(kernel/sysdepend/cpu/core/<ARCH_CORE>/ など)を選ぶ
-# (docs/tessronos/04-kernel.md 4.8)
+# (docs/design/04-kernel.md 4.8)
 ifneq ($(filter _QEMU_VIRT_ _RPI5_ _RPI4_,$(TARGET)),)
   ARCH := aarch64
 else ifeq ($(TARGET),_X64_)
@@ -78,11 +88,11 @@ $(BT_MBED_OBJS): CFLAGS += $(BT_MBED_FLAGS)
 # ほかは浮動小数点・SIMD のレジスタを使わない(-mgeneral-regs-only)ので、このファイル
 # だけその印を外す。扱うのは通常のメモリ(裏の画面と窓の画素)だけで、整列の検査
 # (SCTLR_EL1.A)も切ってあるので、16 バイトのロード・ストアを 4 バイトずつに分けさせる
-# -mstrict-align も外す(docs/tessronos/10-display.md)
+# -mstrict-align も外す(docs/design/10-display.md)
 $(OBJDIR)/outer_kernel/wm/compose_simd.o: CFLAGS := $(filter-out -mgeneral-regs-only -mstrict-align,$(CFLAGS))
 
 # LC3 の符号化(lib/liblc3)は浮動小数点で計算する。呼ぶのは TA_FPU で作った符号化のタスクだけ
-# (device/bt/bt_lea.c、docs/tessronos/06-device.md 6.8)なので、このファイル群だけ
+# (device/bt/bt_lea.c、docs/design/06-device.md 6.8)なので、このファイル群だけ
 # -mgeneral-regs-only を外す。-ffreestanding と -fno-builtin も外し、fabsf・sqrtf・floorf などを
 # 命令にさせる。数学の関数のライブラリは結ばず、命令にならないものは device/bt/lc3_fmath.c が持つ
 $(LC3_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only -ffreestanding -fno-builtin,$(CFLAGS)) $(LC3_FLAGS)
@@ -230,9 +240,15 @@ $(OBJDIR)/tests/ktest/ktest_xfc.o: CFLAGS += -DKT_SSH_PORT=2222
 $(OBJDIR)/tests/ktest/ktest_psx.o: CFLAGS += -DKT_SSH_PORT=2222
 endif
 $(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_NET_USER=1
+$(OBJDIR)/tests/ktest/ktest_lx.o: CFLAGS += -DKT_NET_USER=1
 # ktest_so は利用者モードの網があれば、DHCP と名前の問い合わせと時刻合わせ、IPv6 のアドレスの自動設定と
 # AAAA とホストへの IPv6 の接続も確かめる
 $(OBJDIR)/tests/ktest/ktest_so.o: CFLAGS += -DKT_NET_USER=1 -DKT_ECHO6_PORT=$(ECHO6_PORT)
+# KT_WT_HOST=<address>: test_blink_webtransport opens the page of tools/browser/wt_echo_server.py
+# (tessron-chromium) run on the host at that address, as the machine reaches it (WSL: its own address)
+ifneq ($(KT_WT_HOST),)
+$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_WT_HOST='"$(KT_WT_HOST)"'
+endif
 # KT_SITE=<URL>: ktest_v8 only opens that page with the browser and takes the screen
 # (a site looked at on its own, BUILD_ID of its own)
 ifneq ($(KT_SITE),)
@@ -266,7 +282,7 @@ $(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_BR_GPU=1
 endif
 # NET と FTP_PORT(と KT_SITE・KT_SITE_WAIT・KT_SITE_CLICK・KT_V8)が変われば、それを見る試験(ktest_svcio・ktest_xfc・ktest_ms・ktest_v8)を作り直す
 NET_STAMP := $(OBJDIR)/net.stamp
-$(shell mkdir -p $(OBJDIR); [ "$$(cat $(NET_STAMP) 2>/dev/null)" = "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU)" ] || echo "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU)" > $(NET_STAMP))
+$(shell mkdir -p $(OBJDIR); [ "$$(cat $(NET_STAMP) 2>/dev/null)" = "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU):$(KT_WT_HOST)" ] || echo "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU):$(KT_WT_HOST)" > $(NET_STAMP))
 $(OBJDIR)/tests/ktest/ktest_svcio.o $(OBJDIR)/tests/ktest/ktest_xfc.o $(OBJDIR)/tests/ktest/ktest_ms.o $(OBJDIR)/tests/ktest/ktest_v8.o $(OBJDIR)/tests/ktest/ktest_so.o: $(NET_STAMP)
 # force-legacy=false: virtio-mmio を現行仕様(version 2)にする
 # 二つ目のシリアルポート(serb)は何にも繋がず、試験が UART の折り返しで使う
@@ -293,7 +309,7 @@ $(OBJDIR)/tests/ktest/ktest_btcd.o: CFLAGS += -DKT_BTCD_IMG='"$(abspath $(BTCD_I
 # iob の群(ktest_iob.c)が使うディスクの名前と、抜き差しの試験の FAT のイメージ(-DKT_IOB_FAT=... -DKT_IOB_PULL=... など)。既定は無し
 KT_IOB_CFLAGS ?=
 $(OBJDIR)/tests/ktest/ktest_iob.o: CFLAGS += $(KT_IOB_CFLAGS)
-# 多くのディスクと区画の試験(ktest_vols、docs/tessronos 7.6)の USB ディスク 4 台(tools/tests/mkvoldisk.py)。
+# 多くのディスクと区画の試験(ktest_vols、docs/design 7.6)の USB ディスク 4 台(tools/tests/mkvoldisk.py)。
 # 起動時には挿さず、試験が QMP 係に頼んでハブの 4.5〜4.8 に挿し、抜き差しを繰り返して、最後に抜く
 VOL_DIR    := $(OUTDIR)/vols
 VOL_STAMP  := $(VOL_DIR)/vola.img
@@ -309,10 +325,12 @@ SD_EMMC_STAMP := $(OBJDIR)/sdemmc.stamp
 $(shell mkdir -p $(OBJDIR); [ -f $(SD_EMMC_STAMP) ] && [ "$$(cat $(SD_EMMC_STAMP))" = "$(SD_EMMC)" ] || echo "$(SD_EMMC)" > $(SD_EMMC_STAMP))
 $(OBJDIR)/tests/ktest/ktest_sd.o: $(SD_EMMC_STAMP)
 endif
-# KTONLY(走らせる群)が変われば、群を選ぶ ktest_main を作り直す
+# KTONLY(走らせる群)が変われば、KT_ONE を読む試験(群を選ぶ ktest_main と、
+# 群の中で試験を選ぶもの)を作り直す。読むファイルはソースから探す
 KTONLY_STAMP := $(OBJDIR)/ktonly.stamp
 $(shell mkdir -p $(OBJDIR); [ -f $(KTONLY_STAMP) ] && [ "$$(cat $(KTONLY_STAMP))" = "$(KTONLY)" ] || echo "$(KTONLY)" > $(KTONLY_STAMP))
-$(OBJDIR)/tests/ktest/ktest_main.o: $(KTONLY_STAMP)
+KT_ONE_OBJS := $(patsubst $(TOP)/%.c,$(OBJDIR)/%.o,$(shell grep -l KT_ONE $(TOP)/tests/ktest/*.c))
+$(KT_ONE_OBJS): $(KTONLY_STAMP)
 # 時計が合っていない機械(電池の無いRPi5)では、試験がビルドした時刻に合わせてから実身の群を走らせる
 $(OBJDIR)/tests/ktest/ktest_main.o: CFLAGS += -DKT_BUILD_UNIX=$(shell date +%s)
 ifeq ($(NET),user)
@@ -326,6 +344,19 @@ $(FTP_DIR)/KTEST.TXT:
 $(FTP_DIR)/RATE.BIN:
 	@mkdir -p $(dir $@)
 	@head -c 16777216 /dev/zero > $@
+
+# ktest_lx の lxpkg が取り寄せる Alpine Linux のミラーの写し(tools/lx/testmirror.py が作る)。
+# あればホストの試験用 HTTP サーバ(tools/httpd_test.py)が /alpine… で配る。ないときその試験は飛ぶ
+LX_TEST_MIRROR ?= $(HOME)/tessronos-lx-test-mirror-$(ARCH)
+ifneq ($(wildcard $(LX_TEST_MIRROR)/alpine),)
+TEST_DEPS  += $(FTP_DIR)/alpine.stamp
+
+$(FTP_DIR)/alpine.stamp: $(shell find $(LX_TEST_MIRROR) -type f 2>/dev/null)
+	@mkdir -p $(dir $@)
+	@rm -rf $(FTP_DIR)/alpine $(FTP_DIR)/alpine-badidx $(FTP_DIR)/alpine-badapk
+	@cp -r $(LX_TEST_MIRROR)/alpine $(LX_TEST_MIRROR)/alpine-badidx $(LX_TEST_MIRROR)/alpine-badapk $(FTP_DIR)/
+	@touch $@
+endif
 endif
 else
 TEST_EXPECT := -t 10 -e "TessronOS usermain: done"
@@ -378,7 +409,8 @@ $(USB_DISK2) $(USB_DISK3):
 # システムの書体と壁紙。etc/font/ と etc/wall/ のファイルは、起動時に取り込まず、
 # ビルドのときに実身として載せる: メタデータとレコード0は tools/mkobj.py def で
 # etc/def に作ってあり、ここではファイルそのものをレコード1(obj/rec/sys/{uuid}_1.bin)
-# にする(設計書 18.20)。書体は資産なのでリポジトリに入れない(設計書 17.1)。
+# にする(設計書 18.20)。Noto と DejaVu Sans Mono の書体とライセンス文は git で管理し、
+# ほかの書体(koganei)は etc/font に置くだけで管理しない。
 # TEST_FONTS は書体箱に入れず、試験用ディスクの /boot にファイルのまま載せる
 # (koganei.ttf は出どころとライセンスが分からないので、TrueType の試験 ktest_fn だけが読む)
 TEST_FONTS ?= $(wildcard $(TOP)/etc/font/koganei.ttf)
@@ -390,6 +422,13 @@ $(SYS_RECS): $(SYS_FILES) $(TOP)/tools/mkobj.py
 	@rm -rf $(UOBJ)/rec/sys
 	@python3 $(TOP)/tools/mkobj.py rec $(UOBJ)/rec/sys $(SYS_FILES)
 	@touch $@
+
+# カラー絵文字の書体 etc/font/Noto-COLRv1.ttf(Noto Color Emoji の COLR v1 版)を、
+# tools/emoji/sources.txt のリリースから取得する(設計書 10.3.2)。ファイルは git で管理し、
+# このターゲットはファイルを新しいリリースに更新するときに使う
+emoji-font:
+	@bash $(TOP)/tools/emoji/build.sh
+.PHONY: emoji-font
 
 # 試験用の記録。etc/xtad/ に .XTD を置くと試験用ディスクに載り、
 # ktest_tv が読んで画面に出す(設計書 17.5)
@@ -418,9 +457,13 @@ $(CLOCK_REC): $(CLOCK_ELF)
 	@mkdir -p $(dir $@)
 	@cp $< $@
 
-# コンソールとシリアル通信の小物。どちらも行の窓(application/lterm)で描く。
+# コンソールとシリアル通信の小物。どちらも行の窓(application/lterm)で描く。端末の画面(lt_vt.c)と
+# かな漢字変換(lt_ime.c)、ポインタでの選択とトレー(lt_clip.c)はコード編集と共通。擬似端末でのプログラムの起動(lt_pty.c)は POSIX の
+# レイヤの呼出し(lib/libposix の psx_stub.S)を使うので、それを結ぶコンソールとコード編集だけが結ぶ。
 # プログラム実身のレコード1で、メタデータとレコード0は etc/def にある(設計書 16.5.16)
-LTERM_SRCS  := $(TOP)/application/lterm/lterm.c $(TOP)/application/lterm/lt_vt.c
+LTERM_SRCS  := $(addprefix $(TOP)/application/lterm/,lterm.c lt_vt.c lt_ime.c lt_clip.c)
+# 起動するプログラムの HOME は起動した人の本人の実身(lib/libts/ts_home.c)
+LTERM_PTY_SRCS := $(TOP)/application/lterm/lt_pty.c $(TOP)/lib/libts/ts_home.c
 CONSOLE_ELF := $(UOBJ)/console.elf
 CONSOLE_REC := $(UOBJ)/rec/01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11_1.bin
 SERIAL_ELF  := $(UOBJ)/serial.elf
@@ -432,7 +475,7 @@ APP_CFLAGS  := $(ARCHFLAGS) $(UARCH_NOFP) -fno-builtin -fno-stack-protector \
 # コンソールは、いまいる箱と名前でのプログラムの実行(con_box.c・con_job.c)、
 # かな漢字変換の入力(con_ime.c)を持つ。実身のメタデータは lib/libjson で読む(設計書 16.5.19)
 CONSOLE_SRCS := $(addprefix $(TOP)/application/console/,console.c con_box.c con_job.c con_ime.c) \
-		$(TOP)/lib/libjson/json.c $(TOP)/lib/libposix/$(UARCH_DIR)psx_stub.S
+		$(LTERM_PTY_SRCS) $(TOP)/lib/libjson/json.c $(TOP)/lib/libposix/$(UARCH_DIR)psx_stub.S
 
 $(CONSOLE_ELF): $(APP_HDRS) $(LIBTS_SRCS) $(LTERM_SRCS) $(CONSOLE_SRCS) $(TOP)/application/console/console.h \
 		$(TOP)/application/lterm/lterm.h $(USER_LD) $(TOP)/include/ts/svc.h
@@ -470,8 +513,10 @@ include tls.mk
 
 # マイクロスクリプト: 図形を舞台に台本を動かすアプリ。浮動小数と C ライブラリ(newlib)を使うので
 # -mgeneral-regs-only を外し、libm・libc を結ぶ。プログラム実身のレコード1(設計書 17.15)
+# 〈機能〉の項目の登録と呼出し(lib/libtv/tv_func.c)と中身の読み(lib/libshc)は TV_USER で結ぶ
+# ほかのプログラムのウインドウの部品の操作は lib/libtacl(ts/tacl.h)
 MS_DIR      := $(TOP)/application/microscript
-MS_SRCS     := $(MS_DIR)/$(UARCH_DIR)ms_co.S $(MS_DIR)/ms_libc.c $(MS_DIR)/ms_xml.c $(MS_DIR)/ms_fig.c 	       $(MS_DIR)/ms_lex.c $(MS_DIR)/ms_parse.c $(MS_DIR)/ms_run.c $(MS_DIR)/ms_rtlib.c 	       $(MS_DIR)/ms_stage.c $(MS_DIR)/ms_main.c $(MS_DIR)/ms_jis.c $(MS_DIR)/ms_vobj.c $(MS_DIR)/ms_shared.c $(MS_DIR)/ms_ime.c $(MS_DIR)/ms_net.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libui/ui.c
+MS_SRCS     := $(MS_DIR)/$(UARCH_DIR)ms_co.S $(MS_DIR)/ms_libc.c $(MS_DIR)/ms_xml.c $(MS_DIR)/ms_fig.c 	       $(MS_DIR)/ms_lex.c $(MS_DIR)/ms_parse.c $(MS_DIR)/ms_run.c $(MS_DIR)/ms_rtlib.c 	       $(MS_DIR)/ms_stage.c $(MS_DIR)/ms_main.c $(MS_DIR)/ms_jis.c $(MS_DIR)/ms_vobj.c $(MS_DIR)/ms_shared.c $(MS_DIR)/ms_ime.c $(MS_DIR)/ms_net.c $(MS_DIR)/ms_win.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtacl/tacl.c $(TOP)/lib/libshc/shc_rt.c $(TOP)/lib/libshc/shc_wr.c $(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c $(TOP)/peripheral_kernel/sysman/uuidtext.c
 # lib/libts の libc.c は使わない: 同じ関数を newlib が持ち、最適化すると自分を呼ぶ
 MS_LIBTS    := $(TOP)/lib/libts/$(UARCH_DIR)crt0.S $(TOP)/lib/libts/$(UARCH_DIR)svc_stub.S $(TOP)/lib/libts/ts_random.c \
 	       $(TOP)/lib/libts/ts_admin.c
@@ -485,7 +530,7 @@ MS_CFLAGS   := $(ARCHFLAGS) $(UARCH_FP) -fno-stack-protector -O2 -g -DCHK_TKERNE
 $(MS_ELF): $(APP_HDRS) $(MS_LIBTS) $(MS_SRCS) $(MS_DIR)/ms.h $(MS_DIR)/ms_run.h $(USER_LD) $(TOP)/include/ts/svc.h $(TLS_LIB)
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
-	@$(CC) $(MS_CFLAGS) -o $@ $(MS_LIBTS) $(MS_SRCS) $(TLS_LIB) -lm -lc -lgcc
+	@$(CC) $(MS_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(MS_SRCS) $(TLS_LIB) -lm -lc -lgcc
 
 $(MS_REC): $(MS_ELF)
 	@mkdir -p $(dir $@)
@@ -669,12 +714,12 @@ CAL_DIR      := $(TOP)/application/calendar
 CAL_SRCS     := $(CAL_DIR)/cal_tad.c $(CAL_DIR)/cal_main.c $(TOP)/lib/libui/ui_libc.c \
 		$(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c \
 		$(TOP)/outer_kernel/tad/tad_lnkvol.c $(TOP)/peripheral_kernel/sysman/uuidtext.c \
-		$(TOP)/lib/libtv/tv_vop.c
+		$(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_work.c
 CAL_ELF      := $(UOBJ)/calendar.elf
 CAL_REC      := $(UOBJ)/rec/01a0d8c4-52d4-7b31-9c42-5d6e7f809a12_1.bin
 
 $(CAL_ELF): $(APP_HDRS) $(MS_LIBTS) $(CAL_SRCS) $(CAL_DIR)/cal_tad.h $(TOP)/include/ts/ui.h $(TOP)/include/ts/tadlnk.h \
-	    $(TOP)/include/ts/sysdef.h $(TOP)/include/ts/dtreq.h $(TOP)/include/ts/tvvop.h $(USER_LD) $(TOP)/include/ts/svc.h
+	    $(TOP)/include/ts/sysdef.h $(TOP)/include/ts/dtreq.h $(TOP)/include/ts/tvvop.h $(TOP)/include/ts/tvwork.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(CAL_SRCS) -lc -lgcc
@@ -684,6 +729,27 @@ $(CAL_REC): $(CAL_ELF)
 	@cp $< $@
 
 EXTRA_RECS += $(CAL_REC)
+
+# コード編集: 作業の場所の仮身のツリー、タブで開くファイル、端末の従属ウインドウを持つアプリ
+# (application/codeedit)。端末は lterm(擬似端末の lt_pty.c も)、帯のタブは lib/libui。newlib を使う。
+# 文字コードの変換は lib/libtxc、大きいファイルを読む作業のタスクと進み具合のパネルは lib/libtv/tv_work.c
+# (newlib だけのプログラムなのでメモリの錠 rtp_mlock.c も結ぶ)。
+# プログラム実身のレコード1で、メタデータとレコード0は etc/def にある(設計書 11.36)
+CE_DIR      := $(TOP)/application/codeedit
+CE_SRCS     := $(addprefix $(CE_DIR)/,ce_main.c ce_tree.c ce_text.c ce_edit.c ce_sync.c ce_term.c ce_find.c) $(LTERM_SRCS) $(LTERM_PTY_SRCS) 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c 		$(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/librtplay/rtp_mlock.c 		$(TOP)/peripheral_kernel/sysman/uuidtext.c $(TOP)/lib/libposix/$(UARCH_DIR)psx_stub.S
+CE_ELF      := $(UOBJ)/codeedit.elf
+CE_REC      := $(UOBJ)/rec/01a0d8c4-5620-7a01-8b12-3c4d5e6f5620_1.bin
+
+$(CE_ELF): $(APP_HDRS) $(MS_LIBTS) $(CE_SRCS) $(CE_DIR)/ce.h $(TOP)/application/lterm/lterm.h $(TOP)/include/ts/ui.h 	   $(TOP)/include/ts/txc.h $(TOP)/include/ts/tvwork.h $(USER_LD) $(TOP)/include/ts/svc.h
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(CE_SRCS) -lc -lgcc
+
+$(CE_REC): $(CE_ELF)
+	@mkdir -p $(dir $@)
+	@cp $< $@
+
+EXTRA_RECS += $(CE_REC)
 
 # スライド: 文章の仮身が指す実身を1枚ずつ画面いっぱいに映すアプリ。文章と図形の組版と描画は
 # カーネルと同じソースを TV_USER で結び(include/ts/tvport.h)、描画と書体はカーネルの
@@ -699,14 +765,14 @@ TV_LIB_SRCS  := $(TOP)/outer_kernel/tad/tad.c $(TOP)/outer_kernel/tad/tad_link.c
 		$(TOP)/outer_kernel/om/om_vdraw.c $(TOP)/outer_kernel/dp/dp_pat.c \
 		$(TOP)/outer_kernel/img/img_scale.c $(TOP)/peripheral_kernel/sysman/uuidtext.c \
 		$(TOP)/lib/libtv/tv_fn.c $(TOP)/lib/libtv/tv_src.c
-SL_SRCS      := $(SL_DIR)/sl_deck.c $(SL_DIR)/sl_main.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_vop.c \
+SL_SRCS      := $(SL_DIR)/sl_deck.c $(SL_DIR)/sl_main.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_work.c \
 		$(TOP)/lib/librtad/rt_num.c $(TOP)/lib/librtad/rt_prog.c $(TOP)/lib/librtad/rt_run.c \
 		$(TOP)/lib/librtplay/rtplay.c $(TOP)/lib/librtplay/rtp_mlock.c \
 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
 SL_ELF       := $(UOBJ)/slide.elf
 SL_REC       := $(UOBJ)/rec/01a0d8c4-52d5-7c42-8d53-6e7f8091ab23_1.bin
 
-$(SL_ELF): $(APP_HDRS) $(MS_LIBTS) $(SL_SRCS) $(TOP)/outer_kernel/tad/tad_local.h \
+$(SL_ELF): $(APP_HDRS) $(MS_LIBTS) $(SL_SRCS) $(TOP)/outer_kernel/tad/tad_local.h $(TOP)/include/ts/tvwork.h \
 	    $(TOP)/lib/librtad/rt_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
@@ -722,14 +788,18 @@ EXTRA_RECS += $(SL_REC)
 # カーネルと同じソースを TV_USER で結び、図形の編集の核は application/fig/figedit.c(デスクトップの
 # 図形編集も結ぶ)、文字枠の編集は文章の編集の核 application/doc/docedit.c(デスクトップの基本文章編集も
 # 結ぶ)。パネルは lib/libui。newlib を使う。プログラム実身のレコード1(設計書 11.3)
+# 中身の実身(設計書 10.11.3): 読み書き、アドレッシング、R-tree は lib/libshc、TAD のツリーとの
+# そろえは lib/libtv/tv_shc.c。図形と文章(lib/libtv/tv_app.c を結ぶもの)と表計算が結ぶ
+SHC_SRCS     := $(TOP)/lib/libshc/shc_rt.c $(TOP)/lib/libshc/shc_wr.c $(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c
+SHC_HDRS     := $(TOP)/include/ts/shc.h $(TOP)/include/ts/tvshc.h
 FG_DIR       := $(TOP)/application/fig
 FG_SRCS      := $(FG_DIR)/fg_main.c $(FG_DIR)/fg_edit.c $(FG_DIR)/fg_link.c $(FG_DIR)/fg_text.c $(FG_DIR)/fg_tool.c $(FG_DIR)/figedit.c $(FG_DIR)/figtool.c $(FG_DIR)/figcanvas.c $(FG_DIR)/figpat.c $(FG_DIR)/fg_pat.c \
 		$(TOP)/outer_kernel/img/png.c $(TOP)/outer_kernel/img/deflate.c $(TOP)/outer_kernel/img/inflate.c \
-		$(TOP)/application/doc/docedit.c $(TOP)/application/doc/docfind.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_list.c $(TOP)/lib/libtv/tv_vop.c 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
+		$(TOP)/application/doc/docedit.c $(TOP)/application/doc/docfind.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_list.c $(TOP)/lib/libtv/tv_vop.c $(SHC_SRCS) $(TOP)/lib/libtv/tv_shc.c $(TOP)/lib/libtv/tv_shcq.c 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
 FG_ELF       := $(UOBJ)/figedit.elf
 FG_REC       := $(UOBJ)/rec/01a0d6d1-08d2-7344-a6e2-6cede408d684_1.bin
 
-$(FG_ELF): $(APP_HDRS) $(MS_LIBTS) $(FG_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+$(FG_ELF): $(APP_HDRS) $(MS_LIBTS) $(FG_SRCS) $(SHC_HDRS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h $(TOP)/include/ts/tvwork.h 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(FG_SRCS) -lc -lgcc
@@ -746,12 +816,12 @@ EXTRA_RECS += $(FG_REC)
 DC_DIR       := $(TOP)/application/doc
 DC_SRCS      := $(DC_DIR)/dc_main.c $(DC_DIR)/dc_host.c $(DC_DIR)/dc_link.c $(DC_DIR)/docedit.c $(DC_DIR)/docfind.c $(DC_DIR)/docmenu.c $(TOP)/application/fig/figedit.c \
 		$(TOP)/outer_kernel/img/png.c $(TOP)/outer_kernel/img/deflate.c $(TOP)/outer_kernel/img/inflate.c \
-		$(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_vop.c \
+		$(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_vop.c $(SHC_SRCS) $(TOP)/lib/libtv/tv_shc.c $(TOP)/lib/libtv/tv_shcq.c \
 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
 DC_ELF       := $(UOBJ)/docedit.elf
 DC_REC       := $(UOBJ)/rec/01a0d6d1-08d1-781f-8f58-35c45aeacef9_1.bin
 
-$(DC_ELF): $(APP_HDRS) $(MS_LIBTS) $(DC_SRCS) $(DC_DIR)/dc.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/docmenu.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h \
+$(DC_ELF): $(APP_HDRS) $(MS_LIBTS) $(DC_SRCS) $(SHC_HDRS) $(DC_DIR)/dc.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/docmenu.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h $(TOP)/include/ts/tvwork.h \
 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
@@ -762,6 +832,28 @@ $(DC_REC): $(DC_ELF)
 	@cp $< $@
 
 EXTRA_RECS += $(DC_REC)
+
+# 文字種の変換: ほかのプログラムのウインドウのメニューの〈機能〉に機能を出す見本のプログラム。
+# 中身の実身を読み(lib/libshc)、依頼のキューで変更を頼む。呼出しの受け取りと終わりは
+# lib/libtv/tv_func.c、進み具合のパネルは lib/libtv/tv_work.c。newlib を使う。
+# プログラム実身のレコード1(設計書 10.11.4、11.34.4)
+FC_DIR       := $(TOP)/application/fnconv
+FC_SRCS      := $(FC_DIR)/fc_main.c $(FC_DIR)/fc_conv.c $(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtv/tv_work.c $(SHC_SRCS) \
+		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c \
+		$(TOP)/peripheral_kernel/sysman/uuidtext.c
+FC_ELF       := $(UOBJ)/fnconv.elf
+FC_REC       := $(UOBJ)/rec/01a0d8c4-5b60-7a51-8b62-9fab0c1d5b60_1.bin
+
+$(FC_ELF): $(APP_HDRS) $(MS_LIBTS) $(FC_SRCS) $(SHC_HDRS) $(FC_DIR)/fc.h $(USER_LD) $(TOP)/include/ts/svc.h
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(FC_SRCS) -lc -lgcc
+
+$(FC_REC): $(FC_ELF)
+	@mkdir -p $(dir $@)
+	@cp $< $@
+
+EXTRA_RECS += $(FC_REC)
 
 # 仮身一覧: 実身の仮身を並べたウインドウを普通のウインドウで扱うアプリ。基本図形編集のソースに
 # application/cab/cb_main.c(仮身一覧であることを示す)を結んだもので、図形は編集せず仮身だけを扱い、
@@ -1034,6 +1126,26 @@ $(SI_REC): $(SI_ELF)
 
 EXTRA_RECS += $(SI_REC)
 
+# イメージ書込み: イメージ(sd.img を取り込んだ実身)を、挿した USB のディスクや SD カードの全体に書き込み、
+# 読み返して照合する小物。パネルはデータボックスの定義を lib/libui で開き、媒体を調べて書き込むのは
+# カーネル(application/mediawr/mediawr.c)で、デスクトップに頼む(DT_RQ_MEDIAWR)。newlib を使う。
+# プログラム実身のレコード1(設計書 11.39)
+MW_SRCS      := $(TOP)/application/mediawr/mw_main.c $(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c \
+		$(TOP)/lib/libjson/json.c
+MW_ELF       := $(UOBJ)/mediawr.elf
+MW_REC       := $(UOBJ)/rec/01a0d8c4-5d10-7a11-8b22-3c4d5e6f5d10_1.bin
+
+$(MW_ELF): $(DISK_DEPS) $(MW_SRCS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(MW_SRCS) -lc -lgcc
+
+$(MW_REC): $(MW_ELF)
+	@mkdir -p $(dir $@)
+	@cp $< $@
+
+EXTRA_RECS += $(MW_REC)
+
 # かな入力練習: 問題文を打ち、次に打つキーをキーボードの図に示すアプリ。キーボードとかなの
 # 配列の表は lib/libkbmap、判定と成績は application/kanatype/kp_eng.c(どちらもカーネルの試験も
 # 結ぶ)。結果のパネルは lib/libui。newlib を使う。プログラム実身のレコード1(設計書 11.14)
@@ -1201,12 +1313,13 @@ MC_ENG       := $(addprefix $(MC_DIR)/,mc_db.c mc_bin.c mc_rx.c mc_var.c mc_io.c
 MC_SRCS      := $(addprefix $(MC_DIR)/,mc_main.c mc_card.c mc_list.c mc_edit.c mc_dlg.c mc_obj.c mc_libc.c) \
 		$(MC_ENG) $(TOP)/application/calc/calc_tad.c $(TOP)/application/calendar/cal_tad.c \
 		$(LIBBPK_DIR)/bpk_tron.c $(LIBBPK_DIR)/bpk_jis.c $(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c \
-		$(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_vop.c
+		$(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_vop.c \
+		$(TOP)/lib/libtv/tv_work.c
 MC_ELF       := $(UOBJ)/mcard.elf
 MC_REC       := $(UOBJ)/rec/01a0d8c4-5330-7a51-8c62-7d8e9fab3030_1.bin
 
 $(MC_ELF): $(APP_HDRS) $(MS_LIBTS) $(MC_SRCS) $(MC_DIR)/mc.h $(MC_DIR)/mc_db.h $(TOP)/application/calc/calc_tad.h \
-	   $(TOP)/application/calendar/cal_tad.h $(TOP)/include/ts/tvvop.h $(USER_LD) $(TOP)/include/ts/svc.h
+	   $(TOP)/application/calendar/cal_tad.h $(TOP)/include/ts/tvvop.h $(TOP)/include/ts/tvwork.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(MC_SRCS) -lc -lgcc
@@ -1223,12 +1336,12 @@ EXTRA_RECS += $(MC_REC)
 TC_DIR       := $(TOP)/application/techo
 TC_SRCS      := $(addprefix $(TC_DIR)/,tc_main.c tc_draw.c tc_edit.c tc_db.c) \
 		$(TOP)/application/calendar/cal_tad.c $(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c \
-		$(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
+		$(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_work.c
 TC_ELF       := $(UOBJ)/techo.elf
 TC_REC       := $(UOBJ)/rec/01a0d8c4-53c0-7a11-8b22-3c4d5e6f53c0_1.bin
 
 $(TC_ELF): $(APP_HDRS) $(MS_LIBTS) $(TC_SRCS) $(TC_DIR)/tc.h $(TC_DIR)/tc_db.h \
-	   $(TOP)/application/calendar/cal_tad.h $(USER_LD) $(TOP)/include/ts/svc.h
+	   $(TOP)/application/calendar/cal_tad.h $(TOP)/include/ts/tvwork.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(TC_SRCS) -lc -lgcc
@@ -1338,9 +1451,9 @@ endif
 CALC_V8      ?= $(BROWSER)
 CALC_DIR     := $(TOP)/application/calc
 CALC_COBJ    := $(patsubst %,$(UOBJ)/calc/%.o,calc_main calc_draw calc_edit calc_panel calc_obj calc_chart calc_test \
-		calc_print calc_tad cal_tad ui ui_prn json tad_lnkvol uuidtext tv_vop)
+		calc_print calc_tad cal_tad ui ui_prn json tad_lnkvol uuidtext tv_vop tv_work shc_rt shc_wr shc_rd shc_req)
 CALC_HDRS    := $(CALC_DIR)/calc.h $(CALC_DIR)/calc_tad.h $(CALC_DIR)/calc_eng.h $(CALC_DIR)/calc_cases.h \
-		$(TOP)/application/calendar/cal_tad.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvvop.h $(APP_HDRS)
+		$(TOP)/application/calendar/cal_tad.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvvop.h $(TOP)/include/ts/tvwork.h $(TOP)/include/ts/shc.h $(APP_HDRS)
 CALC_CFLAGS  := $(TSPOSIX_CFLAGS) -Wall -Wno-unused-parameter -Wno-format-truncation -Wno-stringop-truncation
 CALC_REC     := $(UOBJ)/rec/01a0d8c4-52e5-7e86-8f97-0a1b2c3d4e51_1.bin
 CALC_STAMP   := $(UOBJ)/calc.stamp
@@ -1381,6 +1494,16 @@ $(UOBJ)/calc/tv_vop.o: $(TOP)/lib/libtv/tv_vop.c $(TOP)/include/ts/tvvop.h $(APP
 	@echo 'CC  $@'
 	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
 
+$(UOBJ)/calc/tv_work.o: $(TOP)/lib/libtv/tv_work.c $(TOP)/include/ts/tvwork.h $(APP_HDRS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
+
+$(UOBJ)/calc/shc_%.o: $(TOP)/lib/libshc/shc_%.c $(TOP)/include/ts/shc.h $(TOP)/include/ts/tvport.h $(APP_HDRS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(CALC_CFLAGS) -DTV_USER -c -o $@ $<
+
 $(UOBJ)/calc/uuidtext.o: $(TOP)/peripheral_kernel/sysman/uuidtext.c $(APP_HDRS)
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
@@ -1417,6 +1540,80 @@ $(CALC_REC): $(CALC_BIN) $(CALC_STAMP)
 	@$(CROSS)strip -o $@ $<
 
 EXTRA_RECS += $(CALC_REC)
+
+# TACL(設計書 11.35.2): 台本を V8 で動かすプログラム tacl。application/tacl の C と C++(V8 を使う
+# tacl_v8.cc のほか。お回しの route*.c もここに入る)と lib/libtacl を結び、V8 は tessron-chromium の
+# build.sh v8app が結ぶ(基本表計算と同じ)。プログラム実身のレコード1。CMD_TACL=0 で外す(既定は BROWSER と同じ)。
+# 外すと実身は実行形式なしで残る。台本が宣言したプログラム(spawn:名前)は擬似端末で起動する(lt_pty.c)
+CMD_TACL     ?= $(BROWSER)
+TACL_DIR     := $(TOP)/application/tacl
+TACL_REC     := $(UOBJ)/rec/01a0d8c4-7ac1-7a01-8a01-7ac1a0000001_1.bin
+ifeq ($(CMD_TACL),1)
+TACL_CSRC    := $(wildcard $(TACL_DIR)/*.c)
+TACL_CXSRC   := $(filter-out $(TACL_DIR)/tacl_v8.cc,$(wildcard $(TACL_DIR)/*.cc))
+TACL_LSRC    := $(wildcard $(TOP)/lib/libtacl/*.c) $(TOP)/lib/libjson/json.c $(TOP)/lib/libui/ui.c \
+		$(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libshc/shc_rt.c $(TOP)/lib/libshc/shc_wr.c \
+		$(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c $(TOP)/peripheral_kernel/sysman/uuidtext.c \
+		$(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c $(TOP)/lib/libbpk/bpk_tron.c $(TOP)/lib/libbpk/bpk_jis.c 		$(LTERM_PTY_SRCS) $(TOP)/application/lterm/lterm.c
+TACL_COBJ    := $(patsubst $(TACL_DIR)/%.c,$(UOBJ)/tacl/%.o,$(TACL_CSRC)) \
+		$(patsubst $(TACL_DIR)/%.cc,$(UOBJ)/tacl/%.o,$(TACL_CXSRC)) \
+		$(patsubst %.c,$(UOBJ)/tacl/lib/%.o,$(notdir $(TACL_LSRC))) $(UOBJ)/tacl/tacl_js.o $(UOBJ)/tacl/psx_stub.o
+TACL_CFLAGS  := $(TSPOSIX_CFLAGS) -Wall -Wno-unused-parameter -Wno-format-truncation -Wno-stringop-truncation \
+		-DTV_USER -MMD -MP
+TACL_BIN     := $(UOBJ)/tacl.elf
+# 台本の読み上げ(desk.speak)は画面読み上げと同じ音声合成(lib/libtts)。TTS=1 のときだけ結ぶ
+ifeq ($(TTS),1)
+TACL_CFLAGS  += -DTACL_TTS
+TACL_TTS_LIB := $(TTS_LIB)
+endif
+$(UOBJ)/tacl/tacl_job.o: $(TTS_STAMP)
+
+$(UOBJ)/tacl/%.o: $(TACL_DIR)/%.c
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(TACL_CFLAGS) -c -o $@ $<
+
+$(UOBJ)/tacl/%.o: $(TACL_DIR)/%.cc
+	@mkdir -p $(dir $@)
+	@echo 'CXX $@'
+	@$(CXX) $(TSPOSIX_CXXFLAGS) -Wall -Wno-unused-parameter -DTV_USER -MMD -MP -c -o $@ $<
+
+define TACL_LIB_RULE
+$(UOBJ)/tacl/lib/$(notdir $(1:.c=.o)): $(1)
+	@mkdir -p $$(dir $$@)
+	@echo 'CC  $$@'
+	@$$(CC) $$(TACL_CFLAGS) -c -o $$@ $$<
+endef
+$(foreach s,$(TACL_LSRC),$(eval $(call TACL_LIB_RULE,$(s))))
+
+# lt_pty.c と ts_home.c は POSIX のレイヤの呼出し(fs_ioctl・ts_spn_obj・ts_lkp_obj)を使う。tsposix の libc は持たないので、それだけを結ぶ
+$(UOBJ)/tacl/psx_stub.o: $(TOP)/lib/libposix/$(UARCH_DIR)psx_stub.S
+	@mkdir -p $(dir $@)
+	@echo 'AS  $@'
+	@$(CC) $(ARCHFLAGS) -I$(TOP)/include -I$(TOP)/config -c -o $@ $<
+
+$(UOBJ)/tacl/tacl_js.o: $(TACL_DIR)/tacl_js.S $(wildcard $(TACL_DIR)/js/*.js)
+	@mkdir -p $(dir $@)
+	@echo 'AS  $@'
+	@$(CC) $(ARCHFLAGS) -I$(TACL_DIR)/js -c -o $@ $<
+
+-include $(patsubst %.o,%.d,$(filter-out $(UOBJ)/tacl/tacl_js.o $(UOBJ)/tacl/psx_stub.o,$(TACL_COBJ)))
+
+$(TACL_BIN): $(TACL_COBJ) $(TACL_DIR)/tacl_v8.cc $(TACL_DIR)/tacl_host.h $(CXXRT_LIB) $(PTH_LIB) $(TLS_LIB) $(TACL_TTS_LIB)
+	@mkdir -p $(dir $@)
+	@echo 'ENG $@'
+	@TESSRONOS=$(abspath $(TOP)) LIBDIR=$(abspath $(CXXRT_OUT)) $(BROWSER_ARCH_ENV) bash $(CHROMIUM)/tools/browser/build.sh v8app \
+		$(abspath $@) $(abspath $(TACL_DIR)/tacl_v8.cc) $(abspath $(TACL_COBJ)) $(abspath $(TLS_LIB)) \
+		$(if $(TACL_TTS_LIB),$(abspath $(TACL_TTS_LIB)))
+
+$(TACL_REC): $(TACL_BIN)
+	@mkdir -p $(dir $@)
+	@$(CROSS)strip -o $@ $<
+
+EXTRA_RECS += $(TACL_REC)
+else
+$(shell rm -f $(TACL_REC))
+endif
 
 $(CONSOLE_REC): $(CONSOLE_ELF)
 	@mkdir -p $(dir $@)
@@ -1455,7 +1652,7 @@ TSFS_TOOLS  := $(TOP)/tools/mktsfs $(wildcard $(TOP)/tools/tsfs_py/*.py)
 # 版(R1.000 の形: R、桁数の決まらない整数、点、3桁)。プログラムの版はプログラム実身の
 # メタデータ tessronos.program.version に書く(etc/def)。TS_VERSION はシステムの版で、
 # システムの実身の OB_SYS_INFO に VERSION として出る
-TS_VERSION   ?= R1.500
+TS_VERSION   ?= R1.600
 VER_STAMP    := $(OBJDIR)/version.stamp
 $(shell mkdir -p $(OBJDIR); [ -f $(VER_STAMP) ] && [ "$$(cat $(VER_STAMP))" = "$(TS_VERSION)" ] || echo "$(TS_VERSION)" > $(VER_STAMP))
 $(OBJDIR)/peripheral_kernel/obj/obsys.o: $(VER_STAMP)
@@ -1534,6 +1731,17 @@ $(GPPROG_ELF): $(APP_HDRS) $(LIBTS_SRCS) $(TOP)/tests/uprog/gpprog.c $(USER_LD)
 	@$(CC) $(APP_CFLAGS) -o $@ $(LIBTS_SRCS) $(TOP)/tests/uprog/gpprog.c
 
 EXTRA_BOOT_FILES += $(GPPROG_ELF)
+
+# 試験が起こすプロセス(tests/uprog/shcprog.c)。/boot に SHCPROG.ELF として載り、ktest_shc と
+# 図形・文章の試験が、ほかのプロセスとして中身の実身(設計書 10.11.3)を読む。newlib を使う
+SHCPROG_ELF := $(UOBJ)/shcprog.elf
+
+$(SHCPROG_ELF): $(APP_HDRS) $(MS_LIBTS) $(TOP)/tests/uprog/shcprog.c $(TOP)/tests/uprog/shcprog.h $(SHC_SRCS) $(SHC_HDRS) $(TOP)/lib/libui/ui_libc.c $(USER_LD) $(TOP)/include/ts/svc.h
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(TOP)/tests/uprog/shcprog.c $(SHC_SRCS) $(TOP)/lib/libui/ui_libc.c -lc -lgcc
+
+EXTRA_BOOT_FILES += $(SHCPROG_ELF)
 # 縦書きの試験が読む見本の文書(20字×20行のマス目の用紙オーバーレイを持つ)
 EXTRA_BOOT_FILES += $(TOP)/tests/ktest/data/genko.xtad
 # 書体の試験が TrueType の字形を読むための書体(書体箱には入れない: TEST_FONTS)
@@ -1551,7 +1759,7 @@ $(TEST_DISK): $(TOP)/tools/mkdisk.py $(TOP)/tools/mkfat.py $(SYS_VOL) $(USER_ELF
 	  $$(ls $(UOBJ)/rec/sys/*.bin 2>/dev/null) $(KTEST_XTAD) $(KTEST_DEF)
 
 test: $(EXE_FILE).elf $(TEST_DEPS)
-	QEMU="$(QEMU)" HOST_PY="$(HOST_PY)" $(TOP)/tools/qemu_run.sh $(TEST_EXPECT) $(TEST_SERVER) -- $(QEMU_FLAGS) $(TEST_DRIVE) -kernel $<
+	QEMU="$(QEMU)" HOST_PY="$(HOST_PY)" bash $(TOP)/tools/qemu_run.sh $(TEST_EXPECT) $(TEST_SERVER) -- $(QEMU_FLAGS) $(TEST_DRIVE) -kernel $<
 
 # 電源断の試験(設計書 11.14.6): make KTEST=1 KTONLY=tsfscut BUILD_ID=cut powercut。
 # 区画1のネイティブのボリュームを変え続ける機械を、途中の好きなところで殺し、
@@ -1564,7 +1772,7 @@ powercut: $(EXE_FILE).elf $(TEST_DEPS)
 docs-check:
 	python3 $(TOP)/tools/check_bt2.py
 
-# SD カードの像(設計書 13.6、docs/tessronos/03-platform.md 3.3・3.5): make TARGET=_RPI5_ [KTEST=1] BUILD_ID=<id> sdimg で
+# SD カードの像(設計書 13.6、docs/design/03-platform.md 3.3・3.5): make TARGET=_RPI5_ [KTEST=1] BUILD_ID=<id> sdimg で
 # $(OBJDIR)/sd.img。区画1(FAT32)に起動のもの(config.txt、デバイスツリー、
 # tessronos.img)と試験用ディスクの FAT と同じファイル、区画2にシステムのボリューム。
 # KTEST=1 では区画3に試験が初期化してよい作業用の区画(SD_SCRATCH_MB、0 で無し)を足す。
@@ -1597,7 +1805,7 @@ obj/boot/bcm2712-%.dtb obj/boot/bcm2712d0-%.dtb:
 	@curl -fsSL -o $@.part $(RPI_DTB_BASE)/$(notdir $@) && mv $@.part $@
 
 ifeq ($(TARGET),_RPI4_)
-# Raspberry Pi 4、400、Compute Module 4 の像(docs/tessronos/03-platform.md 3.6.3):
+# Raspberry Pi 4、400、Compute Module 4 の像(docs/design/03-platform.md 3.6.3):
 # make TARGET=_RPI4_ [DESKTOP=1] [MOZC=1] [KTEST=1] BUILD_ID=<id> sdimg で $(OBJDIR)/sd.img。
 # Pi 4 系の EEPROM のブートローダは区画1の start4.elf と fixup4.dat を読み、それが
 # config.txt(etc/boot/config-rpi4.txt)の [pi4]・[pi400]・[cm4] の節でデバイスツリーを
@@ -1652,6 +1860,12 @@ $(SD_IMG): $(EXE_FILE).img $(RPI4_FW_FILES) $(RPI4_CONFIG) \
 
 sdimg: $(SD_IMG)
 
+ifneq ($(filter /dev/%,$(SD)),)
+# SD が TessronOS で接続した媒体(/dev/uda、/dev/sda)なら、イメージ全体をそこへ書く。書く前に媒体の名前と
+# 大きさと今の中身を示し、yes と答えたときだけ書く(SD_YES=1 で尋ねない。tools/sdwrite.py、設計書 12.2.3)
+sd: $(SD_IMG) $(TOP)/tools/sdwrite.py
+	python3 $(TOP)/tools/sdwrite.py $(if $(filter 1,$(SD_YES)),--yes) $(SD_IMG) $(SD)
+else
 # 書き込んだカードの区画1のカーネルと起動の設定だけを差し替える(make TARGET=_RPI4_ sd SD=/mnt/e)
 sd: $(EXE_FILE).img $(RPI4_FW_FILES) $(RPI4_CONFIG)
 	@test -n "$(SD)" || { echo 'usage: make TARGET=_RPI4_ sd SD=<mount point of the FAT partition>'; exit 1; }
@@ -1660,6 +1874,7 @@ sd: $(EXE_FILE).img $(RPI4_FW_FILES) $(RPI4_CONFIG)
 	cp $(RPI4_FW)/start4.elf $(RPI4_FW)/fixup4.dat $(RPI4_FW)/bcm2711-rpi-4-b.dtb \
 	   $(RPI4_FW)/bcm2711-rpi-400.dtb $(RPI4_FW)/bcm2711-rpi-cm4.dtb "$(SD)/"
 	mkdir -p "$(SD)/overlays" && cp $(RPI4_FW)/disable-bt.dtbo "$(SD)/overlays/"
+endif
 
 # QEMU の raspi4b(設計書 03-platform.md 3.6.4)。カードの像は QEMU が求める2のべき乗の
 # 大きさに後ろを疎に伸ばした写しにする(控えの GPT は、実機に焼いたときと同じく途中に残る)。
@@ -1680,14 +1895,14 @@ qemu-rpi4: $(EXE_FILE).img $(RPI4_QEMU_SD) $(RPI4_QEMU_DTB)
 	$(QEMU) $(RPI4_QEMU_ARGS) -serial mon:stdio
 
 test-rpi4: $(EXE_FILE).img $(RPI4_QEMU_SD) $(RPI4_QEMU_DTB)
-	QEMU="$(QEMU)" $(TOP)/tools/qemu_run.sh -t $(TEST_TMO) -e "$(if $(filter 1,$(KTEST)),KTEST SUMMARY,TessronOS: > init)" \
+	QEMU="$(QEMU)" bash $(TOP)/tools/qemu_run.sh -t $(TEST_TMO) -e "$(if $(filter 1,$(KTEST)),KTEST SUMMARY,TessronOS: > init)" \
 	  -f "FAIL" -q $(TOP)/tools/qemu_qmp.py -- $(RPI4_QEMU_ARGS)
 
 .PHONY: qemu-rpi4 test-rpi4
 else ifeq ($(ARCH),x86_64)
 # KTEST=1 では、QEMU virt の試験用ディスクと同じく、試験が起こすプログラムと見本も区画1に載せる
 X64_KT_BOOT = $(if $(filter 1,$(KTEST)),$(EXTRA_BOOT_FILES))
-# x64 の PC のディスクのイメージ(docs/tessronos/03-platform.md 3.10): make TARGET=_X64_ [DESKTOP=1] BUILD_ID=<id> sdimg で
+# x64 の PC のディスクのイメージ(docs/design/03-platform.md 3.10): make TARGET=_X64_ [DESKTOP=1] BUILD_ID=<id> sdimg で
 # $(OBJDIR)/sd.img。区画1は EFI システム区画(FAT32)で、UEFI のローダ(EFI/BOOT/BOOTX64.EFI)、カーネル(tessronos.elf)、
 # 起動の設定(cmdline.txt)と、試験用ディスクの FAT と同じファイル。区画2はシステムのボリューム(nvmea1)。
 # USB メモリか NVMe の SSD にそのまま書く。QEMU では NVMe として挿す(x64.mk の qemu-x64-disk、test)
@@ -1710,6 +1925,12 @@ $(SD_IMG): $(EXE_FILE).elf $(OBJDIR)/BOOTX64.EFI $(TOP)/tools/mksd.py $(TOP)/too
 	@rm -rf $(SD_STAGE)
 
 sdimg: $(SD_IMG)
+
+# x64 のディスクのイメージを、TessronOS で接続した USB のディスクに書く(make TARGET=_X64_ sd SD=/dev/uda、
+# tools/sdwrite.py、設計書 12.2.3)
+sd: $(SD_IMG) $(TOP)/tools/sdwrite.py
+	@test -n "$(filter /dev/%,$(SD))" || { echo 'usage: make TARGET=_X64_ sd SD=/dev/<a medium put in>'; exit 1; }
+	python3 $(TOP)/tools/sdwrite.py $(if $(filter 1,$(SD_YES)),--yes) $(SD_IMG) $(SD)
 else
 $(SD_IMG): $(EXE_FILE).img $(RPI_DTB) $(CM5_DTB) $(CM5L_DTB) $(TOP)/etc/boot/config.txt $(TOP)/etc/boot/cmdline-cm5.txt \
 	   $(TOP)/tools/mksd.py $(TOP)/tools/mkdisk.py \
@@ -1738,6 +1959,12 @@ $(SD_IMG): $(EXE_FILE).img $(RPI_DTB) $(CM5_DTB) $(CM5L_DTB) $(TOP)/etc/boot/con
 
 sdimg: $(SD_IMG)
 
+ifneq ($(filter /dev/%,$(SD)),)
+# SD が TessronOS で接続した媒体(/dev/uda、/dev/sda)なら、イメージ全体をそこへ書く。書く前に媒体の名前と
+# 大きさと今の中身を示し、yes と答えたときだけ書く(SD_YES=1 で尋ねない。tools/sdwrite.py、設計書 12.2.3)
+sd: $(SD_IMG) $(TOP)/tools/sdwrite.py
+	python3 $(TOP)/tools/sdwrite.py $(if $(filter 1,$(SD_YES)),--yes) $(SD_IMG) $(SD)
+else
 # 書き込んだカードの区画1のカーネルと起動の設定だけを差し替える(make TARGET=_RPI5_ sd SD=/mnt/e)
 sd: $(EXE_FILE).img $(RPI_DTB) $(RPI_D0_DTB) $(RPI500_DTB) $(CM5_DTB) $(CM5L_DTB)
 	@test -n "$(SD)" || { echo 'usage: make TARGET=_RPI5_ sd SD=<mount point of the FAT partition>'; exit 1; }
@@ -1749,6 +1976,7 @@ sd: $(EXE_FILE).img $(RPI_DTB) $(RPI_D0_DTB) $(RPI500_DTB) $(CM5_DTB) $(CM5L_DTB
 	cp $(RPI500_DTB) "$(SD)/bcm2712-rpi-500.dtb"
 	cp $(CM5_DTB) "$(SD)/bcm2712-rpi-cm5-cm5io.dtb"
 	cp $(CM5L_DTB) "$(SD)/bcm2712-rpi-cm5l-cm5io.dtb"
+endif
 endif
 
 # システムのバージョンアップ用のパッケージ(.tpk、設計書 11.8): make TARGET=<機種> [イメージと同じ指定] BUILD_ID=<id> sysup で
@@ -1829,3 +2057,6 @@ clean:
 	rm -rf obj $(filter-out obj,$(OBJ_ROOT)) $(EXE_FILE).elf $(EXE_FILE).img $(EXE_FILE).map $(EXE_FILE).lst
 
 -include $(DEPS)
+
+# obclaude_data.S が取り込む文章(/etc/claude-code/CLAUDE.md)。.incbin は .d に載らない
+$(OBJDIR)/peripheral_kernel/obj/obclaude_data.o: $(TOP)/etc/claude-code/CLAUDE.md

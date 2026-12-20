@@ -26,6 +26,15 @@
  *	The line is typed through かな漢字変換 as other programs are
  *	(con_ime.c), and Tab completes a name from the links of the place.
  *
+ *	The first button takes a stretch of what the window shows, the
+ *	lines or the screen of the program on the pty, and a click on an
+ *	address opens it in the browser (lterm/lt_clip.c). 〈編集〉's
+ *	トレーへ複写 (Ctrl+C while there is a stretch) copies it to the tray,
+ *	トレーから複写 (Ctrl+V) gives the tray's text to the program on the pty,
+ *	or puts it in the line typed; 〈開く〉 opens the address where the
+ *	menu was opened. What the program puts in the clipboard (OSC 52)
+ *	goes into the tray.
+ *
  *	Started with the UUID of a program object as its argument -- the
  *	desktop starts it so when a command, a program without a window of
  *	its own, is opened -- it runs that program at once.
@@ -34,6 +43,9 @@
 #include "console.h"
 #include <ts/wm.h>
 #include <ts/umem.h>
+#include <ts/dtreq.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		40
 #define HIST_MAX	16
@@ -43,6 +55,7 @@
 #define KEY_Z		0x1D
 #define KEY_C		0x06
 #define KEY_E		0x08
+#define KEY_V		0x19
 #define KEY_INS		0x49
 #define KEY_HOME	0x4A
 #define KEY_DEL		0x4C
@@ -58,6 +71,7 @@
 #define KEY_DOWN	0x51
 #define KEY_UP		0x52
 #define KEY_KPENTER	0x58
+#define KEY_L		0x0F
 #define MOD_CTRL	0x11
 #define MOD_SHIFT	0x22
 
@@ -66,9 +80,15 @@ LOCAL CONST char win_json[] = "{\"rect\":[100,80,760,500],\"attr\":15}";
 LOCAL LTERM	term;
 LOCAL LTWIN	win;
 LOCAL UD	logpos = 0;
-LOCAL UB	input[CON_LINE_MAX];
+/*
+ * The line typed: in room held for it (cm_room) of input_cap bytes, made
+ * twice as large as it fills (input_room). The lines before, each held
+ * as long as it is.
+ */
+LOCAL UB	*input = NULL;
+LOCAL INT	input_cap = 0;
 LOCAL INT	ninput = 0;
-LOCAL UB	hist[HIST_MAX][CON_LINE_MAX];
+LOCAL UB	*hist[HIST_MAX];
 LOCAL INT	nhist = 0, hat = 0;
 LOCAL BOOL	follow = TRUE;
 
@@ -299,21 +319,61 @@ EXPORT BOOL con_same_name( CONST UB *a, CONST UB *b )
 	return TRUE;
 }
 
-/* Letters onto the end of the line, as many whole ones as fit */
+/*
+ * Room in the line for n bytes and its nought, the room twice as large
+ * as before when it is not: the letters so far moved into it. FALSE
+ * when there is no memory, the line as it was.
+ */
+LOCAL BOOL input_room( INT n )
+{
+	INT	cap = ( input_cap > 0 ) ? input_cap : CM_PAGE - 16;
+	UB	*p;
+
+	if ( n < input_cap ) return TRUE;
+	while ( cap <= n ) {
+		if ( cap > 0x3FFFFFFF ) return FALSE;
+		cap *= 2;
+	}
+	p = cm_room((SZ)cap);
+	if ( p == NULL ) return FALSE;
+	if ( input != NULL ) {
+		memcpy(p, input, ninput);
+		cm_let_go(input);
+	}
+	p[ninput] = 0;
+	input = p;
+	input_cap = cap;
+	return TRUE;
+}
+
+/* Letters onto the end of the line, every one: only when there is no memory for them are they left, and that said */
+/* What is typed or pasted to the program on the pty: the view back at the screen, as a terminal's goes */
+LOCAL void vt_typed( CONST UB *s, INT n )
+{
+	if ( n <= 0 ) return;
+	lt_vt_wind(&vt, -vt.back);
+	job_pty_write(s, n);
+}
+
+/* What the pointer and the wheel report to the program: the view stays where it is */
+LOCAL void vt_report( void *arg, CONST UB *s, INT n )
+{
+	job_pty_write(s, n);
+}
+
 EXPORT void con_insert( CONST UB *s, INT n )
 {
-	INT	i, k;
-
 	if ( vtmode ) {
-		job_pty_write(s, n);		/* typed to the program, its terminal echoes */
+		vt_typed(s, n);			/* typed to the program, its terminal echoes */
 		return;
 	}
-
-	for ( i = 0; i < n; i = k ) {
-		for ( k = i + 1; k < n && ( s[k] & 0xC0 ) == 0x80; k++ ) ;
-		if ( ninput + ( k - i ) > CON_LINE_MAX - 1 ) break;
-		while ( i < k ) input[ninput++] = s[i++];
+	if ( n <= 0 ) return;
+	if ( !input_room(ninput + n) ) {
+		say("メモリが足りないため、これ以上入力できません\n");
+		return;
 	}
+	memcpy(input + ninput, s, n);
+	ninput += n;
 	input[ninput] = 0;
 	term.back = 0;
 }
@@ -335,6 +395,31 @@ LOCAL INT prompt( UB *out, INT max )
 LOCAL UB	*tail_room = NULL;
 LOCAL INT	tail_cap = 0;
 
+/*
+ * Where the view of the program's screen stands, to the console's record
+ * when it moved (DLOG of APP): "console: view back B of H", B rows wound
+ * back of the H the history has, so that a test sees the scroll bar and
+ * the keys work
+ */
+LOCAL INT	told_back = -1;
+
+LOCAL void vt_told( void )
+{
+	UB	line[64];
+	INT	k = 0;
+	CONST char *s;
+
+	if ( !DLOG_ON(APP) || vt.back == told_back ) return;
+	told_back = vt.back;
+	for ( s = "console: view back "; *s != 0; s++ ) line[k++] = (UB)*s;
+	k += lt_num(line + k, vt.back);
+	for ( s = " of "; *s != 0; s++ ) line[k++] = (UB)*s;
+	k += lt_num(line + k, lt_vt_hist_rows(&vt));
+	line[k++] = '\n';
+	line[k] = 0;
+	tm_putstring(line);
+}
+
 LOCAL void redraw( void )
 {
 	UB		*tail = NULL;
@@ -343,6 +428,7 @@ LOCAL void redraw( void )
 
 	if ( vtmode ) {
 		lt_vt_draw(&vt, &win, (BOOL)!ime_busy(), vtfull);
+		vt_told();
 		vtfull = FALSE;
 		ime_draw(&win, vt.caret_x, vt.caret_y);
 		(void)wm_obj_flush(win.kw, NULL);
@@ -350,7 +436,7 @@ LOCAL void redraw( void )
 	}
 
 	if ( !running ) {
-		need = (INT)strlen((CONST char *)box_here_name()) + (INT)sizeof(PROMPT_END) + CON_LINE_MAX + 4;
+		need = (INT)strlen((CONST char *)box_here_name()) + (INT)sizeof(PROMPT_END) + ninput + 4;
 		if ( need > tail_cap ) {
 			cm_let_go(tail_room);
 			tail_room = cm_room((SZ)need);
@@ -426,36 +512,53 @@ LOCAL void list_names( UINT type, CONST char *none )
  * The processes: each one's number and the name of the program object
  * it was started from, which its object links to
  */
+/*
+ * The processes, as proc (the list of the processes, SYSROLE_PROCS)
+ * links to them: each named by its number, with the program its exe
+ * stands for
+ */
 LOCAL void cmd_ps( void )
 {
-	TS_UUID	ids[LIST_PAGE], last, prog;
+	TS_UUID	proc, *ids, alias, prog;
+	T_OBREF	r;
 	UB	*nm, *pn;
-	INT	cnt, i, k, n, all = 0;
+	INT	cnt = 0, all, i, shown = 0;
 
-	do {
-		cnt = 0;
-		if ( ob_lst_obj(OB_T_PROCESS, 0, ( all > 0 ) ? &last : NULL, ids, LIST_PAGE, &cnt) < E_OK ) break;
-		for ( i = 0; i < cnt; i++ ) {
-			if ( ( nm = cm_name(&ids[i]) ) == NULL ) continue;
-			for ( k = 0; nm[k] != 0 && nm[k] != ' '; k++ ) ;
-			say("  ");
-			say_u(( nm[k] == ' ' ) ? nm + k + 1 : nm);
-			say("  ");
-			n = 0;
-			if ( ob_acc_obj(&ids[i], OB_OP_READ) < E_OK ) {
-				say("(読めません)");	/* asked, not opened to be refused */
-			} else if ( ob_lst_lnk(&ids[i], NULL, &prog, 1, &n) >= E_OK && n > 0
-			  && ( pn = cm_name(&prog) ) != NULL && pn[0] != 0 ) {
-				say_u(pn);
-			} else {
-				say("(プログラムの実身はありません)");
-			}
-			say("\n");
+	if ( ob_fnd_sys(SYSROLE_PROCS, SYSDEF_PROC, &proc) < E_OK
+	  || ob_lst_lnk(&proc, NULL, NULL, 0, &cnt) < E_OK ) {
+		say("プロセスの一覧が読めません\n");
+		return;
+	}
+	for ( ;; ) {
+		ids = (TS_UUID *)cm_take(sizeof(TS_UUID) * (SZ)( cnt + 1 ));
+		if ( ids == NULL ) {
+			cm_no_memory();
+			return;
 		}
-		if ( cnt > 0 ) last = ids[cnt - 1];
-		all += cnt;
-	} while ( cnt == LIST_PAGE );
-	if ( all == 0 ) {
+		all = 0;
+		if ( ob_lst_lnk(&proc, NULL, ids, cnt + 1, &all) < E_OK ) return;
+		if ( all <= cnt + 1 ) break;
+		cnt = all;	/* more came meanwhile: the line's memory is given back at its end */
+	}
+	for ( i = 0; i < all; i++ ) {
+		if ( ob_ref_obj(&ids[i], &r) < E_OK || r.type != OB_T_PROCESS || r.sub != 0 ) continue;
+		if ( ( nm = cm_name(&ids[i]) ) == NULL ) continue;
+		say("  ");
+		say_u(nm);
+		say("  ");
+		if ( ob_acc_obj(&ids[i], OB_OP_READ) < E_OK ) {
+			say("(読めません)");	/* asked, not opened to be refused */
+		} else if ( ob_fnd_lnk(&ids[i], (CONST UB *)"exe", &alias) >= E_OK
+		  && ob_fnd_lnk(&alias, NULL, &prog) >= E_OK
+		  && ( pn = cm_name(&prog) ) != NULL && pn[0] != 0 ) {
+			say_u(pn);
+		} else {
+			say("(プログラムの実身はありません)");
+		}
+		say("\n");
+		shown++;
+	}
+	if ( shown == 0 ) {
 		say("プロセスはありません\n");
 	}
 }
@@ -507,16 +610,19 @@ LOCAL void cmd_help( void )
 	    "pwd         いまいる所のパス\n"
 	    "ls [-l] [パス]  仮身を実身名で並べる(/ は中に仮身を持つ実身、-l で UUID とレコード)\n"
 	    "cd [パス]   仮身を持つ実身に移る(.. で戻る、/ でルート、パスなしで bin)\n"
-	    "名前 [引数]  プログラムを実行する(いまいる所、次に bin から探す)\n"
+	    "名前 [引数]  プログラムを実行する(いまいる所、~/.local/bin、bin の順に探す)\n"
 	    "Tab で名前を補う。実行中は Ctrl+C か Esc で止める\n");
 }
 
 /*
  * The line cut into words: spaces part them, except one after '\' or
  * between '"'s, which stays in the word as "\ "; the other escapes are
- * kept for the paths, the quotes are taken off.
+ * kept for the paths, the quotes are taken off. A line of len bytes has
+ * at most len / 2 + 1 words, and its words with their noughts take at
+ * most 3 * len + 2 bytes: the caller gives that room (run), so that no
+ * word is left out.
  */
-LOCAL INT words( UB *line, UB **argv, UB *store, INT smax )
+LOCAL INT words( UB *line, UB **argv, INT amax, UB *store, INT smax )
 {
 	INT	argc = 0, n = 0;
 	BOOL	quote = FALSE, in = FALSE;
@@ -526,7 +632,7 @@ LOCAL INT words( UB *line, UB **argv, UB *store, INT smax )
 		if ( *p == '"' ) {
 			quote = (BOOL)!quote;
 			if ( !in ) {
-				if ( argc == CON_ARGS_MAX ) break;
+				if ( argc == amax ) break;
 				argv[argc++] = store + n;
 				in = TRUE;
 			}
@@ -540,7 +646,7 @@ LOCAL INT words( UB *line, UB **argv, UB *store, INT smax )
 			continue;
 		}
 		if ( !in ) {
-			if ( argc == CON_ARGS_MAX ) break;
+			if ( argc == amax ) break;
 			argv[argc++] = store + n;
 			in = TRUE;
 		}
@@ -579,6 +685,27 @@ LOCAL void start_job( CONST TS_UUID *prog, CONST UB *name, INT argc, UB **argv )
  */
 LOCAL BOOL	vt_more = FALSE;
 
+/*
+ * What the program wrote, to the console's record as one line (DLOG of
+ * APP): the bytes that are not printable ASCII as '.', so that a test
+ * sees what came on the terminal
+ */
+LOCAL void vt_seen( CONST UB *b, INT n )
+{
+	static UB	line[1024 + 16];
+	INT		i, k = 0;
+	CONST char	*head = "console: pty [";
+
+	for ( i = 0; head[i] != 0; i++ ) line[k++] = (UB)head[i];
+	for ( i = 0; i < n && k < (INT)sizeof(line) - 3; i++ ) {
+		line[k++] = ( b[i] >= 0x20 && b[i] < 0x7F ) ? b[i] : '.';
+	}
+	line[k++] = ']';
+	line[k++] = '\n';
+	line[k] = 0;
+	tm_putstring(line);
+}
+
 LOCAL BOOL vt_pump( void )
 {
 	static UB	buf[1024];
@@ -586,6 +713,7 @@ LOCAL BOOL vt_pump( void )
 	BOOL		got = FALSE;
 
 	while ( k++ < 64 && ( n = job_pty_read(buf, sizeof(buf)) ) > 0 ) {
+		if ( DLOG_ON(APP) ) vt_seen(buf, n);
 		lt_vt_put(&vt, buf, n);
 		got = TRUE;
 	}
@@ -625,7 +753,10 @@ LOCAL void vt_key( CONST T_OBNTM *m )
 	UB	b[8];
 	INT	n = 0;
 
-	if ( ime_busy() && ime_key(m->code, m->mods, m->imode) ) return;
+	if ( ime_busy() && ime_key(m->code, m->mods, m->imode) ) {
+		lt_vt_wind(&vt, -vt.back);	/* what is being converted is drawn at the cursor */
+		return;
+	}
 	switch ( m->code ) {
 	case KEY_ENTER:
 	case KEY_KPENTER:	b[n++] = '\r'; break;
@@ -647,12 +778,15 @@ LOCAL void vt_key( CONST T_OBNTM *m )
 			b[n++] = (UB)( wm_key_cmd(m->code) - KEY_A + 1 );	/* ^A .. ^Z of the letter typed: ^C stops what runs */
 			break;
 		}
-		if ( ime_key(m->code, m->mods, m->imode) ) return;	/* its letters come through con_insert */
+		if ( ime_key(m->code, m->mods, m->imode) ) {
+			lt_vt_wind(&vt, -vt.back);	/* its letters come through con_insert */
+			return;
+		}
 		b[0] = wm_key_char(m->code, m->mods);
 		if ( !ctrl && b[0] >= 0x20 && b[0] < 0x7F ) n = 1;
 		break;
 	}
-	if ( n > 0 ) job_pty_write(b, n);
+	if ( n > 0 ) vt_typed(b, n);
 }
 
 /* A program by its name, run */
@@ -675,9 +809,8 @@ LOCAL void run_prog( INT argc, UB **argv )
 
 LOCAL void run( void )
 {
-	static UB	line[CON_LINE_MAX], store[CON_LINE_MAX * 2];
-	UB		*argv[CON_ARGS_MAX];
-	INT		k, argc;
+	UB		*line, *store, **argv, *h;
+	INT		k, argc, len = ninput, amax, smax;
 
 	cm_line_reset();		/* a new line: what the one before took is given back */
 	input[ninput] = 0;
@@ -686,20 +819,34 @@ LOCAL void run( void )
 	tm_putstring(input);
 	say("\n");
 	if ( ninput > 0 ) {
-		if ( nhist == HIST_MAX ) {
-			for ( k = 0; k < HIST_MAX - 1; k++ ) memcpy(hist[k], hist[k + 1], CON_LINE_MAX);
-			nhist--;
+		/* the line kept whole; without the memory for it, the lines before stay as they were */
+		h = cm_hold(input);
+		if ( h != NULL ) {
+			if ( nhist == HIST_MAX ) {
+				cm_let_go(hist[0]);
+				for ( k = 0; k < HIST_MAX - 1; k++ ) hist[k] = hist[k + 1];
+				nhist--;
+			}
+			hist[nhist++] = h;
 		}
-		memcpy(hist[nhist++], input, CON_LINE_MAX);
 	}
 	hat = nhist;
-	memcpy(line, input, CON_LINE_MAX);
+	/* the line, its words and where they are kept, in the line's memory: as long and as many as the line has */
+	amax = len / 2 + 2;
+	smax = 3 * len + 8;
+	line = cm_dup(input);
+	store = (UB *)cm_take((SZ)smax);
+	argv = (UB **)cm_take((SZ)sizeof(UB *) * amax);
 	ninput = 0;
 	input[0] = 0;
 	term.back = 0;
+	if ( line == NULL || store == NULL || argv == NULL ) {
+		cm_no_memory();
+		return;
+	}
 
 	con_fold(line);
-	argc = words(line, argv, store, sizeof(store));
+	argc = words(line, argv, amax, store, smax);
 	if ( argc == 0 ) {
 		return;
 	}
@@ -739,7 +886,7 @@ LOCAL void run( void )
 /* Tab: the last word of the line completed from the names of the links of the place */
 LOCAL void complete( void )
 {
-	static UB	pre[CON_LINE_MAX], common[CON_LINE_MAX], a[CON_LINE_MAX], b[CON_LINE_MAX];
+	UB		*pre, *common = NULL, *b;
 	INT		ws = 0, i, n, k;
 	BOOL		first = TRUE, quote = FALSE;
 
@@ -757,22 +904,148 @@ LOCAL void complete( void )
 		}
 	}
 	if ( quote ) return;
-	for ( i = ws; i < ninput && i - ws < CON_LINE_MAX - 1; i++ ) pre[i - ws] = input[i];
-	pre[i - ws] = 0;
+	/* the last word, as long as it is, in the line's memory */
+	pre = cm_dup(input + ws);
+	if ( pre == NULL ) {
+		cm_no_memory();
+		return;
+	}
 	con_fold(pre);
-	n = box_complete(pre, first, common, CON_LINE_MAX, TRUE);
-	if ( n <= 0 ) return;
+	n = box_complete(pre, first, &common, TRUE);
+	if ( n <= 0 || common == NULL ) return;
 
 	/* the line takes what was found only when it says more than was typed */
-	for ( i = 0; pre[i] != 0; i++ ) a[i] = pre[i];
-	a[i] = 0;
-	for ( i = 0; common[i] != 0; i++ ) b[i] = common[i];
-	b[i] = 0;
+	b = cm_dup(common);
+	if ( b == NULL ) {
+		cm_no_memory();
+		return;
+	}
 	con_fold(b);
-	for ( i = 0; a[i] != 0 && a[i] == b[i]; i++ ) ;
-	if ( a[i] != 0 ) return;
+	for ( i = 0; pre[i] != 0 && pre[i] == b[i]; i++ ) ;
+	if ( pre[i] != 0 ) return;
 	ninput = ws;
 	con_insert(common, (INT)strlen((CONST char *)common));
+}
+
+/* ---------------------------------------------------------------- 全画面表示 */
+
+/*
+ * The window made the size of the screen above the message line, or put
+ * back where it stood: the desktop keeps the place, as for a double press
+ * on the window's corner, and says which it did (DT_F_FULL). With ask
+ * set, nothing is changed and only the state is told. The request and
+ * its answer are in static room, for the console keeps no heap. The
+ * window's redraw event that follows the new size is read by the loop.
+ * TRUE when the desktop answered, *p_full whether the window is full now.
+ */
+LOCAL BOOL full_ask( BOOL ask, BOOL *p_full )
+{
+	static T_DTREQ	rq;
+	static UB	msg[sizeof(T_DTANS) + 256];
+	TS_UUID		d, reply;
+	T_OBCRE		c;
+	SZ		asz = 0;
+	ID		k, ka;
+	BOOL		ok = FALSE;
+	ER		er;
+
+	if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK ) return FALSE;
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &reply) < E_OK ) return FALSE;
+	ka = ob_opn_obj(&reply, OB_OP_READ | OB_O_NOWAIT);
+	if ( ka <= 0 ) {
+		(void)ob_del_obj(&reply);
+		return FALSE;
+	}
+	memset(&rq, 0, sizeof(rq));
+	rq.req = DT_RQ_FULL;
+	rq.seq = 1;
+	rq.reply = reply;
+	rq.win = win.win;
+	rq.flags = ask ? DT_F_ASK : 0;
+	k = ob_opn_obj(&d, OB_OP_WRITE);
+	er = ( k > 0 ) ? ob_wri_rec(k, 0, 0, &rq, sizeof(rq), &asz) : (ER)k;
+	if ( k > 0 ) ob_cls_obj(k);
+	if ( er >= E_OK ) {
+		er = ob_rea_tmo(ka, 0, 0, msg, sizeof(msg), &asz, ask ? 1000 : 5000);
+		if ( er >= E_OK && asz >= sizeof(T_DTANS) && ((T_DTANS *)msg)->er >= E_OK ) {
+			*p_full = (BOOL)( ( ((T_DTANS *)msg)->flags & DT_F_FULL ) != 0 );
+			ok = TRUE;
+		}
+	}
+	ob_cls_obj(ka);
+	(void)ob_del_obj(&reply);
+	return ok;
+}
+
+LOCAL void fullscreen( void )
+{
+	BOOL	full;
+
+	if ( full_ask(FALSE, &full) ) {
+		vtfull = TRUE;
+	}
+}
+
+/* ---------------------------------------------------------------- the tray */
+
+/* A stretch of what the window shows: the program's screen, or the lines */
+LOCAL BOOL taken( void )
+{
+	return vtmode ? vt.sel : term.sel;
+}
+
+/* トレーへ複写: the stretch into the tray; taken, it is shown no longer */
+LOCAL void copy( void )
+{
+	if ( vtmode ) {
+		if ( lt_vt_copy(&vt) >= E_OK ) lt_vt_sel_clear(&vt);
+	} else if ( lt_copy(&term) >= E_OK ) {
+		lt_sel_clear(&term);
+	}
+}
+
+/* A piece of what is pasted, to the program: what it writes back read meanwhile, so that neither waits */
+LOCAL void put_pty( void *arg, CONST UB *s, INT n )
+{
+	vt_typed(s, n);
+	(void)vt_pump();
+}
+
+LOCAL void put_line( void *arg, CONST UB *s, INT n )
+{
+	con_insert(s, n);
+}
+
+/* Whether トレーから複写 has somewhere to go: the program on the pty, or the line typed */
+LOCAL BOOL may_paste( void )
+{
+	return (BOOL)( ( vtmode || !job_running() ) && lt_tray_text_in() );
+}
+
+/* トレーから複写: the tray's text to the program on the pty, or into the line typed */
+LOCAL void paste( void )
+{
+	if ( vtmode ) {
+		(void)lt_vt_paste_tray(&vt, put_pty, NULL);
+	} else if ( !job_running() ) {
+		(void)lt_paste_line(put_line, NULL);
+		term.back = 0;
+	}
+}
+
+/* 〈開く〉: the address at x, y, or in the stretch */
+LOCAL void open_link( INT x, INT y )
+{
+	if ( vtmode ) (void)lt_vt_open_at(&vt, x, y);
+	else (void)lt_open_at(&term, x, y);
+}
+
+LOCAL BOOL can_open( INT x, INT y )
+{
+	if ( taken() ) return TRUE;
+	return (BOOL)( ( vtmode ? lt_vt_link_xy(&vt, x, y, NULL, 0) : lt_link_xy(&term, x, y, NULL, 0) ) > 0 );
 }
 
 /* ---------------------------------------------------------------- input */
@@ -787,8 +1060,23 @@ LOCAL void key( CONST T_OBNTM *m, BOOL *p_done )
 		*p_done = TRUE;			/* 閉じる, the window menu's letter */
 		return;
 	}
-	if ( ( m->code == KEY_PGUP || m->code == KEY_PGDN ) && shift ) {
-		lt_wind(&term, ( m->code == KEY_PGUP ) ? 10 : -10);
+	if ( ctrl && wm_key_cmd(m->code) == KEY_L ) {
+		fullscreen();			/* 全画面表示, the window menu's letter */
+		return;
+	}
+	if ( ( m->code == KEY_PGUP || m->code == KEY_PGDN ) && shift && !( vtmode && vt.alt ) ) {
+		/* the record wound back or on: a screen's height but a row on the program's screen */
+		if ( vtmode ) lt_vt_wind(&vt, ( m->code == KEY_PGUP ) ? vt.rows - 1 : -( vt.rows - 1 ));
+		else lt_wind(&term, ( m->code == KEY_PGUP ) ? 10 : -10);
+		return;
+	}
+	/* トレーへ複写 and トレーから複写, the keys of 〈編集〉; Ctrl+C with nothing taken is as it was */
+	if ( ctrl && wm_key_cmd(m->code) == KEY_C && taken() ) {
+		copy();
+		return;
+	}
+	if ( ctrl && wm_key_cmd(m->code) == KEY_V ) {
+		paste();
 		return;
 	}
 	if ( vtmode ) {
@@ -828,9 +1116,11 @@ LOCAL void key( CONST T_OBNTM *m, BOOL *p_done )
 		if ( hat >= nhist ) {
 			hat = nhist;
 			ninput = 0;
+			input[0] = 0;
 		} else {
-			memcpy(input, hist[hat], CON_LINE_MAX);
-			ninput = (INT)strlen((CONST char *)input);
+			ninput = 0;
+			input[0] = 0;
+			con_insert(hist[hat], (INT)strlen((CONST char *)hist[hat]));
 		}
 		break;
 	default:
@@ -868,15 +1158,35 @@ LOCAL void menu( CONST T_OBNTM *m, BOOL *p_done )
 		return;
 	}
 	(void)mn_chg_atr(mid, NULL, "follow", follow ? MN_TICK : 0);
+	(void)mn_chg_atr(mid, NULL, "copy", taken() ? 0 : MN_GREY);
+	(void)mn_chg_atr(mid, NULL, "paste", may_paste() ? 0 : MN_GREY);
+	(void)mn_chg_atr(mid, NULL, "openlink", can_open(m->x, m->y) ? 0 : MN_GREY);
+	lt_tray_menu(mid);
+	{
+		BOOL	full = FALSE;
+
+		(void)full_ask(TRUE, &full);
+		(void)mn_chg_atr(mid, NULL, "fullscreen", full ? MN_TICK : 0);
+	}
 	if ( mn_pop_men(mid, win.kw, m->x, m->y, m->when, &sel) >= E_OK ) {
 		if ( is_code(&sel, "close") ) {
 			*p_done = TRUE;
+		} else if ( lt_tray_cmd(&sel) ) {
+			/* 〈トレー〉: the level in hand chosen, or the tray emptied */
+		} else if ( is_code(&sel, "copy") ) {
+			copy();
+		} else if ( is_code(&sel, "paste") ) {
+			paste();
+		} else if ( is_code(&sel, "openlink") ) {
+			open_link(m->x, m->y);
 		} else if ( is_code(&sel, "clear") ) {
 			lt_clear(&term);
 		} else if ( is_code(&sel, "history") ) {
 			lt_clear(&term);
 			logpos = 0;
 			(void)take_log();
+		} else if ( is_code(&sel, "fullscreen") ) {
+			fullscreen();
 		} else if ( is_code(&sel, "follow") ) {
 			follow = (BOOL)!follow;
 			if ( follow ) term.back = 0;
@@ -913,9 +1223,14 @@ int main( void )
 	ID	klog = 0;
 
 	lt_clear(&term);
+	vt.on_clip = lt_clip_osc52;		/* kept by lt_vt_init */
+	if ( !input_room(0) ) {
+		DLOG(APP, (CONST UB *)"console: no memory for the line\n");
+		return 1;
+	}
 	box_init();
 	if ( lt_open(&win, "コンソール", win_json) < E_OK ) {
-		tm_putstring((CONST UB *)"console: no window\n");
+		DLOG(APP, (CONST UB *)"console: no window\n");
 		return 1;
 	}
 	job_port(win.port);
@@ -951,15 +1266,22 @@ int main( void )
 					menu(&m, &done);
 				} else {
 					ime_press();
-					(void)lt_pointer(&term, &m);
+					if ( vtmode ) {
+						(void)lt_vt_pointer(&vt, &m, vt_report, NULL);
+					} else {
+						(void)lt_pointer(&term, &m);
+						(void)lt_select(&term, &m);
+					}
 				}
 				again = TRUE;
 				break;
 			case OB_E_MOVE:
 			case OB_E_RELEASE:
+				if ( vtmode ? lt_vt_pointer(&vt, &m, vt_report, NULL) : lt_select(&term, &m) ) again = TRUE;
+				break;
 			case OB_E_WHEEL:
 			case OB_E_SCROLL:
-				if ( lt_pointer(&term, &m) ) again = TRUE;
+				if ( vtmode ? lt_vt_pointer(&vt, &m, vt_report, NULL) : lt_pointer(&term, &m) ) again = TRUE;
 				break;
 			case OB_E_KEY:
 				key(&m, &done);

@@ -31,11 +31,15 @@ typedef struct {
 	TS_UUID	obj;			/* save: the root. restore: the cabinet the root is
 					   linked into, 0 for the first one */
 	UB	path[256];		/* save: the directory the volumes go to, "" for
-					   objects. restore: the file of the first volume */
+					   objects. restore: the file of the first volume, ""
+					   for the volume object into */
 	UD	capacity;		/* save: bytes a volume holds, 0 as much as there is */
 	UB	base[64];		/* save: the volumes' name after "N・", "" the root's */
 	TS_UUID	into;			/* save to objects: the cabinet the volumes are linked
-					   into and made on the volume of, 0 the first */
+					   into and made on the volume of, 0 the first.
+					   restore with no path: the object that holds the
+					   volume (one volume, as a volume object or an object
+					   taken in holds it) */
 	TS_UUID	objparent;		/* save: where obj is linked from, for a restore to
 					   put it back; 0 not known */
 	INT	nroot;			/* save: more roots after obj */

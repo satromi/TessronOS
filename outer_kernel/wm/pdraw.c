@@ -343,6 +343,8 @@ EXPORT T_WMNAMES *pd_names_new( INT n )
 		nm->len = 0;
 		nm->ncol = 0;
 		nm->colfid = 0;
+		nm->nat = NULL;
+		nm->natcap = 0;
 		nm->off = NULL;
 		nm->noff = 0;
 		nm->b[0] = 0;
@@ -367,9 +369,16 @@ EXPORT T_WMNAMES *pd_names_dup( CONST T_WMNAMES *nm, ER *p_er )
 	knl_memcpy(c->b, nm->b, nm->len);
 	c->b[nm->len] = 0;
 	c->len = nm->len;
-	c->ncol = nm->ncol;
-	c->colfid = nm->colfid;
-	for ( k = 0; k < PD_COL_MAX; k++ ) c->nat[k] = nm->nat[k];
+	/* what the columns measured goes with the copy when it can, else the copy measures them again */
+	if ( nm->ncol > 0 && nm->nat != NULL ) {
+		c->nat = (INT *)Kmalloc((SZ)nm->ncol * sizeof(INT));
+		if ( c->nat != NULL ) {
+			for ( k = 0; k < nm->ncol; k++ ) c->nat[k] = nm->nat[k];
+			c->natcap = nm->ncol;
+			c->ncol = nm->ncol;
+			c->colfid = nm->colfid;
+		}
+	}
 	if ( nm->off != NULL && nm->noff > 0 ) {
 		c->off = (UW *)Kmalloc((SZ)nm->noff * sizeof(UW));
 		if ( c->off == NULL ) {
@@ -388,6 +397,9 @@ EXPORT void pd_names_free( T_WMNAMES *nm )
 	if ( nm != NULL ) {
 		if ( nm->off != NULL ) {
 			Kfree(nm->off);
+		}
+		if ( nm->nat != NULL ) {
+			Kfree(nm->nat);
 		}
 		Kfree(nm);
 	}
@@ -529,20 +541,68 @@ LOCAL void lamp( INT gid, INT l, INT t, INT b, INT sel, BOOL off, BOOL held, UIN
  * also drawn clipped to it, so that letters a scale draws a little
  * wider than they measure still stay inside.
  */
-#define COL_MAX		PD_COL_MAX	/* columns a row is parted into, at most */
+#define COL_KEEP	16		/* columns kept in a PDCOLS itself; more are allocated */
 #define COL_GAP		( MARGIN / 2 )	/* between two columns */
 #define COL_END		( MARGIN / 2 )	/* left free at the right of the row */
 
+/*
+ * A row's columns: x, w and right point into the room of the PDCOLS for
+ * up to COL_KEEP of them, and to memory of their own for more (cols_free
+ * lets it go). A row whose columns cannot be allocated is drawn as one
+ * column (n 1), its tabs and all.
+ */
 typedef struct {
 	INT	n;			/* how many columns */
-	INT	x[COL_MAX];		/* where each starts, from the row's first letter */
-	INT	w[COL_MAX];		/* how wide each is */
-	BOOL	right[COL_MAX];		/* its letters set against its right end */
+	INT	*x;			/* where each starts, from the row's first letter */
+	INT	*w;			/* how wide each is */
+	BOOL	*right;			/* its letters set against its right end */
+	INT	kx[COL_KEEP], kw[COL_KEEP];
+	BOOL	kr[COL_KEEP];
+	BOOL	big;			/* x, w and right allocated */
 } PDCOLS;
+
+LOCAL void cols_free( PDCOLS *c )
+{
+	if ( c->big ) {
+		Kfree(c->x);
+		Kfree(c->w);
+		Kfree(c->right);
+		c->big = FALSE;
+	}
+	c->x = c->kx;
+	c->w = c->kw;
+	c->right = c->kr;
+}
+
+/* Room for n columns; FALSE when there is not the memory (then room for one) */
+LOCAL BOOL cols_room( PDCOLS *c, INT n )
+{
+	c->big = FALSE;
+	c->x = c->kx;
+	c->w = c->kw;
+	c->right = c->kr;
+	if ( n <= COL_KEEP ) {
+		return TRUE;
+	}
+	c->x = (INT *)Kmalloc((SZ)n * sizeof(INT));
+	c->w = (INT *)Kmalloc((SZ)n * sizeof(INT));
+	c->right = (BOOL *)Kmalloc((SZ)n * sizeof(BOOL));
+	if ( c->x == NULL || c->w == NULL || c->right == NULL ) {
+		if ( c->x != NULL ) Kfree(c->x);
+		if ( c->w != NULL ) Kfree(c->w);
+		if ( c->right != NULL ) Kfree(c->right);
+		c->x = c->kx;
+		c->w = c->kw;
+		c->right = c->kr;
+		return FALSE;
+	}
+	c->big = TRUE;
+	return TRUE;
+}
 
 LOCAL CONST UB	ellipsis[] = { 0xE2, 0x80, 0xA6, 0 };	/* … */
 
-/* How many columns n bytes of a name make: one more than its tabs, at most COL_MAX */
+/* How many columns n bytes of a name make: one more than its tabs */
 LOCAL INT col_count( CONST UB *s, INT n )
 {
 	INT	i, k = 1;
@@ -550,7 +610,7 @@ LOCAL INT col_count( CONST UB *s, INT n )
 	for ( i = 0; i < n && s[i] != 0; i++ ) {
 		if ( s[i] == 0x09 ) k++;
 	}
-	return ( k < COL_MAX ) ? k : COL_MAX;
+	return k;
 }
 
 /* Where column k (0 up) of n bytes of a name is, [*b, *e); FALSE when there is none */
@@ -565,35 +625,37 @@ LOCAL BOOL col_of( CONST UB *s, INT n, INT k, INT *b, INT *e )
 		c++;
 	}
 	*b = i;
-	/* the last column a row may have takes whatever follows, tabs and all */
-	while ( i < n && s[i] != 0 && ( s[i] != 0x09 || k == COL_MAX - 1 ) ) i++;
+	while ( i < n && s[i] != 0 && s[i] != 0x09 ) i++;
 	*e = i;
 	return TRUE;
 }
 
 /*
  * The columns laid over a row 'room' wide: from the definition's widths
- * (pt's sbw and sbf, sb_n of them) where it has them, else from nat[],
+ * (w and f of pt's fields, sb_n of them) where it has them, else from nat[],
  * the widest entry of each column.
  */
 LOCAL void cols_lay( CONST T_WMPART *pt, INT n, CONST INT *nat, INT room, PDCOLS *c )
 {
-	INT	k, avail = room - COL_GAP * ( n - 1 ), sum = 0, x = 0;
+	INT	k, avail, sum = 0, x = 0;
 
-	if ( n < 1 ) n = 1;
+	if ( n < 1 || nat == NULL ) n = 1;
+	if ( !cols_room(c, n) ) n = 1;		/* no memory for its columns: the row as one */
+	avail = room - COL_GAP * ( n - 1 );
 	if ( avail < 0 ) avail = 0;
 	c->n = n;
 	for ( k = 0; k < n; k++ ) {
 		c->w[k] = 0;
 		c->right[k] = FALSE;
 	}
-	if ( pt != NULL && pt->sb_n > 0 && WM_PT_KIND(pt->type) != SB_PARTS ) {
-		INT	flex = 0, left;
+	if ( pt != NULL && pt->sb_n > 0 && WM_PT_SB(pt) != NULL && WM_PT_KIND(pt->type) != SB_PARTS ) {
+		CONST T_WMSBF	*sb = WM_PT_SB(pt);
+		INT		flex = 0, left;
 
 		for ( k = 0; k < n; k++ ) {
-			if ( k < pt->sb_n && k < WM_SB_MAX ) {
-				c->w[k] = ( pt->sbw[k] > 0 ) ? pt->sbw[k] : 0;
-				c->right[k] = ( pt->sbf[k] & SBF_RIGHT ) != 0;
+			if ( k < pt->sb_n ) {
+				c->w[k] = ( sb[k].w > 0 ) ? sb[k].w : 0;
+				c->right[k] = ( sb[k].f & SBF_RIGHT ) != 0;
 			}
 			if ( c->w[k] == 0 ) flex++;
 			sum += c->w[k];
@@ -605,7 +667,7 @@ LOCAL void cols_lay( CONST T_WMPART *pt, INT n, CONST INT *nat, INT room, PDCOLS
 		}
 		left = avail - sum;
 		for ( k = 0; k < n && flex > 0; k++ ) {
-			if ( c->w[k] == 0 && ( k >= pt->sb_n || pt->sbw[k] <= 0 ) ) {
+			if ( c->w[k] == 0 && ( k >= pt->sb_n || sb[k].w <= 0 ) ) {
 				c->w[k] = left / flex;
 				left -= c->w[k];
 				flex--;
@@ -634,20 +696,43 @@ LOCAL void cols_lay( CONST T_WMPART *pt, INT n, CONST INT *nat, INT room, PDCOLS
 LOCAL void cols_part( CONST T_WMPART *pt, INT room, PDCOLS *c )
 {
 	T_WMNAMES	*blk = pt->names;
-	INT		nat[COL_MAX], n = 1, i, k, b, e;
+	INT		keep[COL_KEEP], *nat = keep, n = 1, i, k, b, e;
 	ID		fid = face(NULL);
 	CONST UB	*nm;
 
-	if ( blk != NULL && blk->ncol > 0 && blk->colfid == fid ) {
+	if ( blk != NULL && blk->ncol > 0 && blk->nat != NULL && blk->colfid == fid ) {
 		cols_lay(pt, blk->ncol, blk->nat, room, c);
 		return;
 	}
-	for ( k = 0; k < COL_MAX; k++ ) nat[k] = 0;
+	/* how many columns the row with the most has, then the widest entry of each column */
+	nm = pd_name(pt, 0);
+	for ( i = 0; i < pt->count && nm != NULL; i++, nm = pd_name_next(pt, nm) ) {
+		k = col_count(nm, s_len(nm, 0x7FFFFFFF));
+		if ( k > n ) n = k;
+	}
+	if ( blk != NULL && blk->natcap < n ) {
+		INT	*nn = (INT *)Kmalloc((SZ)n * sizeof(INT));
+
+		if ( nn != NULL ) {
+			if ( blk->nat != NULL ) Kfree(blk->nat);
+			blk->nat = nn;
+			blk->natcap = n;
+		}
+	}
+	if ( blk != NULL && blk->natcap >= n ) {
+		nat = blk->nat;
+	} else if ( n > COL_KEEP ) {
+		nat = (INT *)Kmalloc((SZ)n * sizeof(INT));
+		if ( nat == NULL ) {
+			cols_lay(pt, 1, NULL, room, c);	/* no memory: each row as one column */
+			return;
+		}
+	}
+	for ( k = 0; k < n; k++ ) nat[k] = 0;
 	nm = pd_name(pt, 0);
 	for ( i = 0; i < pt->count && nm != NULL; i++ ) {
 		INT	len = s_len(nm, 0x7FFFFFFF), m = col_count(nm, len);
 
-		if ( m > n ) n = m;
 		for ( k = 1; k < m; k++ ) {
 			if ( col_of(nm, len, k, &b, &e) ) {
 				INT	w = width(nm + b, e - b, 0);
@@ -657,12 +742,12 @@ LOCAL void cols_part( CONST T_WMPART *pt, INT room, PDCOLS *c )
 		}
 		nm = pd_name_next(pt, nm);
 	}
-	if ( blk != NULL ) {
+	if ( blk != NULL && nat == blk->nat ) {
 		blk->ncol = n;
 		blk->colfid = fid;
-		for ( k = 0; k < COL_MAX; k++ ) blk->nat[k] = nat[k];
 	}
 	cols_lay(pt, n, nat, room, c);
+	if ( nat != keep && ( blk == NULL || nat != blk->nat ) ) Kfree(nat);
 }
 
 /*
@@ -766,13 +851,21 @@ LOCAL void name_in( INT gid, CONST T_DPRECT *part, CONST T_DPRECT *cell, CONST U
 			 * run on over the cells after its own to the part's end, as
 			 * such names always have; only there is it cut short.
 			 */
-			INT	nat[COL_MAX], m = col_count(name, n), end = cell->right - COL_END;
+			INT	keep[COL_KEEP], *nat = keep, m = col_count(name, n), end = cell->right - COL_END;
 
 			if ( m == 1 && part->right - 4 > end ) end = part->right - 4;
+			if ( m > COL_KEEP ) {
+				nat = (INT *)Kmalloc((SZ)m * sizeof(INT));
+				if ( nat == NULL ) {
+					nat = keep;
+					m = 1;		/* no memory: the name as one column */
+				}
+			}
 			for ( k = 0; k < m; k++ ) {
 				nat[k] = col_of(name, n, k, &b, &e) ? width(name + b, e - b, 0) : 0;
 			}
 			cols_lay(NULL, m, nat, end - x, &own);
+			if ( nat != keep ) Kfree(nat);
 			cols = &own;
 		}
 		for ( k = 0; k < cols->n && col_of(name, n, k, &b, &e); k++ ) {
@@ -780,18 +873,24 @@ LOCAL void name_in( INT gid, CONST T_DPRECT *part, CONST T_DPRECT *cell, CONST U
 				    fg, lt, cell->top, cell->bottom);
 			if ( k == 0 ) uw = w;
 		}
+		if ( cols == &own ) cols_free(&own);
 	}
 	if ( now ) {
-		T_DPRECT	u;
-
-		rc(&u, x, y, x + uw, y + 2);
-		if ( off ) {
-			half_fill(gid, &u, BLACK, FALSE);
-		} else {
-			dp_fill_rect(gid, &u, BLACK);
-		}
+		pd_now_line(gid, x, y, uw, off);
 	}
 	clip_back(gid, &was);
+}
+
+EXPORT void pd_now_line( INT gid, INT x, INT y, INT w, BOOL off )
+{
+	T_DPRECT	u;
+
+	rc(&u, x, y, x + w, y + 2);
+	if ( off ) {
+		half_fill(gid, &u, BLACK, FALSE);
+	} else {
+		dp_fill_rect(gid, &u, BLACK);
+	}
 }
 
 /*
@@ -1077,15 +1176,17 @@ EXPORT INT pd_vl_at( CONST T_WMPART *pt, CONST T_DPRECT *r0, INT x, INT y )
  * two dark rows at its foot, the dark ones the whole twenty wide -- and
  * the knob's mark in its middle while the selector can be worked.
  */
-LOCAL void draw_ss_bar( INT gid, CONST T_WMPART *pt, CONST T_DPRECT *r0, INT rows )
+LOCAL void ss_bar( INT gid, CONST T_DPRECT *r0, INT n, INT first, INT rows, UINT type )
 {
 	INT	r = r0->right, t = r0->top, b = r0->bottom;
 	INT	x0 = r - 20, xl = r - 19, xa = r - 18, xb = r - 3, xr = r - 2, x1 = r - 1;
 	INT	L = ( b - 1 ) - ( t + 1 ), e, s, mid, kt, kb, cm;
-	INT	n = ( pt->count > 0 ) ? pt->count : 1, first = ( pt->top > 0 ) ? pt->top : 1;
-	INT	chi = first + rows - 1;
-	BOOL	flat = ( pt->type & ( P_INACT | P_DISABLE ) ) != 0;
+	INT	chi;
+	BOOL	flat = ( type & ( P_INACT | P_DISABLE ) ) != 0;
 
+	if ( n < 1 ) n = 1;
+	if ( first < 1 ) first = 1;
+	chi = first + rows - 1;
 	if ( L <= 0 ) {
 		return;
 	}
@@ -1103,7 +1204,7 @@ LOCAL void draw_ss_bar( INT gid, CONST T_WMPART *pt, CONST T_DPRECT *r0, INT row
 	cfill(gid, x0, b - 1, x1 + 1, b, BLACK);
 	/* the rail, sunken; its dark head the whole twenty */
 	pfill(gid, xa, t + 1, xb + 1, b - 1,
-	      ( ( pt->type & ( P_EMPHAS | P_DISABLE | P_INACT ) ) == P_EMPHAS ) ? LK_ACTPARTS : LK_SBARBACK);
+	      ( ( type & ( P_EMPHAS | P_DISABLE | P_INACT ) ) == P_EMPHAS ) ? LK_ACTPARTS : LK_SBARBACK);
 	cfill(gid, xl, t + 1, xl + 1, b - 1, dark());
 	cfill(gid, xr, t + 1, xr + 1, b - 1, light());
 	cfill(gid, x0, t + 1, x1 + 1, t + 2, dark());
@@ -1124,6 +1225,26 @@ LOCAL void draw_ss_bar( INT gid, CONST T_WMPART *pt, CONST T_DPRECT *r0, INT row
 			cfill(gid, xl, cm + 2, xr + 1, cm + 3, light());
 		}
 	}
+}
+
+LOCAL void draw_ss_bar( INT gid, CONST T_WMPART *pt, CONST T_DPRECT *r0, INT rows )
+{
+	ss_bar(gid, r0, pt->count, pt->top, rows, pt->type);
+}
+
+/* What a place y on the bar of rows shown from first of n is on: -1 the track before the knob, -2 the knob, -3 after */
+LOCAL INT ss_bar_at( CONST T_DPRECT *r, INT n, INT first, INT rows, INT y )
+{
+	INT	L = r->bottom - r->top - 2, e, s, mid, chi;
+
+	if ( n < 1 ) n = 1;
+	if ( first < 1 ) first = 1;
+	chi = first + rows - 1;
+	if ( chi > n ) chi = n;
+	knob_place(FALSE, 1, n, first, chi, L, &e, &s, &mid);
+	if ( y < r->top + 1 + e ) return -1;
+	if ( y >= r->bottom - 1 - s ) return -3;
+	return -2;
 }
 
 /* ---------------------------------------------------------------- scrolling selectors */
@@ -1154,17 +1275,11 @@ LOCAL void ss_cell( CONST T_DPRECT *r, INT i, T_DPRECT *out )
 EXPORT INT pd_ss_at( CONST T_WMPART *pt, CONST T_DPRECT *r, INT x, INT y )
 {
 	INT		rows = pd_ss_rows(pt, r), i;
-	INT		n = ( pt->count > 0 ) ? pt->count : 1;
-	INT		first = ( pt->top > 0 ) ? pt->top : 1, chi = first + rows - 1;
-	INT		L = r->bottom - r->top - 2, e, s, mid;
+	INT		first = ( pt->top > 0 ) ? pt->top : 1;
 	T_DPRECT	c;
 
 	if ( x >= r->right - PD_SS_BAR ) {
-		if ( chi > n ) chi = n;
-		knob_place(FALSE, 1, n, first, chi, L, &e, &s, &mid);
-		if ( y < r->top + 1 + e ) return -1;
-		if ( y >= r->bottom - 1 - s ) return -3;
-		return -2;
+		return ss_bar_at(r, pt->count, first, rows, y);
 	}
 	for ( i = 0; i < rows; i++ ) {
 		ss_cell(r, i, &c);
@@ -1241,6 +1356,7 @@ LOCAL void draw_scroll( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 			dp_frame_rect(gid, &f, wm_look(LK_ACTPARTSCOL), 1);
 		}
 	}
+	cols_free(&cols);
 }
 
 /* ---------------------------------------------------------------- boxes */
@@ -1465,10 +1581,12 @@ LOCAL void draw_box( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
  * The pieces of a box of fields, laid out along the line: the fields
  * in their order, each as wide as its letters; the words between, as
  * wide as they are. Where each starts is measured from the box's left
- * less three.
+ * less three. There are as many as the label has runs of hashes and of
+ * words between them: sb_items lays them in a table of its own (Kfree
+ * it), and works out the fields' widths and how many there are, the
+ * table of fields given room for them. NULL with *p_n 0 when there is
+ * not the memory: the box then shows its frame alone.
  */
-#define SB_ITEM_MAX	( 2 * WM_SB_MAX + 2 )
-
 typedef struct {
 	INT	field;			/* the field's number, or -1 for words */
 	INT	at, n;			/* words: where in the label, how many bytes */
@@ -1476,36 +1594,52 @@ typedef struct {
 	INT	dx, w;
 } SBITEM;
 
-LOCAL INT sb_items( T_WMPART *pt, SBITEM *it )
+LOCAL SBITEM *sb_items( T_WMPART *pt, INT *p_n )
 {
-	INT	i = 0, k = 0, f = 0, x = 0;
-	INT	digit = width((CONST UB *)"0", 1, 0);
-	CONST UB *s = pt->label;
+	INT		i = 0, k = 0, f = 0, x = 0, room = 1, nf = 0;
+	INT		digit = width((CONST UB *)"0", 1, 0);
+	CONST UB	*s = WM_PT_LABEL_S(pt);
+	SBITEM		*it;
+	T_WMSBF		*sb;
 
-	while ( i < WM_LABEL_MAX && s[i] != 0 && k < SB_ITEM_MAX ) {
+	*p_n = 0;
+	/* the pieces counted: a hash after anything else starts a field, anything else after a hash words */
+	for ( i = 0; s[i] != 0; i++ ) {
+		if ( i == 0 || ( s[i] == '#' ) != ( s[i - 1] == '#' ) ) {
+			room++;
+			if ( s[i] == '#' ) nf++;
+		}
+	}
+	it = (SBITEM *)Kmalloc(sizeof(SBITEM) * (SZ)room);
+	sb = ( nf > 0 ) ? wm_part_sb_room(pt, nf) : WM_PT_SB(pt);
+	if ( it == NULL || ( nf > 0 && sb == NULL ) ) {
+		if ( it != NULL ) Kfree(it);
+		return NULL;
+	}
+	s = WM_PT_LABEL_S(pt);		/* the table may have made the long words: the label read again */
+	i = 0;
+	while ( s[i] != 0 && k < room ) {
 		if ( s[i] == '#' ) {
 			INT	run = 0;
 
-			while ( i < WM_LABEL_MAX && s[i] == '#' ) {
+			while ( s[i] == '#' ) {
 				run++;
 				i++;
 			}
-			if ( f < WM_SB_MAX ) {
-				it[k].field = f;
-				it[k].chars = run;
-				it[k].dx = x;
-				/* a field of numbers as wide as its digits, of names as its letters */
-				it[k].w = run * ( ( f < WM_SB_MAX && ( pt->sbf[f] & SBF_NAMES ) ) ? PD_FH : digit );
-				pt->sbw[f] = run;
-				x += it[k].w;
-				k++;
-				f++;
-			}
+			it[k].field = f;
+			it[k].chars = run;
+			it[k].dx = x;
+			/* a field of numbers as wide as its digits, of names as its letters */
+			it[k].w = run * ( ( sb[f].f & SBF_NAMES ) ? PD_FH : digit );
+			sb[f].w = run;
+			x += it[k].w;
+			k++;
+			f++;
 			continue;
 		}
 		it[k].field = -1;
 		it[k].at = i;
-		while ( i < WM_LABEL_MAX && s[i] != 0 && s[i] != '#' ) {
+		while ( s[i] != 0 && s[i] != '#' ) {
 			i += u8len(s + i);
 		}
 		it[k].n = i - it[k].at;
@@ -1515,7 +1649,8 @@ LOCAL INT sb_items( T_WMPART *pt, SBITEM *it )
 		k++;
 	}
 	pt->sb_n = f;
-	return k;
+	*p_n = k;
+	return it;
 }
 
 LOCAL INT sb_ymar( CONST T_DPRECT *r )
@@ -1526,14 +1661,15 @@ LOCAL INT sb_ymar( CONST T_DPRECT *r )
 /* A field's letters: its number, with noughts to its width when asked, or its name */
 LOCAL INT sb_text( CONST T_WMPART *pt, INT f, INT chars, UB *out, INT max )
 {
-	INT	v = pt->sbv[f], n;
+	CONST T_WMSBF *sb = WM_PT_SB(pt);
+	INT	v = sb[f].v, n;
 
 	out[0] = 0;
 	if ( pt->type & P_BLANK ) {
 		return 0;
 	}
-	if ( pt->sbf[f] & SBF_NAMES ) {
-		CONST UB *nm = pd_name_at(pt, pt->sbpool[f], v);
+	if ( sb[f].f & SBF_NAMES ) {
+		CONST UB *nm = pd_name_at(pt, sb[f].pool, v);
 
 		n = s_len(nm, max - 1);
 		if ( n > 0 ) {
@@ -1543,7 +1679,7 @@ LOCAL INT sb_text( CONST T_WMPART *pt, INT f, INT chars, UB *out, INT max )
 		return n;
 	}
 	n = num_text(v, out, max);
-	if ( ( ( pt->type & P_ZERO ) || ( pt->sbf[f] & SBF_ZERO ) ) && n < chars && chars < max - 1 ) {
+	if ( ( ( pt->type & P_ZERO ) || ( sb[f].f & SBF_ZERO ) ) && n < chars && chars < max - 1 ) {
 		INT	z = chars - n, j;
 
 		for ( j = n; j >= 0; j-- ) out[j + z] = out[j];
@@ -1555,8 +1691,8 @@ LOCAL INT sb_text( CONST T_WMPART *pt, INT f, INT chars, UB *out, INT max )
 
 EXPORT INT pd_sb_at( T_WMPART *pt, CONST T_DPRECT *r, INT x, INT y, INT *p_half )
 {
-	SBITEM	it[SB_ITEM_MAX];
-	INT	k, n = sb_items(pt, it), best = -1;
+	INT	k, n, best = -1, hit = -1;
+	SBITEM	*it = sb_items(pt, &n);
 	INT	ybot = r->bottom - sb_ymar(r) + 1;
 
 	*p_half = 0;
@@ -1573,10 +1709,12 @@ EXPORT INT pd_sb_at( T_WMPART *pt, CONST T_DPRECT *r, INT x, INT y, INT *p_half 
 			if ( it[k].field == pt->sb_at && y >= ybot ) {
 				*p_half = ( x < ( x0 + ( x0 + it[k].w ) + 1 ) / 2 ) ? -2 : -1;
 			}
-			return it[k].field;
+			hit = it[k].field;
+			break;
 		}
 	}
-	return best;
+	if ( it != NULL ) Kfree(it);
+	return ( hit >= 0 ) ? hit : best;
 }
 
 /*
@@ -1591,7 +1729,8 @@ EXPORT INT pd_sb_at( T_WMPART *pt, CONST T_DPRECT *r, INT x, INT y, INT *p_half 
 LOCAL void draw_serial( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 {
 	INT		gid = c->gid, k, n;
-	SBITEM		it[SB_ITEM_MAX];
+	SBITEM		*it;
+	CONST UB	*lab;
 	BOOL		off = ( pt->type & ( P_DISABLE | P_INACT ) ) != 0;
 	UW		fg = wm_look(off ? LK_INACTPARTSCOL : LK_ACTPARTSCOL);
 	INT		fr = ( pt->type & P_NOFRAME ) ? 0 : ( pt->type & P_EMPHAS ) ? 3 : 1;
@@ -1600,7 +1739,8 @@ LOCAL void draw_serial( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 	T_DPRECT	in, was;
 	UB		buf[WM_LABEL_MAX];
 
-	n = sb_items(pt, it);
+	it = sb_items(pt, &n);
+	lab = WM_PT_LABEL_S(pt);
 	pfill(gid, r->left, r->top, r->right, r->bottom, LK_INACTPARTS);
 	box_frame(gid, pt, r);
 	box_inside(pt, r, &in);
@@ -1609,7 +1749,7 @@ LOCAL void draw_serial( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 		INT	x0 = r->left + 3 + it[k].dx, xr = x0 + it[k].w + 1;
 
 		if ( it[k].field < 0 ) {
-			(void)text(gid, x0, base, pt->label + it[k].at, it[k].n, 0, fg);
+			(void)text(gid, x0, base, lab + it[k].at, it[k].n, 0, fg);
 			continue;
 		}
 		if ( c->focus && !off && it[k].field == pt->sb_at ) {
@@ -1635,7 +1775,7 @@ LOCAL void draw_serial( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 			if ( m <= 0 ) {
 				continue;
 			}
-			if ( !( pt->sbf[f] & ( SBF_NAMES | SBF_LEFT ) ) ) {
+			if ( !( WM_PT_SB(pt)[f].f & ( SBF_NAMES | SBF_LEFT ) ) ) {
 				INT	tw = width(buf, m, 0);
 
 				if ( xr - 1 - tw > x0 ) {
@@ -1647,6 +1787,7 @@ LOCAL void draw_serial( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 	}
 	(void)top;
 	clip_back(gid, &was);
+	if ( it != NULL ) Kfree(it);
 }
 
 /* ---------------------------------------------------------------- tags */
@@ -1656,7 +1797,7 @@ typedef struct {
 	INT		sub;		/* -1 an upper tag with a lower row, 0 an upper tag
 					   alone, above nought a lower tag: its upper tag's
 					   place + 1 */
-	INT		row;		/* which upper tag with a lower row (for sbv), -1 */
+	INT		row;		/* which upper tag with a lower row (its field's v), -1 */
 	CONST UB	*name;
 	T_DPRECT	r;		/* the letters' box */
 } PDTAG;
@@ -1770,8 +1911,8 @@ LOCAL INT tag_layout( CONST T_WMPART *pt, PDTAG *t )
 	}
 	/* an upper tag with a lower row stands for the tag last shown in it */
 	for ( k = 0; k < i; k++ ) {
-		if ( t[k].sub < 0 && t[k].row >= 0 && t[k].row < WM_SB_MAX && pt->sbv[t[k].row] > 0 ) {
-			t[k].num = pt->sbv[t[k].row];
+		if ( t[k].sub < 0 && t[k].row >= 0 && t[k].row < WM_PT_SBROOM(pt) && WM_PT_SB(pt)[t[k].row].v > 0 ) {
+			t[k].num = WM_PT_SB(pt)[t[k].row].v;
 		}
 	}
 	return i;
@@ -1907,11 +2048,24 @@ LOCAL void draw_tag( INT gid, CONST T_WMPART *pt, CONST PDTAG *e, CONST T_DPRECT
 LOCAL void draw_tags( T_WMPART *pt, CONST T_DPRECT *F, T_PDCTX *c )
 {
 	INT		gid = c->gid, n, k, w, lower = -1;
+	INT		ox = F->left - pt->r.left, oy = F->top - pt->r.top;
 	PDTAG		*t;
-	T_DPRECT	I = pt->inner, I2 = pt->inner, top;
+	T_DPRECT	I = pt->inner, I2, top;
 	T_DPPAT		fr;
 
+	/*
+	 * the tags and the sheet are laid out in the panel's coordinates, as
+	 * the definition has them; F is in the work area's: moved as far as
+	 * the panel stands from the work area's corner
+	 */
 	t = tags(pt, &n);
+	for ( k = 0; k < n; k++ ) {
+		t[k].r.left += ox;  t[k].r.right += ox;
+		t[k].r.top += oy;   t[k].r.bottom += oy;
+	}
+	I.left += ox;  I.right += ox;
+	I.top += oy;   I.bottom += oy;
+	I2 = I;
 	I2.top += PD_FH + 10;
 	/* the frame as wide as the widest of the sides the tags do not stand on */
 	if ( ( pt->type & P_DOWN ) != 0 ) {
@@ -2062,8 +2216,11 @@ EXPORT INT pd_tag_show( T_WMPART *pt, INT num )
 		if ( t[k].sub > 0 ) {
 			INT	up = t[k].sub - 1;
 
-			if ( t[up].row >= 0 && t[up].row < WM_SB_MAX ) {
-				pt->sbv[t[up].row] = num;
+			/* kept for the row however many rows there are; without the memory the row starts again at its first */
+			T_WMSBF	*sb = ( t[up].row >= 0 ) ? wm_part_sb_room(pt, t[up].row + 1) : NULL;
+
+			if ( sb != NULL ) {
+				sb[t[up].row].v = num;
 			}
 		}
 		if ( num == pt->value ) {
@@ -2080,158 +2237,156 @@ EXPORT INT pd_tag_show( T_WMPART *pt, INT num )
 
 /* ---------------------------------------------------------------- candidates */
 
-/*
- * The candidates of a conversion listed under the box, or over it when
- * there is no room below: a white box framed in the dark line, a row
- * for each with its number, the one chosen turned over.
- */
-EXPORT void pd_cands( INT gid, CONST T_DPRECT *r, T_PDCONV *cv, INT h )
+#define CAND_RH		( PD_FH + 6 )	/* a row of the list */
+
+/* Row k of a list: its number, a stop, then the name; how many bytes, at most PD_CONV_TEXT + 2 */
+LOCAL INT cand_label( INT k, CONST UB *s, UB *row )
 {
-	CONST UB	*s = cv->cand;
+	INT	n = s_len(s, PD_CONV_TEXT);
+
+	row[0] = (UB)( '1' + k );
+	row[1] = '.';
+	knl_memcpy(row + 2, s, n);
+	return n + 2;
+}
+
+/*
+ * How wide the widest row of n names is, and how many rows the list
+ * keeps: the names of the page, or as many as a page holds when there
+ * are more of them than the page shows, so that the list keeps its
+ * height as its pages are turned.
+ */
+LOCAL INT cand_measure( CONST UB *names, INT n, INT total, INT *p_rows )
+{
+	UB	row[PD_CONV_TEXT + 8];
+	INT	k, w = 0, len, rows;
+
+	for ( k = 0; k < n && k < PD_CAND_ROWS; k++ ) {
+		len = cand_label(k, names, row);
+		if ( width(row, len, 0) > w ) w = width(row, len, 0);
+		names += len - 2 + 1;
+	}
+	rows = k;
+	if ( total > rows ) rows = ( total < PD_CAND_ROWS ) ? total : PD_CAND_ROWS;
+	*p_rows = rows;
+	return w;
+}
+
+/* The rows of n names from (left, top) to right, the one chosen turned over */
+LOCAL void cand_rows( INT gid, INT left, INT top, INT right, CONST UB *names, INT n, INT chosen )
+{
 	UB		row[PD_CONV_TEXT + 8];
-	INT		k, w = 0, rh = PD_FH + 6, base;
+	INT		k, len, y, base;
 	T_DPRECT	q;
 
-	if ( !cv->list || cv->ncand <= 0 ) {
-		rc(&cv->box, 0, 0, 0, 0);
-		return;
-	}
-	for ( k = 0; k < cv->ncand && k < PD_CAND_ROWS; k++ ) {
-		INT	n = s_len(s, PD_CONV_TEXT);
+	for ( k = 0; k < n && k < PD_CAND_ROWS; k++ ) {
+		BOOL	sel = (BOOL)( k == chosen );
 
-		row[0] = (UB)( '1' + k );
-		row[1] = ' ';
-		knl_memcpy(row + 2, s, n);
-		if ( width(row, n + 2, 0) > w ) {
-			w = width(row, n + 2, 0);
-		}
-		s += n + 1;
-	}
-	rc(&cv->box, r->left, r->bottom, r->left + w + 12, r->bottom + rh * k + 4);
-	if ( cv->box.bottom > h && r->top - ( rh * k + 4 ) >= 0 ) {
-		rc(&cv->box, r->left, r->top - rh * k - 4, r->left + w + 12, r->top);
-	}
-	dp_fill_rect(gid, &cv->box, WHITE);
-	dp_frame_rect(gid, &cv->box, dark(), 1);
-	s = cv->cand;
-	for ( k = 0; k < cv->ncand && k < PD_CAND_ROWS; k++ ) {
-		INT	n = s_len(s, PD_CONV_TEXT), top = cv->box.top + 2 + k * rh;
-		BOOL	sel = (BOOL)( k == cv->chosen );
-
-		row[0] = (UB)( '1' + k );
-		row[1] = ' ';
-		knl_memcpy(row + 2, s, n);
-		base = top + ( rh + PD_FH ) / 2 - 2;
-		rc(&q, cv->box.left + 1, top, cv->box.right - 1, top + rh);
+		len = cand_label(k, names, row);
+		y = top + k * CAND_RH;
+		base = y + ( CAND_RH + PD_FH ) / 2 - 2;
+		rc(&q, left, y, right, y + CAND_RH);
 		if ( sel ) {
 			dp_fill_rect(gid, &q, wm_look(LK_ACTPARTSCOL));
 		}
-		(void)text(gid, cv->box.left + 6, base, row, n + 2, 0,
-			   sel ? WHITE : wm_look(LK_ACTPARTSCOL));
-		s += n + 1;
+		(void)text(gid, left + 5, base, row, len, 0, sel ? WHITE : wm_look(LK_ACTPARTSCOL));
+		names += len - 2 + 1;
 	}
 }
 
-/* The digits of a number, written at b: how many */
-LOCAL INT cand_num( INT v, UB *b )
+/*
+ * The foot of a list in a window of its own: a row under the names with
+ * the page marks (a triangle up for the page before, one down for the
+ * page after) at its left, each in the parts' ink or, with no page that
+ * way, in the ink of a part that cannot be worked; and at its right
+ * which of all the chosen one is, "3 / 10"
+ */
+#define CAND_MARK	16		/* the room of a page mark */
+
+/* "3 / 10": the number among all of the one chosen (from 1), and how many there are */
+LOCAL INT cand_count( INT n, INT chosen, INT first, INT total, UB *b )
 {
 	UB	t[12];
-	INT	n = 0, k = 0;
+	INT	k = 0, v, m, i;
 
-	if ( v < 0 ) v = 0;
-	do {
-		t[n++] = (UB)( '0' + v % 10 );
-		v /= 10;
-	} while ( v > 0 && n < 11 );
-	while ( n > 0 ) b[k++] = t[--n];
-	return k;
-}
-
-/* "3/42": which of how many, under the names when there are more than a page */
-LOCAL INT cand_foot( INT chosen, INT first, INT total, UB *b )
-{
-	INT	k = cand_num(( chosen >= 0 ) ? first + chosen + 1 : first + 1, b);
-
-	b[k++] = '/';
-	k += cand_num(total, b + k);
+	if ( first < 1 || total < n ) {
+		first = 1;
+		total = n;
+	}
+	for ( i = 0; i < 2; i++ ) {
+		v = ( i == 0 ) ? first + ( ( chosen >= 0 ) ? chosen : 0 ) : total;
+		m = 0;
+		do {
+			t[m++] = (UB)( '0' + v % 10 );
+			v /= 10;
+		} while ( v > 0 && m < 11 );
+		while ( m > 0 ) b[k++] = t[--m];
+		if ( i == 0 ) {
+			b[k++] = ' ';  b[k++] = '/';  b[k++] = ' ';
+		}
+	}
 	b[k] = 0;
 	return k;
 }
 
 EXPORT void pd_cand_size( CONST UB *names, INT n, INT total, INT *p_w, INT *p_h )
 {
-	CONST UB	*s = names;
-	UB		row[PD_CONV_TEXT + 8];
-	INT		k, w = 0, rh = PD_FH + 6;
+	UB	b[32];
+	INT	rows, w = cand_measure(names, n, total, &rows), len, fw;
 
-	for ( k = 0; k < n && k < PD_CAND_ROWS; k++ ) {
-		INT	len = s_len(s, PD_CONV_TEXT);
-
-		row[0] = (UB)( '1' + k );
-		row[1] = ' ';
-		knl_memcpy(row + 2, s, len);
-		if ( width(row, len + 2, 0) > w ) w = width(row, len + 2, 0);
-		s += len + 1;
-	}
-	if ( total > k ) {
-		INT	len = cand_foot(total - 1, 0, total, row);
-
-		if ( width(row, len, 0) > w ) w = width(row, len, 0);
-	}
+	len = cand_count(n, n - 1, ( total > n ) ? total - n + 1 : 1, total, b);
+	fw = 2 * CAND_MARK + 8 + width(b, len, 0);
+	if ( fw > w ) w = fw;
 	*p_w = w + 12;
-	*p_h = rh * k + 4 + ( ( total > k ) ? rh : 0 );
+	*p_h = ( rows + 1 ) * CAND_RH + 2;
+}
+
+/* The page marks' places in the foot from the top foot: the one before at the left, after it the one after */
+LOCAL void cand_marks( INT foot, T_DPRECT *up, T_DPRECT *down )
+{
+	rc(up, 4, foot, 4 + CAND_MARK, foot + CAND_RH);
+	rc(down, 4 + CAND_MARK, foot, 4 + 2 * CAND_MARK, foot + CAND_RH);
 }
 
 EXPORT void pd_cand_draw( INT gid, INT w, INT h, CONST UB *names, INT n, INT chosen, INT first, INT total )
 {
-	CONST UB	*s = names;
-	UB		row[PD_CONV_TEXT + 8];
-	INT		k, rh = PD_FH + 6, base;
-	T_DPRECT	all, q;
+	T_DPRECT	all, up, down;
+	UB		b[32];
+	INT		foot = h - 1 - CAND_RH, len, cx, cy;
+	BOOL		before, after;
 
 	rc(&all, 0, 0, w, h);
 	dp_fill_rect(gid, &all, WHITE);
-	dp_frame_rect(gid, &all, dark(), 1);
-	for ( k = 0; k < n && k < PD_CAND_ROWS; k++ ) {
-		INT	len = s_len(s, PD_CONV_TEXT), top = 2 + k * rh;
-		BOOL	sel = (BOOL)( k == chosen );
-
-		row[0] = (UB)( '1' + k );
-		row[1] = ' ';
-		knl_memcpy(row + 2, s, len);
-		base = top + ( rh + PD_FH ) / 2 - 2;
-		rc(&q, 1, top, w - 1, top + rh);
-		if ( sel ) {
-			dp_fill_rect(gid, &q, wm_look(LK_ACTPARTSCOL));
-		}
-		(void)text(gid, 6, base, row, len + 2, 0, sel ? WHITE : wm_look(LK_ACTPARTSCOL));
-		s += len + 1;
-	}
-	if ( total > k ) {
-		INT	len = cand_foot(chosen, first, total, row);
-
-		base = 2 + k * rh + ( rh + PD_FH ) / 2 - 2;
-		(void)text(gid, w - 6 - width(row, len, 0), base, row, len, 0, dark());
-	}
+	cand_rows(gid, 0, 1, w, names, n, chosen);
+	dp_line(gid, 0, foot - 1, w - 1, foot - 1, dark());
+	before = (BOOL)( first > 1 && total > n );
+	after = (BOOL)( first >= 1 && first + n - 1 < total );
+	cand_marks(foot, &up, &down);
+	cx = ( up.left + up.right ) / 2;
+	cy = ( up.top + up.bottom ) / 2;
+	tri(gid, before ? LK_ACTPARTSCOL : LK_INACTPARTSCOL, cx, cy - 5, cx - 6, cy + 5, cx + 6, cy + 5);
+	cx = ( down.left + down.right ) / 2;
+	tri(gid, after ? LK_ACTPARTSCOL : LK_INACTPARTSCOL, cx, cy + 5, cx - 6, cy - 5, cx + 6, cy - 5);
+	len = cand_count(n, chosen, first, total, b);
+	(void)text(gid, w - 6 - width(b, len, 0), foot + ( CAND_RH + PD_FH ) / 2 - 2, b, len, 0,
+		   wm_look(LK_ACTPARTSCOL));
 }
 
-EXPORT INT pd_cand_row( INT y, INT n )
+EXPORT INT pd_cand_row( INT x, INT y, INT w, INT h, INT n )
 {
-	INT	k = ( y - 2 ) / ( PD_FH + 6 );
+	T_DPRECT	up, down;
+	INT		k = ( y - 1 ) / CAND_RH, foot = h - 1 - CAND_RH;
 
-	return ( y >= 2 && k >= 0 && k < n && k < PD_CAND_ROWS ) ? k : -1;
-}
-
-EXPORT INT pd_cand_at( CONST T_PDCONV *cv, INT x, INT y )
-{
-	INT	rh = PD_FH + 6, k;
-
-	if ( !cv->list || x < cv->box.left || x >= cv->box.right
-	  || y < cv->box.top || y >= cv->box.bottom ) {
-		return -1;
+	if ( x < 0 || x >= w || y < 1 || y >= h ) {
+		return PD_CAND_NONE;
 	}
-	k = ( y - cv->box.top - 2 ) / rh;
-	return ( k >= 0 && k < cv->ncand && k < PD_CAND_ROWS ) ? k : -1;
+	if ( y >= foot ) {
+		cand_marks(foot, &up, &down);
+		if ( x >= up.left && x < up.right ) return PD_CAND_PREV;
+		if ( x >= down.left && x < down.right ) return PD_CAND_NEXT;
+		return PD_CAND_NONE;
+	}
+	return ( k >= 0 && k < n && k < PD_CAND_ROWS ) ? k : PD_CAND_NONE;
 }
 
 /* ---------------------------------------------------------------- one part */
@@ -2449,6 +2604,19 @@ EXPORT void pd_part( T_WMPART *pt, CONST T_DPRECT *r, T_PDCTX *c )
 	/* a switch that cannot be worked is veiled in a half-tone of white */
 	if ( veil && ( pt->type & P_DISABLE ) ) {
 		half_fill(c->gid, r, WHITE, TRUE);
+	}
+	/*
+	 * A switch or a button chosen with Tab (design 11.34.2): framed inside
+	 * its edge in the colour of the parts that take the input, as a
+	 * scrolling selector frames the name chosen when it has the keys
+	 */
+	if ( c->focus && !( pt->type & ( P_DISABLE | P_INACT ) )
+	  && ( WM_PT_KIND(pt->type) == AS_PARTS || WM_PT_KIND(pt->type) == MS_PARTS
+	    || WM_PT_KIND(pt->type) == WS_PARTS ) && r->right - r->left > 6 && r->bottom - r->top > 6 ) {
+		T_DPRECT	f = *r;
+
+		f.left += 2;  f.top += 2;  f.right -= 2;  f.bottom -= 2;
+		dp_frame_rect(c->gid, &f, wm_look(LK_ACTPARTSCOL), 1);
 	}
 	if ( fid > 0 ) {
 		(void)fn_state_set(fid, &st);

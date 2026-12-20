@@ -1,6 +1,6 @@
 /*
  * acpi_battery.asl -- a battery, an AC adapter and a lid for QEMU, which has none
- * (docs/tessronos/03-platform.md 3.10.6): given to QEMU with
+ * (docs/design/03-platform.md 3.10.6): given to QEMU with
  *   iasl -p /tmp/acpi_battery acpi_battery.asl
  *   qemu-system-x86_64 ... -acpitable file=/tmp/acpi_battery.aml
  * The battery's remaining capacity goes down 100 mWh each time _BST is

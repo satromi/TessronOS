@@ -1,0 +1,86 @@
+# 音量ミキサー with more programs than the panel has rows (design 11.6, 8.12, 10.6.4),
+# for tools/ui_run.py with --wav F (and tools/x64/ui_run64.py): twelve programs play
+# (SVCPROG.ELF's tone, 40 seconds each). The screen is first made 1280x1024 with
+# システム環境設定's 画面サイズ (the window at 160,80: 画面サイズ／色数 at 206,181,
+# 表示 at 706,184, 1280x1024 the sixth of the sizes at 300,300, 設定 at 706,554;
+# the desktop's question answered with Enter; its title pressed at 470,94 before
+# it is closed), so that the mixer's window can be
+# made taller than the ten rows of the panel's definition fill. The panel has ten
+# rows as it opens and the window opens with five; every program is in the list,
+# and the window's scroll bar winds it to the last ones: the wheel, far toward the
+# person, leaves the last five in the rows, the twelfth program among them. The
+# window is at 200,100,788,712, its corner at 784,708: pulled down 280 to 988 the
+# work area has room for twelve rows (366 + 12 x 40 + 8), and the mixer copies the
+# first row twice (wm_panel_clone) so that all twelve programs stand in the rows
+# at once, from the first.
+open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
+expect sysenv: ready
+wait 800
+win システム環境設定
+click 206 181
+wait 300
+click 706 184
+expect sysenv: screen page 1280x800
+wait 500
+click 300 300
+expect sysenv: screen size chosen 1280x1024
+wait 300
+click 706 554
+expect wm: screen 1280 x 800 -> 1280 x 1024
+wait 1500
+key 28
+expect the screen of 1280x1024
+wait 800
+# the keys back to システム環境設定 (the question had them), and it closed
+click 470 94
+key 08 01
+expect sysenv: closed
+wait 800
+open 01a0d8c4-5440-7a51-8c62-7e8f90a15440
+expectin 90 sndmix: ready
+expect sndmix: the panel has 10 rows
+run /boot/SVCPROG.ELF 38 300 40000
+keep p1
+run /boot/SVCPROG.ELF 38 400 40000
+keep p2
+run /boot/SVCPROG.ELF 38 500 40000
+keep p3
+run /boot/SVCPROG.ELF 38 600 40000
+keep p4
+run /boot/SVCPROG.ELF 38 700 40000
+keep p5
+run /boot/SVCPROG.ELF 38 800 40000
+keep p6
+run /boot/SVCPROG.ELF 38 900 40000
+keep p7
+run /boot/SVCPROG.ELF 38 1000 40000
+keep p8
+run /boot/SVCPROG.ELF 38 1100 40000
+keep p9
+run /boot/SVCPROG.ELF 38 1200 40000
+keep p10
+run /boot/SVCPROG.ELF 38 1300 40000
+keep p11
+run /boot/SVCPROG.ELF 38 1400 40000
+keep p12
+wait 300
+expect sndmix: rows 5 from 0 of 12, pid {p1} first
+win 音量ミキサー
+shot mixm_open
+# the wheel toward the person, further than the list goes: the last five rows
+move 500 300
+wheel -20
+expect sndmix: rows 5 from 7 of 12, pid {p8} first
+wait 500
+shot mixm_last
+# taller than the definition's ten rows: two rows copied, every program in a row
+drag 784 708 784 988
+expect sndmix: the panel has 12 rows
+expect sndmix: rows 12 from 0 of 12, pid {p1} first
+wait 800
+shot mixm_tall
+key 08 01
+wait 500
+absent sndmix: no memory for the rows
+absent sndmix: no more rows
+absent !OACV!

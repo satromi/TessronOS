@@ -219,22 +219,26 @@ LOCAL void test_el0_fault_contained( void )
 #if TS_NETSTACK_NETBSD
 IMPORT UD	knl_rump_pages( void );
 #endif
+IMPORT UD	knl_sstk_kept_pages( void );
 
 IMPORT UW	knl_pt_pruned( INT *p_waiting );
 
 LOCAL UD el0_free( void )
 {
-#if TS_NETSTACK_NETBSD
-	UD	r, f;
+	UD	r = 0, k, f;
 
 	do {
+#if TS_NETSTACK_NETBSD
 		r = knl_rump_pages();
-		f = knl_pf_free_count(-1);
-	} while ( knl_rump_pages() != r );
-	return f + r;
-#else
-	return knl_pf_free_count(-1);
 #endif
+		k = knl_sstk_kept_pages();
+		f = knl_pf_free_count(-1);
+	} while (
+#if TS_NETSTACK_NETBSD
+		  knl_rump_pages() != r ||
+#endif
+		  knl_sstk_kept_pages() != k );
+	return f + r + k;
 }
 
 LOCAL void test_el0_stack_churn( void )

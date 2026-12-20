@@ -4,11 +4,10 @@
 <p>ユーザ環境設定のウインドウのパネルと、尋ねるパネルの定義。</p>
 </document>
 <databox>
-<panel num="1" rect="0,0,580,528" title="ユーザ環境設定" kind="bare">
-<tags num="100" rect="0,0,580,528" inner="4,28,576,524" value="1"><tag>個人属性</tag><tag>ＰＤ属性</tag><tag>キー属性</tag><tag>表示属性</tag><tag>音属性</tag><tag>キー操作</tag></tags>
+<panel num="1" rect="0,0,580,612" title="ユーザ環境設定" kind="bare">
+<tags num="100" rect="0,0,580,612" inner="4,28,576,608" value="1"><tag>個人属性</tag><tag>ＰＤ属性</tag><tag>キー属性</tag><tag>表示属性</tag><tag>音属性</tag><tag>キー操作</tag></tags>
 <text sheet="1" x="16" y="63">使用者：</text>
-<box num="1" sheet="1" rect="184,44,424,70" max="12" jp="true"/>
-<text sheet="1" x="434" y="63">（再起動後に有効）</text>
+<box num="1" sheet="1" rect="184,44,588,70" off="true"/>
 <text sheet="1" x="16" y="112">入力方式：</text>
 <select num="2" sheet="1" rect="184,76,384,136" value="1"><name>かな入力</name><name>ローマ字入力</name></select>
 <text sheet="1" x="16" y="167">漢字変換：</text>
@@ -22,9 +21,18 @@
 <text sheet="1" x="16" y="313">タイムゾーン：</text>
 <serial num="7" sheet="1" rect="184,292,484,322"><n w="16"><name>UTC-12:00 日付変更線西</name><name>UTC-11:00 サモア</name><name>UTC-10:00 ハワイ</name><name>UTC-9:00 アラスカ</name><name>UTC-8:00 太平洋（米国）</name><name>UTC-7:00 山岳部（米国）</name><name>UTC-6:00 中部（米国）</name><name>UTC-5:00 東部（米国）</name><name>UTC-4:00 大西洋</name><name>UTC-3:00 ブラジリア</name><name>UTC-2:00 中部大西洋</name><name>UTC-1:00 アゾレス</name><name>UTC 協定世界時</name><name>UTC+1:00 中央ヨーロッパ</name><name>UTC+2:00 東ヨーロッパ</name><name>UTC+3:00 モスクワ</name><name>UTC+3:30 テヘラン</name><name>UTC+4:00 ドバイ</name><name>UTC+4:30 カブール</name><name>UTC+5:00 カラチ</name><name>UTC+5:30 インド</name><name>UTC+5:45 カトマンズ</name><name>UTC+6:00 ダッカ</name><name>UTC+6:30 ヤンゴン</name><name>UTC+7:00 バンコク</name><name>UTC+8:00 北京・シンガポール</name><name>UTC+9:00 日本（東京）</name><name>UTC+9:30 アデレード</name><name>UTC+10:00 シドニー</name><name>UTC+11:00 ソロモン諸島</name><name>UTC+12:00 ニュージーランド</name><name>UTC+13:00 トンガ</name><name>UTC+14:00 ライン諸島</name></n></serial>
 <text sheet="1" x="184" y="347">［▲］［▼］キーか［変換］［無変換］で選びます</text>
-<text num="16" sheet="1" x="16" y="385">内蔵時計：</text>
-<select num="17" sheet="1" rect="184,364,464,398" across="true" value="1"><name>ローカル時刻</name><name>ＵＴＣ</name></select>
-<text num="18" sheet="1" x="184" y="423">Windowsと共用するPCはローカル時刻にします</text>
+<text num="16" sheet="1" x="16" y="519">内蔵時計：</text>
+<select num="17" sheet="1" rect="184,498,464,532" across="true" value="1"><name>ローカル時刻</name><name>ＵＴＣ</name></select>
+<text num="18" sheet="1" x="184" y="557">Windowsと共用するPCはローカル時刻にします</text>
+<text sheet="1" x="16" y="385">パスワード：</text>
+<text num="19" sheet="1" x="184" y="385">　　　　　　</text>
+<button num="20" sheet="1" rect="300,366,420,392">変更...</button>
+<text sheet="1" x="16" y="419">画面のロック：</text>
+<switch num="19180" sheet="1" rect="184,400,324,426">自動ロック</switch>
+<text sheet="1" x="16" y="451">ロックするまでの時間：</text>
+<number num="19181" sheet="1" rect="184,432,244,458" value="10"/>
+<text sheet="1" x="252" y="451">分（0〜999）</text>
+<switch num="19182" sheet="1" rect="184,464,544,490">スリープの前と蓋を閉じたときにロックする</switch>
 <text sheet="2" x="16" y="63">ボタン有効時間：</text>
 <text sheet="2" x="190" y="63">短</text>
 <volume num="19130" sheet="2" rect="212,46,420,68" across="true" lo="100" hi="0" value="50"/>
@@ -208,6 +216,75 @@
 <text sheet="6" x="40" y="275">トレーから移動</text>
 <text sheet="6" x="210" y="275">［Ｃｔｒｌ］＋［Ｘ］</text>
 <text sheet="6" x="400" y="275">［Ｃｔｒｌ］＋［Ｚ］</text>
+<text sheet="6" x="16" y="333">トレーの段の数：</text>
+<number num="19162" sheet="6" rect="184,314,244,340" value="10"/>
+<text sheet="6" x="252" y="333">段（1〜1000）</text>
+</panel>
+<panel num="2" rect="0,0,560,380" title="かな漢字変換設定" kind="bare">
+<tags num="100" rect="0,0,560,380" inner="4,28,556,376" value="1"><tag>動作</tag><tag>変換補助</tag><tag>キー割当</tag><tag>ローマ字</tag></tags>
+<text sheet="1" x="16" y="65">句読点：</text>
+<select num="1" sheet="1" rect="184,44,544,78" across="true" value="1"><name>、。</name><name>，．</name><name>、．</name><name>，。</name></select>
+<text sheet="1" x="16" y="101">記号：</text>
+<select num="2" sheet="1" rect="184,80,544,114" across="true" value="1"><name>「」・</name><name>［］／</name><name>「」／</name><name>［］・</name></select>
+<text sheet="1" x="16" y="137">変換候補の一覧：</text>
+<number num="3" sheet="1" rect="184,118,224,144" value="2"/>
+<text sheet="1" x="232" y="137">回目の変換で表示（0：表示しない）</text>
+<text sheet="1" x="16" y="173">学習：</text>
+<select num="4" sheet="1" rect="184,152,544,186" across="true" value="1"><name>学習する</name><name>使うだけ</name><name>学習しない</name></select>
+<text sheet="1" x="16" y="209">シークレットモード：</text>
+<switch num="5" sheet="1" rect="184,190,264,216">使う</switch>
+<text sheet="1" x="184" y="237">学習も学習結果の利用もせずに変換します</text>
+<text sheet="1" x="16" y="277">学習の内容：</text>
+<button num="6" sheet="1" rect="184,258,364,284">学習の内容を消去...</button>
+<text sheet="1" x="184" y="309">消去するのは自分の学習の内容だけです</text>
+<text sheet="2" x="16" y="63">変換候補に出すもの：</text>
+<switch num="11" sheet="2" rect="184,72,364,98">単漢字</switch>
+<switch num="12" sheet="2" rect="364,72,544,98">記号</switch>
+<switch num="13" sheet="2" rect="184,102,364,128">顔文字</switch>
+<switch num="14" sheet="2" rect="364,102,544,128">日付・時刻</switch>
+<switch num="15" sheet="2" rect="184,132,364,158">数字の別表記</switch>
+<switch num="16" sheet="2" rect="364,132,544,158">計算の結果</switch>
+<switch num="17" sheet="2" rect="184,162,364,188">郵便番号の住所</switch>
+<switch num="18" sheet="2" rect="364,162,544,188">カタカナ語の英語</switch>
+<switch num="19" sheet="2" rect="184,192,544,218">読みの打ち誤りを直した候補</switch>
+<text sheet="2" x="16" y="259">句読点変換：</text>
+<switch num="20" sheet="2" rect="184,240,544,266">句読点を入力したら読みを変換する</switch>
+<switch num="21" sheet="2" rect="204,270,264,296">、</switch>
+<switch num="22" sheet="2" rect="274,270,334,296">。</switch>
+<switch num="23" sheet="2" rect="344,270,404,296">？</switch>
+<switch num="24" sheet="2" rect="414,270,474,296">！</switch>
+<text sheet="3" x="16" y="63">キー割当：</text>
+<select num="31" sheet="3" rect="184,44,424,134" value="1"><name>ＭＳ－ＩＭＥ方式</name><name>ＡＴＯＫ方式</name><name>ことえり方式</name></select>
+<text sheet="3" x="16" y="167">変換中のキー</text>
+<text sheet="3" x="196" y="167">ＭＳ－ＩＭＥ</text>
+<text sheet="3" x="316" y="167">ＡＴＯＫ</text>
+<text sheet="3" x="436" y="167">ことえり</text>
+<text sheet="3" x="16" y="195">［←］［→］</text>
+<text sheet="3" x="196" y="195">文節の移動</text>
+<text sheet="3" x="316" y="195">文節の伸縮</text>
+<text sheet="3" x="436" y="195">文節の移動</text>
+<text sheet="3" x="16" y="221">［Shift］＋［←］［→］</text>
+<text sheet="3" x="196" y="221">文節の伸縮</text>
+<text sheet="3" x="316" y="221">文節の移動</text>
+<text sheet="3" x="436" y="221">文節の伸縮</text>
+<text sheet="3" x="16" y="247">［Shift］＋［空白］</text>
+<text sheet="3" x="196" y="247">前の候補</text>
+<text sheet="3" x="316" y="247">次の候補</text>
+<text sheet="3" x="436" y="247">前の候補</text>
+<text sheet="3" x="16" y="273">［↓］</text>
+<text sheet="3" x="196" y="273">次の候補</text>
+<text sheet="3" x="316" y="273">先頭だけ確定</text>
+<text sheet="3" x="436" y="273">次の候補</text>
+<text sheet="3" x="16" y="311">ほかのキーの働きは、どれを選んでも同じです</text>
+<text sheet="4" x="16" y="65">ローマ字表：</text>
+<select num="41" sheet="4" rect="184,44,544,78" across="true" value="1"><name>標準</name><name>「ｎ」１回で「ん」</name></select>
+<text sheet="4" x="16" y="101">シフトキー：</text>
+<select num="42" sheet="4" rect="184,80,544,114" across="true" value="2"><name>切り替えない</name><name>英数字に</name><name>カタカナに</name></select>
+<text sheet="4" x="184" y="137">シフトキーを押して打った字から切り替えます</text>
+<text sheet="4" x="16" y="173">自動英数：</text>
+<switch num="43" sheet="4" rect="184,154,544,180">英単語らしい入力は英字のまま</switch>
+<text sheet="4" x="16" y="229">ローマ字入力のときだけ使います。</text>
+<text sheet="4" x="16" y="253">入力方式は〈個人属性〉の「入力方式」で選びます。</text>
 </panel>
 <panel num="10" rect="0,0,460,128" title="ユーザ環境設定">
 <text num="1" x="24" y="40"> </text>
@@ -228,6 +305,20 @@
 <text num="3" x="24" y="84"> </text>
 <button num="102" rect="196,114,284,138" answer="cancel">取り消し</button>
 <button num="108" rect="296,114,436,138" answer="ok" emph="true">設定</button>
+</panel>
+<panel num="13" rect="0,0,460,128" title="かな漢字変換設定">
+<text x="24" y="40">設定した値で更新しますか？</text>
+<text num="1" x="24" y="62"> </text>
+<button num="102" rect="16,92,104,116" answer="cancel">取り消し</button>
+<button num="106" rect="188,92,312,116">元に戻して終了</button>
+<button num="107" rect="324,92,436,116" answer="ok" emph="true">更新して終了</button>
+</panel>
+<panel num="14" rect="0,0,460,128" title="かな漢字変換設定">
+<text x="24" y="40">学習の内容を消去しますか？</text>
+<text x="24" y="62">自分の学習の内容が消えます。</text>
+<text num="1" x="24" y="84"> </text>
+<button num="102" rect="232,92,320,116" answer="cancel" emph="true">取り消し</button>
+<button num="109" rect="332,92,436,116">消去</button>
 </panel>
 </databox>
 </tad>

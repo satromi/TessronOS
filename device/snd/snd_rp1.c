@@ -64,6 +64,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/usb.h>
 #include <ts/gpio.h>
 #include "sysdepend.h"
@@ -415,7 +416,7 @@ LOCAL void dma_halt( void )
 		if ( !ch_wait_off() ) {
 			wr(DMA_BASE + DMAC_CHEN_H, (UW)((1U << DMA_CH) | (1U << (8 + DMA_CH))));
 			if ( !ch_wait_off() ) {
-				tm_printf((UB *)"TessronOS: i2s0: the DMA channel does not stop\n");
+				DLOG(SND, (UB *)"TessronOS: i2s0: the DMA channel does not stop\n");
 			}
 		}
 	}
@@ -557,7 +558,7 @@ LOCAL void clocks_print( void )
 	UW	prim = rd(PLL_AUDIO_PRIM);
 	UW	comp1 = rd(I2S_BASE + I2S_COMP_PARAM_1);
 
-	tm_printf((UB *)"TessronOS: i2s0 clocks: pll_audio_core %u kHz (by its registers: cs %08x "
+	DLOG(SND, (UB *)"TessronOS: i2s0 clocks: pll_audio_core %u kHz (by its registers: cs %08x "
 		  "pwr %08x fbdiv %u+%06x), pll_audio %u kHz (prim %u x %u), pll_audio_sec %u kHz, "
 		  "clk_i2s %u kHz (3072 expected; ctrl %08x sel %08x div %u frac %08x)\n",
 		  pll_core_khz(), rd(PLL_AUDIO_CS), rd(PLL_AUDIO_PWR),
@@ -565,7 +566,7 @@ LOCAL void clocks_print( void )
 		  pa >> 5, (prim >> 16) & 7, (prim >> 12) & 7, ps >> 5,
 		  ci >> 5, rd(CLK_I2S_CTRL), rd(CLK_I2S_SEL), rd(CLK_I2S_DIV_INT),
 		  rd(CLK_I2S_DIV_FRAC));
-	tm_printf((UB *)"TessronOS: i2s0 interface: comp1 %08x (%d transmit pairs), ccr %x, "
+	DLOG(SND, (UB *)"TessronOS: i2s0 interface: comp1 %08x (%d transmit pairs), ccr %x, "
 		  "ter %x/%x/%x/%x (%x/%x/%x/%x as found), tcr0 %x, tfcr0 %x, dmacr %08x\n",
 		  comp1, (INT)((comp1 >> 9) & 3) + 1, rd(I2S_BASE + I2S_CCR),
 		  rd(I2S_BASE + I2S_TER(0)), rd(I2S_BASE + I2S_TER(1)),
@@ -588,7 +589,7 @@ LOCAL void rate_print( UW now )
 	}
 	pace_blocks += rate_blocks;
 	x10 = (UW)((UD)rate_blocks * 10000 / ms);
-	tm_printf((UB *)"TessronOS: i2s0: %u blocks in %u ms, %u.%u a second (187.5 at %d Hz), "
+	DLOG(SND, (UB *)"TessronOS: i2s0: %u blocks in %u ms, %u.%u a second (187.5 at %d Hz), "
 		  "%u frames a second\n",
 		  rate_blocks, ms, x10 / 10, x10 % 10, OUT_RATE,
 		  (UW)((UD)rate_blocks * BLK_FRAMES * 1000 / ms));
@@ -652,7 +653,7 @@ LOCAL ER i2s_play_start( CONST UB *id, UW *rate, INT *channels )
 	running = TRUE;
 	*rate = OUT_RATE;
 	*channels = 2;
-	tm_printf((UB *)"TessronOS: i2s0 plays at %d Hz (%d blocks of %d frames)\n",
+	DLOG(SND, (UB *)"TessronOS: i2s0 plays at %d Hz (%d blocks of %d frames)\n",
 		  OUT_RATE, NBLK, BLK_FRAMES);
 	clocks_print();
 
@@ -667,7 +668,7 @@ LOCAL void i2s_play_stop( void )
 	dma_halt();
 	i2s_stop();
 	running = FALSE;
-	tm_printf((UB *)"TessronOS: i2s0 stops: %u blocks, the DMA started again %d times "
+	DLOG(SND, (UB *)"TessronOS: i2s0 stops: %u blocks, the DMA started again %d times "
 		  "(%d at a block not refilled, %d on an error, %d not moving); "
 		  "the longest time between looks %u ms\n",
 		  nblocks, nrestart, restarts[WHY_USED], restarts[WHY_ERROR],
@@ -708,7 +709,7 @@ LOCAL void i2s_restart( INT why, INT k, UD llp, UW st, UW gap )
 	restarts[why]++;
 	nrestart++;
 	if ( nrestart <= 5 || nrestart % 50 == 0 ) {
-		tm_printf((UB *)"TessronOS: i2s0: the DMA %s (%d times): block %d, last refilled %d, "
+		DLOG(SND, (UB *)"TessronOS: i2s0: the DMA %s (%d times): block %d, last refilled %d, "
 			  "llp %08x%08x, channel %s, status %08x, ch %08x; i2s on %x/%x/%x, isr %08x, "
 			  "dmacr %08x; clk %08x, pll %08x; %u ms since the last look (at most %u); "
 			  "started again\n",
@@ -786,7 +787,7 @@ LOCAL void i2s_poll( void )
 	/* now and then, a stream that had trouble says how it goes */
 	if ( (INT)(now - report_ms) >= REPORT_MS ) {
 		if ( nrestart != restarts_rep || gap_max > 40 ) {
-			tm_printf((UB *)"TessronOS: i2s0: %u blocks so far, the DMA started again %d times; "
+			DLOG(SND, (UB *)"TessronOS: i2s0: %u blocks so far, the DMA started again %d times; "
 				  "the longest time between looks %u ms\n", nblocks, nrestart, gap_max);
 		}
 		report_ms = now;
@@ -863,7 +864,7 @@ EXPORT ER knl_i2s_init( void )
 		return E_NOMEM;
 	}
 	i2s_ok = TRUE;
-	tm_printf((UB *)"TessronOS: i2s0 on GPIO 18-21 for a DAC board\n");
+	DLOG(SND, (UB *)"TessronOS: i2s0 on GPIO 18-21 for a DAC board\n");
 
 	return E_OK;
 #else

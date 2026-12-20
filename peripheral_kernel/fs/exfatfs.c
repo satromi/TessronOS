@@ -47,6 +47,8 @@
 #include <ts/fs.h>
 #include <ts/proc.h>
 #include "fsname.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
 #define SECT			512
 #define SECT_SHIFT		9
@@ -102,6 +104,7 @@
 #define CACHE_SLOTS		128
 #define RUN_MAX			2048		/* sectors of one request */
 #define FLUSH_MS		5000
+#define WALK_UP_MAX		( FS_PATH_MAX / 2 )	/* a name and a '/' at the least each */
 
 typedef struct {
 	UD	sect;
@@ -137,6 +140,8 @@ typedef struct enode {
 	UB	mtime_10ms, mtime_off;
 	BOOL	edirty;		/* the entries are behind */
 	BOOL	touched;	/* written: its time is now */
+	UW	*up;		/* first clusters of the directories from the root to pfirst (ex_name_of) */
+	INT	nup;		/* how many; 0: not known */
 } ENODE;
 
 typedef struct exvol {
@@ -168,6 +173,8 @@ typedef struct exvol {
 	UB	set[SET_MAX * ENT];	/* an entry set being worked on */
 	UH	nm16[NAME_MAX16 + 1];
 	UH	nm16b[NAME_MAX16 + 1];
+	UW	walk_up[WALK_UP_MAX];	/* the directories the last path_walk went through */
+	INT	walk_nup;		/* -1: more than there is room for */
 } EXVOL;
 
 /* What a look in a directory found */
@@ -1026,6 +1033,17 @@ LOCAL void dir_of_ent( EXVOL *v, EXDIR *d, CONST EXDIR *parent, CONST EXENT *e )
 	d->size = e->size;
 }
 
+/* One more directory the walk went through */
+LOCAL void walk_up_put( EXVOL *v, UW first )
+{
+	if ( v->walk_nup < 0 ) return;
+	if ( v->walk_nup >= WALK_UP_MAX ) {
+		v->walk_nup = -1;
+		return;
+	}
+	v->walk_up[v->walk_nup++] = first;
+}
+
 /*
  * Down a path. All of it: *pe is the last name's entry (*pisroot for the
  * root itself), *pd the directory it is in. With p_last: all but the last
@@ -1043,6 +1061,8 @@ LOCAL ER path_walk( EXVOL *v, CONST char *path, EXDIR *pd, EXENT *pe, BOOL *pisr
 
 	if ( *p != '/' ) return EX_INVAL;
 	dir_root(v, &cur);
+	v->walk_nup = 0;
+	walk_up_put(v, cur.s.first);
 	if ( pisroot != NULL ) *pisroot = FALSE;
 	for ( ;; ) {
 		CONST char *comp;
@@ -1074,6 +1094,7 @@ LOCAL ER path_walk( EXVOL *v, CONST char *path, EXDIR *pd, EXENT *pe, BOOL *pisr
 			if ( ( e.attr & ATTR_DIR ) == 0 ) return EX_NOTDIR;
 			dir_of_ent(v, &nx, &cur, &e);
 			cur = nx;
+			walk_up_put(v, cur.s.first);
 			if ( avoid != 0 && cur.s.first == avoid ) return EX_INVAL;
 		}
 		er = name_conv(v, comp, len, &n);
@@ -1088,6 +1109,7 @@ LOCAL ER path_walk( EXVOL *v, CONST char *path, EXDIR *pd, EXENT *pe, BOOL *pisr
 			if ( ( e.attr & ATTR_DIR ) == 0 ) return EX_NOTDIR;
 			dir_of_ent(v, &nx, &cur, &e);
 			cur = nx;
+			walk_up_put(v, cur.s.first);
 			if ( avoid != 0 && cur.s.first == avoid ) return EX_INVAL;
 			have = FALSE;
 		}
@@ -1362,11 +1384,11 @@ LOCAL ER ex_mount( T_MOUNT *m )
 		sum = ( ( sum & 1 ) ? 0x80000000U : 0 ) + ( sum >> 1 ) + b[sum_i];
 	}
 	if ( sum != rd32(b + 11 * SECT) ) {
-		tm_printf((UB *)"exfatfs: the boot region's checksum does not hold\n");
+		DLOG(FS, (UB *)"exfatfs: the boot region's checksum does not hold\n");
 		goto err;
 	}
 	if ( b[BS_SECTSH] != SECT_SHIFT || b[BS_SPCSH] > 25 - SECT_SHIFT ) {
-		tm_printf((UB *)"exfatfs: a sector of %d bytes is not handled\n", 1 << b[BS_SECTSH]);
+		DLOG(FS, (UB *)"exfatfs: a sector of %d bytes is not handled\n", 1 << b[BS_SECTSH]);
 		er = EX_NOTSUP;
 		goto err;
 	}
@@ -1438,7 +1460,7 @@ LOCAL ER ex_mount( T_MOUNT *m )
 		}
 	}
 	if ( !clus_ok(v, v->bm_first) || v->bm_size < ( (UD)v->clus_cnt + 7 ) / 8 || !clus_ok(v, up_first) ) {
-		tm_printf((UB *)"exfatfs: no bitmap or up-case table in the root\n");
+		DLOG(FS, (UB *)"exfatfs: no bitmap or up-case table in the root\n");
 		er = EX_INVAL;
 		goto err;
 	}
@@ -1447,8 +1469,12 @@ LOCAL ER ex_mount( T_MOUNT *m )
 	if ( !good ) unsafe = TRUE;
 
 	if ( unsafe && ( m->flags & FS_MNT_RDONLY ) == 0 ) {
-		tm_printf((UB *)"exfatfs: %s: not safe to write (flags %x, tables %d, revision %d, up-case %s): read only\n",
+		DLOG(FS, (UB *)"exfatfs: %s: not safe to write (flags %x, tables %d, revision %d, up-case %s): read only\n",
 			  m->dev, (UINT)flags, b[BS_NFATS], b[BS_REV + 1], good ? "good" : "bad");
+		knl_sys_note(SN_WARN, "fs.foreignro", NULL, NULL, "exFATのボリュームを読み取り専用で開きました",
+			     "このexFATのボリュームは、安全に書き込めない状態のため、書き込みません。\n"
+			     "正しく取り外されなかったことが考えられます。\n"
+			     "Windowsでディスクを検査すると、書き込めるようになります。");
 	}
 	v->ro = (BOOL)( unsafe || ( m->flags & FS_MNT_RDONLY ) != 0 );
 	Kfree(b);
@@ -1516,6 +1542,7 @@ LOCAL void node_unuse( EXVOL *v, ENODE *n )
 	if ( --n->refs > 0 ) return;
 	for ( pp = &v->nodes; *pp != n; pp = &(*pp)->next ) ;
 	*pp = n->next;
+	if ( n->up != NULL ) Kfree(n->up);
 	Kfree(n);
 }
 
@@ -1610,6 +1637,14 @@ LOCAL ER ex_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 			n->size = e.size;
 			n->valid = ( e.valid <= e.size ) ? e.valid : e.size;
 			n->attr = e.attr;
+			/* the walk ended in d: what it went through names the node later */
+			if ( v->walk_nup > 0 && v->walk_up[v->walk_nup - 1] == d.s.first ) {
+				n->up = (UW *)Kmalloc(sizeof(UW) * (SZ)v->walk_nup);
+				if ( n->up != NULL ) {
+					knl_memcpy(n->up, v->walk_up, sizeof(UW) * (SZ)v->walk_nup);
+					n->nup = v->walk_nup;
+				}
+			}
 		}
 		if ( wr ) n->writers++;
 		f->mode = isdir ? FS_IFDIR : FS_IFREG;
@@ -1657,7 +1692,9 @@ LOCAL ER ex_close( T_FILE *f )
 	ER	er = EX_OK;
 
 	tk_loc_mtx(v->mtxid, TMO_FEVR);
-	if ( !v->ro ) {
+	if ( f->mount->gone ) {
+		er = EX_IO;			/* the medium is not there: nothing written */
+	} else if ( !v->ro ) {
 		er = node_put(v, n);
 		if ( er >= EX_OK ) er = c_flush(v);
 	}
@@ -1905,6 +1942,21 @@ LOCAL INT ex_write( T_FILE *f, CONST void *buf, SZ len )
 	tk_unl_mtx(v->mtxid);
 	if ( done == 0 && er < EX_OK ) return (INT)er;
 	return (INT)done;
+}
+
+/* The size the file's node has now, which every open file of it shares (lseek SEEK_END, fstat) */
+LOCAL UD ex_cursize( T_FILE *f )
+{
+	EXVOL	*v = (EXVOL *)f->mount->exinf;
+	ENODE	*n = (ENODE *)f->obj;
+	UD	size;
+
+	if ( n == NULL ) return f->size;
+	tk_loc_mtx(v->mtxid, TMO_FEVR);
+	size = n->size;
+	f->size = size;
+	tk_unl_mtx(v->mtxid);
+	return size;
 }
 
 LOCAL ER ex_truncate( T_FILE *f, UD len )
@@ -2338,6 +2390,77 @@ LOCAL ER ex_fsync( T_FILE *f )
 	return er;
 }
 
+/* A name of an entry set just read put at path[*ppos], after a '/' unless it is the first */
+LOCAL ER name_add( EXVOL *v, CONST EXENT *e, char *path, INT *ppos, INT max )
+{
+	INT	pos = *ppos, k, b;
+
+	if ( pos > 1 ) {
+		if ( pos + 1 >= max ) return EX_NAMETOOLONG;
+		path[pos++] = '/';
+	}
+	k = set_name(v, e->nent, v->nm16b);
+	b = knl_fs_utf16_to_8(v->nm16b, k, (UB *)path + pos, max - pos - 1);
+	if ( b < 0 ) return EX_NAMETOOLONG;
+	*ppos = pos + b;
+	return EX_OK;
+}
+
+/*
+ * The path that names an open file or directory now. exFAT keeps no
+ * ".." in a directory, so a node keeps the first clusters of the
+ * directories it was reached through (up, from path_walk); each is
+ * looked for again in the one before it, as found now, and named by
+ * the name its entries have now. The node's own entries are at idx of
+ * the last of them: an open node is not renamed (ex_rename says
+ * EX_BUSY). A directory on the way renamed is seen; one moved to
+ * another directory or taken out is EX_NOENT.
+ */
+LOCAL ER ex_name_of( T_FILE *f, char *path, INT max )
+{
+	EXVOL	*v = (EXVOL *)f->mount->exinf;
+	ENODE	*n = (ENODE *)f->obj;
+	EXS	cur;
+	EXENT	e;
+	UD	idx;
+	INT	i, pos = 1;
+	ER	er = EX_OK;
+
+	if ( max < 2 ) return EX_NAMETOOLONG;
+	path[0] = '/';
+	path[1] = '\0';
+	if ( n->root ) return EX_OK;
+	if ( n->nup <= 0 || n->up == NULL ) return EX_NOTSUP;
+
+	tk_loc_mtx(v->mtxid, TMO_FEVR);
+	cur = v->root;
+	if ( n->up[0] != cur.first ) {
+		er = EX_NOENT;
+		goto exit;
+	}
+	for ( i = 1; i < n->nup; i++ ) {
+		idx = 0;
+		for ( ;; ) {
+			er = set_next(v, &cur, &idx, &e);
+			if ( er < EX_OK ) goto exit;		/* not there any more: EX_NOENT */
+			if ( ( e.attr & ATTR_DIR ) != 0 && e.first == n->up[i] ) break;
+		}
+		er = name_add(v, &e, path, &pos, max);
+		if ( er < EX_OK ) goto exit;
+		s_from_ent(v, &cur, &e);
+	}
+	idx = n->idx;
+	er = set_next(v, &cur, &idx, &e);
+	if ( er >= EX_OK && e.idx != n->idx ) er = EX_NOENT;
+	if ( er >= EX_OK ) er = name_add(v, &e, path, &pos, max);
+	if ( er >= EX_OK ) path[pos] = '\0';
+
+    exit:
+	tk_unl_mtx(v->mtxid);
+	if ( er < EX_OK ) path[0] = '\0';
+	return er;
+}
+
 /*
  * The flusher: what was left in the cache and the mark of being in use,
  * a few seconds after the last write and with no file open for writing,
@@ -2399,7 +2522,7 @@ LOCAL void vols_add( EXVOL *v )
 		if ( ex_flush_tsk > 0 ) {
 			(void)tk_sta_tsk(ex_flush_tsk, 0);
 		} else {
-			tm_printf((UB *)"exfatfs: the flusher could not be made (%d)\n", (INT)ex_flush_tsk);
+			DLOG(FS, (UB *)"exfatfs: the flusher could not be made (%d)\n", (INT)ex_flush_tsk);
 		}
 	}
 }
@@ -2424,6 +2547,7 @@ EXPORT CONST T_FIMP knl_fimp_exfat = {
 	.read     = ex_read,
 	.write    = ex_write,
 	.truncate = ex_truncate,
+	.cursize  = ex_cursize,
 	.stat     = ex_stat,
 	.getdents = ex_getdents,
 	.mkdir    = ex_mkdir,
@@ -2434,4 +2558,5 @@ EXPORT CONST T_FIMP knl_fimp_exfat = {
 	.sync     = ex_sync,
 	.utime    = ex_utime,
 	.fsync    = ex_fsync,
+	.name_of  = ex_name_of,
 };

@@ -10,7 +10,7 @@
 /*
  *	glgears.c
  *	歯車: three gears turning in a window, drawn with OpenGL ES 2 and
- *	GLSL shaders (docs/tessronos/13-gpu.md 13.6). A program running as a
+ *	GLSL shaders (docs/design/13-gpu.md 13.6). A program running as a
  *	process, made with make GL=1; the record 1 of its program object.
  *
  *	The window is a window object of its own; its key, opened to write,
@@ -18,7 +18,9 @@
  *	glapp.h). Each frame is drawn into the window's surface by
  *	eglSwapBuffers and the rectangles that changed are shown. The gears
  *	are solids of flat faces lit in the vertex shader. The window may be
- *	made larger or smaller: the frame follows its work area.
+ *	made larger or smaller: the frame follows its work area. Its menu
+ *	(SYSDEF_MENU_GEARS) has 閉じる, 止める -- the gears stand still until
+ *	it is chosen again -- and the tail every window's menu ends with.
  *
  *	The frames drawn in each five seconds are written on the console,
  *	with the time a frame took to draw (the calls that only queue the
@@ -39,8 +41,12 @@
 #include <tk/errno.h>
 #include <ts/uapp.h>
 #include <ts/glapp.h>
+#include <ts/ui.h>
+#include <ts/sysdef.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#define DLOG_PRINTF	printf
+#include <ts/dlog.h>
 
 SZ	ts_get_arg( void *buf, SZ size );
 
@@ -236,7 +242,7 @@ static GLuint compile( GLenum type, const char *src )
 	glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
 	if ( !ok ) {
 		glGetShaderInfoLog(s, sizeof(log), NULL, log);
-		printf("glgears: shader: %s\n", log);
+		DLOG(APP, "glgears: shader: %s\n", log);
 	}
 	return s;
 }
@@ -341,8 +347,28 @@ static int window_open( void )
 	port = ob_opn_obj(&ch, OB_OP_READ | OB_OP_WRITE | OB_O_NOWAIT);
 	if ( port <= 0 ) return 0;
 	memset(&req, 0, sizeof(req));
-	req.events = OB_E_CLOSE | OB_E_DELETE | OB_E_KEY;
+	req.events = OB_E_CLOSE | OB_E_DELETE | OB_E_KEY | OB_E_PRESS;
 	return ob_ntf_evt(ewin.key, OB_REC_ANY, &req, port) > 0;
+}
+
+static int	stopped = 0;		/* 止める: the gears stand still and nothing is drawn */
+
+/* The window's menu (SYSDEF_MENU_GEARS) at the press m; whether to go on */
+static int menu( const T_OBNTM *m )
+{
+	T_MNSEL	sel;
+	ID	mid = ui_menu_make(SYSDEF_MENU_GEARS);
+
+	if ( mid < E_OK ) return 1;
+	(void)mn_chg_atr(mid, NULL, "stop", stopped ? MN_TICK : 0);
+	memset(&sel, 0, sizeof(sel));
+	if ( ui_menu_run(mid, ewin.key, m, &sel) < E_OK ) return 1;
+	if ( strcmp((const char *)sel.code, "close") == 0 ) return 0;
+	if ( strcmp((const char *)sel.code, "stop") == 0 ) {
+		stopped = !stopped;
+		DLOG(APP, "glgears: %s\n", stopped ? "stopped" : "turning");
+	}
+	return 1;
 }
 
 /* What happened to the window; whether to go on */
@@ -353,6 +379,7 @@ static int events( void )
 
 	while ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) >= E_OK ) {
 		if ( m.event == OB_E_CLOSE || m.event == OB_E_DELETE ) return 0;
+		if ( m.event == OB_E_PRESS && m.code == 1 && !menu(&m) ) return 0;
 	}
 	return 1;
 }
@@ -371,7 +398,7 @@ int main( void )
 	EGLint		xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 	char		arg[64];
 	SZ		an = ts_get_arg(arg, sizeof(arg) - 1);
-	long		frames_max = -1, frames = 0, t0, t_last;
+	long		frames_max = -1, frames = 0, t0, t_last, t_prev;
 	int		last_count = 0;
 	long long	u0, u1, u2, draw_us = 0, swap_us = 0, draw_max = 0, swap_max = 0;
 	GLfloat		angle = 0.0f;
@@ -381,13 +408,13 @@ int main( void )
 	if ( strncmp(arg, "frames=", 7) == 0 ) frames_max = atol(arg + 7);
 
 	if ( !window_open() ) {
-		printf("glgears: no window\n");
+		DLOG(APP, "glgears: no window\n");
 		return 1;
 	}
 	dpy = eglGetPlatformDisplay(EGL_PLATFORM_TESSRONOS, NULL, NULL);
 	if ( dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)
 	  || !eglChooseConfig(dpy, ca, &cfg, 1, &n) || n < 1 ) {
-		printf("glgears: no EGL display or config\n");
+		DLOG(APP, "glgears: no EGL display or config\n");
 		(void)ob_del_obj(&win);
 		return 2;
 	}
@@ -396,20 +423,27 @@ int main( void )
 	surf = eglCreateWindowSurface(dpy, cfg, (EGLNativeWindowType)&ewin, NULL);
 	if ( ctx == EGL_NO_CONTEXT || surf == EGL_NO_SURFACE || !eglMakeCurrent(dpy, surf, surf, ctx)
 	  || !setup() ) {
-		printf("glgears: no context or surface (EGL error %x)\n", eglGetError());
+		DLOG(APP, "glgears: no context or surface (EGL error %x)\n", eglGetError());
 		(void)ob_del_obj(&win);
 		return 3;
 	}
-	printf("glgears: %s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+	DLOG(APP, "glgears: %s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
 
-	t0 = t_last = now_ms();
+	t0 = t_last = t_prev = now_ms();
 	while ( events() ) {
 		long t = now_ms();
 
+		if ( stopped ) {
+			/* standing still: the last frame stays shown, and the time stopped is not turned */
+			t_prev = t;
+			tk_dly_tsk(50);
+			continue;
+		}
+		angle += 70.0f * (GLfloat)( t - t_prev ) / 1000.0f;	/* degrees a second, whatever the speed */
+		t_prev = t;
 		eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
 		eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
 		if ( w > 0 && h > 0 ) {
-			angle = 70.0f * (GLfloat)( t - t0 ) / 1000.0f;	/* degrees a second, whatever the speed */
 			u0 = now_us();
 			draw(w, h, angle);
 			u1 = now_us();
@@ -426,7 +460,7 @@ int main( void )
 		if ( t - t_last >= 5000 ) {
 			int done = (int)( frames - last_count );
 
-			printf("glgears: %d frames in %ld.%01ld seconds = %ld.%01ld fps (%dx%d); "
+			DLOG(APP, "glgears: %d frames in %ld.%01ld seconds = %ld.%01ld fps (%dx%d); "
 			       "drawing %ld us (most %ld), eglSwapBuffers %ld us (most %ld) a frame\n", done,
 			       ( t - t_last ) / 1000, ( t - t_last ) % 1000 / 100,
 			       done * 1000L / ( t - t_last ), done * 10000L / ( t - t_last ) % 10, w, h,
@@ -438,7 +472,7 @@ int main( void )
 		}
 		if ( frames_max >= 0 && frames >= frames_max ) break;
 	}
-	printf("glgears: %ld frames in %ld ms\n", frames, now_ms() - t0);
+	DLOG(APP, "glgears: %ld frames in %ld ms\n", frames, now_ms() - t0);
 	eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglDestroySurface(dpy, surf);
 	eglDestroyContext(dpy, ctx);

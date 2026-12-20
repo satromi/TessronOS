@@ -15,6 +15,7 @@ size:
     python3 tools/btbackup.py recompress --check --jobs 16 ARCHIVE
 """
 
+import json
 import os
 import random
 import shutil
@@ -267,6 +268,19 @@ class TestArchive(unittest.TestCase):
             names = sorted(os.listdir(out))
             self.assertEqual(len(names), 5)             # volume.json and 4 objects
             self.assertIn("r0001.t0.s0.link", os.listdir(os.path.join(out, names[0])))
+            # the files and the directory have the times the archive kept
+            for n in names:
+                d = os.path.join(out, n)
+                if not os.path.isdir(d):
+                    continue
+                with open(os.path.join(d, "obj.json"), encoding="utf-8") as f:
+                    st = json.load(f)
+                if st["f_mtime"] == 0:
+                    continue
+                for p in [d] + [os.path.join(d, x) for x in os.listdir(d)]:
+                    self.assertEqual(int(os.stat(p).st_mtime), st["f_mtime"] + bb.TRON_EPOCH, p)
+                    if st["f_atime"] != 0 and os.path.basename(p).startswith("r"):  # not read since
+                        self.assertEqual(int(os.stat(p).st_atime), st["f_atime"] + bb.TRON_EPOCH, p)
             packed = os.path.join(tmp, "p.TAD")
             self.assertEqual(bb.main(["pack", out, "-o", packed]), 0)
             with open(packed, "rb") as f:

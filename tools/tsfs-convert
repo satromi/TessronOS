@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Convert a TSFS native volume of version 4 to version 5 (design 7.3,
-"変換"), on an image file or a partition within one.
+"""Convert a TSFS native volume of version 4 or 5 to version 6 (design
+7.3, "変換" and "形式のバージョン6"), on an image file or a partition
+within one.
 
   tools/tsfs-convert [-n] [--partition N | --offset N | --whole] image
 
 The steps are the kernel's (ts_cnv_vol), in the same order:
 
-  1. the volume has to be of version 4 (no FMT5, no incompatible feature
-     but XT2), not marked as growing and with no error recorded
+  1. the volume has to be of version 4 or 5 (no incompatible feature but
+     XT2 and FMT5, no read-only feature), not marked as growing and with
+     no error recorded
   2. the journal replayed and the orphan tree finished (objects deleted
      while open taken away, marked link tables made again), as a mount
      does; the format does not change
@@ -15,25 +17,26 @@ The steps are the kernel's (ts_cnv_vol), in the same order:
      that nothing uses, something the orphan tree still has to finish)
      and nothing more is written
   4. the ring empty and the device's cache flushed
-  5. one superblock with FMT5, version 5 and CONVREQ taken off, a
-     generation up, flushed: the conversion is made; then the other
-     superblock and the spares
-  6. the head of the journal at version 5 (the ring empty, the next
-     number where it was), flushed
+  5. one superblock with FMT6 (and FMT5 from version 4), version 6 and
+     CONVREQ taken off, a generation up, flushed: the conversion is
+     made; then the other superblock and the spares
+  6. from version 4 only, the head of the journal at version 5 (the ring
+     empty, the next number where it was), flushed
 
-No block of the objects moves; only the superblocks, their spares and
-the journal head are written, so no free space is needed. A volume cut
-off after 5 and before 6 is opened by the kernel (and this tool, and
-fsck.tsfs --fix) as one whose last step is left: the head is written at
-version 5. With -n only 1 and 3 are done, on what the journal will
-leave, and nothing is written.
+No block of the objects moves, and no object block is written: each is
+written as version 6 the next time it changes. Only the superblocks,
+their spares and the journal head are written, so no free space is
+needed. A volume from version 4 cut off after 5 and before 6 is opened
+by the kernel (and this tool, and fsck.tsfs --fix) as one whose last
+step is left: the head is written at version 5. With -n only 1 and 3
+are done, on what the journal will leave, and nothing is written.
 
 --stop-after STEP (2, 3, 4, 5a, 5, 6) stops there, as a cut in the
 power would, for the tests of the steps.
 
-Exit status: 0 when the volume is of version 5 (converted now, or
+Exit status: 0 when the volume is of version 6 (converted now, or
 already), 1 when it was not converted (it is damaged, or not a volume
-of version 4 that can be), 2 when it could not be read.
+of version 4 or 5 that can be), 2 when it could not be read.
 """
 
 import argparse
@@ -48,8 +51,9 @@ from tsfs_py.check import Checker
 from tsfs_py.cli import add_volume_args, open_device
 from tsfs_py.journal import Journal
 from tsfs_py import repair
-from tsfs_py.layout import (COMPAT_CONVREQ, INCOMPAT_FMT5, INCOMPAT_GROWING,
-                            INCOMPAT_V4, ST_ERROR, VERSION5)
+from tsfs_py.layout import (COMPAT_CONVREQ, INCOMPAT_FMT5, INCOMPAT_FMT6,
+                            INCOMPAT_GROWING, INCOMPAT_V4, KNOWN_ROCOMPAT,
+                            ST_ERROR, VERSION6)
 
 STEPS = ("2", "3", "4", "5a", "5", "6")
 
@@ -78,7 +82,7 @@ def faults(checker):
 def main():
     p = argparse.ArgumentParser(
         prog="tsfs-convert",
-        description="convert a TSFS native volume to version 5")
+        description="convert a TSFS native volume to version 6")
     p.add_argument("image", help="image file holding the volume")
     p.add_argument("-n", "--dry-run", action="store_true",
                    help="check whether it can be converted; write nothing")
@@ -97,14 +101,22 @@ def main():
         with Volume.open(open_device(args.image, args, writable=False),
                          replay=False) as probe:
             sb = probe.sb
-            if sb.incompat & INCOMPAT_FMT5:
-                head_old = probe.journal.head_state == "old"
-                say(args, "the volume is of version 5 already")
+            from4 = not sb.v5
+            head_old = probe.journal.head_state == "old"
+            if sb.v6:
+                say(args, "the volume is of version 6 already")
                 if not head_old or args.dry_run:
                     return 0
-            elif sb.incompat & ~INCOMPAT_V4:
+                head_only = True
+            elif sb.incompat & ~(INCOMPAT_V4 | INCOMPAT_FMT5):
                 sys.stderr.write("tsfs-convert: incompatible features 0x%x: "
-                                 "not a volume of version 4\n" % sb.incompat)
+                                 "not a volume of version 4 or 5\n"
+                                 % sb.incompat)
+                return 1
+            elif sb.ro_compat & ~KNOWN_ROCOMPAT:
+                sys.stderr.write("tsfs-convert: read-only features 0x%x this "
+                                 "does not know: not converted\n"
+                                 % sb.ro_compat)
                 return 1
             elif sb.incompat & INCOMPAT_GROWING:
                 sys.stderr.write("tsfs-convert: a grow was cut short; let the "
@@ -116,7 +128,7 @@ def main():
                                  "and repair the volume first\n")
                 return 1
             else:
-                head_old = False
+                head_only = False
                 c = Checker(probe)
                 c.run()
                 bad = [f for f in faults(c) if "orphan tree" not in f]
@@ -143,7 +155,7 @@ def main():
 
     try:
         with vol:
-            if head_old:
+            if head_only:
                 # 6 of a conversion cut short: only the head is left
                 vol.journal = Journal(vol)
                 vol.journal.scan()
@@ -194,9 +206,9 @@ def main():
 
             # 5. the superblock: one copy, flushed, then the other and the spares
             sb = vol.sb
-            sb.incompat |= INCOMPAT_FMT5
+            sb.incompat |= INCOMPAT_FMT5 | INCOMPAT_FMT6
             sb.compat &= ~COMPAT_CONVREQ
-            sb.version = VERSION5
+            sb.version = VERSION6
             vol.write_sb()
             vol.dev.flush()
             stop("5a")
@@ -204,11 +216,13 @@ def main():
             vol.dev.flush()
             stop("5")
 
-            # 6. the journal head at version 5
-            vol.journal = Journal(vol)
-            vol.journal.scan()
-            vol.journal.write_head(vol.journal.head_seq, vol.journal.head)
-            vol.dev.flush()
+            # 6. from version 4 (or a conversion to 5 whose head was left),
+            # the journal head at version 5
+            if from4 or head_old:
+                vol.journal = Journal(vol)
+                vol.journal.scan()
+                vol.journal.write_head(vol.journal.head_seq, vol.journal.head)
+                vol.dev.flush()
             stop("6")
     except Stop as s:
         say(args, "stopped after step %s" % s.args[0])
@@ -216,7 +230,7 @@ def main():
     except (TsfsError, OSError) as e:
         sys.stderr.write("tsfs-convert: %s\n" % e)
         return 1
-    say(args, "done in %.1f s: the volume is of version 5"
+    say(args, "done in %.1f s: the volume is of version 6"
         % (time.time() - t0))
     return 0
 

@@ -1,0 +1,49 @@
+# 同時ログイン: ほかの人がログインしているときの電源断 (docs/design 8.7.8 段階5,
+# 11.37), for tools/ui_run.py. The person logged in as ui_run starts the machine
+# (ktest, of the administrators' group) stays logged in; a second person (kt3,
+# of the ordinary users' group) logs in beside them with ユーザの切り替え. kt3 asks
+# the machine off as a program of theirs writing the power record does
+# ("session power off"): they are told that ktest is logged in and that what is
+# not saved is lost, and on going on (Enter) asked for the name and password of
+# a person of the administrators' group. Put away (Escape), the machine stays
+# on, the going off given up, both sessions as they were.
+mkuser kt3 kt3-login
+want ok
+logmark
+session switch
+want ok
+expectsincein 30 TessronOS desktop: login screen up (login)
+wait 500
+logmark
+login kt3 kt3-login
+want ok
+expectsincein 60 TessronOS desktop: logged in: session
+expectsincein 90 TessronOS desktop: the first window is up
+wait 1000
+session list
+# kt3 asks the machine off: ktest is named
+logmark
+session power off
+want ok
+expectsincein 30 shutdown: 1 others logged in: asked
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+shot sespower_others
+# シャットダウン: the administrator's name and password asked of kt3, who is not one
+logmark
+key 28
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+shot sespower_admin
+# put away: nothing goes off
+logmark
+key 29
+expectsincein 30 shutdown: the administrator's password for the others' sessions: not given
+wait 1500
+session list
+shot sespower_kept
+absent programs asked to end
+absent the first window closed after
+absent !OACV!
+absent !EXCEPTION!
+absent !STACK!

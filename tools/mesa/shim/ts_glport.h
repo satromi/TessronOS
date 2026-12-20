@@ -13,7 +13,7 @@
  *	Mesa) asks of the system, in plain C types: Mesa's sources and the
  *	system's headers do not go into one file, so lib/libgl/gl_win.c
  *	and gl_drm.c answer these with the system's calls
- *	(docs/tessronos/13-gpu.md 13.6.3).
+ *	(docs/design/13-gpu.md 13.6.3).
  */
 
 #ifndef TS_GLPORT_H

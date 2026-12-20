@@ -68,13 +68,13 @@ logmark
 click 360 196 1
 expectsince figure: menu
 wait 1500
-# the menu comes up with 保存, chosen last, under the pointer: 仮身操作 six rows down
-move 380 316
+# the menu comes up with 保存, chosen last, under the pointer: 仮身操作 seven rows down
+move 380 336
 wait 300
-move 480 316
-move 485 376
+move 480 336
+move 485 396
 wait 300
-click 485 376
+click 485 396
 expectsince figure: chosen vobj.attr
 wait 800
 shot t2_attr

@@ -1,4 +1,4 @@
-# The network adapters and the Wi-Fi on the Arm machines (docs/tessronos/09-network.md 9.6.8),
+# The network adapters and the Wi-Fi on the Arm machines (docs/design/09-network.md 9.6.8),
 # for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 WIFI=1 and the
 # test disk of a KTEST=1 WIFI=1 build: システム環境設定 〈機器〉〈機器情報〉〈ネットワークアダプタ〉
 # lists 自動 and the adapters (QEMU: the board's Ethernet, virtio-net, in use); the one to use is

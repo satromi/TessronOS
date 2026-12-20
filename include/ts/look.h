@@ -217,11 +217,23 @@ extern "C" {
 #define LK_EDITKEYS	9160	/* the edit menu's keys: 0 BTRON, 1 Windows */
 #define LK_KANA		9161	/* かな入力: 1, ローマ字入力: 0 */
 
+/* the tray */
+#define LK_TRAY_LVL	9162	/* the levels the tray keeps: the oldest set falls off below them */
+
 /* What the machine's settings say of the keyboard (システム環境設定) */
 #define LK_KBD_US	9170	/* an English keyboard: 1; a Japanese one: 0 */
 #define LK_KBD_MODE	9171	/* the input mode the desktop starts in: 0 かな, 1 英数 */
 #define LK_KBD_LAYOUT	9172	/* the latin layout: KM_LATIN_* (ts/keymap.h) */
 #define LK_KBD_KANA	9173	/* the kana layout: KM_KANA_* */
+
+/*
+ * Locking the screen, the person's (ユーザ環境設定〈個人属性〉, kept in
+ * the person's usres.conf.user): the desktop counts the time from the
+ * last input against these
+ */
+#define LK_LOCK		9180	/* locked after LK_LOCK_MIN minutes with no input: 1 */
+#define LK_LOCK_MIN	9181	/* the minutes, 0 .. 999; 0 never locks */
+#define LK_LOCK_SLEEP	9182	/* locked before a sleep and when the lid is closed: 1 */
 
 #ifdef __cplusplus
 }

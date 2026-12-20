@@ -217,6 +217,7 @@ l_dispatch2:
 	RESTORE_CALLEE_REGS
 	mrs	x9, tpidr_el1
 	str	wzr, [x9, #PCPU_dispatch_disabled]	/* dispatch enable */
+	LX_URET_CHK				/* a Linux program's signal (frame.h) */
 	RESTORE_EXC_FRAME_ERET			/* return to the task */
 	.size	knl_dispatch_entry, . - knl_dispatch_entry
 

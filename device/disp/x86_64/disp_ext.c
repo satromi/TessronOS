@@ -10,7 +10,7 @@
 /*
  *	disp_ext.c (x64 PC)
  *	The external outputs of Intel's integrated graphics of the 9th
- *	generation (docs/tessronos/06-device.md 6.9.1): which DDI ports have a
+ *	generation (docs/design/06-device.md 6.9.1): which DDI ports have a
  *	connector, as the VBT's child devices say (their DVO port, AUX
  *	channel and DDC pin); what is plugged into each, found by the PCH's
  *	hot plug detection; and what it is, read when it is plugged in: its
@@ -59,6 +59,9 @@
 #include "disp_pc.h"
 #include "sysdepend/x64/igt_ggtt.h"
 #include "sysdepend/acpi/acpica/tsacpi_os.h"
+#include <ts/dlog.h>
+#include <ts/ob.h>
+#include <ts/sysnote.h>
 
 IMPORT UBINT	knl_igfx_mmio( void );					/* disp_igfx.c */
 IMPORT INT	knl_igfx_vbt_child( INT i, UB *buf, INT max );		/* disp_igfx.c */
@@ -182,18 +185,18 @@ LOCAL void pipe_say( INT p )
 	UW	ddi = ex_rd(R_TRANS_DDI(p)), conf = ex_rd(R_PIPECONF(p));
 	INT	port = (INT)( ( ddi >> 28 ) & 7 );
 
-	tm_printf((UB *)"ext: firmware: pipe %c PIPECONF %08x TRANS_DDI_FUNC_CTL %08x TRANS_CLK_SEL %08x\n",
+	DLOG(DISP, (UB *)"ext: firmware: pipe %c PIPECONF %08x TRANS_DDI_FUNC_CTL %08x TRANS_CLK_SEL %08x\n",
 		  'A' + p, conf, ddi, ex_rd(R_TRANS_CLK_SEL(p)));
-	tm_printf((UB *)"ext: firmware: pipe %c timing H %08x %08x %08x V %08x %08x %08x PIPE_SRC %08x\n", 'A' + p,
+	DLOG(DISP, (UB *)"ext: firmware: pipe %c timing H %08x %08x %08x V %08x %08x %08x PIPE_SRC %08x\n", 'A' + p,
 		  ex_rd(R_TRANS(p, 0x00)), ex_rd(R_TRANS(p, 0x04)), ex_rd(R_TRANS(p, 0x08)),
 		  ex_rd(R_TRANS(p, 0x0c)), ex_rd(R_TRANS(p, 0x10)), ex_rd(R_TRANS(p, 0x14)), ex_rd(R_TRANS(p, 0x1c)));
-	tm_printf((UB *)"ext: firmware: pipe %c DATA_M1 %08x DATA_N1 %08x LINK_M1 %08x LINK_N1 %08x\n", 'A' + p,
+	DLOG(DISP, (UB *)"ext: firmware: pipe %c DATA_M1 %08x DATA_N1 %08x LINK_M1 %08x LINK_N1 %08x\n", 'A' + p,
 		  ex_rd(R_TRANS(p, 0x30)), ex_rd(R_TRANS(p, 0x34)), ex_rd(R_TRANS(p, 0x40)), ex_rd(R_TRANS(p, 0x44)));
-	tm_printf((UB *)"ext: firmware: pipe %c PLANE_CTL %08x STRIDE %08x POS %08x SIZE %08x SURF %08x OFFSET %08x BUF_CFG %08x\n",
+	DLOG(DISP, (UB *)"ext: firmware: pipe %c PLANE_CTL %08x STRIDE %08x POS %08x SIZE %08x SURF %08x OFFSET %08x BUF_CFG %08x\n",
 		  'A' + p, ex_rd(R_PLANE(p, 0x00)), ex_rd(R_PLANE(p, 0x08)), ex_rd(R_PLANE(p, 0x0c)),
 		  ex_rd(R_PLANE(p, 0x10)), ex_rd(R_PLANE(p, 0x1c)), ex_rd(R_PLANE(p, 0x24)), ex_rd(R_PLANE(p, 0x7c)));
 	if ( ( ddi & 0x80000000U ) != 0 && port >= 1 && port <= 4 ) {
-		tm_printf((UB *)"ext: firmware: pipe %c drives DDI %c: DDI_BUF_CTL %08x DP_TP_CTL %08x\n", 'A' + p,
+		DLOG(DISP, (UB *)"ext: firmware: pipe %c drives DDI %c: DDI_BUF_CTL %08x DP_TP_CTL %08x\n", 'A' + p,
 			  'A' + port, ex_rd(R_DDI_BUF_CTL(port)), ex_rd(R_DP_TP_CTL(port)));
 	}
 }
@@ -203,16 +206,16 @@ LOCAL void firmware_say( void )
 	UW	pw = ex_rd(PWR_WELL_CTL2);
 	INT	i;
 
-	tm_printf((UB *)"ext: firmware: power wells %08x (power well 2 %s); DPLL_CTRL1 %08x DPLL_CTRL2 %08x DPLL_STATUS %08x\n",
+	DLOG(DISP, (UB *)"ext: firmware: power wells %08x (power well 2 %s); DPLL_CTRL1 %08x DPLL_CTRL2 %08x DPLL_STATUS %08x\n",
 		  pw, ( pw & PW_STATE(PW_2) ) ? "on" : "off", ex_rd(R_DPLL_CTRL1), ex_rd(R_DPLL_CTRL2), ex_rd(R_DPLL_STATUS));
-	tm_printf((UB *)"ext: firmware: LCPLL2_CTL %08x WRPLL_CTL1 %08x WRPLL_CTL2 %08x", ex_rd(R_LCPLL2_CTL),
+	DLOG(DISP, (UB *)"ext: firmware: LCPLL2_CTL %08x WRPLL_CTL1 %08x WRPLL_CTL2 %08x", ex_rd(R_LCPLL2_CTL),
 		  ex_rd(R_WRPLL_CTL(0)), ex_rd(R_WRPLL_CTL(1)));
 	for ( i = 0; i < 3; i++ ) {
-		tm_printf((UB *)" CFGCR%d %08x %08x", i + 1, ex_rd(R_DPLL_CFGCR1(i)), ex_rd(R_DPLL_CFGCR2(i)));
+		DLOG(DISP, (UB *)" CFGCR%d %08x %08x", i + 1, ex_rd(R_DPLL_CFGCR1(i)), ex_rd(R_DPLL_CFGCR2(i)));
 	}
-	tm_printf((UB *)"\n");
+	DLOG(DISP, (UB *)"\n");
 	if ( ( pw & PW_STATE(PW_2) ) == 0 ) {
-		tm_printf((UB *)"ext: firmware: pipes B and C are off (their power well is)\n");
+		DLOG(DISP, (UB *)"ext: firmware: pipes B and C are off (their power well is)\n");
 		return;
 	}
 	for ( i = 1; i <= 2; i++ ) {
@@ -238,7 +241,7 @@ LOCAL void typec_say( void )
 		tk_dly_tsk(1000);
 	}
 	if ( !knl_acpica_ready() ) {
-		tm_printf((UB *)"ext: Type-C: no ACPI namespace to look in\n");
+		DLOG(DISP, (UB *)"ext: Type-C: no ACPI namespace to look in\n");
 		return;
 	}
 	for ( k = 0; k < (INT)( sizeof(ids) / sizeof(ids[0]) ); k++ ) {
@@ -250,15 +253,15 @@ LOCAL void typec_say( void )
 			path[0] = 0;
 			(void)knl_acpica_path(dev, path, sizeof(path));
 			if ( knl_acpica_i2c(dev, &addr, &hz, ctrl, sizeof(ctrl), &pin, gctrl, sizeof(gctrl), &irq, &mode) == 0 ) {
-				tm_printf((UB *)"ext: Type-C: %s at %s, on I2C %s address %02x\n", ids[k], path, ctrl, addr);
+				DLOG(DISP, (UB *)"ext: Type-C: %s at %s, on I2C %s address %02x\n", ids[k], path, ctrl, addr);
 			} else {
-				tm_printf((UB *)"ext: Type-C: %s at %s\n", ids[k], path);
+				DLOG(DISP, (UB *)"ext: Type-C: %s at %s\n", ids[k], path);
 			}
 			any++;
 		}
 	}
 	if ( any == 0 ) {
-		tm_printf((UB *)"ext: Type-C: no UCSI device nor a known PD controller in the namespace: "
+		DLOG(DISP, (UB *)"ext: Type-C: no UCSI device nor a known PD controller in the namespace: "
 			  "the firmware and the PD controller turn it by themselves\n");
 	}
 }
@@ -364,7 +367,7 @@ LOCAL void ucsi_bytes( CONST char *what, INT conn, UW cci, CONST UB *b, INT n )
 	k += tm_sprintf((UB *)t + k, (CONST UB *)": CCI %08x%s:", cci, ( cci & CCI_ERROR ) ? " (error)" : "");
 	for ( i = 0; i < n; i++ ) k += tm_sprintf((UB *)t + k, (CONST UB *)" %02x", b[i]);
 	tm_sprintf((UB *)t + k, (CONST UB *)"\n");
-	tm_printf((UB *)"%s", t);
+	DLOG(DISP, (UB *)"%s", t);
 }
 
 /* The UCSI's mailbox found from the device's _CRS (a Memory32Fixed), and its capability read */
@@ -393,16 +396,16 @@ LOCAL void ucsi_start( void )
 		}
 	}
 	if ( pa == 0 ) {
-		tm_printf((UB *)"ext: UCSI: its mailbox not found in _CRS (%d bytes)\n", n);
+		DLOG(DISP, (UB *)"ext: UCSI: its mailbox not found in _CRS (%d bytes)\n", n);
 		return;
 	}
 	va = (UBINT)knl_vmap_pa(pa & ~(UD)4095, 1, VMAP_NOCACHE);
 	if ( va == 0 ) return;
 	ucsi_mb = (volatile UB *)( va + ( pa & 4095 ) );
-	tm_printf((UB *)"ext: UCSI: mailbox at %lx, version %02x%02x\n", pa, ucsi_mb[1], ucsi_mb[0]);
+	DLOG(DISP, (UB *)"ext: UCSI: mailbox at %lx, version %02x%02x\n", pa, ucsi_mb[1], ucsi_mb[0]);
 	/* the PPM reset, asked again while it says it is busy with something else */
 	ucsi_dsm(2);
-	tm_printf((UB *)"ext: UCSI: CCI %08x before the PPM's reset\n", mb_rd(UCSI_CCI));
+	DLOG(DISP, (UB *)"ext: UCSI: CCI %08x before the PPM's reset\n", mb_rd(UCSI_CCI));
 	mb_wr(UCSI_CONTROL, UCSI_PPM_RESET);
 	mb_wr(UCSI_CONTROL + 4, 0);
 	ucsi_dsm(1);
@@ -414,12 +417,12 @@ LOCAL void ucsi_start( void )
 		if ( cci & CCI_RESET_DONE ) break;
 		if ( cci != 0 ) ucsi_dsm(1);
 	}
-	tm_printf((UB *)"ext: UCSI: PPM reset %s after %d ms (CCI %08x)\n", ( cci & CCI_RESET_DONE ) ? "done" : "NOT done",
+	DLOG(DISP, (UB *)"ext: UCSI: PPM reset %s after %d ms (CCI %08x)\n", ( cci & CCI_RESET_DONE ) ? "done" : "NOT done",
 		  20 * ( i + 1 ), cci);
 	if ( ( cci & CCI_RESET_DONE ) == 0 ) return;
 	knl_memset(in, 0, sizeof(in));
 	cci = ucsi_cmd(UCSI_SET_NTFY_ENABLE | UCSI_NTFY_CMD_COMPLETE | UCSI_NTFY_ERROR, in, 0);
-	tm_printf((UB *)"ext: UCSI: notifications of completions and errors on (CCI %08x)\n", cci);
+	DLOG(DISP, (UB *)"ext: UCSI: notifications of completions and errors on (CCI %08x)\n", cci);
 	knl_memset(in, 0, sizeof(in));
 	cci = ucsi_cmd(UCSI_GET_CAPABILITY, in, 16);
 	ucsi_bytes("capability", 0, cci, in, 16);
@@ -438,7 +441,7 @@ LOCAL void ucsi_say( CONST char *when )
 	UW	cci;
 
 	if ( ucsi_mb == NULL ) return;
-	tm_printf((UB *)"ext: UCSI: %s, %d connector(s)\n", when, ucsi_nconn);
+	DLOG(DISP, (UB *)"ext: UCSI: %s, %d connector(s)\n", when, ucsi_nconn);
 	for ( c = 1; c <= ucsi_nconn && c <= 4; c++ ) {
 		knl_memset(in, 0, sizeof(in));
 		cci = ucsi_cmd(UCSI_GET_CONN_STATUS | ( (UD)c << 16 ), in, 16);
@@ -581,7 +584,7 @@ LOCAL void bytes_say( CONST char *what, INT port, UW addr, CONST UB *b, INT n )
 	k = tm_sprintf((UB *)t, (CONST UB *)"ext: port %c: %s (%04x):", 'A' + port, what, addr);
 	for ( i = 0; i < n && i < 16; i++ ) k += tm_sprintf((UB *)t + k, (CONST UB *)" %02x", b[i]);
 	tm_sprintf((UB *)t + k, (CONST UB *)"\n");
-	tm_printf((UB *)"%s", t);
+	DLOG(DISP, (UB *)"%s", t);
 }
 
 LOCAL void edid_say( INT port, CONST UB *e, INT len, CONST char *how )
@@ -597,7 +600,7 @@ LOCAL void edid_say( INT port, CONST UB *e, INT len, CONST char *how )
 			name[k] = '\0';
 		}
 	}
-	tm_printf((UB *)"ext: port %c: EDID by %s, %d bytes, sum %s, \"%s\", maker %02x%02x product %02x%02x, "
+	DLOG(DISP, (UB *)"ext: port %c: EDID by %s, %d bytes, sum %s, \"%s\", maker %02x%02x product %02x%02x, "
 		  "preferred %d x %d at %d kHz pixel clock, %d extension(s)\n", 'A' + port, how, len,
 		  ( sum & 0xff ) == 0 ? "good" : "BAD", name, e[8], e[9], e[11], e[10],
 		  e[56] | ( ( e[58] & 0xf0 ) << 4 ), e[59] | ( ( e[61] & 0xf0 ) << 4 ),
@@ -633,11 +636,11 @@ LOCAL void port_read( EXTPORT *x )
 		if ( n > 0 ) bytes_say("DPCD link state", x->port, 0x200, b, n);
 		len = edid_aux(x->aux, &e);
 		if ( len == E_NOMEM ) {
-			tm_printf((UB *)"ext: port %c: no room for its EDID\n", 'A' + x->port);
+			DLOG(DISP, (UB *)"ext: port %c: no room for its EDID\n", 'A' + x->port);
 		} else if ( len >= 128 ) {
 			edid_say(x->port, e, len, "AUX");
 		} else {
-			tm_printf((UB *)"ext: port %c: DisplayPort, no EDID through AUX\n", 'A' + x->port);
+			DLOG(DISP, (UB *)"ext: port %c: DisplayPort, no EDID through AUX\n", 'A' + x->port);
 		}
 	} else if ( x->kind != KIND_DP ) {
 		UB	ad[32];
@@ -655,20 +658,20 @@ LOCAL void port_read( EXTPORT *x )
 				x->adaptor_tmds = (UW)ad[0x1d] * 2500;
 			}
 		}
-		tm_printf((UB *)"ext: port %c: DP++ adaptor of type %d, TMDS up to %d kHz\n", 'A' + x->port, x->adaptor_type,
+		DLOG(DISP, (UB *)"ext: port %c: DP++ adaptor of type %d, TMDS up to %d kHz\n", 'A' + x->port, x->adaptor_type,
 			  (INT)( ( x->adaptor_type == 2 && x->adaptor_tmds != 0 ) ? x->adaptor_tmds : 165000 ));
 		/* GMBUS reads the first segment of E-DDC: the base block and one extension */
 		e = (UB *)Kmalloc(2 * DISP_EDID_BLOCK);
 		if ( e == NULL ) {
-			tm_printf((UB *)"ext: port %c: no room for its EDID\n", 'A' + x->port);
+			DLOG(DISP, (UB *)"ext: port %c: no room for its EDID\n", 'A' + x->port);
 		} else if ( gmbus_read(x->ddc, DDC_EDID, 0x00, e, 2 * DISP_EDID_BLOCK) ) {
 			len = 128 * ( 1 + ( e[126] > 0 ) );
 			edid_say(x->port, e, len, "GMBUS");
 		} else {
-			tm_printf((UB *)"ext: port %c: something is plugged in, neither AUX nor GMBUS answers\n", 'A' + x->port);
+			DLOG(DISP, (UB *)"ext: port %c: something is plugged in, neither AUX nor GMBUS answers\n", 'A' + x->port);
 		}
 	} else {
-		tm_printf((UB *)"ext: port %c: something is plugged in, AUX does not answer\n", 'A' + x->port);
+		DLOG(DISP, (UB *)"ext: port %c: something is plugged in, AUX does not answer\n", 'A' + x->port);
 	}
 	if ( len < 128 && e != NULL ) {
 		Kfree(e);
@@ -922,7 +925,7 @@ LOCAL ER fb_take( void )
 	if ( fb_ap != NULL ) return E_OK;
 	er = knl_igt_ggtt_alloc(EXT_FB_SIZE, EXT_PAGE_ALIGN, IGT_GGTT_MAPPABLE, IGT_GGTT_DISPLAY, "display ext", &fb_ggtt);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"ext: no room in the GGTT for the external screen (%d)\n", (INT)er);
+		DLOG(DISP, (UB *)"ext: no room in the GGTT for the external screen (%d)\n", (INT)er);
 		return er;
 	}
 	for ( k = 0; k < EXT_FB_BLOCKS; k++ ) {
@@ -930,7 +933,7 @@ LOCAL ER fb_take( void )
 
 		if ( pf == NULL ) pf = knl_alloc_pages(EXT_FB_BLOCK_ORDER, ZONE_DMA32, 0);
 		if ( pf == NULL ) {
-			tm_printf((UB *)"ext: no memory for the external screen\n");
+			DLOG(DISP, (UB *)"ext: no memory for the external screen\n");
 			return E_NOMEM;
 		}
 		fb_ram[k] = knl_pf_to_pa(pf);
@@ -938,11 +941,11 @@ LOCAL ER fb_take( void )
 	}
 	fb_ap = (UB *)knl_vmap_pa(knl_igfx_gmadr() + fb_ggtt, EXT_FB_SIZE / 4096, VMAP_NOCACHE);
 	if ( fb_ap == NULL ) {
-		tm_printf((UB *)"ext: the external screen's pages could not be mapped\n");
+		DLOG(DISP, (UB *)"ext: the external screen's pages could not be mapped\n");
 		return E_NOMEM;
 	}
 	knl_memset(fb_ap, 0, EXT_FB_SIZE);
-	tm_printf((UB *)"ext: the external screen's pages at GGTT %lx, 32MB of system memory\n", fb_ggtt);
+	DLOG(DISP, (UB *)"ext: the external screen's pages at GGTT %lx, 32MB of system memory\n", fb_ggtt);
 	return E_OK;
 }
 
@@ -1047,7 +1050,7 @@ LOCAL BOOL link_train( EXTPORT *x, UW link_khz, INT lanes )
 	b[0] = dp_bw_code[i];
 	b[1] = (UB)( lanes | ( enh ? 0x80 : 0 ) );
 	if ( knl_igfx_dpcd_write(x->aux, 0x100, b, 2) != 2 ) {
-		tm_printf((UB *)"ext: %s: the link's rate and lanes not written\n", x->name);
+		DLOG(DISP, (UB *)"ext: %s: the link's rate and lanes not written\n", x->name);
 		return FALSE;
 	}
 	ex_wr(R_DP_TP_CTL(x->port), DP_TP_ENABLE | ( enh ? DP_TP_ENHANCED : 0 ) | DP_TP_PAT(0));
@@ -1070,7 +1073,7 @@ LOCAL BOOL link_train( EXTPORT *x, UW link_khz, INT lanes )
 		train_set(x, sw, pe, lanes);
 	}
 	if ( !lanes_have(st, lanes, 0x1) ) {
-		tm_printf((UB *)"ext: %s: clock recovery failed at %d kHz x %d (status %02x %02x, swing %d pre-emphasis %d)\n",
+		DLOG(DISP, (UB *)"ext: %s: clock recovery failed at %d kHz x %d (status %02x %02x, swing %d pre-emphasis %d)\n",
 			  x->name, (INT)link_khz, lanes, st[0], st[1], sw, pe);
 		return FALSE;
 	}
@@ -1082,7 +1085,7 @@ LOCAL BOOL link_train( EXTPORT *x, UW link_khz, INT lanes )
 		if ( !lane_status(x, st) ) return FALSE;
 		if ( !lanes_have(st, lanes, 0x1) ) break;		/* the clock lost */
 		if ( lanes_have(st, lanes, 0x7) && ( st[2] & 0x01 ) ) {	/* CR, EQ, symbols locked; lanes aligned */
-			tm_printf((UB *)"ext: %s: link trained at %d kHz x %d, swing %d pre-emphasis %d, TPS%d\n",
+			DLOG(DISP, (UB *)"ext: %s: link trained at %d kHz x %d, swing %d pre-emphasis %d, TPS%d\n",
 				  x->name, (INT)link_khz, lanes, sw, pe, pat);
 			ex_wr(R_DP_TP_CTL(x->port), DP_TP_ENABLE | ( enh ? DP_TP_ENHANCED : 0 ) | DP_TP_PAT(2));
 			for ( i = 0; i < 20 && ( ex_rd(R_DP_TP_STATUS(x->port)) & DP_TP_IDLE_DONE ) == 0; i++ ) WaitUsec(100);
@@ -1091,7 +1094,7 @@ LOCAL BOOL link_train( EXTPORT *x, UW link_khz, INT lanes )
 		adjust(st, lanes, &sw, &pe);
 		train_set(x, sw, pe, lanes);
 	}
-	tm_printf((UB *)"ext: %s: channel equalization failed at %d kHz x %d (status %02x %02x %02x)\n",
+	DLOG(DISP, (UB *)"ext: %s: channel equalization failed at %d kHz x %d (status %02x %02x %02x)\n",
 		  x->name, (INT)link_khz, lanes, st[0], st[1], st[2]);
 	return FALSE;
 }
@@ -1125,7 +1128,7 @@ LOCAL ER dpll_on( EXTPORT *x, INT id, UW link_khz )
 	ex_wr(R_WRPLL_CTL(id - 2), ex_rd(R_WRPLL_CTL(id - 2)) | LCPLL_ENABLE);
 	for ( i = 0; i < 50 && ( ex_rd(R_DPLL_STATUS) & DPLL_LOCK(id) ) == 0; i++ ) WaitUsec(100);
 	if ( ( ex_rd(R_DPLL_STATUS) & DPLL_LOCK(id) ) == 0 ) {
-		tm_printf((UB *)"ext: %s: DPLL%d did not lock (status %08x)\n", x->name, id, ex_rd(R_DPLL_STATUS));
+		DLOG(DISP, (UB *)"ext: %s: DPLL%d did not lock (status %08x)\n", x->name, id, ex_rd(R_DPLL_STATUS));
 		return E_IO;
 	}
 	c2 = ex_rd(R_DPLL_CTRL2);
@@ -1255,7 +1258,7 @@ LOCAL void pipe_b_scaler( EXTPORT *x, CONST T_DISPMODE *m )
 	ex_wr(R_PS_HPHASE(PIPE_B, 0), knl_skl_scaler_phase(hs));
 	ex_wr(R_PS_WIN_POS(PIPE_B, 0), ( (UW)r.left << 16 ) | (UW)r.top);
 	ex_wr(R_PS_WIN_SZ(PIPE_B, 0), ( (UW)( r.right - r.left ) << 16 ) | (UW)( r.bottom - r.top ));
-	tm_printf((UB *)"ext: %s: pipe scaler on: %d x %d into %d x %d at %d, %d of %d x %d\n", x->name, (INT)sw, (INT)sh,
+	DLOG(DISP, (UB *)"ext: %s: pipe scaler on: %d x %d into %d x %d at %d, %d of %d x %d\n", x->name, (INT)sw, (INT)sh,
 		  r.right - r.left, r.bottom - r.top, r.left, r.top, (INT)m->hdisp, (INT)m->vdisp);
 }
 
@@ -1281,7 +1284,7 @@ LOCAL BOOL pipe_b_wm( EXTPORT *x, CONST T_DISPMODE *m, UW start )
 	ex_wr(R_CUR_WM_TRANS(PIPE_B), 0);
 	ex_wr(R_PLANE_BUF_CFG(PIPE_B), o.buf_cfg);
 	ex_wr(R_CUR_BUF_CFG(PIPE_B), o.cur_buf);
-	tm_printf((UB *)"ext: %s: pipe B's part of the display buffer %d to %d: plane %08x cursor %08x, WM %08x %08x %08x %08x %08x %08x %08x %08x\n",
+	DLOG(DISP, (UB *)"ext: %s: pipe B's part of the display buffer %d to %d: plane %08x cursor %08x, WM %08x %08x %08x %08x %08x %08x %08x %08x\n",
 		  x->name, (INT)start, IGFX_DBUF_BLOCKS, o.buf_cfg, o.cur_buf, o.wm[0], o.wm[1], o.wm[2], o.wm[3],
 		  o.wm[4], o.wm[5], o.wm[6], o.wm[7]);
 	return TRUE;
@@ -1326,7 +1329,7 @@ LOCAL ER pipe_b_on( EXTPORT *x, CONST T_DISPMODE *m, UW start, UINT pitch )
 		}
 		pipe_b_off(x);
 		if ( !knl_dp_fallback(&khz, &lanes, max_khz) || !knl_dp_link_fits(m->clock_khz, 24, khz, lanes) ) break;
-		tm_printf((UB *)"ext: %s: trying again at %d kHz x %d\n", x->name, (INT)khz, lanes);
+		DLOG(DISP, (UB *)"ext: %s: trying again at %d kHz x %d\n", x->name, (INT)khz, lanes);
 		(void)knl_igfx_dpcd_write(x->aux, 0x600, &d0, 1);
 	}
 	if ( !trained ) {
@@ -1353,7 +1356,7 @@ LOCAL ER pipe_b_on( EXTPORT *x, CONST T_DISPMODE *m, UW start, UINT pitch )
 	ex_wr(R_PIPECONF(PIPE_B), PIPECONF_ENABLE);
 	for ( i = 0; i < 100 && ( ex_rd(R_PIPECONF(PIPE_B)) & PIPECONF_STATE ) == 0; i++ ) tk_dly_tsk(1);
 	if ( ( ex_rd(R_PIPECONF(PIPE_B)) & PIPECONF_STATE ) == 0 ) {
-		tm_printf((UB *)"ext: %s: pipe B did not come on\n", x->name);
+		DLOG(DISP, (UB *)"ext: %s: pipe B did not come on\n", x->name);
 		pipe_b_off(x);
 		return E_IO;
 	}
@@ -1374,7 +1377,7 @@ LOCAL ER pipe_b_on( EXTPORT *x, CONST T_DISPMODE *m, UW start, UINT pitch )
 	(void)knl_igfx_dpcd_write(x->aux, 0x102, &b0, 1);
 	x->link_khz = khz;
 	x->lanes = lanes;
-	tm_printf((UB *)"ext: %s: pipe B on: %d x %d at %d kHz, link %d kHz x %d, M/N %08x/%08x %08x/%08x, DPLL%d, frame counter %d\n",
+	DLOG(DISP, (UB *)"ext: %s: pipe B on: %d x %d at %d kHz, link %d kHz x %d, M/N %08x/%08x %08x/%08x, DPLL%d, frame counter %d\n",
 		  x->name, (INT)m->hdisp, (INT)m->vdisp, (INT)m->clock_khz, (INT)khz, lanes, dm, dn, lm, ln, x->dpll,
 		  (INT)ex_rd(R_FRMCOUNT(PIPE_B)));
 	return E_OK;
@@ -1509,14 +1512,14 @@ LOCAL ER dpll_on_hdmi( EXTPORT *x, INT id, UW tmds_khz )
 	ex_wr(R_WRPLL_CTL(id - 2), ex_rd(R_WRPLL_CTL(id - 2)) | LCPLL_ENABLE);
 	for ( i = 0; i < 50 && ( ex_rd(R_DPLL_STATUS) & DPLL_LOCK(id) ) == 0; i++ ) WaitUsec(100);
 	if ( ( ex_rd(R_DPLL_STATUS) & DPLL_LOCK(id) ) == 0 ) {
-		tm_printf((UB *)"ext: %s: DPLL%d did not lock for HDMI (status %08x)\n", x->name, id, ex_rd(R_DPLL_STATUS));
+		DLOG(DISP, (UB *)"ext: %s: DPLL%d did not lock for HDMI (status %08x)\n", x->name, id, ex_rd(R_DPLL_STATUS));
 		return E_IO;
 	}
 	c2 = ex_rd(R_DPLL_CTRL2);
 	c2 &= ~( ( 3U << ( 3 * x->port + 1 ) ) | ( 1U << ( x->port + 15 ) ) );
 	c2 |= ( (UW)id << ( 3 * x->port + 1 ) ) | ( 1U << ( 3 * x->port ) );
 	ex_wr(R_DPLL_CTRL2, c2);
-	tm_printf((UB *)"ext: %s: DPLL%d for TMDS %d kHz: CFGCR1 %08x CFGCR2 %08x\n", x->name, id, (INT)tmds_khz, cfg1, cfg2);
+	DLOG(DISP, (UB *)"ext: %s: DPLL%d for TMDS %d kHz: CFGCR1 %08x CFGCR2 %08x\n", x->name, id, (INT)tmds_khz, cfg1, cfg2);
 	return E_OK;
 }
 
@@ -1550,7 +1553,7 @@ LOCAL ER pipe_b_on_hdmi( EXTPORT *x, CONST T_DISPMODE *m, UW start, UINT pitch )
 	cr0 |= ( ib != 0 ) ? ( (UW)ib << ( 8 + 3 * x->port ) ) : ( 1U << ( 23 + x->port ) );
 	ex_wr(R_DISPIO_CR_TX_BMU_CR0, cr0);
 	if ( x->adaptor_type == 2 && !gmbus_write2(x->ddc, DDC_ADAPTOR, 0x20, 0x00) ) {
-		tm_printf((UB *)"ext: %s: the adaptor's TMDS output not turned on\n", x->name);
+		DLOG(DISP, (UB *)"ext: %s: the adaptor's TMDS output not turned on\n", x->name);
 	}
 	ex_wr(R_TRANS(PIPE_B, 0x00), ( (UW)( m->htotal - 1 ) << 16 ) | ( m->hdisp - 1 ));
 	ex_wr(R_TRANS(PIPE_B, 0x04), ( (UW)( m->htotal - 1 ) << 16 ) | ( m->hdisp - 1 ));
@@ -1565,7 +1568,7 @@ LOCAL ER pipe_b_on_hdmi( EXTPORT *x, CONST T_DISPMODE *m, UW start, UINT pitch )
 	ex_wr(R_PIPECONF(PIPE_B), PIPECONF_ENABLE);
 	for ( i = 0; i < 100 && ( ex_rd(R_PIPECONF(PIPE_B)) & PIPECONF_STATE ) == 0; i++ ) tk_dly_tsk(1);
 	if ( ( ex_rd(R_PIPECONF(PIPE_B)) & PIPECONF_STATE ) == 0 || !pipe_b_wm(x, m, start) ) {
-		tm_printf((UB *)"ext: %s: pipe B did not come on for HDMI\n", x->name);
+		DLOG(DISP, (UB *)"ext: %s: pipe B did not come on for HDMI\n", x->name);
 		pipe_b_off(x);
 		return E_IO;
 	}
@@ -1578,7 +1581,7 @@ LOCAL ER pipe_b_on_hdmi( EXTPORT *x, CONST T_DISPMODE *m, UW start, UINT pitch )
 	ex_wr(R_PLANE(PIPE_B, 0x00), PLANE_ON_XRGB);
 	ex_wr(R_PLANE(PIPE_B, 0x1c), (UW)fb_ggtt);
 	ex_wr(R_DDI_BUF_CTL(x->port), DDI_BUF_ENABLE);		/* the port's buffer on last */
-	tm_printf((UB *)"ext: %s: pipe B on over TMDS (DVI): %d x %d at %d kHz, level %d, DPLL%d\n", x->name,
+	DLOG(DISP, (UB *)"ext: %s: pipe B on over TMDS (DVI): %d x %d at %d kHz, level %d, DPLL%d\n", x->name,
 		  (INT)m->hdisp, (INT)m->vdisp, (INT)m->clock_khz, (INT)level, x->dpll);
 	return E_OK;
 }
@@ -1656,7 +1659,7 @@ LOCAL ER out_commit( void *ctx, CONST T_DISPMODE *m, T_DISPHW *hw )
 		(void)knl_igfx_pipes(1, IGFX_DBUF_BLOCKS);
 		knl_igfx_psr_hold(FALSE, "pipe B");
 		ext_lit = NULL;
-		tm_printf((UB *)"ext: %s: pipe B off, the panel's buffer and SAGV as before\n", x->name);
+		DLOG(DISP, (UB *)"ext: %s: pipe B off, the panel's buffer and SAGV as before\n", x->name);
 		return E_OK;
 	}
 	if ( ext_lit == x && x->mode.hdisp == m->hdisp && x->mode.vdisp == m->vdisp && x->mode.clock_khz == m->clock_khz
@@ -1685,7 +1688,10 @@ LOCAL ER out_commit( void *ctx, CONST T_DISPMODE *m, T_DISPHW *hw )
 	}
 	if ( er < E_OK ) {
 		knl_igfx_psr_hold(FALSE, "pipe B");
-		tm_printf((UB *)"ext: %s: not lit (%d): the panel's buffer, watermarks and SAGV put back\n", x->name, (INT)er);
+		DLOG(DISP, (UB *)"ext: %s: not lit (%d): the panel's buffer, watermarks and SAGV put back\n", x->name, (INT)er);
+		knl_sys_note(SN_ERROR, "disp.output", NULL, &ob_uuid_display, "外部ディスプレイを使えません",
+			     "外部ディスプレイに表示できませんでした。\n"
+			     "ケーブルを挿し直すか、システム環境設定の〈画面サイズ／色数〉で解像度を下げてください。");
 		return er;
 	}
 	ext_lit = x;
@@ -1741,7 +1747,7 @@ LOCAL void ext_irq( UW master )
 	ex_wr(R_SDEIIR, iir);
 	hp = ex_rd(PCH_PORT_HOTPLUG);
 	ex_wr(PCH_PORT_HOTPLUG, hp);		/* the status bits cleared by writing them back */
-	ext_hp_seen |= hp;
+	(void)__atomic_fetch_or(&ext_hp_seen, hp, __ATOMIC_RELEASE);
 	ext_irqs++;
 	if ( ext_tsk > 0 ) (void)tk_wup_tsk(ext_tsk);
 }
@@ -1756,7 +1762,7 @@ LOCAL void irq_start( void )
 	ex_wr(R_SDEIIR, ex_rd(R_SDEIIR));
 	ex_wr(R_SDEIER, ex_rd(R_SDEIER) | bits);
 	ex_wr(R_SDEIMR, ex_rd(R_SDEIMR) & ~bits);
-	tm_printf((UB *)"ext: hot plug interrupts asked for: SDEIER %08x SDEIMR %08x\n", ex_rd(R_SDEIER), ex_rd(R_SDEIMR));
+	DLOG(DISP, (UB *)"ext: hot plug interrupts asked for: SDEIER %08x SDEIMR %08x\n", ex_rd(R_SDEIER), ex_rd(R_SDEIMR));
 }
 
 /* ---------------------------------------------------------------- the machine asleep */
@@ -1776,7 +1782,7 @@ EXPORT void knl_disp_ext_suspend( void )
 	if ( ex_mmio == 0 || ext_lit == NULL ) return;
 	ext_slept = ext_lit;
 	ext_slept_mode = ext_lit->mode;
-	tm_printf((UB *)"ext: %s: off for the sleep\n", ext_lit->name);
+	DLOG(DISP, (UB *)"ext: %s: off for the sleep\n", ext_lit->name);
 	(void)out_commit(ext_lit, NULL, &hw);
 }
 
@@ -1803,7 +1809,7 @@ EXPORT void knl_disp_ext_resume( void )
 	ext_slept = NULL;
 	if ( x != NULL && ( ex_rd(SDEISR) & SDE_HPD(x->port) ) != 0 ) {
 		er = out_commit(x, &ext_slept_mode, &hw);
-		tm_printf((UB *)"ext: %s: lit again after the sleep (%d)\n", x->name, (INT)er);
+		DLOG(DISP, (UB *)"ext: %s: lit again after the sleep (%d)\n", x->name, (INT)er);
 	}
 	if ( ext_tsk > 0 ) (void)tk_wup_tsk(ext_tsk);
 }
@@ -1817,7 +1823,7 @@ LOCAL void short_pulse( EXTPORT *x )
 
 	if ( ext_lit != x || !lane_status(x, st) ) return;
 	if ( lanes_have(st, x->lanes, 0x7) && ( st[2] & 0x01 ) ) return;
-	tm_printf((UB *)"ext: %s: the link fell (status %02x %02x %02x): lit again\n", x->name, st[0], st[1], st[2]);
+	DLOG(DISP, (UB *)"ext: %s: the link fell (status %02x %02x %02x): lit again\n", x->name, st[0], st[1], st[2]);
 	m = x->mode;
 	(void)out_commit(x, NULL, &hw);
 	(void)out_commit(x, &m, &hw);
@@ -1875,7 +1881,7 @@ LOCAL void ports_find( void )
 		x->out.fit = out_fit;
 		x->out.ctx = x;
 		x->dpll = -1;
-		tm_printf((UB *)"ext: %s: DDI %c, %s, AUX %c, DDC pin %d\n", x->name, 'A' + x->port,
+		DLOG(DISP, (UB *)"ext: %s: DDI %c, %s, AUX %c, DDC pin %d\n", x->name, 'A' + x->port,
 			  ( x->kind == KIND_DP ) ? "DisplayPort" : ( x->kind == KIND_DPPP ) ? "DisplayPort and TMDS (DP++)" : "HDMI",
 			  'A' + x->aux, x->ddc);
 	}
@@ -1901,26 +1907,22 @@ LOCAL void ext_task( INT stacd, void *exinf )
 		knl_disp_out_add(&ext_port[i].out);
 		ex_wr(PCH_PORT_HOTPLUG, ex_rd(PCH_PORT_HOTPLUG) | HP_ENABLE(ext_port[i].port));
 	}
-	tm_printf((UB *)"ext: hot plug control %08x, SDEISR %08x\n", ex_rd(PCH_PORT_HOTPLUG), ex_rd(SDEISR));
+	DLOG(DISP, (UB *)"ext: hot plug control %08x, SDEISR %08x\n", ex_rd(PCH_PORT_HOTPLUG), ex_rd(SDEISR));
 	irq_start();
 	typec_say();
 	ucsi_start();
 	ucsi_say("at the start");
 	for ( ;; ) {
-		UW	hp;
-		UINT	s;
+		/* the interrupt may come on another core: taken and cleared in one step */
+		UW	hp = __atomic_exchange_n(&ext_hp_seen, 0, __ATOMIC_ACQ_REL);
 
-		DI(s);
-		hp = ext_hp_seen;
-		ext_hp_seen = 0;
-		EI(s);
 		now = ex_rd(SDEISR);
 		for ( i = 0; i < ext_nport; i++ ) {
 			EXTPORT	*x = &ext_port[i];
 			BOOL	in = (BOOL)( ( now & SDE_HPD(x->port) ) != 0 );
 
 			if ( in == x->plugged && in && ( hp & HP_LONG(x->port) ) != 0 ) {
-				tm_printf((UB *)"ext: %s: a long pulse, still plugged in: read again\n", x->name);
+				DLOG(DISP, (UB *)"ext: %s: a long pulse, still plugged in: read again\n", x->name);
 				port_look(x);
 				knl_disp_out_hotplug(&x->out);
 				continue;
@@ -1929,7 +1931,7 @@ LOCAL void ext_task( INT stacd, void *exinf )
 				if ( in && ( hp & HP_SHORT(x->port) ) != 0 ) short_pulse(x);
 				continue;
 			}
-			tm_printf((UB *)"ext: %s (DDI %c) %s (SDEISR %08x)\n", x->name, 'A' + x->port,
+			DLOG(DISP, (UB *)"ext: %s (DDI %c) %s (SDEISR %08x)\n", x->name, 'A' + x->port,
 				  in ? "plugged in" : "taken out", now);
 			if ( in ) {
 				tk_dly_tsk(200);		/* the plug settled */

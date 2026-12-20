@@ -42,6 +42,8 @@
 #include <ts/fn.h>
 #include <ts/dt.h>
 #include <ts/hid.h>
+#include <ts/ob.h>
+#include <ts/proc.h>
 
 #define ML_DATE_HOLD	3000		/* ms the date stays after a press */
 #define ML_NOTE_HOLD	2000		/* ms a note stays */
@@ -77,6 +79,16 @@ LOCAL char	*ml_text = NULL;
 LOCAL char	*ml_note = NULL;
 LOCAL T_SPLOCK	ml_lock;
 LOCAL UD	ml_note_at = 0;			/* when the note was put, or 0: none */
+
+/*
+ * The messages of the sessions not on the screen, by the session's
+ * number (design 10.4.12): what a program of a locked session puts is
+ * kept here and shown when its session is the active one again, the
+ * active one's message going here in its place. A table that grows as
+ * the numbers do, read and written under ml_lock.
+ */
+LOCAL char	**ml_ses = NULL;
+LOCAL INT	ml_ses_cap = 0;
 LOCAL UINT	ml_mode = WM_MODE_ALPH | WM_MODE_ROMAN;
 LOCAL UD	ml_date_at = 0;			/* when the date was asked for, or 0 */
 LOCAL INT	ml_shown[4] = { -1, -1, -1, -1 };	/* what the clock shows */
@@ -423,7 +435,7 @@ LOCAL ER ml_make( void )
 			return E_LIMIT;
 		}
 	}
-	dp_set_target(ml_gid, ml_pixels, ml_pitch, ml_left, ml_top);
+	dp_set_target(ml_gid, ml_pixels, ml_pitch, ml_dh, ml_left, ml_top);
 	(void)dp_set_scale(ml_gid, ml_scale);
 	dp_set_origin(ml_gid, ml_left, ml_top);
 	r.left = ml_left;  r.top = ml_top;  r.right = ml_left + ml_w;  r.bottom = ml_top + ml_h;
@@ -459,6 +471,95 @@ EXPORT INT wm_msg_height( void )
 	return ml_on ? ml_h : 0;
 }
 
+/* Room in ml_ses for session sid: FALSE for no memory */
+LOCAL BOOL ml_ses_room( ID sid )
+{
+	char	**nt, **old;
+	INT	cap, ncap, i;
+	UINT	imask;
+
+	for ( ;; ) {
+		ISpinLock(&ml_lock, &imask);
+		cap = ml_ses_cap;
+		ISpinUnlock(&ml_lock, &imask);
+		if ( sid < cap ) {
+			return TRUE;
+		}
+		ncap = ( cap > 0 ) ? cap * 2 : 4;
+		while ( ncap <= sid ) ncap *= 2;
+		nt = (char **)Kmalloc(sizeof(char *) * (SZ)ncap);
+		if ( nt == NULL ) {
+			return FALSE;
+		}
+		for ( i = 0; i < ncap; i++ ) nt[i] = NULL;
+		old = NULL;
+		ISpinLock(&ml_lock, &imask);
+		if ( ml_ses_cap == cap ) {	/* else another grew it meanwhile: looked at again */
+			for ( i = 0; i < cap; i++ ) nt[i] = ml_ses[i];
+			old = ml_ses;
+			ml_ses = nt;
+			ml_ses_cap = ncap;
+			nt = NULL;
+		}
+		ISpinUnlock(&ml_lock, &imask);
+		if ( old != NULL ) Kfree(old);
+		if ( nt != NULL ) Kfree(nt);
+	}
+}
+
+/* The message of session sid put in its place, the one there before given back (Kfree it) */
+LOCAL char *ml_ses_swap( ID sid, char *d )
+{
+	char	*old = d;
+	UINT	imask;
+
+	ISpinLock(&ml_lock, &imask);
+	if ( sid >= 0 && sid < ml_ses_cap ) {
+		old = ml_ses[sid];
+		ml_ses[sid] = d;
+	}
+	ISpinUnlock(&ml_lock, &imask);
+	return old;
+}
+
+/*
+ * The session after made the active one in the place of before: the
+ * message of before kept for it, after's shown
+ */
+EXPORT void knl_msg_ses_switched( ID before, ID after )
+{
+	char	*mine, *old;
+	UINT	imask;
+
+	if ( !ml_ses_room(( before > after ) ? before : after) ) {
+		return;				/* no memory: the message stays as it is */
+	}
+	ISpinLock(&ml_lock, &imask);
+	mine = ml_text;
+	ml_text = ( after >= 0 && after < ml_ses_cap ) ? ml_ses[after] : NULL;
+	if ( after >= 0 && after < ml_ses_cap ) ml_ses[after] = NULL;
+	old = ( before >= 0 && before < ml_ses_cap ) ? ml_ses[before] : NULL;
+	if ( before >= 0 && before < ml_ses_cap ) {
+		ml_ses[before] = mine;
+		mine = NULL;
+	}
+	ISpinUnlock(&ml_lock, &imask);
+	if ( old != NULL ) Kfree(old);
+	if ( mine != NULL ) Kfree(mine);
+	if ( ml_on && ml_note_at == 0 ) {
+		ml_message();
+		ml_show(0, ml_lim);
+	}
+}
+
+/* Session sid gone: the message kept for it let go, so that a session given its number starts with none */
+EXPORT void knl_msg_ses_gone( ID sid )
+{
+	char	*old = ml_ses_swap(sid, NULL);
+
+	if ( old != NULL ) Kfree(old);
+}
+
 /*
  * The message put, as long as it is (the band shows what fits its width,
  * ending in …): E_NOMEM when there is not the memory for it, the message
@@ -468,8 +569,30 @@ EXPORT ER wm_msg_put( CONST char *utf8 )
 {
 	INT	n = 0;
 
+	ID	mine = knl_ses_of(( ts_get_pid() > 0 ) ? ts_get_pid() : 0);
+
 	while ( utf8 != NULL && utf8[n] != 0 ) {
 		n++;
+	}
+	if ( mine > OB_SES_SYSTEM && mine != knl_ses_front() ) {
+		/* a program of a session not on the screen: kept for when it is */
+		char	*d = NULL, *old;
+
+		if ( n > 0 ) {
+			d = (char *)Kmalloc((SZ)n + 1);
+			if ( d == NULL ) {
+				return E_NOMEM;
+			}
+			knl_memcpy(d, utf8, (SZ)n);
+			d[n] = 0;
+		}
+		if ( !ml_ses_room(mine) ) {
+			if ( d != NULL ) Kfree(d);
+			return E_NOMEM;
+		}
+		old = ml_ses_swap(mine, d);
+		if ( old != NULL ) Kfree(old);
+		return E_OK;
 	}
 	if ( n == 0 && ml_text == NULL ) {
 		return E_OK;			/* nothing was there, nothing is */

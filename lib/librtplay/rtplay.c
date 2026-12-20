@@ -62,6 +62,8 @@
 #include <ts/rtplay.h>
 #include <ts/slide.h>
 #include <ts/sysdef.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define RT_TASK_STK	( 64 * 1024 )
 #define MARGIN		6		/* round a sprite, at life size: strokes reach past the box */
@@ -215,7 +217,7 @@ LOCAL void tell( CONST char *fmt, ... )
 	va_end(ap);
 	line[sizeof(line) - 2] = 0;
 	strcat(line, "\n");
-	(void)tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 LOCAL RT_TIME now_us( void )
@@ -226,15 +228,15 @@ LOCAL RT_TIME now_us( void )
 	return (RT_TIME)( ns / 1000 );
 }
 
-/* The player's lock: a semaphore of one, taken by one task at a time and never twice by it */
+/* The player's lock: a mutex with priority inheritance (TA_INHERIT), taken by one task at a time and never twice by it */
 LOCAL void lock( DTRT *p )
 {
-	if ( p->mtx > 0 ) (void)tk_wai_sem(p->mtx, 1, TMO_FEVR);
+	if ( p->mtx > 0 ) (void)tk_loc_mtx(p->mtx, TMO_FEVR);
 }
 
 LOCAL void unlock( DTRT *p )
 {
-	if ( p->mtx > 0 ) (void)tk_sig_sem(p->mtx, 1);
+	if ( p->mtx > 0 ) (void)tk_unl_mtx(p->mtx);
 }
 
 LOCAL void wake( DTRT *p )
@@ -821,9 +823,16 @@ LOCAL void h_sound( void *arg, RT *rt, CONST RT_SND *s )
 		c.u.note.channel = s->channel;
 		c.u.note.dur = s->dur;
 	} else {
+		/* every message, RTM_MIDI_MAX to a command, each for the same time */
+		INT	at;
+
 		c.op = RTM_MIDI;
-		c.u.midi.n = s->nmsg;
-		for ( k = 0; k < s->nmsg && k < 16; k++ ) knl_memcpy(c.u.midi.msg[k], s->msg[k], 3);
+		for ( at = 0; at < s->nmsg; at += RTM_MIDI_MAX ) {
+			c.u.midi.n = ( s->nmsg - at < RTM_MIDI_MAX ) ? s->nmsg - at : RTM_MIDI_MAX;
+			for ( k = 0; k < c.u.midi.n; k++ ) knl_memcpy(c.u.midi.msg[k], s->msg + 3 * ( at + k ), 3);
+			send(p, &p->snd, &c);
+		}
+		return;
 	}
 	send(p, &p->snd, &c);
 }
@@ -1792,9 +1801,11 @@ LOCAL void action_take( DTRT *p )
 LOCAL void play_body( void *exinf )
 {
 	DTRT	*p = (DTRT *)exinf;
-	BOOL	begun = FALSE;
+	BOOL	begun = FALSE, held;
 
 	p->tid = tk_get_tid();
+	/* a program that shows a video keeps its session from being locked for want of input while it plays */
+	held = (BOOL)( p->nvid > 0 && wm_idle_hold(TRUE) >= E_OK );
 	lock(p);
 	while ( !p->quit ) {
 		RT_TIME	now, next = RT_NEVER, wait;
@@ -1837,6 +1848,7 @@ LOCAL void play_body( void *exinf )
 		lock(p);
 	}
 	unlock(p);
+	if ( held ) (void)wm_idle_hold(FALSE);
 	p->gone = TRUE;
 }
 
@@ -1934,7 +1946,7 @@ EXPORT RTPLAY *rtp_open( CONST TS_UUID *obj, INT recno, CONST RTP_OPEN *o )
 	T_TAD		*rec;
 	CONST T_TADNODE	*rtn, *body;
 	RT_HOST		host;
-	T_CSEM		cs;
+	T_CMTX		cs;
 	T_DPRECT	all;
 	INT		i, tw = o->tw, th = o->th;
 	UW		paper = o->paper;
@@ -2053,10 +2065,8 @@ EXPORT RTPLAY *rtp_open( CONST TS_UUID *obj, INT recno, CONST RTP_OPEN *o )
 	     rt_nobj(p->rt), rt_nmedia(p->rt), p->z, p->zd);
 
 	knl_memset(&cs, 0, sizeof(cs));
-	cs.sematr = TA_TFIFO;
-	cs.isemcnt = 1;
-	cs.maxsem = 1;
-	p->mtx = tk_cre_sem(&cs);
+	cs.mtxatr = TA_INHERIT;
+	p->mtx = tk_cre_mtx(&cs);
 	self_find();
 	(void)chan_make(&p->rep_u, &p->rep, OB_OP_READ);
 	if ( rt_sounds(p->rt) && snd_helper(p) ) {
@@ -2116,7 +2126,7 @@ LOCAL void close_all( DTRT *p )
 	if ( p->rt != NULL ) rt_delete(p->rt);
 	if ( p->rec != NULL ) tad_free(p->rec);
 	if ( p->xml != NULL ) Kfree(p->xml);
-	if ( p->mtx > 0 ) (void)tk_del_sem(p->mtx);
+	if ( p->mtx > 0 ) (void)tk_del_mtx(p->mtx);
 	Kfree(p);
 }
 

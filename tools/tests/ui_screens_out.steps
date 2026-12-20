@@ -1,4 +1,4 @@
-# The outputs on システム環境設定's 画面サイズ page (docs/tessronos 10.4.10), for tools/ui_run.py with
+# The outputs on システム環境設定's 画面サイズ page (docs/design 10.4.10), for tools/ui_run.py with
 # UI_SCREENS=2 (QEMU's second bochs-display, right of the first at start). The window is at 160,80:
 # the device list's first line at 206,181 and 表示 at 706,184; on the screen's page the parts
 # 166 right and 108 down of where the panel puts them: the outputs' pop-up at 290,157 (a list

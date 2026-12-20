@@ -45,7 +45,9 @@
 #include <ts/json.h>
 #include <ts/sysdef.h>
 #include <ts/tray.h>
+#include <ts/xf.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 
 LOCAL void rename_real( DTWIN *d, CONST T_VOBJ *v );
@@ -55,7 +57,7 @@ LOCAL void rename_real( DTWIN *d, CONST T_VOBJ *v );
 LOCAL CONST char * CONST sys_menus[] = {
 	SYSDEF_MENU_WINDOW, SYSDEF_MENU_OBJECT, SYSDEF_MENU_VOBJ,
 	SYSDEF_MENU_REAL, SYSDEF_MENU_ACC, SYSDEF_MENU_EXEC, SYSDEF_MENU_TRAY,
-	SYSDEF_MENU_WINLIST, SYSDEF_MENU_TAIL, SYSDEF_MENU_DISK
+	SYSDEF_MENU_WINLIST, SYSDEF_MENU_TAIL, SYSDEF_MENU_DISK, SYSDEF_MENU_FUNC
 };
 
 #define NSYS	( (INT)( sizeof(sys_menus) / sizeof(sys_menus[0]) ) )
@@ -154,28 +156,38 @@ LOCAL void atr( ID mid, CONST TS_UUID *def, CONST char *code, BOOL grey )
  */
 LOCAL void tray_state( ID mid )
 {
-	TS_UUID	td = sys_def(SYSDEF_MENU_TRAY);
-	T_TRSTS	*sts;
-	UB	*rows = NULL, *w;
-	INT	i, at;
-	SZ	total = 1;
+	TS_UUID		td = sys_def(SYSDEF_MENU_TRAY);
+	T_TRSTSV	*sts = NULL;
+	UB		*rows = NULL, *w;
+	INT		i, k, at;
+	ER		n, got;
+	SZ		total = 1;
 
-	sts = (T_TRSTS *)Kmalloc(sizeof(T_TRSTS));
-	if ( sts != NULL && tr_get_sts(sts) >= E_OK ) {
+	/* the tray whole: asked with room for what it said, again if a set went in meanwhile */
+	for ( n = tr_get_stsv(NULL, 0); n > 0 && sts == NULL; n = got ) {
+		sts = (T_TRSTSV *)Kmalloc((SZ)n);
+		if ( sts == NULL ) break;
+		got = tr_get_stsv(sts, (SZ)n);
+		if ( got < E_OK || got > n ) {
+			Kfree(sts);
+			sts = NULL;
+			if ( got < E_OK ) break;
+		}
+	}
+	if ( sts != NULL ) {
 		/* a row for each level, one after another and each whole (stride 0) */
-		for ( i = 1; i <= sts->nlevel; i++ ) total += 3 + name_len(sts->set[i].name) + 1;
+		for ( i = 1; i <= sts->nlevel; i++ ) total += 12 + sts->set[i].namelen + 1;
 		rows = (UB *)Kmalloc(total);
 	}
 	if ( sts != NULL && rows != NULL ) {
 		w = rows;
 		for ( i = 1; i <= sts->nlevel; i++ ) {
-			at = 0;
-			if ( i >= 10 ) w[at++] = (UB)( '0' + i / 10 );
-			w[at++] = (UB)( '0' + i % 10 );
-			w[at++] = ' ';
-			for ( total = 0; sts->set[i].name[total] != 0; total++ ) w[at + total] = sts->set[i].name[total];
-			w[at + total] = 0;
-			w += at + total + 1;
+			CONST UB *nm = TR_STSV_NAME(sts, i);
+
+			at = tm_sprintf(w, (CONST UB *)"%d ", i);
+			for ( k = 0; k < sts->set[i].namelen; k++ ) w[at + k] = nm[k];
+			w[at + k] = 0;
+			w += at + k + 1;
 		}
 		(void)mn_set_lst(mid, &td, "tray.level", rows, 0, sts->nlevel);
 		if ( sts->hand > 0 ) {
@@ -193,8 +205,8 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 	TS_UUID		obj = sys_def(SYSDEF_MENU_OBJECT), vd = sys_def(SYSDEF_MENU_VOBJ);
 	TS_UUID		rd = sys_def(SYSDEF_MENU_REAL);
 	TS_UUID		ed = sys_def(SYSDEF_MENU_EXEC);
-	UB		*apps;
-	BOOL		open, cut, locked, sealed = TRUE;	/* a part's window keeps no record: nothing of a link is changed in it */
+	UB		*apps = NULL;
+	BOOL		open, cut, sealed = TRUE;	/* a part's window keeps no record: nothing of a link is changed in it */
 	INT		n, i;
 
 	tray_state(mid);
@@ -220,13 +232,12 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 		atr(mid, &obj, "real", TRUE);
 		atr(mid, &obj, "exec", TRUE);
 #ifdef USE_UITEST
-		tm_printf((UB *)"desktop: exec menu grey\n");	/* for the tests */
+		DLOG(APP, (UB *)"desktop: exec menu grey\n");	/* for the tests */
 #endif
 		return;
 	}
 	open = dt_obj_open(v, NULL);	/* in any window, or one being started on it */
 	cut = (BOOL)!dt_reachable(v);
-	locked = dt_app_locked(v);
 
 	/* 仮身操作: what changes the virtual object is grey in a sealed window */
 	atr(mid, &vd, "vobj.open", (BOOL)( open || cut ));
@@ -239,10 +250,6 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 	atr(mid, &rd, "real.rename", cut);
 	atr(mid, &rd, "real.duplicate", (BOOL)( cut || sealed ));
 	atr(mid, &rd, "real.newversion", (BOOL)( cut || sealed ));
-	(void)mn_chg_atr(mid, &rd, "real.lock",
-			 locked ? MN_HIDE : ( cut || sealed || !dt_app_lockable(v) ) ? MN_GREY : 0);
-	(void)mn_chg_atr(mid, &rd, "real.unlock",
-			 !locked ? MN_HIDE : ( cut || sealed ) ? MN_GREY : 0);
 
 	/*
 	 * 実行: the list 付箋指定 of 管理情報 shows too (dt_app_list) -- the
@@ -255,7 +262,7 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 	if ( open ) {
 		atr(mid, &ed, "exec.app", TRUE);
 #ifdef USE_UITEST
-		tm_printf((UB *)"desktop: exec menu open\n");	/* for the tests */
+		DLOG(APP, (UB *)"desktop: exec menu open\n");	/* for the tests */
 #endif
 		return;
 	}
@@ -263,15 +270,22 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 		INT	room = dt_app_list(v, NULL, 0, NULL);
 		DTAPP	*a = (DTAPP *)Kmalloc(sizeof(DTAPP) * (SZ)( room + 1 ));
 
-		INT	na = 0;
+		INT	na = 0, dflt = -1;
 
 		/* the names one after another, each whole (stride 0) */
 		SZ	total = 1;
 		UB	*w;
 
+		BOOL	stick = (BOOL)( !cut && dt_stick_able(v) );	/* a script: 付箋として貼る after the programs */
+		/* a script of functions: kept on 〈機能〉, or no more, after that */
+		INT	keep = ( stick ) ? dt_func_keep_state(v) : -1;
+		CONST UB *kname = (CONST UB *)dt_func_keep_name(keep);
+
 		if ( a != NULL ) {
-			n = na = dt_app_list(v, a, room, NULL);
+			n = na = dt_app_list(v, a, room, &dflt);
 			for ( i = 0; i < n; i++ ) total += name_len(a[i].name) + 1;
+			if ( stick ) total += name_len((CONST UB *)DT_STICK_NAME) + 1;
+			if ( keep >= 0 ) total += name_len(kname) + 1;
 			apps = (UB *)Kmalloc(total);
 		}
 		if ( apps != NULL && a != NULL ) {
@@ -282,10 +296,28 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 				knl_memcpy(w, a[i].name, l);
 				w += l;
 			}
+			if ( stick ) {
+				SZ	l = name_len((CONST UB *)DT_STICK_NAME) + 1;
+
+				knl_memcpy(w, DT_STICK_NAME, l);
+				w += l;
+				n++;
+			}
+			if ( keep >= 0 ) {
+				SZ	l = name_len(kname) + 1;
+
+				knl_memcpy(w, kname, l);
+				w += l;
+				n++;
+			}
 			(void)mn_set_lst(mid, &ed, "exec.app", apps, 0, n);
 			atr(mid, &ed, "exec.app", cut);
+			/* the one a double click opens it with, underlined */
+			if ( dflt >= 0 ) {
+				(void)mn_chg_idx(mid, &ed, "exec.app", dflt, cut ? ( MN_NOW | MN_GREY ) : MN_NOW);
+			}
 #ifdef USE_UITEST
-			tm_printf((UB *)"desktop: exec menu on %d\n", n);	/* for the tests */
+			DLOG(APP, (UB *)"desktop: exec menu on %d now %d\n", n, dflt);	/* for the tests */
 #endif
 		}
 		if ( apps != NULL ) Kfree(apps);
@@ -297,8 +329,10 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
 
 /*
  * The menu of a process's window, and that of a window of the desktop's
- * with a part of its own (DTOWN), ends with ウインドウ, 小物 and 実行 as
- * every window's does (SYSDEF_MENU_TAIL). 小物 lists the accessories;
+ * with a part of its own (DTOWN), ends with 機能, ウインドウ, 小物 and 実行
+ * as every window's does (SYSDEF_MENU_TAIL). 機能 lists what other
+ * programs offer for the window's content (dtfunc.c), and is not shown
+ * when there is nothing; 小物 lists the accessories;
  * 実行 is shown grey, as there is no virtual object under the pointer to
  * run, unless the program has set its state itself (mn_chg_atr), as a
  * program does for the link it was asked on: then that is kept.
@@ -307,20 +341,24 @@ EXPORT void dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v )
  */
 LOCAL volatile INT	dt_tail_req = 0;	/* n + 1 the n-th accessory */
 
-EXPORT void dt_tail_fill( ID mid )
+EXPORT void dt_tail_fill( ID mid, INT wid )
 {
 	TS_UUID		td = sys_def(SYSDEF_MENU_TAIL);
 
+	dt_func_fill(mid, wid);
 	acc_fill(mid);
 	if ( mn_atr_decided(mid, &td, "exec") != 1 ) {
 		atr(mid, &td, "exec", TRUE);
 	}
 }
 
-EXPORT BOOL dt_tail_do( CONST T_MNSEL *sel )
+EXPORT BOOL dt_tail_do( CONST T_MNSEL *sel, INT wid )
 {
 	if ( sel == NULL || !is_sys(&sel->def) ) {
 		return FALSE;
+	}
+	if ( dt_func_do(sel, wid) ) {
+		return TRUE;
 	}
 	if ( mn_is(sel, "acc.item") ) {
 		dt_tail_req = sel->index + 1;
@@ -497,7 +535,7 @@ LOCAL BOOL attr_ask( DTWIN *d, T_VOBJ *io )
 	colp[0] = &v.frcol;  colp[1] = &v.chcol;
 	colp[2] = &v.tbcol;  colp[3] = &v.bgcol;
 
-	def = dt_pn_new(640, 300);
+	def = dt_pn_new(DT_PNL_ATTR, 640, 300);
 	if ( def == NULL ) {
 		tad_vobj_clear(&v);
 		return FALSE;
@@ -711,7 +749,7 @@ LOCAL void rename_real( DTWIN *d, CONST T_VOBJ *v )
 	}
 	if ( om_store_rename(&v->target, name) >= E_OK ) {
 		/* a window showing it is called by the new name too */
-		if ( ( wid = wm_obj_showing(&v->target) ) > 0 ) {
+		if ( ( wid = wm_obj_showing_main(&v->target) ) > 0 ) {
 			wm_set_title(wid, (CONST char *)name);
 		}
 	}
@@ -762,12 +800,82 @@ EXPORT BOOL dt_app_locked( CONST T_VOBJ *v )
 	return om_link_locked(v);
 }
 
-/* Whether there is a program the link opens with, which is what can be fixed */
+/*
+ * Whether there is a program the link opens with, which is what can be
+ * fixed: one of its applist, or for an object that names none, the
+ * program of its kind a double click opens it with
+ */
 EXPORT BOOL dt_app_lockable( CONST T_VOBJ *v )
 {
 	UB	app[OM_APP_ID];
 
-	return (BOOL)( v != NULL && om_link_default_app(v, app, sizeof(app)) > 0 );
+	return (BOOL)( v != NULL && ( om_link_default_app(v, app, sizeof(app)) > 0 || dt_kind_prog(v) != NULL ) );
+}
+
+/*
+ * The applist a link is to have once fixed (keep) or let go, whole
+ * (Kmalloc, *p_len its length; NULL with *p_len 0: none): the object's
+ * applist as om_link_lock gives it to the link. An object that names no
+ * program is fixed to what the link's own applist names, or, when that
+ * names none either, to the program of its kind (dt_kind_prog), the only
+ * entry; let go, such a link has no applist, and opens as its object
+ * says again.
+ */
+EXPORT ER dt_app_keep_list( T_VOBJ *v, BOOL keep, UB **p_out, SZ *p_len )
+{
+	UB		app[OM_APP_ID];
+	CONST DTPROG	*p;
+	SZ		n, i, k;
+	UB		*o;
+	ER		er;
+
+	*p_out = NULL;
+	*p_len = 0;
+	/* the object names a program, or (fixed) the link's own applist does */
+	if ( om_store_default_app(&v->target, app, sizeof(app)) > 0
+	  || ( keep && om_link_default_app(v, app, sizeof(app)) > 0 ) ) {
+		er = om_link_lock(v, keep);
+		if ( er < E_OK ) return er;
+		if ( v->vapplist == NULL || v->vapplist_len <= 0 ) return E_OK;
+		o = (UB *)Kmalloc((SZ)v->vapplist_len + 1);
+		if ( o == NULL ) return E_NOMEM;
+		knl_memcpy(o, v->vapplist, (SZ)v->vapplist_len);
+		o[v->vapplist_len] = 0;
+		*p_out = o;
+		*p_len = (SZ)v->vapplist_len;
+		return E_OK;
+	}
+	if ( !keep ) {
+		return tad_vobj_set(v, TAD_W_APPLIST, NULL, 0);
+	}
+	if ( ( p = dt_kind_prog(v) ) == NULL ) {
+		return E_NOEXS;
+	}
+	/* {"ID":{"name":"NAME","defaultOpen":true,"defaultOpenLock":true}}, the name's quotes and back slashes escaped */
+	n = name_len(p->id) + 2 * name_len(p->name) + 64;
+	o = (UB *)Kmalloc(n);
+	if ( o == NULL ) return E_NOMEM;
+	k = 0;
+	o[k++] = '{';
+	o[k++] = '"';
+	for ( i = 0; p->id[i] != 0; i++ ) o[k++] = p->id[i];
+	knl_memcpy(o + k, "\":{\"name\":\"", 11);
+	k += 11;
+	for ( i = 0; p->name[i] != 0; i++ ) {
+		if ( p->name[i] == '"' || p->name[i] == '\\' ) o[k++] = '\\';
+		o[k++] = p->name[i];
+	}
+	knl_memcpy(o + k, "\",\"defaultOpen\":true,\"defaultOpenLock\":true}}", 45);
+	k += 45;
+	o[k] = 0;
+	er = tad_vobj_set(v, TAD_W_APPLIST, o, k);
+	if ( er < E_OK ) {
+		Kfree(o);
+		return er;
+	}
+	*p_out = o;
+	*p_len = k;
+	return E_OK;
 }
 
 /* ---------------------------------------------------------------- a program's links */
@@ -841,7 +949,7 @@ EXPORT ER dt_apps_req( CONST T_DTREQ *rq, T_DTANS *an )
 {
 	T_VOBJ	*v = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
 	DTAPP	*a = NULL;
-	INT	room, n = 0;
+	INT	room, n = 0, dflt = -1, keep = -1;
 	ER	er = E_NOEXS;
 
 	if ( v == NULL ) {
@@ -865,9 +973,14 @@ EXPORT ER dt_apps_req( CONST T_DTREQ *rq, T_DTANS *an )
 		link_free(v);
 		return E_NOMEM;
 	}
-	n = dt_app_list(v, a, room, NULL);
+	n = dt_app_list(v, a, room, &dflt);
 	an->how = (UINT)n;
 	an->flags = 0;
+	if ( dt_stick_able(v) ) {
+		an->how = (UINT)( n + 1 );	/* a script: 付箋として貼る after the programs */
+		keep = dt_func_keep_state(v);
+		if ( keep >= 0 ) an->how++;	/* and a script of functions kept on 〈機能〉, or no more */
+	}
 	if ( rq->recno >= 0 && rq->recno < n ) {
 		CONST DTAPP	*e = &a[rq->recno];
 		CONST UB	*id = ( e->listed && e->raw[0] != 0 ) ? e->raw : e->id;
@@ -876,6 +989,12 @@ EXPORT ER dt_apps_req( CONST T_DTREQ *rq, T_DTANS *an )
 		if ( er >= E_OK ) er = dt_ans_cat(an, (CONST UB *)"\t", 1);
 		if ( er >= E_OK ) er = dt_ans_cat(an, e->name, -1);
 		if ( !e->listed ) an->flags = DT_F_KIND;
+		if ( rq->recno == dflt ) an->flags |= DT_F_DEFAULT;	/* the one a double click opens it with */
+	} else if ( rq->recno == n && an->how > (UINT)n ) {
+		er = dt_ans_cat(an, (CONST UB *)DT_STICK_APP "\t" DT_STICK_NAME, -1);
+	} else if ( rq->recno == n + 1 && keep >= 0 ) {
+		er = dt_ans_cat(an, (CONST UB *)DT_FUNC_APP "\t", -1);
+		if ( er >= E_OK ) er = dt_ans_cat(an, (CONST UB *)dt_func_keep_name(keep), -1);
 	}
 	dt_app_free(a, n);
 	link_free(v);
@@ -986,7 +1105,7 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 		}
 		break;
 	case DT_RQ_INFO:
-		dt_real_info(host, v);
+		dt_real_info_req(host, v, rq, dt_req_from());
 		break;
 	case DT_RQ_NETWORK:
 		dt_network_open(host, v);
@@ -999,6 +1118,20 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 
 		if ( app[0] == 0 ) {
 			er = E_PAR;
+			break;
+		}
+		if ( knl_strcmp((CONST char *)app, DT_STICK_APP) == 0 ) {
+			/* 付箋として貼る: the window picked in a panel, the program the object opens with as it was */
+			if ( dt_stick_able(v) ) {
+				/* the panel waits for the person: asked once the program has its answer */
+				er = dt_stick_later(&rq->win, &v->target);
+			} else {
+				er = E_PAR;
+			}
+			break;
+		}
+		if ( knl_strcmp((CONST char *)app, DT_FUNC_APP) == 0 ) {
+			er = dt_func_keep_toggle(v);	/* kept on 〈機能〉, or no more */
 			break;
 		}
 		if ( ( rq->flags & DT_F_KIND ) != 0 ) {
@@ -1038,7 +1171,7 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 		if ( same ) {
 			col = ( rq->look.bgcol != TAD_COL_NONE ) ? rq->look.bgcol : 0x00FFFFFFU;
 		}
-		tm_printf((UB *)"desktop: paper asked, same %s\n", same ? "on" : "off");
+		DLOG(APP, (UB *)"desktop: paper asked, same %s\n", same ? "on" : "off");
 		if ( !dt_pick_paper(host->wid, &col, &same) ) {
 			er = E_ABORT;
 			break;
@@ -1049,7 +1182,7 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 		}
 		put = om_store_set_paper(&v->target, col);
 		an->look.bgcol = col;
-		tm_printf((UB *)"desktop: paper %s %06x (%d)\n", same ? "same" : "own", (UINT)( col & 0x00FFFFFFU ), (INT)put);
+		DLOG(APP, (UB *)"desktop: paper %s %06x (%d)\n", same ? "same" : "own", (UINT)( col & 0x00FFFFFFU ), (INT)put);
 		break;
 	}
 	case DT_RQ_FULL: {
@@ -1145,10 +1278,49 @@ EXPORT void dt_link_fit( T_VOBJ *c )
  * *p_new; E_ABORT when the panel was put away, E_NOEXS when the parent
  * holds no such link.
  */
+/*
+ * The name a copy of a file taken in is offered: のコピー before its
+ * extension (main.c, mainのコピー.c), so that the copy is still a file of
+ * its kind
+ */
+LOCAL UB *file_copy_name( CONST UB *file )
+{
+	INT	n = 0, e = -1, i, t;
+	UB	*stem, *with, *s;
+
+	while ( file[n] != 0 ) {
+		if ( file[n] == '.' && n > 0 ) e = n;
+		n++;
+	}
+	if ( e < 0 ) {
+		return dt_copy_name(file);
+	}
+	stem = (UB *)Kmalloc((SZ)e + 1);
+	if ( stem == NULL ) {
+		return NULL;
+	}
+	knl_memcpy(stem, file, (SZ)e);
+	stem[e] = 0;
+	with = dt_copy_name(stem);
+	Kfree(stem);
+	if ( with == NULL ) {
+		return NULL;
+	}
+	for ( t = 0; with[t] != 0; t++ ) ;
+	s = (UB *)Kmalloc((SZ)( t + n - e + 1 ));
+	if ( s != NULL ) {
+		knl_memcpy(s, with, (SZ)t);
+		for ( i = e; i <= n; i++ ) s[t + i - e] = file[i];
+	}
+	Kfree(with);
+	return s;
+}
+
 EXPORT ER dt_save_new_of( DTWIN *ask, CONST TS_UUID *id, CONST TS_UUID *parent,
 			  CONST TS_UUID *parent_vobj, CONST TS_UUID *target, TS_UUID *p_new )
 {
-	UB	*start, *name, *own;
+	UB	*start, *name, *own, *file;
+	BOOL	asfile;
 	TS_UUID	nid, lid;
 	T_TAD	*prec;
 	T_VOBJ	pv = { .recno = 0 };
@@ -1165,10 +1337,18 @@ EXPORT ER dt_save_new_of( DTWIN *ask, CONST TS_UUID *id, CONST TS_UUID *parent,
 		return E_NOEXS;
 	}
 	tad_vobj_clear(&pv);
-	own = om_store_name_dup(id, NULL);	/* the name whole in the box, のコピー after it */
-	start = dt_copy_name(own);
-	if ( own != NULL ) {
-		Kfree(own);
+	/* a file taken in is named as a file, its extension kept; any other by its name whole, のコピー after it */
+	file = xf_file_name_dup(id);
+	asfile = (BOOL)( file != NULL );
+	if ( file != NULL ) {
+		start = file_copy_name(file);
+		Kfree(file);
+	} else {
+		own = om_store_name_dup(id, NULL);
+		start = dt_copy_name(own);
+		if ( own != NULL ) {
+			Kfree(own);
+		}
 	}
 	name = dt_ask_text_all(ask, "新しい実身の名称を入力してください", NULL, start, "設定");
 	if ( start != NULL ) {
@@ -1178,6 +1358,16 @@ EXPORT ER dt_save_new_of( DTWIN *ask, CONST TS_UUID *id, CONST TS_UUID *parent,
 		return E_ABORT;
 	}
 	er = om_store_copy(id, name, FALSE, &nid);
+	if ( er >= E_OK && asfile ) {
+		/* a file again, of the name given: the object named by it without the extension */
+		ER	rn = xf_refile(&nid, name);
+
+#ifdef USE_UITEST
+		DLOG(APP, (UB *)"desktop: the copy named as the file %s (%d)\n", name, (INT)rn);
+#else
+		(void)rn;
+#endif
+	}
 	Kfree(name);
 	if ( er < E_OK ) {
 		return er;

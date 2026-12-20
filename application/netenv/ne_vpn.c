@@ -10,14 +10,17 @@
 /*
  *	ne_vpn.c
  *	The sheet 〈ＶＰＮ〉 of ネットワーク設定 (make WG=1, included by netenv.c,
- *	docs/tessronos/09-network.md). One WireGuard tunnel for each person:
+ *	docs/design/09-network.md). One WireGuard tunnel for each person:
  *	their private key, sealed, with what the tunnel goes through.
  *
  *	Two objects of the person's, both rw-------: ＶＰＮの鍵, a random key
  *	in its record 1, and ＶＰＮの設定, in whose record 1 the private key and
- *	the preshared key are sealed with it by AES-256-GCM. No link points at
- *	them: a hold (ob_lnk_obj) keeps them, and they are found among all
- *	objects by owner and by the mark in their metadata.
+ *	the preshared key are sealed with it by AES-256-GCM. The person's own
+ *	object in USERS links to them as of the kinds USRES_K_VPN_KEY and
+ *	USRES_K_VPN_CONF (ob_fnd_usr). Those made before R1.600 were linked
+ *	from nowhere, kept by a hold (ob_lnk_obj), and are found among all
+ *	objects by owner and by the mark in their metadata; they are then put
+ *	in the own object and the hold let go.
  *	So the settings can be read from a copy without giving up the keys,
  *	another person's programs reach neither, and whoever has the whole disk
  *	has both. The kernel is handed the keys for each connection (device
@@ -28,8 +31,11 @@
 #include <mbedtls/ecp.h>
 #include <mbedtls/base64.h>
 #include <ts/obatr.h>
+#include <ts/sysdef.h>
 #include <ts/json.h>
 #include <ts/soapp.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define PV_PRIV		110
 #define PV_GEN		111
@@ -131,11 +137,28 @@ LOCAL BOOL v_marked( CONST TS_UUID *u, CONST char *kind )
 	return yes;
 }
 
+/* The kind of the person's own object in USERS (design 8.7.7) a kind of ours is kept as */
+LOCAL CONST char *v_usres( CONST char *kind )
+{
+	return ( strcmp(kind, V_KIND_KEY) == 0 ) ? USRES_K_VPN_KEY : USRES_K_VPN_CONF;
+}
+
 /*
- * The person's object of a kind. E_NOEXS when there is none, E_OACV when it
- * can be reached by others: a key that has been open to anyone is not used.
+ * An object of ours put in the person's own object: its link keeps it
+ * from then on, and the hold (ob_lnk_obj) it was kept by before R1.600
+ * is let go. With no own object to put it in, the hold keeps it.
  */
-LOCAL ER v_find_obj( CONST char *kind, TS_UUID *p_u )
+LOCAL void v_adopt( CONST char *kind, CONST TS_UUID *u )
+{
+	if ( ob_put_usr(v_usres(kind), u) >= E_OK ) (void)ob_unl_obj(u);
+}
+
+/*
+ * The person's object of a kind made before R1.600, found among all the
+ * objects. E_NOEXS when there is none, E_OACV when it can be reached by
+ * others: a key that has been open to anyone is not used.
+ */
+LOCAL ER v_find_old( CONST char *kind, TS_UUID *p_u )
 {
 	T_OBCRD	me;
 	UB	pbuf[OB_PRT_SIZE(16, 4)];
@@ -157,6 +180,22 @@ LOCAL ER v_find_obj( CONST char *kind, TS_UUID *p_u )
 		er = ( ( prt->mode & 0077 ) != 0 ) ? E_OACV : E_OK;
 	}
 	free(ids);
+	return er;
+}
+
+/*
+ * The person's object of a kind: the one their own object links to, or
+ * one of before R1.600, which is then put there. E_NOEXS when there is
+ * none, E_OACV when it can be reached by others.
+ */
+LOCAL ER v_find_obj( CONST char *kind, TS_UUID *p_u )
+{
+	ER	er = ob_fnd_usr(v_usres(kind), OB_USR_FIND, p_u);
+
+	if ( er == E_NOEXS || er == E_PAR ) {		/* E_PAR: the system, with no own object */
+		er = v_find_old(kind, p_u);
+		if ( er >= E_OK ) v_adopt(kind, p_u);
+	}
 	return er;
 }
 
@@ -204,6 +243,7 @@ LOCAL ER v_make_obj( CONST char *kind, TS_UUID *p_u )
 	if ( key > 0 ) ob_cls_obj(key);
 	if ( er >= E_OK ) er = ob_lnk_obj(p_u);
 	if ( er < E_OK ) (void)ob_del_obj(p_u);
+	if ( er >= E_OK ) v_adopt(kind, p_u);
 	return er;
 }
 
@@ -500,7 +540,7 @@ LOCAL BOOL v_save( void )
 		warn("ＶＰＮの設定を保存できません。");
 		return FALSE;
 	}
-	tm_putstring((CONST UB *)"netenv: vpn saved\n");
+	DLOG(APP, (CONST UB *)"netenv: vpn saved\n");
 	v_load();
 	return TRUE;
 }
@@ -615,7 +655,7 @@ LOCAL void v_up( void )
 	}
 	er = v_cmd(line);
 	if ( er < E_OK ) warn("ＶＰＮに接続できません。");
-	tm_putstring((CONST UB *)( ( er >= E_OK ) ? "netenv: vpn up\n" : "netenv: vpn not up\n" ));
+	DLOG(APP, (CONST UB *)( ( er >= E_OK ) ? "netenv: vpn up\n" : "netenv: vpn not up\n" ));
 	v_state();
 
     out:
@@ -630,7 +670,7 @@ LOCAL void v_up( void )
 LOCAL void v_down( void )
 {
 	if ( v_cmd("DOWN") < E_OK ) warn("ＶＰＮの切断ができません。");
-	tm_putstring((CONST UB *)"netenv: vpn down\n");
+	DLOG(APP, (CONST UB *)"netenv: vpn down\n");
 	v_state();
 }
 

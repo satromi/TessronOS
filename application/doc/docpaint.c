@@ -186,7 +186,7 @@ EXPORT ER tv_shape( CONST UB *xml, SZ len, INT w, INT h, T_DPRGN **p_rgn )
 	r.top = 0;
 	r.right = w;
 	r.bottom = h;
-	dp_set_target(gid, px, (UINT)( w * sizeof(UW) ), 0, 0);
+	dp_set_target(gid, px, (UINT)( w * sizeof(UW) ), h, 0, 0);
 	dp_set_origin(gid, 0, 0);
 	dp_set_frame(gid, &r);
 	dp_set_visible(gid, &r);

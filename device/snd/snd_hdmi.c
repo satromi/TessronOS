@@ -65,6 +65,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/usb.h>
 #include "sysdepend.h"
 #include "sndhw.h"
@@ -398,7 +399,7 @@ LOCAL void displays_find( void )
 		 * registers of one that does not may have no clock, so neither is
 		 * touched.
 		 */
-		tm_printf((UB *)"TessronOS: hdmi sound: the firmware does not say its displays; "
+		DLOG(SND, (UB *)"TessronOS: hdmi sound: the firmware does not say its displays; "
 			  "no HDMI sound\n");
 	}
 }
@@ -667,7 +668,7 @@ LOCAL ER hdmi_play_start( CONST UB *id, UW *rate, INT *channels )
 	cur = h;
 	*rate = OUT_RATE;
 	*channels = 2;
-	tm_printf((UB *)"TessronOS: hdmi%d plays at %d Hz (%d blocks of %d frames); pixel clock %u kHz, "
+	DLOG(SND, (UB *)"TessronOS: hdmi%d plays at %d Hz (%d blocks of %d frames); pixel clock %u kHz, "
 		  "mai ctl %08x, sched %08x, packets %08x/%08x\n",
 		  h, OUT_RATE, NBLK, BLK_FRAMES, out[h].clock_khz, rd(mai(h, MAI_CTL)),
 		  rd(core_pa[h] + HDMI_SCHEDULER_CONTROL), rd(core_pa[h] + HDMI_RAM_PACKET_CONFIG),
@@ -683,7 +684,7 @@ LOCAL void hdmi_play_stop( void )
 	}
 	dma_halt();
 	audio_down(cur);
-	tm_printf((UB *)"TessronOS: hdmi%d stops: %u blocks, %u late looks, %u restarts\n",
+	DLOG(SND, (UB *)"TessronOS: hdmi%d stops: %u blocks, %u late looks, %u restarts\n",
 		  cur, nblocks, nlate, nstuck);
 	cur = -1;
 }
@@ -729,7 +730,7 @@ LOCAL void hdmi_poll( void )
 		timing_seen(cur, t);
 		if ( !can_sound(cur) || t[0] != timing[0] || t[1] != timing[1] || t[2] != timing[2] ) {
 			/* unplugged, DVI, or another mode: the stream ends, to be started again */
-			tm_printf((UB *)"TessronOS: hdmi%d: the screen changed (%s), the stream ends\n", cur,
+			DLOG(SND, (UB *)"TessronOS: hdmi%d: the screen changed (%s), the stream ends\n", cur,
 				  can_sound(cur) ? "its timing" : "no sound now");
 			lost = TRUE;
 			return;
@@ -740,7 +741,7 @@ LOCAL void hdmi_poll( void )
 		/* not on the ring, or not moving: started again */
 		nstuck++;
 		if ( nstuck <= 5 || nstuck % 50 == 0 ) {
-			tm_printf((UB *)"TessronOS: hdmi%d: the DMA %s (%u times): cs %08x, cb %08x, "
+			DLOG(SND, (UB *)"TessronOS: hdmi%d: the DMA %s (%u times): cs %08x, cb %08x, "
 				  "debug %08x, mai ctl %08x; started again\n", cur,
 				  ( k < 0 ) ? "is off the ring" : "has not moved", nstuck,
 				  rd(CH_PA + CH_CS), rd(CH_PA + CH_CB), rd(CH_PA + CH_DEBUG),
@@ -774,7 +775,7 @@ LOCAL void hdmi_poll( void )
 		UW	x10 = ( ms > 0 ) ? (UW)((UD)rate_blocks * 10000 / ms) : 0;
 
 		pace_blocks += rate_blocks;
-		tm_printf((UB *)"TessronOS: hdmi%d: %u blocks in %u ms, %u.%u a second (187.5 at %d Hz); "
+		DLOG(SND, (UB *)"TessronOS: hdmi%d: %u blocks in %u ms, %u.%u a second (187.5 at %d Hz); "
 			  "%u late looks\n", cur, rate_blocks, ms, x10 / 10, x10 % 10, OUT_RATE, nlate);
 		rate_ms = now;
 		rate_blocks = 0;
@@ -837,7 +838,7 @@ EXPORT ER knl_hdmi_init( void )
 	knl_memset(out, 0, sizeof(out));
 	displays_find();
 	if ( !out[0].driven && !out[1].driven ) {
-		tm_printf((UB *)"TessronOS: hdmi sound: no HDMI display\n");
+		DLOG(SND, (UB *)"TessronOS: hdmi sound: no HDMI display\n");
 		return E_NOEXS;
 	}
 	d0 = ( (rd(HVS_PA) & 0xff) == HVS_VERSION_D0 );
@@ -847,7 +848,7 @@ EXPORT ER knl_hdmi_init( void )
 		}
 		edid_read(h);
 		out[h].clock_khz = timing_khz(disp_id[h]);
-		tm_printf((UB *)"TessronOS: hdmi%d: screen \"%s\", EDID %s, sound %s, pixel clock %u kHz, "
+		DLOG(SND, (UB *)"TessronOS: hdmi%d: screen \"%s\", EDID %s, sound %s, pixel clock %u kHz, "
 			  "%s, hot plug %s, dvp %08x/%08x\n", h, out[h].name,
 			  out[h].edid ? "read" : "not read", out[h].sound ? "yes" : "no", out[h].clock_khz,
 			  (rd(core_pa[h] + HDMI_SCHEDULER_CONTROL) & SCHED_MODE_HDMI) ? "HDMI" : "DVI",

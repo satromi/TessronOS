@@ -1116,6 +1116,26 @@ LOCAL void test_digi_touch( void )
 }
 #endif /* KT_VHC */
 
+#if !KT_VHC
+/*
+ * Without the virtual host controller there is no test's touch screen:
+ * the suites that ask for one skip the finger's cases.
+ */
+EXPORT BOOL kt_touch_plug( void )
+{
+	return FALSE;
+}
+
+EXPORT void kt_touch_at( INT id, BOOL on, INT sx, INT sy )
+{
+	(void)id; (void)on; (void)sx; (void)sy;
+}
+
+EXPORT void kt_touch_unplug( void )
+{
+}
+#endif
+
 #if KT_VHC
 /* ---------------------------------------------------------------- consumer keys */
 
@@ -1560,7 +1580,7 @@ LOCAL void test_digi_press( void )
 	T_DPRECT	o, r, c;
 	T_WMWIN		w;
 	GOT		g;
-	INT		a, b, x, y, i, ids[WM_PRESS_WINS + 1];
+	INT		a, b, x, y, i, ids[20];
 
 	if ( outputs_more() ) KT_SKIP("more than one output: a touch is taken on the main screen, not the whole view");
 	r.left = 20;  r.top = 20;  r.right = 120;  r.bottom = 100;
@@ -1671,8 +1691,25 @@ LOCAL void test_digi_press( void )
 		KT_ASSERT_EQ(g.down + g.up, 0);
 	}
 
-	/* the list's limits, and taken away */
-	KT_ASSERT_ER(wm_obj_press_area(a, &r, WM_PRESS_RECTS + 1), E_PAR);
+	/* a list of 1000 places, the last of them the one under the finger */
+	{
+		T_DPRECT	*many = (T_DPRECT *)Kmalloc(sizeof(T_DPRECT) * 1000);
+
+		KT_ASSERT(many != NULL);
+		if ( many != NULL ) {
+			for ( i = 0; i < 999; i++ ) {
+				many[i].left = 2 + i % 10;  many[i].top = 2;
+				many[i].right = many[i].left + 1;  many[i].bottom = 3;
+			}
+			many[999] = r;
+			KT_ASSERT_ER(wm_obj_press_area(a, many, 1000), E_OK);
+			Kfree(many);
+			tm_printf((UB *)"  1000 places\n");
+			press_now(47, x + 200, y + 40);
+		}
+	}
+
+	/* what cannot be, and taken away */
 	KT_ASSERT_ER(wm_obj_press_area(a, &r, -1), E_PAR);
 	KT_ASSERT_ER(wm_obj_press_area(a, NULL, 1), E_PAR);
 	KT_ASSERT_ER(wm_obj_press_area(0x7FFF, &r, 1), E_ID);
@@ -1680,18 +1717,17 @@ LOCAL void test_digi_press( void )
 	press_waits(45, x + 200, y + 40);
 	KT_ASSERT_ER(wm_obj_press_area(a, &r, 1), E_OK);
 
-	/* too many windows with places; and each one's freed as it closes */
+	/* 20 more windows with places, each given them again, and each one's freed as it closes */
 	c.left = 0;  c.top = 0;  c.right = 80;  c.bottom = 60;
-	for ( i = 0; i < WM_PRESS_WINS - 1; i++ ) {
+	for ( i = 0; i < 20; i++ ) {
 		ids[i] = wm_open(&c, WM_ATTR_FRAME, "press n");
 		KT_ASSERT(ids[i] >= 1);
 		KT_ASSERT_ER(wm_obj_press_area(ids[i], &r, 1), E_OK);
+		KT_ASSERT_ER(wm_obj_press_area(ids[i], &r, 1), E_OK);
 	}
-	ids[i] = wm_open(&c, WM_ATTR_FRAME, "press n");
-	KT_ASSERT(ids[i] >= 1);
-	KT_ASSERT_ER(wm_obj_press_area(ids[i], &r, 1), E_LIMIT);
-	for ( i = 0; i < WM_PRESS_WINS; i++ ) (void)wm_close(ids[i]);
+	for ( i = 0; i < 20; i++ ) (void)wm_close(ids[i]);
 	KT_ASSERT_ER(wm_raise(a), E_OK);
+	press_now(48, x + 200, y + 40);			/* its own still there */
 
 	/* closed: nothing there; the same number given a new window has no places of the old */
 	tm_printf((UB *)"  closed\n");
@@ -1712,8 +1748,12 @@ LOCAL void test_digi_press( void )
 }
 #endif /* KT_VHC */
 
+/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
+IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
+
 EXPORT void ktest_digi( void )
 {
+	knl_wm_input_hold(TRUE);
 	KT_RUN(test_digi_desc);
 #if KT_VHC
 	KT_RUN(test_consumer_keys);
@@ -1721,4 +1761,5 @@ EXPORT void ktest_digi( void )
 	KT_RUN(test_digi_touch);
 	KT_RUN_SCREEN(test_digi_press);
 #endif
+	knl_wm_input_hold(FALSE);
 }

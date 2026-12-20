@@ -141,6 +141,7 @@ MSV	rt_whole( MSTH *t, MSN *e, MSSCOPE *sc );	/* the name of an array alone as t
 void	rt_format( MSTH *t, MSN **v, INT n, MSSCOPE *sc, MSBUF *out );	/* a format and its arguments */
 INT	ms_net_exec( MSTH *t, MSN *s, MSSCOPE *sc );
 BOOL	ms_net_sysvar( const char *u, INT i, MSV *out );
+INT	ms_win_exec( MSTH *t, MSN *s, MSSCOPE *sc );
 void	sysvar_set( MSTH *t, MSSTR *name, MSV index, MSV val, MSSCOPE *sc );
 MSV	call_builtin( MSTH *t, MSN *n, MSSCOPE *sc );
 MSV	seg_state( MSSEG *s, MSSTR *state );

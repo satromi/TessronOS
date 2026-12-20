@@ -30,7 +30,7 @@
 #include "arc_arg.h"
 
 #define ARC_ERR_MAX	200
-#define ARC_APPL_MAX	4		/* programs of one object's applist written */
+#define ARC_APPL_MAX	BPK_APPL_MAP_N	/* programs of one object's applist written: every one an archive can name */
 
 /* What kind of object it is to the archive */
 #define K_PLAIN		0		/* records of its own: record 0 becomes binary TAD */

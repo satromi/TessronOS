@@ -9,7 +9,7 @@
 
 /*
  *	ktest_wg.c
- *	The VPN (make WG=1 NET=user KTONLY=wg, docs/tessronos/09-network.md):
+ *	The VPN (make WG=1 NET=user KTONLY=wg, docs/design/09-network.md):
  *	through the device object wg0, a tunnel to a WireGuard peer written
  *	separately (tools/wg_peer.py on the host, port 24820): the handshake,
  *	a datagram out and its echo back in; the bytes counted; what is not

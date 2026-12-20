@@ -1,0 +1,79 @@
+# コンソール (design 11.29, 端末の履歴): the rows that go off the top of the terminal's screen
+# kept and shown again. For tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1
+# UITEST=1 and the test disk of a KTEST=1 CMDS=1 build (tsh, seq, sleep). tsh runs on the
+# console's pseudo terminal and seq 1 500 writes past the screen; the wheel winds the view
+# back, the scroll bar's knob carried to the top shows the first rows, output that comes while
+# the view is wound back does not move it, a key typed brings it to the foot, and a stretch
+# dragged over the history is copied with Ctrl+C. The console says where the view stands as
+# "console: view back B of H". The window is at 100,80 to 760,500, its bar down the right side.
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+# 半角
+key 35
+logmark
+text tsh
+key 28
+expectsince console: started on a pty
+wait 1500
+logmark
+text seq 1 500
+key 28
+expectsince console: pty [
+wait 3000
+shot con_vthist_foot
+# the knob carried to the top: the first rows
+logmark
+drag 752 480 752 90
+# 500 rows, the command and the prompt, less the 21 rows of the screen
+expectsince console: view back 482 of 482
+wait 500
+shot con_vthist_top
+# a press on the track under the knob: a page on
+logmark
+click 752 470
+expectsince console: view back 462 of 482
+wait 300
+# the wheel: three rows a notch
+logmark
+move 420 300
+wheel -200
+expectsince console: view back 0 of
+logmark
+wheel 2
+expectsince console: view back 6 of
+wait 300
+shot con_vthist_wheel
+# output while wound back: the rows shown stay (back grows by the five rows that came)
+logmark
+wheel -200
+expectsince console: view back 0 of
+text sleep 2; seq 1 5
+logmark
+key 28
+wait 300
+wheel 2
+expectsince console: view back 6 of
+expectsincein 30 console: view back 11 of
+wait 500
+shot con_vthist_held
+# a stretch of the history dragged over and copied
+logmark
+drag 116 122 300 158
+wait 300
+shot con_vthist_sel
+key 06 01
+expectsince lterm: tray put [
+# a key typed: the view at the foot again
+logmark
+text echo back
+expectsince console: view back 0 of
+key 28
+wait 500
+shot con_vthist_back
+text exit
+key 28
+wait 1000
+absent !OACV!

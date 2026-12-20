@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Wi-Fi's objects of the x64 system volume (docs/tessronos/09-network.md 9.6).
+"""The Wi-Fi's objects of the x64 system volume (docs/design/09-network.md 9.6).
 
   mkobj.py --fw DIR --box SYSBOX_XTAD --out DIR
 

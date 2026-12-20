@@ -33,6 +33,7 @@
 #include <tm/tmonitor.h>
 #include <ts/dp.h>
 #include <ts/disp.h>
+#include <ts/dlog.h>
 
 #define DP_ENV_FIRST	64		/* environments the table starts with; it doubles as more open */
 
@@ -45,6 +46,7 @@ typedef struct {
 	UINT		mode;
 	UB		*target;	/* NULL: the back buffer */
 	UINT		pitch;
+	INT		tw, th;		/* the target's size in its own pixels: pitch / 4 by its rows */
 	T_DPPOINT	corner;	/* where the target sits on the screen */
 	T_DPRGN		*rgn;		/* the shape drawn through, this one's own */
 	BOOL		watch;		/* what it touches is told (dp_watch) */
@@ -200,6 +202,44 @@ LOCAL BOOL env_clip( CONST DPENV *e, T_DPRECT *out )
 		}
 		if ( out->bottom > (INT)dp_spec.height ) {
 			out->bottom = (INT)dp_spec.height;
+		}
+	}
+
+	/*
+	 * And pixels of an owner's own are bounded by the target itself,
+	 * whatever frame the owner set: a frame wider than a row of the
+	 * target would wrap into the next row, and one taller than the
+	 * target would write past its end. At a scale the last view pixel
+	 * kept is the last whose target pixels all lie inside the target
+	 * (disp_view_of of the target's size, from its corner).
+	 */
+	if ( e->target != NULL && e->rec == NULL ) {
+		INT	tr, tb;
+
+		if ( SCALED(e) ) {
+			tr = e->corner.x + disp_view_of(e->tw, e->scale);
+			tb = e->corner.y + disp_view_of(e->th, e->scale);
+		} else {
+			tr = e->corner.x + e->tw;
+			tb = e->corner.y + e->th;
+		}
+		if ( out->left < e->corner.x || out->top < e->corner.y
+		  || out->right > tr || out->bottom > tb ) {
+			DLOG(DISP, "dp: clip %d,%d-%d,%d past target %dx%d at %d,%d (scale %d): cut\n",
+			     (INT)out->left, (INT)out->top, (INT)out->right, (INT)out->bottom,
+			     (INT)e->tw, (INT)e->th, (INT)e->corner.x, (INT)e->corner.y, (INT)e->scale);
+		}
+		if ( out->left < e->corner.x ) {
+			out->left = e->corner.x;
+		}
+		if ( out->top < e->corner.y ) {
+			out->top = e->corner.y;
+		}
+		if ( out->right > tr ) {
+			out->right = tr;
+		}
+		if ( out->bottom > tb ) {
+			out->bottom = tb;
 		}
 	}
 
@@ -570,12 +610,12 @@ EXPORT ER dp_set_visible( INT gid, CONST T_DPRECT *r )
 	return ( e != NULL ) ? E_OK : E_ID;
 }
 
-EXPORT ER dp_set_target( INT gid, void *pixels, UINT pitch,
+EXPORT ER dp_set_target( INT gid, void *pixels, UINT pitch, INT rows,
 			 INT corner_x, INT corner_y )
 {
 	DPENV	*e;
 
-	if ( pixels != NULL && pitch == 0 ) {
+	if ( pixels != NULL && ( pitch < 4 || rows <= 0 ) ) {
 		return E_PAR;
 	}
 	tk_loc_mtx(dp_mtxid, TMO_FEVR);
@@ -583,6 +623,8 @@ EXPORT ER dp_set_target( INT gid, void *pixels, UINT pitch,
 	if ( e != NULL ) {
 		e->target = (UB *)pixels;
 		e->pitch = pitch;
+		e->tw = ( pixels != NULL ) ? (INT)( pitch / 4 ) : 0;
+		e->th = ( pixels != NULL ) ? rows : 0;
 		e->corner.x = ( pixels != NULL ) ? corner_x : 0;
 		e->corner.y = ( pixels != NULL ) ? corner_y : 0;
 	}
@@ -605,7 +647,7 @@ EXPORT INT dp_open_mem( CONST T_DPBMP *bmp )
 		return gid;
 	}
 	all.left = 0;  all.top = 0;  all.right = bmp->w;  all.bottom = bmp->h;
-	(void)dp_set_target(gid, bmp->px, (UINT)bmp->pitch, 0, 0);
+	(void)dp_set_target(gid, bmp->px, (UINT)bmp->pitch, bmp->h, 0, 0);
 	(void)dp_set_origin(gid, 0, 0);
 	(void)dp_set_frame(gid, &all);
 	(void)dp_set_visible(gid, &all);
@@ -627,12 +669,12 @@ EXPORT INT dp_open_mem( CONST T_DPBMP *bmp )
  */
 #define DP_VIS_WHOLE	( 1 << 20 )
 
-EXPORT ER dp_set_place( INT gid, void *pixels, UINT pitch, INT corner_x, INT corner_y,
-			CONST T_DPRECT *work )
+EXPORT ER dp_set_place( INT gid, void *pixels, UINT pitch, INT rows,
+			INT corner_x, INT corner_y, CONST T_DPRECT *work )
 {
 	DPENV	*e;
 
-	if ( work == NULL || ( pixels != NULL && pitch == 0 ) ) {
+	if ( work == NULL || ( pixels != NULL && ( pitch < 4 || rows <= 0 ) ) ) {
 		return E_PAR;
 	}
 	tk_loc_mtx(dp_mtxid, TMO_FEVR);
@@ -640,6 +682,8 @@ EXPORT ER dp_set_place( INT gid, void *pixels, UINT pitch, INT corner_x, INT cor
 	if ( e != NULL ) {
 		e->target = (UB *)pixels;
 		e->pitch = pitch;
+		e->tw = ( pixels != NULL ) ? (INT)( pitch / 4 ) : 0;
+		e->th = ( pixels != NULL ) ? rows : 0;
 		e->corner.x = ( pixels != NULL ) ? corner_x : 0;
 		e->corner.y = ( pixels != NULL ) ? corner_y : 0;
 		e->origin.x = work->left;
@@ -1427,6 +1471,160 @@ EXPORT ER dp_put_gray( INT gid, INT x, INT y, CONST UB *cov, INT pitch,
 			}
 		} else {
 			gray_run(e, line, sx, a0, a1, sy, colour, k, &touched);
+		}
+	}
+	dp_count.calls++;
+	tk_unl_mtx(dp_mtxid);
+
+	if ( touched.right > touched.left && touched.bottom > touched.top ) {
+		damaged(e, &touched);
+	}
+
+	return E_OK;
+}
+
+/*
+ * A premultiplied pixel s laid over d: what shows of d is what s does not
+ * cover. Mixed as the values are stored, as pictures are. The top byte of
+ * d is kept as it was.
+ */
+Inline UW bgra_mix( UW d, UW s )
+{
+	UW	a = s >> 24, k;
+
+	if ( a == 0 ) {
+		return d;
+	}
+	if ( a == 255 ) {
+		return ( d & 0xFF000000U ) | ( s & 0x00FFFFFFU );
+	}
+	k = 255 - a;
+	return ( d & 0xFF000000U )
+	       | ( ( ( ( s >> 16 ) & 0xFF ) + ( ( ( d >> 16 ) & 0xFF ) * k + 127 ) / 255 ) << 16 )
+	       | ( ( ( ( s >> 8 ) & 0xFF ) + ( ( ( d >> 8 ) & 0xFF ) * k + 127 ) / 255 ) << 8 )
+	       | ( ( s & 0xFF ) + ( ( d & 0xFF ) * k + 127 ) / 255 );
+}
+
+/* One row of premultiplied pixels laid from x to x1 (view pixels), the row's first at sx */
+LOCAL void bgra_run( DPENV *e, CONST UW *src, INT sx, INT x, INT x1, INT y, T_DPRECT *touched )
+{
+	UW	*p;
+	INT	x0 = x;
+
+	if ( x1 <= x ) {
+		return;
+	}
+	if ( SCALED(e) ) {
+		INT	Y0 = dvy(e, y), Y1 = dvy(e, y + 1), X, Y;
+
+		for ( ; x < x1; x++ ) {
+			UW	s = src[x - sx];
+			INT	X0 = dvx(e, x), X1 = dvx(e, x + 1);
+
+			if ( ( s >> 24 ) == 0 ) continue;
+			for ( Y = Y0; Y < Y1; Y++ ) {
+				for ( X = X0; X < X1; X++ ) {
+					p = dev_at(e, X, Y);
+					*p = bgra_mix(*p, s);
+				}
+			}
+		}
+	} else {
+		p = pixel_at(e, x, y);
+		for ( ; x < x1; x++, p++ ) {
+			*p = bgra_mix(*p, src[x - sx]);
+		}
+	}
+	dp_count.pixels += (UD)( x1 - x0 );
+	if ( x0 < touched->left )      touched->left = x0;
+	if ( x1 > touched->right )     touched->right = x1;
+	if ( y < touched->top )        touched->top = y;
+	if ( y + 1 > touched->bottom ) touched->bottom = y + 1;
+}
+
+EXPORT BOOL dp_rec_bgra( INT gid, CONST T_DPRECT *r, CONST UW *px, INT pitch, INT pw, INT ph )
+{
+	T_DPRECIMG	im;
+
+	if ( r == NULL || px == NULL || pw <= 0 || ph <= 0 || pitch < pw ) {
+		return FALSE;
+	}
+	im.kind = DP_REC_BGRA;
+	im.x = r->left;
+	im.y = r->top;
+	im.w = r->right - r->left;
+	im.h = r->bottom - r->top;
+	im.px = px;
+	im.pitch = pitch;
+	im.colour = 0;
+	im.pw = pw;
+	im.ph = ph;
+	if ( im.w <= 0 || im.h <= 0 ) {
+		return dp_is_rec(gid);
+	}
+	return rec_image(gid, &im);
+}
+
+EXPORT ER dp_put_bgra( INT gid, INT x, INT y, CONST UW *px, INT pitch, INT w, INT h )
+{
+	DPENV		*e;
+	T_DPRECT	clip, touched;
+	INT		row, ox, oy;
+
+	if ( px == NULL || w <= 0 || h <= 0 || pitch < w ) {
+		return E_PAR;
+	}
+	{
+		T_DPRECT	r;
+
+		r.left = x;
+		r.top = y;
+		r.right = x + w;
+		r.bottom = y + h;
+		if ( dp_rec_bgra(gid, &r, px, pitch, w, h) ) {
+			return E_OK;
+		}
+	}
+	tk_loc_mtx(dp_mtxid, TMO_FEVR);
+	e = env_of(gid);
+	if ( e == NULL ) {
+		tk_unl_mtx(dp_mtxid);
+		return E_ID;
+	}
+	ox = e->origin.x;
+	oy = e->origin.y;
+	if ( !env_clip(e, &clip) ) {
+		dp_count.clipped++;
+		tk_unl_mtx(dp_mtxid);
+		return E_OK;
+	}
+	touched.left = x + ox + w;  touched.right = x + ox;
+	touched.top = y + oy + h;   touched.bottom = y + oy;
+
+	for ( row = 0; row < h; row++ ) {
+		CONST UW	*line = px + (SZ)row * pitch;
+		INT		sy = y + oy + row, sx = x + ox;
+		INT		a0 = sx, a1 = sx + w;
+
+		if ( sy < clip.top || sy >= clip.bottom ) continue;
+		if ( a0 < clip.left )  a0 = clip.left;
+		if ( a1 > clip.right ) a1 = clip.right;
+		if ( a0 >= a1 ) continue;
+		if ( e->rgn != NULL ) {
+			CONST INT	*sp = NULL;
+			INT		ns = dp_rgn_row(e->rgn, sy - oy, &sp);
+			INT		i;
+
+			for ( i = 0; i < ns; i++ ) {
+				INT	a = sp[i * 2] + ox;
+				INT	b = sp[i * 2 + 1] + ox;
+
+				if ( a < a0 ) a = a0;
+				if ( b > a1 ) b = a1;
+				bgra_run(e, line, sx, a, b, sy, &touched);
+			}
+		} else {
+			bgra_run(e, line, sx, a0, a1, sy, &touched);
 		}
 	}
 	dp_count.calls++;
@@ -2571,6 +2769,65 @@ EXPORT ER dp_put_mono_dev( INT gid, INT x, INT y, INT dx, INT dy, CONST UB *bits
 			   INT w, INT h, UW colour )
 {
 	return put_cov_dev(gid, x, y, dx, dy, bits, pitch, w, h, colour, FALSE);
+}
+
+/*
+ * A colour letter's pixels made at the target's own size, premultiplied,
+ * laid over what is there with their corner dx, dy target pixels from
+ * where view place (x, y) lies, as put_cov_dev lays a letter's cover.
+ */
+EXPORT ER dp_put_bgra_dev( INT gid, INT x, INT y, INT dx, INT dy, CONST UW *px, INT pitch,
+			   INT w, INT h )
+{
+	DPENV		*e;
+	T_DPRECT	clip, dc, b, touched;
+	INT		row, X0, Y0, runs[DEV_RUNS * 2];
+
+	if ( px == NULL || w <= 0 || h <= 0 || pitch < w ) {
+		return E_PAR;
+	}
+	tk_loc_mtx(dp_mtxid, TMO_FEVR);
+	e = env_of(gid);
+	if ( e == NULL ) {
+		tk_unl_mtx(dp_mtxid);
+		return E_ID;
+	}
+	if ( !SCALED(e) || e->rec != NULL ) {
+		tk_unl_mtx(dp_mtxid);
+		return dp_put_bgra(gid, x + dx, y + dy, px, pitch, w, h);
+	}
+	if ( !dev_clip(e, &clip, &dc) ) {
+		dp_count.clipped++;
+		tk_unl_mtx(dp_mtxid);
+		return E_OK;
+	}
+	X0 = dvx(e, x + e->origin.x) + dx;
+	Y0 = dvy(e, y + e->origin.y) + dy;
+	b.left = X0;  b.top = Y0;  b.right = X0 + w;  b.bottom = Y0 + h;
+	if ( !rect_cut(&b, &dc) ) {
+		dp_count.clipped++;
+		tk_unl_mtx(dp_mtxid);
+		return E_OK;
+	}
+	for ( row = b.top; row < b.bottom; row++ ) {
+		CONST UW	*line = px + (SZ)( row - Y0 ) * pitch;
+		INT		n = dev_runs(e, row, b.left, b.right, runs, DEV_RUNS), i, X;
+
+		for ( i = 0; i < n; i++ ) {
+			UW	*p = dev_at(e, runs[i * 2], row);
+
+			for ( X = runs[i * 2]; X < runs[i * 2 + 1]; X++, p++ ) {
+				*p = bgra_mix(*p, line[X - X0]);
+			}
+		}
+	}
+	dp_count.calls++;
+	dp_count.pixels += (UD)( b.right - b.left ) * (UD)( b.bottom - b.top );
+	view_rect(e, &b, &touched);
+	tk_unl_mtx(dp_mtxid);
+	damaged(e, &touched);
+
+	return E_OK;
 }
 
 /*

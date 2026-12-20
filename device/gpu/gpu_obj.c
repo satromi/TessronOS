@@ -10,7 +10,7 @@
 /*
  *	gpu_obj.c
  *	BOs of the GPU as real objects (OB_T_STORAGE, OB_S_GPUBO;
- *	include/ts/gpuapp.h, docs/tessronos/13-gpu.md)
+ *	include/ts/gpuapp.h, docs/design/13-gpu.md)
  *
  *	A process names a BO by its number in one of its contexts, and a
  *	number means nothing to another process; a name of gp_shr_bo does,
@@ -38,6 +38,7 @@
 #include <ts/gpuapp.h>
 #include "obj/obj.h"
 #include "gpudev.h"
+#include <ts/dlog.h>
 
 IMPORT T_GPUBO *knl_gpu_bo_named( INT ctx, UINT handle, INT name );	/* gpu_svc.c */
 IMPORT ER knl_gpu_bo_import( INT ctx, T_GPUBO *bo, T_GPBO *out );
@@ -510,7 +511,7 @@ EXPORT void knl_gpu_obj_start( void )
 	gd_added = TRUE;
 	if ( knl_obdev_add((CONST UB *)GPU_OBJ_NAME, &gd_uuid, &gd_ops, NULL, NULL) < E_OK ) {
 		gd_added = FALSE;
-		tm_printf((UB *)"gpu: no object (gpu0)\n");
+		DLOG(GPU, (UB *)"gpu: no object (gpu0)\n");
 	}
 }
 
@@ -529,7 +530,7 @@ EXPORT void knl_gpu_obj_detail( CONST UB *text, INT len )
 	if ( len > 0 ) {
 		c = (UB *)Kmalloc((SZ)len);
 		if ( c == NULL ) {
-			tm_printf((UB *)"gpu: no memory for the %d bytes of the backend's lines: those before stay\n", len);
+			DLOG(GPU, (UB *)"gpu: no memory for the %d bytes of the backend's lines: those before stay\n", len);
 			return;
 		}
 		knl_memcpy(c, text, len);

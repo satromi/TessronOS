@@ -42,6 +42,7 @@
 #include <ts/hid.h>
 #include <ts/usb.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 IMPORT INT knl_obusb_path( CONST T_USBDEV *d, UB *out, INT max );	/* obusb.c: "0-4.3" */
 IMPORT BOOL knl_hid_ext_name( UINT id, UB *name, INT max );	/* hid.c: the PC's i8042, HID over I2C, a touch screen's controller */
@@ -548,6 +549,6 @@ EXPORT void knl_obinput_start( void )
 	}
 	er = knl_obdev_add((CONST UB *)"入力", &ob_uuid_input, &all_ops, NULL, NULL);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"ob: no input object (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: no input object (%d)\n", (INT)er);
 	}
 }

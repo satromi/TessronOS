@@ -260,8 +260,10 @@ EXPORT ER bk_link_out( const TS_UUID *cab, const TS_UUID *u )
 	return er;
 }
 
+/* The first window of whoever runs this: their cabinet in USERS, or the machine's when USERS gives none */
 EXPORT ER bk_first_cabinet( TS_UUID *u )
 {
+	if ( ob_fnd_usr(USRES_K_CABINET, OB_USR_FIND, u) >= E_OK ) return E_OK;
 	return bk_uuid_parse(SYSDEF_CABINET, u) ? E_OK : E_NOEXS;
 }
 

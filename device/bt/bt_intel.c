@@ -15,7 +15,7 @@
  *
  *	This runs in the controller's task before the ordinary start, and
  *	waits for its answers itself: nothing else is going on yet. Everything
- *	the controller says of itself goes to the console.
+ *	the controller says of itself goes to the log (DLOG BT).
  *
  *	The steps: the version says what it runs. In its boot loader, the boot
  *	parameters give the rest of the file's name; the file comes from its
@@ -34,9 +34,11 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include <ts/bt.h>
+#include <ts/sysnote.h>
 #include "../usb/usbdev.h"
 #include "../../peripheral_kernel/obj/obj.h"
 #include "btint.h"
@@ -93,18 +95,19 @@ LOCAL CONST struct { CONST char *name, *uuid; } fw_objs[] = {
 	{ "ibt-20-1-4.ddc", "01a0d8c4-54fe-7b0f-8c1e-0ffea2b354fe" }
 };
 
-/* Bytes on the console in lines of 32, as they are: what a machine's log has to tell later */
+/* Bytes in the log (DLOG BT) in lines of 32, as they are: what a machine's log has to tell later */
 EXPORT void knl_bti_log_bytes( CONST char *what, CONST UB *b, INT n )
 {
 	INT	i, at;
 
-	tm_printf((UB *)"bt: %s, %d bytes\n", what, n);
+	if ( !DLOG_ON(BT) ) return;
+	DLOG(BT, (UB *)"bt: %s, %d bytes\n", what, n);
 	for ( at = 0; at < n; at += 32 ) {
 		char	t[3 * 32 + 1];
 		INT	m = 0;
 
 		for ( i = at; i < n && i < at + 32; i++ ) m += tm_sprintf((UB *)t + m, (UB *)" %02x", b[i]);
-		tm_printf((UB *)"bt:  %s\n", t);
+		DLOG(BT, (UB *)"bt:  %s\n", t);
 	}
 }
 
@@ -147,7 +150,7 @@ LOCAL ER send_control( BTC *c, UH op, CONST UB *p, INT n )
 	ER	er;
 
 	if ( n < 0 || n > HCI_PARAM_MAX ) {
-		tm_printf((UB *)"bt: Intel command %04x of %d bytes of parameters refused\n", op, n);
+		DLOG(BT, (UB *)"bt: Intel command %04x of %d bytes of parameters refused\n", op, n);
 		return E_PAR;
 	}
 	b[0] = (UB)op;
@@ -178,12 +181,13 @@ LOCAL BOOL ask( BTC *c, UH op, CONST UB *p, INT n, CONST UB **p_ret, INT *p_len 
 	return FALSE;
 }
 
-/* Why it stopped, kept for the settings and said on the console */
+/* Why it stopped, kept for the settings and said in the log (DLOG BT) */
 LOCAL BOOL fail( BTC *c, UW state, CONST char *why, CONST char *file )
 {
 	INT	i;
 
-	tm_printf((UB *)"bt: Intel firmware not loaded: %s%s%s\n", why, ( file != NULL ) ? " " : "", ( file != NULL ) ? file : "");
+	DLOG(BT, (UB *)"bt: Intel firmware not loaded: %s%s%s\n", why, ( file != NULL ) ? " " : "", ( file != NULL ) ? file : "");
+	knl_btx_note(SN_ERROR, "bt.firmware", NULL, "Bluetoothのアダプタが起動しません", "Bluetoothのアダプタのファームウェアを読み込めないため、Bluetoothを使えません。", "コンピュータを再起動してください。なおらないときは、システムを更新してください。");
 	c->st.state = state;
 	knl_memset(c->st.file, 0, sizeof(c->st.file));
 	for ( i = 0; file != NULL && file[i] != 0 && i < (INT)sizeof(c->st.file) - 1; i++ ) c->st.file[i] = (UB)file[i];
@@ -216,7 +220,7 @@ LOCAL UB *fw_read( CONST char *name, INT *p_n )
 	len = knl_ob_rea_all(key, 1, 0, &b, NULL);
 	(void)ob_cls_obj(key);
 	if ( len < 0 ) {
-		tm_printf((UB *)"bt: a firmware's record not read (%d)\n", len);
+		DLOG(BT, (UB *)"bt: a firmware's record not read (%d)\n", len);
 		return NULL;
 	}
 	*p_n = len;
@@ -240,17 +244,17 @@ LOCAL BOOL send_frag( BTC *c, UB type, CONST UB *d, INT n, BOOL *p_loaded, UB *p
 	er = c->gone ? E_IO : c->dev->hc->ops->bulk(c->dev->hc, c->dev, &c->ep_out, b, n + 4, &got, 2000);
 	knl_usb_unlock();
 	if ( er < E_OK ) {
-		tm_printf((UB *)"bt: Intel secure send not taken (%d)\n", (INT)er);
+		DLOG(BT, (UB *)"bt: Intel secure send not taken (%d)\n", (INT)er);
 		return FALSE;
 	}
 	for ( ;; ) {
 		if ( !next_event(c, FRAG_TMO) ) {
-			tm_printf((UB *)"bt: Intel secure send not answered\n");
+			DLOG(BT, (UB *)"bt: Intel secure send not answered\n");
 			return FALSE;
 		}
 		if ( c->ev[0] == E_CMD_DONE && c->ev[1] >= 4 ) {
 			if ( c->ev[5] != 0 ) {
-				tm_printf((UB *)"bt: Intel secure send answered status %02x\n", c->ev[5]);
+				DLOG(BT, (UB *)"bt: Intel secure send answered status %02x\n", c->ev[5]);
 				return FALSE;
 			}
 			return TRUE;
@@ -327,7 +331,7 @@ LOCAL BOOL send_file( BTC *c, CONST UB *fw, INT n, UW *p_boot, CONST char *name 
 		}
 	}
 	if ( result != 0 ) {
-		tm_printf((UB *)"bt: Intel load result %02x\n", result);
+		DLOG(BT, (UB *)"bt: Intel load result %02x\n", result);
 		return fail(c, BT_ST_FWFAILED, "the controller refused", name);
 	}
 	return TRUE;
@@ -344,19 +348,19 @@ LOCAL void send_ddc( BTC *c, CONST char *name )
 	d = fw_read(name, &n);
 	knl_bti_fw_wait_ms = saved;
 	if ( d == NULL ) {
-		tm_printf((UB *)"bt: no %s: its settings left\n", name);
+		DLOG(BT, (UB *)"bt: no %s: its settings left\n", name);
 		return;
 	}
 	while ( at < n && at + 1 + d[at] <= n ) {
 		INT	l = d[at] + 1;
 
 		if ( !ask(c, C_WRITE_DDC, d + at, l, &ret, &len) || len < 1 || ret[0] != 0 ) {
-			tm_printf((UB *)"bt: %s: a setting not taken at %d\n", name, at);
+			DLOG(BT, (UB *)"bt: %s: a setting not taken at %d\n", name, at);
 			break;
 		}
 		at += l;
 	}
-	tm_printf((UB *)"bt: %s: %d of %d bytes given\n", name, at, n);
+	DLOG(BT, (UB *)"bt: %s: %d of %d bytes given\n", name, at, n);
 	Kfree(d);
 }
 
@@ -393,12 +397,12 @@ EXPORT BOOL knl_bti_load( BTC *c )
 
 	/* a parameter of 0xff asks for the newer form; the older kinds answer in their own */
 	if ( !ask(c, C_INTEL_VER, &arg, 1, &r, &len) ) {
-		tm_printf((UB *)"bt: Intel version: no answer; going on with the ordinary start\n");
+		DLOG(BT, (UB *)"bt: Intel version: no answer; going on with the ordinary start\n");
 		return TRUE;
 	}
 	knl_bti_log_bytes("Intel version", r, len);
 	if ( len < 1 || r[0] != 0 ) {
-		tm_printf((UB *)"bt: Intel version: status %02x; going on with the ordinary start\n", ( len > 0 ) ? r[0] : 0xff);
+		DLOG(BT, (UB *)"bt: Intel version: status %02x; going on with the ordinary start\n", ( len > 0 ) ? r[0] : 0xff);
 		return TRUE;
 	}
 	if ( len != 10 ) {
@@ -412,14 +416,14 @@ EXPORT BOOL knl_bti_load( BTC *c )
 			v[0] = 0;
 
 			for ( i = 0; i < l && i < 32; i++ ) m += tm_sprintf((UB *)v + m, (UB *)" %02x", r[at + 2 + i]);
-			tm_printf((UB *)"bt: Intel, type %02x:%s\n", r[at], v);
+			DLOG(BT, (UB *)"bt: Intel, type %02x:%s\n", r[at], v);
 			if ( r[at] == TLV_IMAGE && l >= 1 && r[at + 2] == IMAGE_BOOT ) in_boot = TRUE;
 		}
 		if ( in_boot ) return fail(c, BT_ST_NOFIRMWARE, "the newer form of version has no file here yet", NULL);
 		return TRUE;
 	}
 	knl_memcpy(ver, r, 10);
-	tm_printf((UB *)"bt: Intel, older form: hw platform %02x variant %02x revision %02x, fw variant %02x revision %02x build %d week %d year %d patch %d\n",
+	DLOG(BT, (UB *)"bt: Intel, older form: hw platform %02x variant %02x revision %02x, fw variant %02x revision %02x build %d week %d year %d patch %d\n",
 		  ver[1], ver[2], ver[3], ver[4], ver[5], ver[6], ver[7], ver[8], ver[9]);
 	if ( ver[4] == FW_VARIANT_OPER ) return TRUE;
 	if ( ver[4] != FW_VARIANT_BOOT ) return fail(c, BT_ST_FWFAILED, "a firmware variant not known", NULL);
@@ -433,7 +437,7 @@ EXPORT BOOL knl_bti_load( BTC *c )
 	if ( len >= 23 && r[22] != 0 ) return fail(c, BT_ST_FWFAILED, "a loading method not known (limited CCE)", NULL);
 	if ( !fw_name(ver, revid, base) ) return fail(c, BT_ST_FWFAILED, "a hardware variant not known", NULL);
 	tm_sprintf((UB *)file, (UB *)"%s.sfi", base);
-	tm_printf((UB *)"bt: Intel: the file for it is %s\n", file);
+	DLOG(BT, (UB *)"bt: Intel: the file for it is %s\n", file);
 	fw = fw_read(file, &n);
 	if ( fw == NULL ) return fail(c, BT_ST_NOFIRMWARE, "no object of", file);
 	t0 = knl_btx_now();
@@ -442,7 +446,7 @@ EXPORT BOOL knl_bti_load( BTC *c )
 		return FALSE;
 	}
 	Kfree(fw);
-	tm_printf((UB *)"bt: %s: %d bytes taken in %d ms, boot address %08x\n", file, n, (INT)( knl_btx_now() - t0 ), boot);
+	DLOG(BT, (UB *)"bt: %s: %d bytes taken in %d ms, boot address %08x\n", file, n, (INT)( knl_btx_now() - t0 ), boot);
 
 	/* the firmware started: this command has no answer but the event when it is up */
 	p[0] = 0x00;		/* the reset's kind */
@@ -458,7 +462,7 @@ EXPORT BOOL knl_bti_load( BTC *c )
 		if ( !next_event(c, BOOT_TMO) ) return fail(c, BT_ST_FWFAILED, "no word that it started:", file);
 		if ( c->ev[0] == E_VENDOR && c->ev[1] >= 1 && c->ev[2] == EV_BOOTED ) break;
 	}
-	tm_printf((UB *)"bt: Intel firmware started\n");
+	DLOG(BT, (UB *)"bt: Intel firmware started\n");
 
 	if ( !ask(c, C_INTEL_VER, &arg, 1, &r, &len) ) return fail(c, BT_ST_FWFAILED, "no version after the start:", file);
 	knl_bti_log_bytes("Intel version", r, len);

@@ -46,6 +46,8 @@ typedef struct {
 } T_SERINFO;
 
 IMPORT INT knl_ser_init( void );
+/* Whether the port named devnm is the console's, the administrators' alone */
+IMPORT BOOL knl_ser_console( CONST UB *devnm );
 
 /*
  * The serial ports for a process (SVC class 11, device/ser/ser_svc.c).

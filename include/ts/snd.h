@@ -489,6 +489,8 @@ IMPORT void knl_snd_mix_keeper( void (*fn)( void ) );
 IMPORT INT  knl_snd_tap( H *dst, INT frames );
 /* For a test: the caller's channel of a unit taken as a channel of the program prog */
 IMPORT void knl_snd_tag( INT unit, CONST UB *prog );
+/* For a test: the caller's channels of a unit taken as the session ses's */
+IMPORT void knl_snd_ses_tag( INT unit, ID ses );
 #endif
 
 /*

@@ -28,6 +28,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -275,7 +276,7 @@ LOCAL INT	shoot_late_cpu = -1;	/* the last of them */
 #define SHOOT_DROP	2
 #define SHOOT_SPACE	4
 #define SHOOT_FLAGS	7
-#define SHOOT_SPINS	50000000
+#define SHOOT_LATE_MS	2000	/* past this an answer is late (counted, waited for still) */
 
 /*
  * Off a space that is to be freed, onto the empty one. Its PML4 holds
@@ -365,7 +366,7 @@ LOCAL void shoot_cpus( UW want, UD r, UD drop, UINT asid, UD ctx, UD gen )
 	T_PCPU		*me = knl_pcpu();
 	T_PRCSET	mask;
 	INT		i;
-	UD		n;
+	UD		t0, lim;
 	BOOL		told = FALSE;
 
 	if ( knl_num_prc <= 1 ) {
@@ -387,7 +388,9 @@ LOCAL void shoot_cpus( UW want, UD r, UD drop, UINT asid, UD ctx, UD gen )
 		prcset_add(&mask, i);
 		knl_apic_send(p->apic_id, 0, APIC_DM_NMI);
 	}
-	for ( n = 0; !prcset_empty(&mask); n++ ) {
+	lim = ( ( knl_cntfrq != 0 ) ? knl_cntfrq / 1000 : 1000000ULL ) * SHOOT_LATE_MS;
+	t0 = ReadSysCounterSync();
+	while ( !prcset_empty(&mask) ) {
 		for ( i = prcset_next(&mask, 0, knl_num_prc); i >= 0; i = prcset_next(&mask, i + 1, knl_num_prc) ) {
 			T_PCPU	*p = knl_pcpu_of(i);
 
@@ -395,7 +398,7 @@ LOCAL void shoot_cpus( UW want, UD r, UD drop, UINT asid, UD ctx, UD gen )
 				prcset_del(&mask, i);
 			}
 		}
-		if ( n == SHOOT_SPINS && !told && !prcset_empty(&mask) ) {
+		if ( !told && !prcset_empty(&mask) && ReadSysCounterSync() - t0 > lim ) {
 			told = TRUE;
 			shoot_late_cpu = prcset_next(&mask, 0, knl_num_prc);
 			__atomic_add_fetch(&shoot_late, 1, __ATOMIC_RELAXED);
@@ -571,7 +574,7 @@ EXPORT void knl_mmu_init( void )
 {
 	knl_pt_l0_k_pa = knl_bootinfo->pml4_pa;
 	knl_mmu_cpu_init();
-	tm_printf((UB *)"TessronOS x64: process-context identifiers %s\n", knl_pcid_on ? "on" : "off (the processor has none)");
+	DLOG(KNL, (UB *)"TessronOS x64: process-context identifiers %s\n", knl_pcid_on ? "on" : "off (the processor has none)");
 }
 
 /* A new PML4 of a process space or of the kernel's tasks: the kernel's half copied in */
@@ -604,6 +607,8 @@ LOCAL UD *pt_alloc( void )
  */
 LOCAL T_SPLOCK	pt_lock;
 
+LOCAL UW	pt_kernel = 0;		/* tables made for the kernel's space: it never gives them back */
+
 /*
  * Return the page table (level 3) for 'va' under the PML4 at l0_pa,
  * creating the intermediate tables when 'create' is set. NULL if absent
@@ -624,6 +629,7 @@ LOCAL UD *pt_l3_of( UD l0_pa, UBINT va, BOOL create )
 			if ( !create || ( shift == L0_SHIFT && va >= USER_HALF_END ) ) return NULL;
 			nt = pt_alloc();
 			if ( nt == NULL ) return NULL;
+			if ( va >= USER_HALF_END ) pt_kernel++;
 			*ent = VA2PA(nt) | PTE_TABLE_DESC;
 			tbl = nt;
 		} else if ( PTE_IS_TABLE(e) ) {
@@ -841,6 +847,12 @@ EXPORT BOOL knl_pt_reclaim( void )
 		knl_free_pages(knl_pa_to_pf(free_pa[i]), 0);
 	}
 	return left;
+}
+
+/* The tables made for the kernel's space since the start, which it keeps (the tests) */
+EXPORT UW knl_pt_kernel_tables( void )
+{
+	return pt_kernel;
 }
 
 /* Tables taken out so far, and those not yet given back (the tests) */

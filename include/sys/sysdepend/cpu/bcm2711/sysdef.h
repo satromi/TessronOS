@@ -19,7 +19,7 @@
  *	local timer) at 0xFF80_0000, and the blocks on the SCB bus (PCIe,
  *	GENET) at 0xFDxx_xxxx. They and the interrupt numbers are those of
  *	the firmware's device trees (bcm2711-rpi-4-b.dtb, bcm2711-rpi-400.dtb,
- *	bcm2711-rpi-cm4.dtb) and docs/tessronos/03-platform.md 3.6.
+ *	bcm2711-rpi-cm4.dtb) and docs/design/03-platform.md 3.6.
  *	_PA is a physical address, _BASE the kernel virtual address of the
  *	same register block in the device window (DEV_BASE).
  */

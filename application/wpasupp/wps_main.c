@@ -35,6 +35,8 @@
 #include <string.h>
 #include <errno.h>
 #include "wpaproc.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 extern int	wps_serve( const unsigned char *in, int n, unsigned char *out );
 extern ER	ts_get_random( void *buf, SZ len );
@@ -59,7 +61,7 @@ void knl_wifi_random( void *buf, int len )
 {
 	if ( ts_get_random(buf, (SZ)len) < E_OK ) {
 		/* no randomness, no keys: ended, for the watcher to start again */
-		tm_putstring((const UB *)"wpasupp: the random source cannot be read\n");
+		DLOG(APP, (const UB *)"wpasupp: the random source cannot be read\n");
 		ts_ext_prc(2);
 	}
 }
@@ -120,12 +122,12 @@ int main( void )
 	memset(&arg, 0, sizeof(arg));
 	n = ts_get_arg(&arg, sizeof(arg));
 	if ( n < (SZ)sizeof(arg) || arg.magic != WPP_MAGIC || arg.version != WPP_VERSION ) {
-		tm_putstring((const UB *)"wpasupp: started without the kernel's way\n");
+		DLOG(APP, (const UB *)"wpasupp: started without the kernel's way\n");
 		return 1;
 	}
 	chan = ob_opn_obj((const TS_UUID *)(const void *)arg.chan, OB_OP_READ | OB_OP_WRITE);
 	if ( chan < E_OK ) {
-		tm_putstring((const UB *)"wpasupp: the kernel's way cannot be opened\n");
+		DLOG(APP, (const UB *)"wpasupp: the kernel's way cannot be opened\n");
 		return 1;
 	}
 	wpp_w_begin(&w, out, WPP_HELLO, 0, WPP_VERSION);

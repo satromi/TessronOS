@@ -1,0 +1,55 @@
+# コード編集 (design 11.36.5, 11.29 端末の履歴): the rows that go off the top of the terminal's
+# screen kept and shown again, for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_
+# DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 CMDS=1 build. seq 1 500 in the shell writes
+# past the screen; the wheel winds the view back, the scroll bar's knob carried to the top shows
+# the first rows, Shift+PageDown winds it on, a stretch dragged over the history is copied with
+# Ctrl+C, and a key typed brings the view to the foot. The program says where the view stands as
+# "codeedit: view back B of H". The terminal is under the window at 60,40 to 860,500, its rows
+# 18 dots high from y 523, its bar down its right side at x 851, from y 512 to 700.
+openapp 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 {"tessronos-codeedit":{}}
+expect codeedit: shell tsh started
+waitwin コード編集テスト - コード編集
+win コード編集テスト - コード編集
+wait 500
+click 450 600
+wait 200
+# 半角
+key 35
+logmark
+text seq 1 500
+key 28
+expectsince codeedit: pty [
+wait 3000
+shot codeedit_vthist_foot
+logmark
+move 450 600
+wheel 2
+expectsince codeedit: view back 6 of
+wait 300
+shot codeedit_vthist_wheel
+logmark
+drag 851 691 851 515
+expectsince codeedit: view back
+wait 500
+shot codeedit_vthist_top
+# Shift+PageDown: a screen on
+logmark
+key 4E 02
+expectsince codeedit: view back
+wait 300
+# a stretch of the history dragged over and copied
+logmark
+drag 76 527 200 563
+wait 300
+shot codeedit_vthist_sel
+key 06 01
+expectsince lterm: tray put [
+# a key typed: the view at the foot again
+logmark
+text echo back
+expectsince codeedit: view back 0 of
+key 28
+wait 500
+shot codeedit_vthist_back
+absent codeedit: shell exit
+absent !OACV!

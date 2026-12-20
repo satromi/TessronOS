@@ -74,16 +74,20 @@ LOCAL USBHC		vhc_hc;
 LOCAL PORT		vhc_port[VHC_PORTS];
 LOCAL struct usb_pipe	vhc_pipe[VHC_PIPES];
 LOCAL BOOL		vhc_added;
-LOCAL ID		vhc_lock;	/* the queues, between the tests and the manager */
+LOCAL ID		vhc_lock;	/* the queues, between the tests and the manager: a mutex (TA_INHERIT) */
+
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
 
 LOCAL void q_lock( void )
 {
-	tk_wai_sem(vhc_lock, 1, TMO_FEVR);
+	tk_loc_mtx(vhc_lock, TMO_FEVR);
+	knl_klock_hold(1);
 }
 
 LOCAL void q_unlock( void )
 {
-	tk_sig_sem(vhc_lock, 1);
+	knl_klock_hold(-1);
+	tk_unl_mtx(vhc_lock);
 }
 
 LOCAL PORT *port_of( USBDEV *dev )
@@ -448,13 +452,12 @@ EXPORT ER knl_vhc_plug( INT port, CONST T_VHCDEV *dev )
 		return E_PAR;
 	}
 	if ( vhc_lock <= 0 ) {
-		T_CSEM	csem;
+		T_CMTX	cmtx;
 
-		csem.exinf = NULL;
-		csem.sematr = TA_TFIFO;
-		csem.isemcnt = 1;
-		csem.maxsem = 1;
-		vhc_lock = tk_cre_sem(&csem);
+		cmtx.exinf = NULL;
+		cmtx.mtxatr = TA_INHERIT;
+		cmtx.ceilpri = 0;
+		vhc_lock = tk_cre_mtx(&cmtx);
 		if ( vhc_lock <= 0 ) {
 			return E_LIMIT;
 		}

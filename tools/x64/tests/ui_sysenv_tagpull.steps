@@ -1,4 +1,4 @@
-# システム環境設定's tags pulled out (docs/tessronos 10.6, 11.6): a tag pressed and moved further
+# システム環境設定's tags pulled out (docs/design 10.6, 11.6): a tag pressed and moved further
 # than LK_DRAG_W is pulled out (OB_E_PULL) rather than chosen, its outline is carried by the desktop
 # (DT_RQ_CARRY), and where it is let go the object of its page, named システム環境設定：背景, is made
 # and a link to it put (DT_RQ_PLACE, lib/libtv/tv_page.c). For tools/x64/ui_run64.py with the image of make TARGET=_X64_ DESKTOP=1 UITEST=1

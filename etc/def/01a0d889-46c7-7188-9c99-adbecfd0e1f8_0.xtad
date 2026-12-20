@@ -4,7 +4,7 @@
 <p>予定表のウインドウの印刷。表示している月か、年月実身のある月をすべて、PDFのファイルに印刷する。メニューの定義。</p>
 </document>
 <menu>
-<item code="print.month" key="P">この月を印刷...</item>
+<item code="print" key="P">この月を印刷...</item>
 <item code="print.all">全部の月を印刷...</item>
 </menu>
 </tad>

@@ -1,0 +1,50 @@
+<tad version="1.0" encoding="UTF-8" filename="お回しのデータボックス">
+<document>
+<p>お回しのデータボックス</p>
+<p>お回しの実身を開いたときのウインドウ(パネル1)と、承認の手順でお回しマネージャが出すパネル(パネル2)と、手順を編集するパネル(パネル3)の定義。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,640,548" title="お回し" kind="bare">
+<text x="16" y="24">説明：</text>
+<list num="1" rect="16,32,624,132"></list>
+<text x="16" y="154">手順：</text>
+<list num="2" rect="16,162,436,342" cols="0,96"></list>
+<button num="11" rect="448,162,624,188">始める</button>
+<button num="12" rect="448,196,624,222">止める</button>
+<button num="13" rect="448,248,624,274">この手順をやり直す</button>
+<button num="14" rect="448,282,624,308">この手順を飛ばす</button>
+<button num="16" rect="448,316,624,342">手順を編集...</button>
+<label num="4" rect="16,350,624,372"></label>
+<text x="16" y="396">記録：</text>
+<list num="3" rect="16,404,624,504"></list>
+<button num="15" rect="524,512,624,538" answer="ok">閉じる</button>
+</panel>
+<panel num="2" rect="0,0,460,150" title="お回しの承認" kind="bare">
+<label num="1" rect="16,12,444,34"></label>
+<text x="16" y="70">一言：</text>
+<box num="2" rect="72,50,444,78" max="255" jp="true"/>
+<button num="11" rect="228,108,332,134" emph="true">承認</button>
+<button num="12" rect="340,108,444,134">差し戻し</button>
+</panel>
+<panel num="3" rect="0,0,600,500" title="手順の編集">
+<text x="16" y="24">手順：</text>
+<list num="1" rect="16,32,420,250" cols="0,112"></list>
+<button num="21" rect="432,32,584,58">上へ</button>
+<button num="22" rect="432,66,584,92">下へ</button>
+<button num="23" rect="432,116,584,142">削除</button>
+<text x="16" y="286">種類：</text>
+<select num="2" rect="112,264,420,294" across="true" value="1"><name>承認</name><name>待つ</name></select>
+<text x="16" y="322">回す相手：</text>
+<popup num="3" rect="112,302,420,328"></popup>
+<text x="16" y="356">問いかけ：</text>
+<box num="4" rect="112,336,584,362" max="255" jp="true"/>
+<text x="16" y="390">時間：</text>
+<box num="5" rect="112,370,300,396" max="40"/>
+<text x="308" y="390">承認の期限か待つ長さ(例 PT2H)</text>
+<label num="6" rect="16,406,584,428"></label>
+<button num="24" rect="16,462,206,488">選んだ手順の後に足す</button>
+<button num="25" rect="214,462,404,488">選んだ手順と置き換える</button>
+<button num="15" rect="484,462,584,488" answer="ok">閉じる</button>
+</panel>
+</databox>
+</tad>

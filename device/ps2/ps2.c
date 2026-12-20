@@ -30,6 +30,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -42,8 +43,6 @@
 
 IMPORT INT	knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name );
 IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
-IMPORT void	knl_usb_lock( void );
-IMPORT void	knl_usb_unlock( void );
 
 #define DATA		0x60
 #define STATUS		0x64
@@ -230,9 +229,7 @@ LOCAL void kbd_send( void )
 	r[0] = kmods;
 	r[1] = 0;
 	knl_memcpy(r + 2, kkeys, 6);
-	knl_usb_lock();
-	knl_hid_ext_report(kbd_hd, r, 8);
-	knl_usb_unlock();
+	knl_hid_ext_report(kbd_hd, r, 8);	/* under the input layer's own lock */
 }
 
 LOCAL void key( UB usage, BOOL down )
@@ -330,7 +327,7 @@ LOCAL void mou_byte( UB b, UW us )
 	mn = 0;
 	m_packets++;
 	if ( ( mpkt[0] & 0x07 ) != m_buttons ) {
-		tm_printf((UB *)"ps2: buttons %c%c%c (packets %d, bytes out of step %d, packets cut %d)\n",
+		DLOG(SYS, (UB *)"ps2: buttons %c%c%c (packets %d, bytes out of step %d, packets cut %d)\n",
 			  ( mpkt[0] & 1 ) ? 'L' : '-', ( mpkt[0] & 4 ) ? 'M' : '-', ( mpkt[0] & 2 ) ? 'R' : '-',
 			  (INT)m_packets, (INT)m_dropped, (INT)m_cut);
 		m_buttons = mpkt[0] & 0x07;
@@ -351,9 +348,7 @@ LOCAL void mou_byte( UB b, UW us )
 		r[1] = (UB)dx;
 		r[2] = (UB)dy;
 		r[3] = (UB)( -dz );		/* the wheel away from the user is up */
-		knl_usb_lock();
 		knl_hid_ext_report(mou_hd, r, 4);
-		knl_usb_unlock();
 	}
 }
 
@@ -423,7 +418,7 @@ LOCAL void ps2_pm_resume( void *arg, INT how )
 	flush();
 	if ( kbd_int != 0 ) EnableInt(kbd_int, INTPRI_DEVICE);
 	if ( mou_int != 0 ) EnableInt(mou_int, INTPRI_DEVICE);
-	tm_printf((UB *)"ps2: back from the sleep\n");
+	DLOG(SYS, (UB *)"ps2: back from the sleep\n");
 }
 
 LOCAL CONST T_PMDEV	ps2_pm = { "ps2", PM_ORD_INPUT, ps2_pm_suspend, ps2_pm_resume, NULL };
@@ -463,12 +458,12 @@ EXPORT ER knl_ps2_init( void )
 	acpi_mou = acpi_has_any(aux_ids);
 	direct = (BOOL)( !acpi_kbd && !acpi_mou );
 	if ( direct && ( knl_acpi.iapc_boot & 0x0002 ) == 0 ) {
-		tm_printf((UB *)"TessronOS: ps2: not in ACPI, and the FADT says there is no controller (flags %04x)\n",
+		DLOG(SYS, (UB *)"TessronOS: ps2: not in ACPI, and the FADT says there is no controller (flags %04x)\n",
 			  (UINT)knl_acpi.iapc_boot);
 		return E_NOEXS;
 	}
 	if ( direct && in_port_b(STATUS) == 0xff ) {
-		tm_printf((UB *)"TessronOS: ps2: not in ACPI, and the status port does not answer\n");
+		DLOG(SYS, (UB *)"TessronOS: ps2: not in ACPI, and the status port does not answer\n");
 		return E_NOEXS;
 	}
 
@@ -480,7 +475,7 @@ EXPORT ER knl_ps2_init( void )
 	ctl(0x20);
 	cfg = read_out(100);
 	if ( cfg < 0 ) {
-		tm_printf((UB *)"TessronOS: ps2: the controller does not answer\n");
+		DLOG(SYS, (UB *)"TessronOS: ps2: the controller does not answer\n");
 		return E_IO;
 	}
 	cfg &= ~( CFG_IRQ1 | CFG_IRQ12 | CFG_XLATE );
@@ -511,7 +506,7 @@ EXPORT ER knl_ps2_init( void )
 		flush();
 	}
 	if ( direct && r != 0xfa && !mouse ) {
-		tm_printf((UB *)"TessronOS: ps2: not in ACPI, and no keyboard or mouse answers on the controller (%02x)\n",
+		DLOG(SYS, (UB *)"TessronOS: ps2: not in ACPI, and no keyboard or mouse answers on the controller (%02x)\n",
 			  r & 0xff);
 		return E_NOEXS;
 	}
@@ -567,7 +562,7 @@ EXPORT ER knl_ps2_init( void )
 	}
 	ctl(0xae);
 	if ( mouse ) ctl(0xa8);
-	tm_printf((UB *)"TessronOS: ps2: keyboard (%s, %02x) on interrupt %d, %s\n",
+	DLOG(SYS, (UB *)"TessronOS: ps2: keyboard (%s, %02x) on interrupt %d, %s\n",
 		  direct ? "tried directly" : acpi_kbd ? "ACPI" : "ACPI, its pointer", r & 0xff, kbd_int,
 		  mouse ? ( mou_wheel ? "a mouse with a wheel" : "a mouse" ) : "no mouse");
 	return E_OK;

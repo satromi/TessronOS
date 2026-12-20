@@ -1,0 +1,69 @@
+# イメージ書込み (design 11.39), for tools/ui_run.py --vols DIR, DIR holding mw.img made by
+# tools/mkusbdisk.py DIR/mw.img 40 (40MB, MBR and a FAT32 partition). A file of the test
+# disk's /boot is copied to /tmp/mwtest.img as the image; mw.img is plugged into the hub.
+# The program's window opens in the middle of the screen (318,123 to 950,671): the
+# media list shows the USB disk only, the system's disk (vblka) is left out. A link to
+# the image put in the window makes it the image; 書き込む (870,457) asks in a panel,
+# whose Escape is 取消 and Enter 書き込む (a key a moment after it is asked for: the panel
+# says nothing when it is up). Cancelled there, nothing is asked more; the
+# password of the administrators' panel put away, the medium is not written (the
+# person logged in runs without the administrators' group, design 8.7.8). With the
+# password, the image is written, read back and compared.
+cpfile /boot/INIT.ELF /tmp/mwtest.img
+hmp drive_add 0 if=none,id=umw,file=$VOLS/mw.img,format=raw
+hmp device_add usb-storage,drive=umw,id=umwd,bus=xhci.0
+wait 3000
+open 01a0d8c4-5d10-7a11-8b22-3c4d5e6f5d10
+expect mediawr: opened 1
+expect mediawr: vblka: the system's disk
+absent mediawr: vblka: QEMU
+wait 1000
+shot mw_open
+# the image: a link to it put in the window
+linkpath /tmp/mwtest.img 600 190
+expect mediawr: image mwtest
+wait 800
+shot mw_image
+# the first time: cancelled in the panel that asks
+logmark
+click 870 457
+expectsince mediawr: ask
+wait 800
+shot mw_ask
+key 29
+expectsince mediawr: answered 0
+absent mediawr: started
+# the second time: the administrator's password not given
+logmark
+click 870 457
+expectsince mediawr: ask
+wait 1500
+key 28
+expectsince mediawr: answered 1
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+shot mw_admin
+key 29
+expectsince mediawr: refused
+expectsince mediawr: run -
+absent mediawr: started
+wait 1500
+shot mw_refused
+# the third time: written with the password, read back and compared
+logmark
+click 870 457
+expectsince mediawr: ask
+wait 1500
+key 28
+expectsince mediawr: answered 1
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+text ktest-login
+key 28
+expectsince mediawr: started uda
+expectsincein 60 mediawr: verified
+expectsincein 60 mediawr: finished 0
+wait 800
+shot mw_done
+absent read back differs
+absent !OACV!

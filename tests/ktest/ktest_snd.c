@@ -1288,6 +1288,11 @@ LOCAL void test_mixer( void )
 	KT_ASSERT(dd2 > 0 && a != NULL && b != NULL && m != NULL);
 	if ( dd2 <= 0 || a == NULL || b == NULL || m == NULL ) return;
 	drop_kept_pa();
+	/* the levels below are of the whole at 100 on both sides, as it is left at the end */
+	if ( tk_srea_dev(snd_dd, DN_SDMIXER, m, SND_MIX_SIZE(KT_OUTS), &asz) >= E_OK ) {
+		tm_printf((UB *)"  the whole at the start: %d %d mute %d\n", (INT)m->lv, (INT)m->rv, (INT)m->mute);
+	}
+	KT_ASSERT_ER(mixset(SND_MIX_ALL, NULL, 100, 100, 0), E_OK);
 
 	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMCTL, PCM_STOP), E_OK);
 	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMENDCNT, 0), E_OK);
@@ -1491,6 +1496,62 @@ LOCAL INT mon_heard( ID dd, INT ms, INT *l, INT *r )
 	*l = ( n > 0 ) ? (INT)( sl / n ) : 0;
 	*r = ( n > 0 ) ? (INT)( sr / n ) : 0;
 	return n;
+}
+
+/*
+ * A channel of a session that is not the active one is read on at its
+ * pace, so that its player does not stop, and nothing of it is heard; the
+ * system's and the active session's are. The channel is taken for a
+ * session that is neither (no process of another session is started).
+ */
+LOCAL void test_session_mute( void )
+{
+	H	*a;
+	SDStat	s0, s1;
+	SZ	asz = 0;
+	INT	l = 0, r = 0, bytes = 24000 * 4;
+
+	if ( snd_dd <= 0 ) KT_SKIP("no sound device");
+	a = (H *)Kmalloc(bytes);
+	KT_ASSERT(a != NULL);
+	if ( a == NULL ) return;
+	dc16(a, 24000, 4000, 4000);
+	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMCTL, PCM_STOP), E_OK);
+	KT_ASSERT_ER(mixset(SND_MIX_ALL, NULL, 100, 100, 0), E_OK);
+	KT_ASSERT_ER(set_mode(snd_dd, PCMST48K, PCMFmt16, 1), E_OK);
+	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMBUFSZ, bytes), E_OK);
+	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMENDCNT, bytes), E_OK);
+
+	/* a session of its own, not the active one: silence, the whole taken */
+	KT_ASSERT_ER(tk_swri_dev(snd_dd, 0, a, bytes, &asz), E_OK);
+	knl_snd_ses_tag(0, knl_ses_front() + 1000);
+	get_stat(snd_dd, &s0);
+	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMCTL, PCM_PLAY), E_OK);
+	heard(150, &l, &r);
+	tm_printf((UB *)"  another session's: %d %d\n", l, r);
+	KT_ASSERT(l == 0 && r == 0);
+	KT_ASSERT(wait_stop(snd_dd, 4000));
+	get_stat(snd_dd, &s1);
+	KT_ASSERT_EQ(attr_r(snd_dd, DN_SDPCMCNT), bytes);
+	KT_ASSERT_EQ(s1.underruns - s0.underruns, 0);
+
+	/* the active session's own: heard */
+	KT_ASSERT_ER(tk_swri_dev(snd_dd, 0, a, bytes, &asz), E_OK);
+	knl_snd_ses_tag(0, knl_ses_front());
+	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMCTL, PCM_PLAY), E_OK);
+	heard(150, &l, &r);
+	tm_printf((UB *)"  the active session's: %d %d\n", l, r);
+	KT_ASSERT(NEAR(l, 4000) && NEAR(r, 4000));
+	KT_ASSERT(wait_stop(snd_dd, 4000));
+
+	/* the system's: heard whichever session is active */
+	KT_ASSERT_ER(tk_swri_dev(snd_dd, 0, a, bytes, &asz), E_OK);
+	knl_snd_ses_tag(0, OB_SES_SYSTEM);
+	KT_ASSERT_ER(attr_w(snd_dd, DN_SDPCMCTL, PCM_PLAY), E_OK);
+	heard(150, &l, &r);
+	KT_ASSERT(NEAR(l, 4000) && NEAR(r, 4000));
+	KT_ASSERT(wait_stop(snd_dd, 4000));
+	Kfree(a);
 }
 
 /*
@@ -1946,6 +2007,7 @@ EXPORT void ktest_snd( void )
 #endif
 	KT_RUN_QEMU_DEVS(test_outputs, "written for the USB audio functions of the QEMU machine");
 	KT_RUN_QEMU_DEVS(test_mixer, "written for the USB audio function of the QEMU machine");
+	KT_RUN_QEMU_DEVS(test_session_mute, "written for the USB audio function of the QEMU machine");
 	KT_RUN_QEMU_DEVS(test_monitor, "written for the USB audio function of the QEMU machine");
 	KT_RUN_QEMU_DEVS(test_keep, "written for the USB audio function of the QEMU machine");
 	KT_RUN(test_outputs_long);

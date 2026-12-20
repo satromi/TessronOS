@@ -55,7 +55,9 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/bt.h>
+#include <ts/sysnote.h>
 #include "sysdepend.h"
 #include "../usb/usbdev.h"
 #include "btint.h"
@@ -205,18 +207,18 @@ LOCAL BOOL bu_probe( void )
 
 	if ( !knl_dtb_okay(BU_UART_PATH) || !bu_has(BU_UART_PATH, "compatible", BU_UART_COMPAT)
 	  || !knl_dtb_okay(BU_BT_PATH) || !bu_has(BU_BT_PATH, "compatible", BU_BT_COMPAT) ) {
-		tm_printf((UB *)"bt: uart: no built-in Bluetooth in the device tree (%s, %s)\n", BU_UART_PATH, BU_BT_PATH);
+		DLOG(BT, (UB *)"bt: uart: no built-in Bluetooth in the device tree (%s, %s)\n", BU_UART_PATH, BU_BT_PATH);
 		return FALSE;
 	}
 	if ( knl_dtb_u32(BU_UART_PATH, "reg-shift", 0) != U_SHIFT || knl_dtb_u32(BU_UART_PATH, "reg-io-width", 0) != U_WIDTH ) {
-		tm_printf((UB *)"bt: uart: %s: registers not 4 bytes apart in words: not one this knows\n", BU_UART_PATH);
+		DLOG(BT, (UB *)"bt: uart: %s: registers not 4 bytes apart in words: not one this knows\n", BU_UART_PATH);
 		return FALSE;
 	}
 	bu.pa = bu_soc_pa(BU_UART_PATH);
 	bu.clk_hz = knl_dtb_u32(BU_UART_PATH, "clock-frequency", 0);
 	v = knl_dtb_prop(BU_UART_PATH, "interrupts", &len);
 	if ( bu.pa == 0 || bu.clk_hz < 16 * BU_INIT_BAUD || v == NULL || len < 12 || bu_be32(v) != 0 ) {
-		tm_printf((UB *)"bt: uart: %s: no address, clock or shared peripheral interrupt\n", BU_UART_PATH);
+		DLOG(BT, (UB *)"bt: uart: %s: no address, clock or shared peripheral interrupt\n", BU_UART_PATH);
 		return FALSE;
 	}
 	bu.intno = 32 + bu_be32(v + 4);
@@ -225,7 +227,7 @@ LOCAL BOOL bu_probe( void )
 	v = knl_dtb_prop(BU_BT_PATH, "local-bd-address", &len);
 	if ( v != NULL && len == 6 ) knl_memcpy(bu.bdaddr, v, 6);
 	bu.base = DEV_BASE(bu.pa);
-	tm_printf((UB *)"bt: uart: %s at %08x%08x, interrupt %d, clock %d Hz, the controller up to %d baud, flow control %s, address %02x:%02x:%02x:%02x:%02x:%02x\n",
+	DLOG(BT, (UB *)"bt: uart: %s at %08x%08x, interrupt %d, clock %d Hz, the controller up to %d baud, flow control %s, address %02x:%02x:%02x:%02x:%02x:%02x\n",
 		  BU_UART_PATH, (UW)( bu.pa >> 32 ), (UW)bu.pa, (INT)bu.intno, (INT)bu.clk_hz, (INT)bu.max_baud,
 		  ( knl_dtb_prop(BU_UART_PATH, "uart-has-rtscts", &len) != NULL ) ? "RTS/CTS" : "not said",
 		  bu.bdaddr[5], bu.bdaddr[4], bu.bdaddr[3], bu.bdaddr[2], bu.bdaddr[1], bu.bdaddr[0]);
@@ -249,12 +251,12 @@ LOCAL BOOL bu_pins( void )
 		t = bu_pins_d0;
 		step = "d0";
 	} else {
-		tm_printf((UB *)"bt: uart: the pin control %s is not one of the BCM2712's this knows\n", BU_PINCTRL_PATH);
+		DLOG(BT, (UB *)"bt: uart: the pin control %s is not one of the BCM2712's this knows\n", BU_PINCTRL_PATH);
 		return FALSE;
 	}
 	pa = bu_soc_pa(BU_PINCTRL_PATH);
 	if ( pa == 0 ) {
-		tm_printf((UB *)"bt: uart: no address for the pin control\n");
+		DLOG(BT, (UB *)"bt: uart: no address for the pin control\n");
 		return FALSE;
 	}
 	for ( i = 0; i < (INT)BU_NPINS; i++ ) {
@@ -268,7 +270,7 @@ LOCAL BOOL bu_pins( void )
 			out_w(p, ( v & ~( (UW)0x3 << ( t[i].pad_b * 2 ) ) ) | ( (UW)t[i].pull << ( t[i].pad_b * 2 ) ));
 		}
 	}
-	tm_printf((UB *)"bt: uart: pins 24-27 to the UART, 29 a GPIO (pin control %s at %08x%08x): functions %08x, pulls %08x\n",
+	DLOG(BT, (UB *)"bt: uart: pins 24-27 to the UART, 29 a GPIO (pin control %s at %08x%08x): functions %08x, pulls %08x\n",
 		  step, (UW)( pa >> 32 ), (UW)pa, in_w(DEV_BASE(pa) + t[0].mux_w * 4), in_w(DEV_BASE(pa) + t[0].pad_w * 4));
 	return TRUE;
 }
@@ -284,21 +286,21 @@ LOCAL BOOL bu_power( void )
 
 	v = knl_dtb_prop(BU_BT_PATH, "shutdown-gpios", &len);
 	if ( v == NULL || len < 12 ) {
-		tm_printf((UB *)"bt: uart: %s has no shutdown-gpios\n", BU_BT_PATH);
+		DLOG(BT, (UB *)"bt: uart: %s has no shutdown-gpios\n", BU_BT_PATH);
 		return FALSE;
 	}
 	pin = bu_be32(v + 4);
 	if ( bu_be32(v) != knl_dtb_u32(BU_GPIO_PATH, "phandle", 0) || pin >= 32 || ( bu_be32(v + 8) & 1 ) != 0 ) {
-		tm_printf((UB *)"bt: uart: the controller's power is not a pin of the first bank of %s, high on\n", BU_GPIO_PATH);
+		DLOG(BT, (UB *)"bt: uart: the controller's power is not a pin of the first bank of %s, high on\n", BU_GPIO_PATH);
 		return FALSE;
 	}
 	pa = bu_soc_pa(BU_GPIO_PATH);
 	if ( pa == 0 ) {
-		tm_printf((UB *)"bt: uart: no address for %s\n", BU_GPIO_PATH);
+		DLOG(BT, (UB *)"bt: uart: no address for %s\n", BU_GPIO_PATH);
 		return FALSE;
 	}
 	g = DEV_BASE(pa);
-	tm_printf((UB *)"bt: uart: BT_ON (GPIO %d) was %s, as %s; off %d ms, then on\n", (INT)pin,
+	DLOG(BT, (UB *)"bt: uart: BT_ON (GPIO %d) was %s, as %s; off %d ms, then on\n", (INT)pin,
 		  ( in_w(g + GIO_DATA(0)) & ( 1U << pin ) ) ? "on" : "off",
 		  ( in_w(g + GIO_IODIR(0)) & ( 1U << pin ) ) ? "an input" : "an output", BU_POWER_MS);
 	out_w(g + GIO_DATA(0), in_w(g + GIO_DATA(0)) & ~( 1U << pin ));
@@ -332,7 +334,7 @@ LOCAL ER bu_speed( BTC *c, UW baud )
 	bu_wr(U_LCR, lcr & ~LCR_DLAB);
 	if ( bu.irq_on ) EnableInt(bu.intno, INTPRI_DEVICE);
 	bu.baud = baud;
-	tm_printf((UB *)"bt: uart: the host's end at %d baud (divisor %d, %d baud off)\n",
+	DLOG(BT, (UB *)"bt: uart: the host's end at %d baud (divisor %d, %d baud off)\n",
 		  (INT)baud, (INT)div, (INT)( bu.clk_hz / ( 16 * div ) ) - (INT)baud);
 	return E_OK;
 }
@@ -383,8 +385,10 @@ LOCAL ER bu_send( UB type, CONST UB *b, INT n )
 	while ( i < len ) {
 		if ( ( bu_rd(U_LSR) & LSR_THRE ) == 0 ) {
 			if ( (W)( knl_btx_now() - due ) >= 0 ) {
-				tm_printf((UB *)"bt: uart: the line took %d of %d bytes: CTS %s\n",
-					  i, len, ( bu_rd(U_MSR) & MSR_CTS ) ? "asserted" : "not asserted");
+				UW msr = bu_rd(U_MSR);
+
+				DLOG(BT, (UB *)"bt: uart: the line took %d of %d bytes: CTS %s\n",
+				     i, len, ( msr & MSR_CTS ) ? "asserted" : "not asserted");
 				return E_TMOUT;
 			}
 			/* a FIFO's worth takes a few milliseconds at the slow speed, a tenth of one at the fast */
@@ -416,7 +420,7 @@ LOCAL ER bu_sco( BTC *c, UB *b, INT n )
 
 LOCAL void bu_count( CONST char *when )
 {
-	tm_printf((UB *)"bt: uart: %s: %d bytes in, %d packets, %d bytes not a packet's type, %d too long, %d overruns, %d line errors\n",
+	DLOG(BT, (UB *)"bt: uart: %s: %d bytes in, %d packets, %d bytes not a packet's type, %d too long, %d overruns, %d line errors\n",
 		  when, (INT)bu.bytes, (INT)bu.h4.frames, (INT)bu.h4.bad_type, (INT)bu.h4.too_long,
 		  (INT)bu.overrun, (INT)bu.line_err);
 }
@@ -428,6 +432,7 @@ LOCAL BOOL bu_prep( BTC *c )
 	W	wait = BU_POWER_MS - (W)( knl_btx_now() - bu.on_ms );
 	BOOL	ok;
 	INT	i;
+	UW	lsr, msr;
 
 	bu.c = c;			/* before the interrupt: its packets go to this task's ring */
 	if ( wait > 0 ) tk_dly_tsk((TMO)wait);
@@ -439,7 +444,7 @@ LOCAL BOOL bu_prep( BTC *c )
 	(void)bu_rd(U_IIR);
 	(void)bu_rd(U_MSR);
 	if ( knl_bth4_init(&bu.h4) < E_OK ) {
-		tm_printf((UB *)"bt: uart: no room for a packet coming in\n");
+		DLOG(BT, (UB *)"bt: uart: no room for a packet coming in\n");
 		return FALSE;
 	}
 	bu_wr(U_MCR, MCR_RTS | MCR_OUT2 | MCR_AFE);
@@ -448,9 +453,11 @@ LOCAL BOOL bu_prep( BTC *c )
 	EnableInt(bu.intno, INTPRI_DEVICE);
 	bu.irq_on = TRUE;
 	bu_wr(U_IER, IER_RDI | IER_RLSI);
-	tm_printf((UB *)"bt: uart: the line up, interrupt %d on; LSR %02x, MSR %02x (CTS %s)\n",
-		  (INT)bu.intno, bu_rd(U_LSR) & 0xff, bu_rd(U_MSR) & 0xff,
-		  ( bu_rd(U_MSR) & MSR_CTS ) ? "asserted: the controller is up" : "not asserted");
+	lsr = bu_rd(U_LSR);
+	msr = bu_rd(U_MSR);
+	DLOG(BT, (UB *)"bt: uart: the line up, interrupt %d on; LSR %02x, MSR %02x (CTS %s)\n",
+	     (INT)bu.intno, lsr & 0xff, msr & 0xff,
+	     ( msr & MSR_CTS ) ? "asserted: the controller is up" : "not asserted");
 
 	knl_memset(&cfg, 0, sizeof(cfg));
 	cfg.init_baud = BU_INIT_BAUD;
@@ -469,9 +476,9 @@ LOCAL void bu_rx_size( BTC *c, INT n )
 	(void)c;
 	if ( n <= bu.h4.cap ) return;
 	if ( knl_bth4_room(&bu.h4, n) < E_OK ) {
-		tm_printf((UB *)"bt: uart: no room for packets of %d bytes coming in: longer ones than %d are passed over\n", n, bu.h4.cap);
+		DLOG(BT, (UB *)"bt: uart: no room for packets of %d bytes coming in: longer ones than %d are passed over\n", n, bu.h4.cap);
 	} else {
-		tm_printf((UB *)"bt: uart: packets of up to %d bytes taken\n", n);
+		DLOG(BT, (UB *)"bt: uart: packets of up to %d bytes taken\n", n);
 	}
 }
 
@@ -489,10 +496,12 @@ EXPORT void knl_btu_init( void )
 	if ( !bu_pins() || !bu_power() ) return;
 	bu.baud = BU_INIT_BAUD;
 	if ( knl_btx_open(&bu_tr, NULL) == NULL ) {
-		tm_printf((UB *)"bt: uart: the built-in Bluetooth not started\n");
+		DLOG(BT, (UB *)"bt: uart: the built-in Bluetooth not started\n");
+		knl_btx_note(SN_ERROR, "bt.start", NULL, "Bluetoothのアダプタが起動しません", "内蔵のBluetoothを起動できないため、Bluetoothを使えません。",
+			     "コンピュータを再起動してください。");
 		return;
 	}
-	tm_printf((UB *)"bt: uart: the controller's task started\n");
+	DLOG(BT, (UB *)"bt: uart: the controller's task started\n");
 }
 
 #endif /* RPI5 */

@@ -72,6 +72,42 @@ typedef struct {
 } T_DEVFUA;
 
 /*
+ * Blocks the file system no longer uses, which the device may forget
+ * (TRIM of ATA, Deallocate of NVMe, DISCARD of virtio and of SD): written
+ * to TDN_DISCARD with a T_DEVDSC that says where and how many blocks of
+ * the unit; the request completes once the device has taken it. What the
+ * blocks read afterwards is not said. Read from TDN_DISCARD, a
+ * T_DEVDSCINFO: the most blocks of the unit one request takes (the
+ * driver parts a longer one itself) and the run the device forgets
+ * whole, in blocks (1: any block). A device that cannot, or a driver that
+ * does not know the number, answers E_PAR to both (design 7.3).
+ */
+#define TDN_DISCARD		(-28)
+
+typedef struct {
+	D		start;		/* the first block of the unit */
+	D		count;		/* blocks */
+} T_DEVDSC;
+
+typedef struct {
+	UD		maxblk;		/* blocks one request takes at most */
+	UW		gran;		/* blocks the device forgets as one, at least 1 */
+	UW		resv;
+} T_DEVDSCINFO;
+
+/*
+ * Attribute number (read): what the device says it is, as words a person
+ * knows it by -- a USB disk's maker and product (INQUIRY), an SD card's
+ * maker number and product name (CID) -- ASCII with its nought, the
+ * spaces at the ends taken off, at most TDN_DISKNAME_MAX bytes with the
+ * nought (cut to the buffer given). The same for every unit of the
+ * device. A driver that does not know the number answers E_PAR, and one
+ * that was told nothing answers E_NOEXS (design 6.9).
+ */
+#define TDN_DISKNAME		(-29)
+#define TDN_DISKNAME_MAX	48
+
+/*
  * Disk information, returned for attribute number TDN_DISKINFO
  * (T-Kernel/SM 5.3.8 disk device rules)
  */
@@ -206,6 +242,39 @@ IMPORT INT knl_sd_reinit( UW test );
  * powered off and its lines put back at 3.3V.
  */
 IMPORT void knl_sd_finish( void );
+
+/*
+ * A medium put in -- a USB disk ("uda") or an SD card that can be taken
+ * out ("sda") -- looked at as a whole, by the same rule for whatever
+ * reads or writes it past the volumes: イメージ書込み
+ * (application/mediawr/mediawr.c) and a block device file opened through
+ * /dev (peripheral_kernel/fs/blkfile.c; design 5.10.18, 7.2.7).
+ *
+ * knl_blk_medium looks at the whole disk named and answers E_OK with *m
+ * filled in for such a medium; E_OACV for the disk the system runs from
+ * (that of the system volume, or of a mount outside FS_MEDIA_DIR);
+ * E_NOSPT for a disk inside the machine (NVMe, SATA, an eMMC, virtio, an
+ * SD card that is not removable) or a name that is no whole disk;
+ * E_NOEXS when it cannot be opened; E_NOMDA without a medium of
+ * BLK_SECTOR_SIZE byte sectors. busy: a volume of it is attached or
+ * mounted (under FS_MEDIA_DIR), and it is not written until that goes.
+ */
+typedef struct {
+	BOOL	usb;			/* a USB disk; else an SD card */
+	BOOL	busy;
+	BOOL	protect;		/* the medium will not be written */
+	INT	nsub;			/* its partitions */
+	UD	nsect;			/* sectors of BLK_SECTOR_SIZE bytes */
+	UB	product[TDN_DISKNAME_MAX];	/* what the device says it is (TDN_DISKNAME), "" when nothing */
+} T_BLKMEDIUM;
+
+IMPORT ER   knl_blk_medium( CONST UB *disk, T_BLKMEDIUM *m );
+
+/* The whole disk of a device: its name without the partition's number at its end ("uda0" -> "uda") */
+IMPORT void knl_blk_disk_of( UB *out, INT max, CONST UB *dev );
+
+/* Whether nm is the name of a whole disk of that stem: the stem and letters only ("ud": "uda", not "uda0") */
+IMPORT BOOL knl_blk_is_disk( CONST UB *nm, CONST char *stem );
 
 #ifdef __cplusplus
 }

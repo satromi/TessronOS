@@ -71,6 +71,7 @@
 static UI	g_bar;				/* the panel of the screen shown */
 static INT	g_bar_scr = -1;			/* which screen's it is, -1 none */
 static INT	g_bar_told = -1;		/* the screen and search state the bar was last told as */
+static INT	g_bar_pos = -1, g_bar_mark = -1;	/* the place and the mark the bar was last given, -1 not yet */
 static UD	g_bar_at;			/* when ◀ or ▶ was last pushed, ms */
 static INT	g_bar_num;			/* and which */
 static INT	g_sy;				/* how far the rows are scrolled */
@@ -229,6 +230,7 @@ static void bar_open( void )
 	if ( g_bar_scr >= 0 ) ui_strip_close(&g_bar);
 	g_bar_scr = -1;
 	g_bar_told = -1;
+	g_bar_pos = g_bar_mark = -1;
 	if ( ui_strip(&g_bar, SYSDEF_BOX_MCARD, pn[k], g_cw.kw, g_port, 0, 0) >= E_OK ) {
 		g_bar_scr = g_screen;
 	}
@@ -239,6 +241,7 @@ void card_bar_close( void )
 	if ( g_bar_scr >= 0 ) ui_strip_close(&g_bar);
 	g_bar_scr = -1;
 	g_bar_told = -1;
+	g_bar_pos = g_bar_mark = -1;
 }
 
 /*
@@ -246,6 +249,35 @@ void card_bar_close( void )
  * the screen and on whether cards are being searched (検索解除, 絞込検索)
  * are in place, it is said, since a press reaches them only from then on.
  */
+/*
+ * The place of the card shown (B_POS, a number box) and its mark, put in
+ * the bar as each notice is answered, before the next is read (design
+ * 10.11.2 入力と応答の順序): a number typed into the box after the card
+ * changed is worked on the box once that notice is read, so the box must
+ * hold the card's place by then, not wait for the window to be drawn
+ * when nothing more is waiting. Written only when it changed, so that
+ * what is typed is not written over by the same place again.
+ */
+void card_bar_place( void )
+{
+	MCCARD	*c;
+	INT	total, pos, mark;
+
+	if ( g_bar_scr != SCR_CARD || g_screen != SCR_CARD ) return;
+	c = cur_card();
+	total = mc_count(&g_db);
+	pos = ( total > 0 ) ? g_cur + 1 : 0;
+	mark = ( c != NULL && c->mark ) ? 1 : 0;
+	if ( mark != g_bar_mark ) {
+		ui_set_value(&g_bar, B_MARK, mark);
+		g_bar_mark = mark;
+	}
+	if ( pos != g_bar_pos ) {
+		ui_set_value(&g_bar, B_POS, pos);
+		g_bar_pos = pos;
+	}
+}
+
 static void bar_show( void )
 {
 	char	s[96];
@@ -253,11 +285,9 @@ static void bar_show( void )
 	bar_open();
 	if ( g_bar_scr < 0 ) return;
 	if ( g_screen == SCR_CARD ) {
-		MCCARD	*c = cur_card();
 		INT	total = mc_count(&g_db);
 
-		ui_set_value(&g_bar, B_MARK, ( c != NULL && c->mark ) ? 1 : 0);
-		ui_set_value(&g_bar, B_POS, ( total > 0 ) ? g_cur + 1 : 0);
+		card_bar_place();
 		if ( g_db.searching ) snprintf(s, sizeof(s), "/%d 枚 (全%d)", total, g_db.n);
 		else snprintf(s, sizeof(s), "/%d 枚", total);
 		ui_set_text(&g_bar, B_COUNT, s);
@@ -366,14 +396,27 @@ static void face_text( CTBUF *fig, CONST T_DPRECT *r, CONST UB *s, INT px, INT f
 	ct_put(fig, "\n</document>\n");
 }
 
-/* Words cut at a letter's edge to fit width, with "…" when they were cut */
-static void fit( CONST UB *s, INT px, INT width, UB *out, INT max )
+/*
+ * Words cut at a letter's edge to fit width, with "…" when they were
+ * cut, in memory of their own (free it); NULL without memory. A letter
+ * is a quarter of its size wide at the least, so no more of them than
+ * that are looked at.
+ */
+static UB *fit( CONST UB *s, INT px, INT width )
 {
-	INT	n;
+	INT	len = (INT)strlen((CONST char *)s), n, k;
+	UB	*out;
 
-	snprintf((char *)out, (size_t)max - 4, "%s", (CONST char *)s);
-	n = (INT)strlen((char *)out);
-	if ( dp_text_width(out, px) <= width ) return;
+	for ( n = 0, k = 0; n < len && k <= width / ( px >= 8 ? px / 4 : 1 ) + 1; k++ ) {
+		do {
+			n++;
+		} while ( n < len && ( s[n] & 0xC0 ) == 0x80 );
+	}
+	out = malloc((size_t)n + 4);
+	if ( out == NULL ) return NULL;
+	memcpy(out, s, (size_t)n);
+	out[n] = 0;
+	if ( n == len && dp_text_width(out, px) <= width ) return out;
 	while ( n > 0 ) {
 		do {
 			n--;
@@ -381,6 +424,7 @@ static void fit( CONST UB *s, INT px, INT width, UB *out, INT max )
 		strcpy((char *)out + n, "…");
 		if ( dp_text_width(out, px) <= width ) break;
 	}
+	return out;
 }
 
 static void row_paint( INT k, CTBUF *fig )
@@ -388,7 +432,7 @@ static void row_paint( INT k, CTBUF *fig )
 	INT		t = row_top(k), rh = row_h(), px = card_px();
 	T_DPRECT	r, b;
 	char		s[16];
-	UB		v[MC_VALUE_MAX + 8], w[MC_VALUE_MAX + 16];
+	UB		*w;
 	MCCARD		*c = cur_card();
 	CONST MCFIELD	*f = &g_db.f[k];
 
@@ -407,9 +451,9 @@ static void row_paint( INT k, CTBUF *fig )
 	fill(b.left, b.top, b.right, b.bottom, C_PAPER);
 	frame(&b, ( k == g_field ) ? C_PICK : C_LINE, 1);
 	if ( g_screen == SCR_FIND ) {
-		if ( g_cond[k] != NULL ) {
-			fit(g_cond[k], px, b.right - b.left - 8, w, sizeof(w));
+		if ( k < g_ncond && g_cond[k] != NULL && ( w = fit(g_cond[k], px, b.right - b.left - 8) ) != NULL ) {
 			face_text(NULL, &b, w, px, MC_FACE_STD, FALSE);
+			free(w);
 		}
 		return;
 	}
@@ -428,9 +472,10 @@ static void row_paint( INT k, CTBUF *fig )
 		ct_put(fig, "\n");
 		return;
 	}
-	(void)mc_shown(&g_db, c, k, v, sizeof(v));
-	fit(v, px, b.right - b.left - 8, w, sizeof(w));
+	/* a text or a number shows what it holds */
+	if ( ( w = fit(mc_get(c, k), px, b.right - b.left - 8) ) == NULL ) return;
 	face_text(fig, &b, w, px, ( f->type == MC_T_TEXT ) ? f->face : MC_FACE_STD, (BOOL)( f->type == MC_T_NUM ));
+	free(w);
 }
 
 static void design_paint( void )
@@ -612,6 +657,8 @@ static INT digits_of( CONST UB *s, INT n )
 	return v;
 }
 
+static BOOL ds_more( void );
+
 void card_commit( INT kind, INT k, CONST UB *s, INT n )
 {
 	char	line[200];
@@ -643,16 +690,16 @@ void card_commit( INT kind, INT k, CONST UB *s, INT n )
 			g_changed = TRUE;
 			g_lw.dirty = TRUE;
 			{
-				UB	v[MC_VALUE_MAX + 8];
+				CONST UB	*v = mc_get(c, k);
 
-				(void)mc_shown(&g_db, c, k, v, sizeof(v));
-				snprintf(line, sizeof(line), "set %d %d %.120s", g_cur + 1, k + 1, (char *)v);
+				snprintf(line, sizeof(line), "set %d %d %.120s", g_cur + 1, k + 1,
+					 ( v != NULL ) ? (CONST char *)v : "");
 				note(line);
 			}
 		}
 		break;
 	case ED_COND:
-		if ( k < 0 || k >= MC_FIELD_MAX ) return;
+		if ( k < 0 || !cond_room(k + 1) ) return;
 		free(g_cond[k]);
 		g_cond[k] = NULL;
 		if ( n > 0 ) {
@@ -662,7 +709,7 @@ void card_commit( INT kind, INT k, CONST UB *s, INT n )
 				g_cond[k][n] = 0;
 			}
 		}
-		snprintf(line, sizeof(line), "cond %d %.120s", k + 1, n > 0 ? (char *)g_cond[k] : "");
+		snprintf(line, sizeof(line), "cond %d %.120s", k + 1, g_cond[k] != NULL ? (char *)g_cond[k] : "");
 		note(line);
 		break;
 	case ED_DNAME:
@@ -675,16 +722,8 @@ void card_commit( INT kind, INT k, CONST UB *s, INT n )
 			g_dsf[k].name[m] = 0;
 		}
 		/* a name in the empty row makes a field, and another empty row after it */
-		if ( k == g_dsn - 1 && g_dsf[k].name[0] != 0 && g_dsfrom[k] < 0 && g_dsn <= MC_FIELD_MAX ) {
-			if ( g_dsn < MC_FIELD_MAX ) {
-				memset(&g_dsf[g_dsn], 0, sizeof(MCFIELD));
-				g_dsf[g_dsn].type = MC_T_TEXT;
-				g_dsf[g_dsn].max = 20;
-				g_dsf[g_dsn].width = 10;
-				g_dsf[g_dsn].face = MC_FACE_MINCHO;
-				g_dsfrom[g_dsn] = -1;
-				g_dsn++;
-			}
+		if ( k == g_dsn - 1 && g_dsf[k].name[0] != 0 && g_dsfrom[k] < 0 && !ds_more() ) {
+			warn("項目を追加できません。", "メモリが足りません。");
 		}
 		snprintf(line, sizeof(line), "design name %d %.60s", k + 1, (char *)g_dsf[k].name);
 		note(line);
@@ -711,24 +750,56 @@ void card_commit( INT kind, INT k, CONST UB *s, INT n )
 
 /* ---------------------------------------------------------------- 設計画面 */
 
+/* Room for n rows of the 設計画面: FALSE without memory */
+static INT	g_dsroom;
+
+static BOOL ds_room( INT n )
+{
+	INT	m = ( g_dsroom > 0 ) ? g_dsroom : 16;
+	MCFIELD	*f;
+	INT	*fr;
+
+	if ( n <= g_dsroom ) return TRUE;
+	while ( m < n ) m *= 2;
+	f = realloc(g_dsf, sizeof(MCFIELD) * (size_t)m);
+	if ( f == NULL ) return FALSE;
+	g_dsf = f;
+	fr = realloc(g_dsfrom, sizeof(INT) * (size_t)m);
+	if ( fr == NULL ) return FALSE;
+	g_dsfrom = fr;
+	g_dsroom = m;
+	return TRUE;
+}
+
+/* An empty row after the fields, for a new one: FALSE without memory */
+static BOOL ds_more( void )
+{
+	if ( !ds_room(g_dsn + 1) ) return FALSE;
+	memset(&g_dsf[g_dsn], 0, sizeof(MCFIELD));
+	g_dsf[g_dsn].type = MC_T_TEXT;
+	g_dsf[g_dsn].max = 20;
+	g_dsf[g_dsn].width = 10;
+	g_dsf[g_dsn].face = MC_FACE_MINCHO;
+	g_dsfrom[g_dsn] = -1;
+	g_dsn++;
+	return TRUE;
+}
+
 void design_begin( void )
 {
 	INT	k;
 
+	g_dsn = 0;
+	if ( !ds_room(g_db.nf + 1) ) {
+		warn("設計画面を開けません。", "メモリが足りません。");
+		return;
+	}
 	for ( k = 0; k < g_db.nf; k++ ) {
 		g_dsf[k] = g_db.f[k];
 		g_dsfrom[k] = k;
 	}
 	g_dsn = g_db.nf;
-	if ( g_dsn < MC_FIELD_MAX ) {
-		memset(&g_dsf[g_dsn], 0, sizeof(MCFIELD));
-		g_dsf[g_dsn].type = MC_T_TEXT;
-		g_dsf[g_dsn].max = 20;
-		g_dsf[g_dsn].width = 10;
-		g_dsf[g_dsn].face = MC_FACE_MINCHO;
-		g_dsfrom[g_dsn] = -1;
-		g_dsn++;
-	}
+	(void)ds_more();
 	free(g_dslayout);
 	g_dslayout = NULL;
 	g_dslayoutlen = 0;
@@ -744,16 +815,26 @@ void design_begin( void )
 
 BOOL design_apply( void )
 {
-	MCFIELD	nf[MC_FIELD_MAX];
-	INT	from[MC_FIELD_MAX], n = 0, k, at, lost;
-	BOOL	lose[MC_FIELD_MAX];
+	MCFIELD	*nf;
+	INT	*from, n = 0, k, at, lost;
+	BOOL	*lose;
 	char	s[160];
 	ER	er;
 
 	ed_commit();
+	/* the rows as many as there are; none at all when the screen could not be made */
+	nf = malloc(sizeof(MCFIELD) * (size_t)( g_dsn + 1 ));
+	from = malloc(sizeof(INT) * (size_t)( g_dsn + 1 ));
+	lose = malloc(sizeof(BOOL) * (size_t)( g_dsn + 1 ));
+	if ( g_dsn == 0 || nf == NULL || from == NULL || lose == NULL ) {
+		free(nf);
+		free(from);
+		free(lose);
+		warn("形式を変更できませんでした。", "メモリが足りません。");
+		return FALSE;
+	}
 	for ( k = 0; k < g_dsn; k++ ) {
 		if ( g_dsf[k].name[0] == 0 ) continue;	/* an empty name: the field is deleted */
-		if ( n >= MC_FIELD_MAX ) break;
 		nf[n] = g_dsf[k];
 		from[n] = g_dsfrom[k];
 		n++;
@@ -762,16 +843,22 @@ BOOL design_apply( void )
 	if ( er < E_OK ) {
 		snprintf(s, sizeof(s), "項目%d：%s", at + 1, (char *)nf[at >= 0 && at < n ? at : 0].name);
 		warn(( er == E_OBJ ) ? "同じ項目名を2つ設定することはできません。"
-		     : ( er == E_LIMIT ) ? "最大文字数か一覧表示幅が範囲を超えています（文字500、数値20、仮身30、表示幅50まで）。"
+		     : ( er == E_LIMIT ) ? "最大文字数か一覧表示幅が範囲を超えています（数値20、仮身30、表示幅50まで）。"
 		     : "項目名は全角の8文字までで入力してください。", s);
+		free(nf);
+		free(from);
+		free(lose);
 		return FALSE;
 	}
 	lost = mc_format_loss(&g_db, nf, from, n, lose);
 	for ( k = 0; k < g_dsn; k++ ) {
 		if ( g_dsf[k].name[0] == 0 && g_dsfrom[k] >= 0 ) lost++;	/* a field taken away loses its data */
 	}
-	if ( lost > 0 && !dlg_format(lost) ) return FALSE;
-	er = mc_format_set(&g_db, nf, from, n);
+	er = ( lost > 0 && !dlg_format(lost) ) ? E_ABORT : mc_format_set(&g_db, nf, from, n);
+	free(nf);
+	free(from);
+	free(lose);
+	if ( er == E_ABORT ) return FALSE;
 	if ( er < E_OK ) {
 		warn("形式を変更できませんでした。", "メモリが足りません。");
 		return FALSE;
@@ -787,7 +874,7 @@ BOOL design_apply( void )
 			g_db.layoutlen = g_dslayoutlen;
 		}
 	}
-	for ( k = n; k < MC_FIELD_MAX; k++ ) {
+	for ( k = n; k < g_ncond; k++ ) {
 		free(g_cond[k]);
 		g_cond[k] = NULL;
 	}
@@ -810,11 +897,11 @@ void card_screen( INT scr )
 {
 	BOOL	from_card = (BOOL)( g_screen == SCR_CARD );
 	INT	k = ( ed_kind() == ED_VALUE ) ? ed_index() : -1;
-	UB	picked[MC_VALUE_MAX + 8];
+	UB	*picked = NULL;
 	INT	pn = 0;
 
 	/* data chosen on the card goes with it to 検索条件画面 */
-	if ( from_card && scr == SCR_FIND && k >= 0 ) pn = ed_text(picked, sizeof(picked));
+	if ( from_card && scr == SCR_FIND && k >= 0 ) picked = ed_text(&pn);
 	if ( ed_on() ) {
 		if ( g_screen == SCR_DESIGN ) ed_cancel();
 		else ed_commit();
@@ -824,6 +911,7 @@ void card_screen( INT scr )
 	g_sy = 0;
 	g_link_on = FALSE;
 	if ( scr == SCR_FIND && pn > 0 && k >= 0 ) card_commit(ED_COND, k, picked, pn);
+	free(picked);
 	if ( g_field >= rows() ) g_field = -1;
 	note(scr == SCR_CARD ? "screen card" : scr == SCR_FIND ? "screen find" : "screen design");
 	g_cw.dirty = TRUE;
@@ -860,38 +948,37 @@ static INT pop( CONST char *def, INT x, INT y, UD when, CONST char *CONST *codes
 
 static void begin_box( INT kind, INT k )
 {
-	UB	v[MC_VALUE_MAX + 8];
-	char	s[16];
+	CONST UB	*v = (CONST UB *)"";
+	char		s[16];
 
 	if ( ed_on() && ed_kind() == kind && ed_index() == k ) return;
 	ed_commit();
 	g_field = ( kind == ED_VALUE || kind == ED_COND ) ? k : g_field;
 	g_link_on = FALSE;
-	v[0] = 0;
 	switch ( kind ) {
 	case ED_VALUE:
 		if ( g_db.f[k].type == MC_T_LINK ) {
 			g_cw.dirty = TRUE;
 			return;		/* a link is not typed */
 		}
-		(void)mc_shown(&g_db, cur_card(), k, v, sizeof(v));
+		if ( mc_get(cur_card(), k) != NULL ) v = mc_get(cur_card(), k);	/* the text or the number whole */
 		break;
 	case ED_COND:
-		if ( g_cond[k] != NULL ) snprintf((char *)v, sizeof(v), "%s", (char *)g_cond[k]);
+		if ( k < g_ncond && g_cond[k] != NULL ) v = g_cond[k];
 		break;
 	case ED_DNAME:
-		snprintf((char *)v, sizeof(v), "%s", (char *)g_dsf[k].name);
+		v = g_dsf[k].name;
 		break;
 	case ED_DMAX:
 	case ED_DWIDTH:
 		snprintf(s, sizeof(s), "%d", ( kind == ED_DMAX ) ? g_dsf[k].max : g_dsf[k].width);
-		snprintf((char *)v, sizeof(v), "%s", s);
+		v = (CONST UB *)s;
 		break;
 	default:
 		break;
 	}
 	card_scroll_to(k);
-	ed_begin(kind, k, v, TRUE);
+	ed_begin(kind, k, v, TRUE);		/* the letters are copied */
 }
 
 /* A sign of the bar put in the box in hand on 検索条件画面 */
@@ -1252,18 +1339,19 @@ void card_dropped( void )
 		ui_drop_answer(&g_ui, d, OB_DR_REFUSE, "仮身の項目に置いてください");
 		return;
 	}
-	if ( mc_link_count(&g_db) >= MC_LINK_MAX ) {
-		ui_drop_answer(&g_ui, d, OB_DR_REFUSE, "これ以上仮身を格納できません");
-		return;
-	}
 	el = link_el_from_drop(d, 0, &len);
 	if ( el == NULL ) {
 		ui_drop_answer(&g_ui, d, OB_DR_REFUSE, "");
 		return;
 	}
-	ui_drop_answer(&g_ui, d, OB_DR_ACCEPT, "");
 	undo_keep(cur_card(), k);
-	(void)mc_set(&g_db, cur_card(), k, el, len);
+	if ( mc_set(&g_db, cur_card(), k, el, len) < E_OK ) {
+		free(el);
+		undo_on = FALSE;
+		ui_drop_answer(&g_ui, d, OB_DR_REFUSE, "メモリが足りないため、仮身を格納できません");
+		return;
+	}
+	ui_drop_answer(&g_ui, d, OB_DR_ACCEPT, "");
 	free(el);
 	g_field = k;
 	g_link_on = TRUE;

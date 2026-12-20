@@ -54,6 +54,22 @@ extern "C" {
 /* The drawing environment of a window the key may write; the process's own */
 IMPORT INT wm_obj_gid( ID key );
 
+/*
+ * The parts numbered first to first + n - 1 of a panel the key may
+ * write (one the program made and placed on its window) copied whole --
+ * kind, rectangle, flags, value, words and names (record 4) -- and put
+ * after its last part. The copies are numbered from one past the
+ * largest number the panel has, each as far from that as its original
+ * is from first; a volume's number box and a group of choices among the
+ * copied parts are the copies'. map[k], n of them, is the number of the
+ * copy of part first + k, 0 for a number the panel does not have. The
+ * answer is how many were copied: E_NOEXS none, E_NOMEM when the memory
+ * runs out on the way (nothing is then added), E_OACV a panel of
+ * another program's. The copies stand where their originals do until
+ * they are moved (OB_WR_PLACE of each); the panel is drawn again.
+ */
+IMPORT INT wm_panel_clone( ID key, INT first, INT n, INT *map );
+
 /* What was drawn in the window shown: a rectangle of its work area, or NULL for all */
 IMPORT ER  wm_obj_flush( ID key, CONST T_DPRECT *r );
 
@@ -173,6 +189,17 @@ IMPORT ER   tm_putstring( CONST UB *s );
  */
 IMPORT ER   ts_admin_ask( CONST char *what, CONST TS_UUID *win );
 IMPORT void ts_no_right( CONST char *what );
+
+/*
+ * The HOME of the caller (lib/libts/ts_home.c): the path of its own
+ * object, as the file layer names it from "/" through USRES, written to
+ * out (max bytes). The object is the person's alone (mode 0700), so
+ * what a program keeps under HOME is not another person's to read.
+ * E_NOEXS when the caller has no own object (the system) or no path
+ * reaches it; the program then starts what it starts with no HOME of a
+ * person. A program linking it links lib/libposix's psx_stub.S too.
+ */
+IMPORT ER   ts_home( char *out, INT max );
 
 /*
  * What went to the console, from *p_pos on (0: from the oldest kept),

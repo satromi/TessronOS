@@ -9,7 +9,7 @@
 
 /*
  *	v3d_regs.h
- *	Registers of the V3D (docs/tessronos/13-gpu.md 13.2).
+ *	Registers of the V3D (docs/design/13-gpu.md 13.2).
  *
  *	The V3D has a hub (MMU, texture formatting unit, the interrupts of
  *	both) and one or more cores (control list executors, caches, the
@@ -115,6 +115,12 @@
 #define   V3D_HUB_IDENT0_MAGIC	0x42554856U	/* 'V' 'H' 'U' 'B' from the lowest byte */
 #define V3D_HUB_IDENT1		0x000c	/* 3:0 major, 7:4 minor, 11:8 cores */
 #define   V3D_HUB_IDENT1_NCORES(v)	( ( (v) >> 8 ) & 0xF )
+/*
+ * [doc] 17: "has a TFU". The board reads it 0 (IDENT1 00081117) although
+ * the TFU answers at its 7.1 offsets, so the driver only prints it and
+ * decides by the version and the check at start (13-gpu.md 13.3.6).
+ */
+#define   V3D_HUB_IDENT1_WITH_TFU	0x00020000U
 #define V3D_HUB_IDENT2		0x0010	/* 8: has an MMU */
 #define   V3D_HUB_IDENT2_WITH_MMU	0x00000100U
 #define V3D_HUB_IDENT3		0x0014	/* 15:8 revision, 23:16 compatible revision [doc] */
@@ -126,11 +132,59 @@
 #define V3D_HUB_INT_MSK_STS	0x005c
 #define V3D_HUB_INT_MSK_SET	0x0060
 #define V3D_HUB_INT_MSK_CLR	0x0064
-#define   V3D_HUB_INT_TFUC	0x00000002U	/* texture formatting done */
+#define   V3D_HUB_INT_TFUF	0x00000001U	/* [doc] TFU input slots free (left masked) */
+#define   V3D_HUB_INT_TFUC	0x00000002U	/* [doc] texture formatting done */
 #define   V3D_HUB_INT_MMU_CAP	0x00000008U	/* address beyond the cap */
 #define   V3D_HUB_INT_MMU_PTI	0x00000010U	/* page table entry not valid */
 #define   V3D_HUB_INT_MMU_WRV	0x00000020U	/* write to a page not writable */
 #define   V3D_HUB_INT_GMPV_71	0x00000040U	/* memory protection violation (7.1) */
+
+/*
+ * [doc] The texture formatting unit (TFU) of the hub, at its 7.1 offsets
+ * (4.x has it at 0x400 with no IOC and the input and output formats in
+ * ICFG and IOA). It reads an image through the MMU, converts it from
+ * raster or a tiled layout to another, optionally makes its mipmaps, and
+ * writes the result through the MMU. The job's words are written in the
+ * order IIA, IIS, ICA, IUA, IOA, IOC, IOS, COEF0-3, and ICFG last: writing
+ * ICFG starts the conversion. ICFG bit 0 asks for TFUC at its end.
+ */
+#define V3D_TFU_CS		0x0700
+#define   V3D_TFU_CS_TFURST	0x80000000U	/* stop the job, empty the input queue */
+#define   V3D_TFU_CS_CVTCT(v)	( ( (v) >> 16 ) & 0xFF )	/* conversions counted */
+#define   V3D_TFU_CS_NFREE(v)	( ( (v) >> 8 ) & 0x3F )	/* input slots free */
+#define   V3D_TFU_CS_BUSY	0x00000001U
+#define V3D_TFU_SU		0x0704	/* throttle and CRC; left as the reset sets it */
+#define V3D_TFU_ICFG		0x0708
+#define   V3D_TFU_ICFG_IOC	0x00000001U	/* interrupt on completion */
+#define   V3D_TFU_ICFG_OTYPE_SHIFT	16	/* texture data format of the output */
+#define   V3D_TFU_ICFG_IFORMAT_SHIFT	23	/* layout of the input */
+#define V3D_TFU_IIA		0x070c	/* input address */
+#define V3D_TFU_ICA		0x0710	/* input chroma address */
+#define V3D_TFU_IIS		0x0714	/* input stride: pixels (raster), UIF blocks of height (UIF) */
+#define V3D_TFU_IUA		0x0718	/* input U plane address */
+#define V3D_TFU_IOC		0x071c	/* output layout, stride and mipmap count */
+#define   V3D_TFU_IOC_DIMTW	0x00000001U	/* level 0 not written, only the levels below */
+#define   V3D_TFU_IOC_NUMMM_SHIFT	4
+#define   V3D_TFU_IOC_FORMAT_SHIFT	12
+#define   V3D_TFU_IOC_STRIDE_SHIFT	16
+#define V3D_TFU_IOA		0x0720	/* output address (level 0) */
+#define V3D_TFU_IOS		0x0724	/* 31:16 height, 15:0 width */
+#define V3D_TFU_COEF0		0x0728	/* YUV coefficients; all four written on 7.1 */
+#define V3D_TFU_COEF1		0x072c
+#define V3D_TFU_COEF2		0x0730
+#define V3D_TFU_COEF3		0x0734
+
+/* [doc] layouts of ICFG IFORMAT and IOC FORMAT (7.1) */
+#define V3D_TFU_FMT_RASTER	0
+#define V3D_TFU_FMT_LINEARTILE	3
+#define V3D_TFU_FMT_UBLINEAR_1	4
+#define V3D_TFU_FMT_UBLINEAR_2	5
+#define V3D_TFU_FMT_UIF_NO_XOR	6
+#define V3D_TFU_FMT_UIF_XOR	7
+
+/* [doc] texture data formats the check at start converts */
+#define V3D_TEX_RGBA8		4
+#define V3D_TEX_R32F		29
 
 /* [hw] the MMU and its cache */
 #define V3D_MMUC_CONTROL	0x1000

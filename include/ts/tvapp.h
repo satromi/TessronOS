@@ -43,6 +43,7 @@
 #include <ts/dtreq.h>
 #include <ts/docedit.h>
 #include <ts/tvvop.h>
+#include <ts/shc.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,6 +92,79 @@ IMPORT INT	g_w, g_h;		/* the window's work area */
 IMPORT UI	g_ui;			/* for the data box's panels over the window */
 IMPORT ID	g_port;			/* the window's channel */
 IMPORT T_TAD	*g_rec;			/* the record, as it is now */
+/*
+ * The content object g_rec is kept in (ts/shc.h, design 10.11.3), NULL
+ * none.
+ *
+ *   ta_shc_open(kind)	after ta_win_open: the content object made for
+ *			g_obj's record g_recno and said in the window's
+ *			OB_WR_CONTENT; g_shc. A program goes on without one
+ *			when it cannot be made (g_shc NULL, its error answered)
+ *   ta_end		lets it go (shc_drop) before the window
+ *   ta_shc_sync	the program's: the content object made the same as
+ *			what it edits (tv_shc_sync, the selection, the view),
+ *			within an operation the caller has begun; it calls
+ *			neither shc_begin nor shc_end
+ *   ta_shc_op(by)	one operation: shc_begin, ta_shc_sync, shc_end(by).
+ *			Called at the end of each of the program's own
+ *			operations (by 0, the person)
+ *
+ * ta_save, in one operation of its own: the links fixed, ta_shc_sync,
+ * and when it answered E_OK what the content object holds (shc_compose)
+ * written to the record and shc_saved; when it failed, g_rec written
+ * anew as before (tad_write_mem), never the content object's older
+ * state. A content object whose sync failed is not dropped: tv_shc_sync
+ * writes it anew whole at the next operation that syncs it; until then
+ * a reader may find it holding part of the change.
+ */
+IMPORT T_SHCW	*g_shc;
+IMPORT ER	(*ta_shc_sync)( void );
+IMPORT ER   ta_shc_open( UINT kind );
+IMPORT ER   ta_shc_op( ID by );
+/*
+ * What other processes ask of the content (ts/shc.h, SHC_Q_*), done as
+ * the program's own operations (lib/libtv/tv_shcq.c). ta_shc_open makes
+ * the queue and says it in the header; ta_end answers what is left on
+ * it E_NOEXS and takes it away. The program gives its part once its
+ * content object is made (ta_shcq_on) and calls ta_shcq_run at the end
+ * of each turn of its loop, after its own operation is written. A
+ * program that gives none has every request answered E_NOSPT.
+ *
+ *   ready	E_OK, or E_BUSY (the person holds something down), E_OBJ
+ *		(nothing may be changed now)
+ *   before	what there is now kept, for 取消 to take it back to; the
+ *		change of g_rec follows
+ *   after	g_rec was changed: the model made again (and laid out, so
+ *		that the operation has the boxes), to be drawn
+ *   select	the selection made as SHC_Q_SELECT says (nd NULL: none),
+ *		nd a child of the body; NULL not taken (E_NOSPT)
+ *   undo	取消; FALSE nothing taken back. NULL not taken
+ *   range	the selection made from first to last, children of the
+ *		body (the same for one), within them the characters from
+ *		'from' of first to 'end' of last (0: its end), counted as
+ *		T_SHCHEAD.selfrom is (SHC_QS_RANGE); NULL not taken
+ *
+ * Each request is the record changed, after, and ta_shc_op(the asker):
+ * the operation is the asker's, and the program's own end of the turn
+ * finds nothing left to write. The elements are found by tv
+ * (ts/tvshc.h). ta_shcq_run answers TRUE when it did something.
+ */
+typedef struct {
+	ER	(*ready)( void );
+	void	(*before)( void );
+	void	(*after)( void );
+	ER	(*select)( CONST T_TADNODE *nd, UINT how );
+	BOOL	(*undo)( void );
+	ER	(*range)( CONST T_TADNODE *first, CONST T_TADNODE *last, UW from, UW end );
+} T_TASHCQ;
+
+struct t_tvshc;
+IMPORT void ta_shcq_on( CONST T_TASHCQ *h, struct t_tvshc *tv );
+IMPORT BOOL ta_shcq_run( void );
+IMPORT void ta_shcq_end( void );
+IMPORT BOOL ta_shcq_event( CONST T_OBNTM *m );	/* a notice of the queue: TRUE taken */
+/* The request being looked at puts in, takes out or names a link alone: one a box (仮身一覧) takes too */
+IMPORT BOOL ta_shcq_links_only( void );
 IMPORT UW	g_paper;		/* the object's paper, TV_PAPER_LOOK the system's */
 IMPORT BOOL	g_full;			/* 全画面表示 */
 IMPORT BOOL	g_changed;		/* changed since it was read or saved */
@@ -147,6 +221,13 @@ IMPORT BOOL ta_tv_named( TS_UUID *p_parent, TS_UUID *p_chan );
 IMPORT ER   ta_read( UB **p_x, SZ *p_len );	/* record g_recno, as it is stored */
 IMPORT void ta_was( void );			/* what g_rec links to now, as read */
 IMPORT ER   ta_save( void );			/* 元の実身に保存 */
+/*
+ * Why ta_save could not save (its error er), as the two lines of a
+ * panel that says it: TRUE when saving again cannot do better (no right
+ * to write the object, or the object write protected), the lines then
+ * saying that closing again throws the changes away
+ */
+IMPORT BOOL ta_save_why( ER er, CONST char **p_l1, CONST char **p_l2 );
 IMPORT ER   ta_rec_put( CONST TS_UUID *id, T_TAD *rec );	/* record 0 of another object written */
 IMPORT BOOL ta_disk_gone( BOOL figure );	/* closing, the disk of the object out: what changed handed over */
 IMPORT void ta_watch( CONST TS_UUID *id );	/* notices of its changes, at the window's channel */
@@ -176,6 +257,14 @@ IMPORT void ta_fullscreen( void );
 IMPORT BOOL ta_full_shown( void );		/* the window the screen's size by 全画面表示, as the desktop says */
 IMPORT void ta_paper_ask( void );		/* 背景色変更 */
 IMPORT ER   ta_print( CONST T_TAD *rec, UINT flags );	/* 印刷 of rec; flags DT_F_PR_DETAIL, _HIDDEN */
+/*
+ * 印刷 is asked without waiting (ts/tvwork.h, tw_ask): its answer is a
+ * notice taken by ta_links_event, or looked for by ta_links_told
+ * (ta_prints_event with m NULL); ta_channel_close lets go of what is
+ * still asked (ta_prints_drop).
+ */
+IMPORT BOOL ta_prints_event( CONST T_OBNTM *m );
+IMPORT void ta_prints_drop( void );
 IMPORT void ta_save_new( void );		/* 新たな実身に保存 */
 /* closing, opened from a link: the view written back into it (DT_RQ_LINK_VIEW); wrap TAD_WRAP_* */
 IMPORT void ta_link_view_back( INT sx, INT sy, INT zoom, INT wrap, CONST char *view );
@@ -215,7 +304,7 @@ IMPORT BOOL ta_ask_name( CONST char *prompt, CONST UB *start, UB *out, INT max )
 IMPORT BOOL ta_ask_text( CONST char *p1, CONST char *p2, CONST UB *start, UB *out, INT max,
 			 CONST char *ok );
 IMPORT BOOL ta_fields_form( CONST char *title, INT n, CONST char *CONST *labels,
-			    CONST char *CONST *hints, UB (*vals)[DE_FIELD_MAX] );
+			    CONST char *CONST *hints, UB **vals );
 IMPORT INT  ta_list_form( CONST char *title, CONST char *CONST *names, INT n, INT start );
 IMPORT INT  ta_find_form( UB *what, UB *with, INT max, BOOL *p_regex );	/* DE_FIND_*, 0 put away */
 IMPORT INT  ta_paper_form( T_DEPAPER *pp );	/* DE_PAPER_* */

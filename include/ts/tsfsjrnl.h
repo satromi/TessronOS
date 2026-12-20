@@ -43,7 +43,7 @@
  *	between two flushes of the device's cache, and those who come while
  *	it writes are made real by it (group commit). ts_jrnl_commit is the
  *	two together. A volume's lock is let go between the two, so that the
- *	device's time is not spent holding it (docs/tessronos 7.3).
+ *	device's time is not spent holding it (docs/design 7.3).
  */
 
 #ifndef __TS_TSFSJRNL_H__
@@ -97,6 +97,8 @@ typedef struct {
 	UINT	last_desc;		/* descriptor blocks of the last transaction closed */
 	UINT	last_rvk;		/* revoke blocks of it */
 	BOOL	v5;			/* the ring is of version 5 (TSFSJ_VERSION5) */
+	UD	waits;			/* calls of ts_jrnl_durable that found what they asked for not in the ring yet */
+	UD	gate_max;		/* longest a checkpoint kept transactions from beginning (microseconds) */
 } T_TSFSJRNL;
 
 IMPORT ER ts_jrnl_begin( ID vol );

@@ -33,6 +33,7 @@
 #include <ts/disp.h>
 #include <ts/fs.h>
 #include <ts/ob.h>
+#include <ts/dlog.h>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -42,8 +43,13 @@
 #include FT_TRUETYPE_TABLES_H
 #include FT_TRUETYPE_TAGS_H
 #include FT_SIZES_H
+#include FT_COLOR_H
+#include FT_GLYPH_H
+
+#include "fn_colr.h"
 
 #define VSUB_MAX	16		/* subtables of the vertical forms kept */
+#define LSUB_MAX	32		/* subtables of the ligatures kept */
 #define FN_SIZES	8		/* sizes of one face kept made */
 
 typedef struct {
@@ -84,6 +90,26 @@ typedef struct {
 	UW		gsub_len;
 	INT		nvsub;
 	UW		vsub[VSUB_MAX];
+	BOOL		gsub_tried;		/* the table was asked for */
+
+	/*
+	 * The ligatures of a face of colour letters (its 'ccmp' and 'liga'
+	 * features): where each ligature substitution begins in the table,
+	 * read the first time a sequence is drawn in the face.
+	 */
+	BOOL		liga_read;
+	INT		nlsub;
+	UW		lsub[LSUB_MAX];
+
+	/*
+	 * A face of colour letters (a COLR table): COLR_V0 when it has the
+	 * layers only, COLR_V1 when it has the paints of version 1 as well;
+	 * COLR_NONE for a face of plain letters. The palette its colours
+	 * are taken from is the face's first.
+	 */
+	INT		colr;
+	CONST FT_Color	*pal;
+	INT		npal;
 
 	/* the object and the face of it this was opened from (fn_open_obj) */
 	BOOL		from_obj;
@@ -329,10 +355,14 @@ EXPORT INT knl_fn_init( void )
 #define FN_PHASE_SH	4		/* 64ths of a pixel in a quarter, as a shift */
 
 /* A letter's pixels, made for one of the places in a pixel it may start at */
+#define PX_MONO		0		/* a bit a pixel */
+#define PX_GRAY		1		/* a byte a pixel, how much it covers */
+#define PX_BGRA		2		/* a word a pixel, premultiplied 0xAARRGGBB: a colour letter */
+
 typedef struct {
 	INT	left, top;		/* where the pixels sit against the pen */
 	INT	w, h, pitch;
-	BOOL	gray;			/* a byte a pixel, how much it covers; else a bit */
+	UB	kind;			/* PX_* */
 	INT	nbytes;			/* this and the pixels, as taken from the heap */
 	UB	bm[];			/* the pixels */
 } GPIX;
@@ -399,12 +429,12 @@ EXPORT void fn_report( void )
 			}
 		}
 	}
-	tm_printf((UB *)"  fn: ask %d hit %d made %d put %d\n",
+	DLOG(WM, (UB *)"  fn: ask %d hit %d made %d put %d\n",
 		  (INT)fn_count.ask, (INT)fn_count.hit,
 		  (INT)fn_count.made, (INT)fn_count.put);
-	tm_printf((UB *)"  fn: make %d ms, put %d ms\n",
+	DLOG(WM, (UB *)"  fn: make %d ms, put %d ms\n",
 		  (INT)fn_count.ms_make, (INT)fn_count.ms_put);
-	tm_printf((UB *)"  fn: kept %d letters, %d pixel sets, %d KB of %d KB\n",
+	DLOG(WM, (UB *)"  fn: kept %d letters, %d pixel sets, %d KB of %d KB\n",
 		  nlet, npix, (INT)( fn_held / 1024 ), (INT)( GC_CAP / 1024 ));
 }
 
@@ -774,29 +804,46 @@ LOCAL UW gs32( CONST FONT *f, UW at )
  * (type 7) to the subtable it points at. A lookup of another type is not
  * a substitution of one letter for one and is passed over.
  */
-LOCAL void vert_read( FONT *f )
+/* The face's table of substitutions read in, once; FALSE when it has none */
+LOCAL BOOL gsub_load( FONT *f )
 {
 	FT_ULong	len = 0;
+
+	if ( f->gsub != NULL ) {
+		return TRUE;
+	}
+	if ( f->gsub_tried ) {
+		return FALSE;
+	}
+	f->gsub_tried = TRUE;
+	if ( FT_Load_Sfnt_Table(f->face, TTAG_GSUB, 0, NULL, &len) != 0
+	  || len < 10 || len > 0x00FFFFFFUL ) {
+		return FALSE;
+	}
+	f->gsub = (UB *)Kmalloc((SZ)len);
+	if ( f->gsub == NULL ) {
+		return FALSE;
+	}
+	if ( FT_Load_Sfnt_Table(f->face, TTAG_GSUB, 0, f->gsub, &len) != 0 ) {
+		Kfree(f->gsub);
+		f->gsub = NULL;
+		return FALSE;
+	}
+	f->gsub_len = (UW)len;
+	return TRUE;
+}
+
+LOCAL void vert_read( FONT *f )
+{
 	UW		feat, look, nf, nl, i, k;
 	UW		idx[VSUB_MAX];
 	INT		nidx = 0;
 
 	f->gsub_read = TRUE;
 	f->nvsub = 0;
-	if ( FT_Load_Sfnt_Table(f->face, TTAG_GSUB, 0, NULL, &len) != 0
-	  || len < 10 || len > 0x00FFFFFFUL ) {
+	if ( !gsub_load(f) ) {
 		return;
 	}
-	f->gsub = (UB *)Kmalloc((SZ)len);
-	if ( f->gsub == NULL ) {
-		return;
-	}
-	if ( FT_Load_Sfnt_Table(f->face, TTAG_GSUB, 0, f->gsub, &len) != 0 ) {
-		Kfree(f->gsub);
-		f->gsub = NULL;
-		return;
-	}
-	f->gsub_len = (UW)len;
 	feat = gs16(f, 6);
 	look = gs16(f, 8);
 	nf = gs16(f, feat);
@@ -904,16 +951,292 @@ LOCAL FT_UInt vert_of( FONT *f, FT_UInt gi )
 	return gi;
 }
 
+/* ---------------------------------------------------------------- sequences */
+
+/*
+ * The ligature substitutions (type 4, or type 7 pointing at one) of the
+ * face's 'ccmp' and 'liga' features. A face of colour letters joins a
+ * sequence -- people and the zero width joiner, a skin tone, a flag's
+ * two regional indicators, a keycap -- into one glyph this way.
+ */
+LOCAL void liga_read( FONT *f )
+{
+	UW	feat, look, nf, nl, i, k;
+	UW	idx[LSUB_MAX];
+	INT	nidx = 0;
+
+	f->liga_read = TRUE;
+	f->nlsub = 0;
+	if ( !gsub_load(f) ) {
+		return;
+	}
+	feat = gs16(f, 6);
+	look = gs16(f, 8);
+	nf = gs16(f, feat);
+	for ( i = 0; i < nf; i++ ) {
+		UW	rec = feat + 2 + 6 * i, ft, nlk;
+
+		if ( rec + 6 > f->gsub_len
+		  || !( ( f->gsub[rec] == 'c' && f->gsub[rec + 1] == 'c' && f->gsub[rec + 2] == 'm'
+			  && f->gsub[rec + 3] == 'p' )
+		     || ( f->gsub[rec] == 'l' && f->gsub[rec + 1] == 'i' && f->gsub[rec + 2] == 'g'
+			  && f->gsub[rec + 3] == 'a' ) ) ) {
+			continue;
+		}
+		ft = feat + gs16(f, rec + 4);
+		nlk = gs16(f, ft + 2);
+		for ( k = 0; k < nlk; k++ ) {
+			UW	li = gs16(f, ft + 4 + 2 * k);
+			INT	j;
+
+			for ( j = 0; j < nidx && idx[j] != li; j++ ) ;
+			if ( j == nidx && nidx < LSUB_MAX ) {
+				idx[nidx++] = li;
+			}
+		}
+	}
+	nl = gs16(f, look);
+	for ( i = 0; i < (UW)nidx; i++ ) {
+		UW	lk, type, nsub;
+
+		if ( idx[i] >= nl ) {
+			continue;
+		}
+		lk = look + gs16(f, look + 2 + 2 * idx[i]);
+		type = gs16(f, lk);
+		nsub = gs16(f, lk + 4);
+		for ( k = 0; k < nsub && f->nlsub < LSUB_MAX; k++ ) {
+			UW	st = lk + gs16(f, lk + 6 + 2 * k);
+
+			if ( type == 7 ) {
+				if ( gs16(f, st + 2) != 4 ) {
+					continue;
+				}
+				st = st + gs32(f, st + 4);
+			} else if ( type != 4 ) {
+				continue;
+			}
+			if ( st < f->gsub_len && gs16(f, st) == 1 ) {
+				f->lsub[f->nlsub++] = st;
+			}
+		}
+	}
+}
+
+/*
+ * The longest ligature of the face that the glyphs g[0 .. n) begin
+ * with: its glyph, and in *p_k how many of them it takes; 0 none.
+ */
+LOCAL FT_UInt liga_of( FONT *f, CONST FT_UInt *g, INT n, INT *p_k )
+{
+	FT_UInt	best = 0;
+	INT	bk = 0, i;
+
+	if ( !f->liga_read ) {
+		liga_read(f);
+	}
+	for ( i = 0; i < f->nlsub; i++ ) {
+		UW	st = f->lsub[i], set, nlig, l;
+		INT	c = cover_of(f, st + gs16(f, st + 2), (UW)g[0]);
+
+		if ( c < 0 || (UW)c >= gs16(f, st + 4) ) {
+			continue;
+		}
+		set = st + gs16(f, st + 6 + 2 * (UW)c);
+		nlig = gs16(f, set);
+		for ( l = 0; l < nlig; l++ ) {
+			UW	lg = set + gs16(f, set + 2 + 2 * l);
+			INT	comp = (INT)gs16(f, lg + 2), m;
+
+			if ( comp <= bk || comp > n ) {
+				continue;
+			}
+			for ( m = 1; m < comp && gs16(f, lg + 4 + 2 * (UW)( m - 1 )) == (UW)g[m]; m++ ) ;
+			if ( m == comp ) {
+				best = (FT_UInt)gs16(f, lg);
+				bk = comp;
+			}
+		}
+	}
+	*p_k = bk;
+	return best;
+}
+
+LOCAL UW utf8_next( CONST UB *s, INT *p_len );
+
+#define SEQ_MAX		24		/* code points of one sequence looked at */
+#define GI_KEY		0x40000000U	/* a letter kept by its glyph, not its code point */
+
+LOCAL BOOL is_vs( UW c )
+{
+	return (BOOL)( c == 0xFE0E || c == 0xFE0F );
+}
+
+LOCAL BOOL is_ri( UW c )
+{
+	return (BOOL)( c >= 0x1F1E6 && c <= 0x1F1FF );
+}
+
+/*
+ * What is drawn for the letters at s in a face of colour letters, the
+ * first of them cp (n bytes): the glyph of the longest sequence the face
+ * joins into one (GI_KEY with the glyph), else cp; *p_n is how many
+ * bytes that takes. A variation selector after what is drawn goes with
+ * it: it chose the face and draws nothing itself.
+ */
+LOCAL UW seq_of( FONT *f, CONST UB *s, UW cp, INT n, INT *p_n )
+{
+	UW	cps[SEQ_MAX];
+	INT	end[SEQ_MAX], at = n, nc = 1, i, k = 0, ng = 0, ri = is_ri(cp) ? 1 : 0;
+	FT_UInt	g[SEQ_MAX];
+	INT	gcp[SEQ_MAX];
+
+	*p_n = n;
+	if ( f->colr == COLR_NONE ) {
+		/* variation selectors choose a form, and are never drawn themselves */
+		while ( s[at] != '\0' ) {
+			INT	m = 1;
+
+			if ( !is_vs(utf8_next(s + at, &m)) ) break;
+			at += m;
+		}
+		*p_n = at;
+		return cp;
+	}
+	cps[0] = cp;
+	end[0] = n;
+	while ( nc < SEQ_MAX && s[at] != '\0' ) {
+		INT	m = 1;
+		UW	c = utf8_next(s + at, &m);
+		BOOL	take;
+
+		take = (BOOL)( c == 0x200D || is_vs(c) || c == 0x20E3 || ( c >= 0x1F3FB && c <= 0x1F3FF )
+			    || ( c >= 0xE0020 && c <= 0xE007F ) || ( cps[nc - 1] == 0x200D )
+			    || ( ri == 1 && is_ri(c) && nc == 1 ) );
+		if ( !take ) {
+			break;
+		}
+		cps[nc] = c;
+		at += m;
+		end[nc++] = at;
+	}
+	/* the glyphs of the sequence, its variation selectors passed over */
+	for ( i = 0; i < nc; i++ ) {
+		FT_UInt	gi;
+
+		if ( is_vs(cps[i]) ) {
+			continue;
+		}
+		gi = FT_Get_Char_Index(f->face, (FT_ULong)cps[i]);
+		if ( gi == 0 ) {
+			break;
+		}
+		g[ng] = gi;
+		gcp[ng++] = i;
+	}
+	if ( ng >= 2 ) {
+		FT_UInt	lg = liga_of(f, g, ng, &k);
+
+		if ( lg != 0 && k >= 2 ) {
+			i = gcp[k - 1] + 1;
+			while ( i < nc && is_vs(cps[i]) ) i++;
+			*p_n = end[i - 1];
+			return GI_KEY | (UW)lg;
+		}
+	}
+	for ( i = 1; i < nc && is_vs(cps[i]); i++ ) ;
+	*p_n = end[i - 1];
+	return cp;
+}
+
 /* The letter's glyph in the face, in the form the face is set to */
 LOCAL FT_UInt glyph_index( FONT *f, UW cp )
 {
-	FT_UInt	gi = FT_Get_Char_Index(f->face, (FT_ULong)cp);
+	FT_UInt	gi;
+
+	if ( ( cp & GI_KEY ) != 0 ) {
+		return (FT_UInt)( cp & 0xFFFFU );
+	}
+	gi = FT_Get_Char_Index(f->face, (FT_ULong)cp);
 
 	if ( ( f->style & FN_ST_VERT ) != 0 && gi != 0 ) {
 		gi = vert_of(f, gi);
 	}
 
 	return gi;
+}
+
+/* ---------------------------------------------------------------- colour letters */
+
+/*
+ * What a face's colours are: whether it has a COLR table and of which
+ * version, and its first palette. Asked once, when the face is opened.
+ */
+LOCAL void colr_open( FONT *f )
+{
+	FT_Palette_Data	pd;
+	FT_Color	*pal = NULL;
+	FT_ULong	len = 4;
+	UB		hd[4];
+
+	f->colr = COLR_NONE;
+	f->pal = NULL;
+	f->npal = 0;
+	if ( !FT_HAS_COLOR(f->face)
+	  || FT_Load_Sfnt_Table(f->face, TTAG_COLR, 0, hd, &len) != 0 ) {
+		return;
+	}
+	f->colr = ( ( ( (UW)hd[0] << 8 ) | hd[1] ) >= 1 ) ? COLR_V1 : COLR_V0;
+	if ( FT_Palette_Data_Get(f->face, &pd) == 0 && FT_Palette_Select(f->face, 0, &pal) == 0 ) {
+		f->pal = pal;
+		f->npal = (INT)pd.num_palette_entries;
+	}
+}
+
+/*
+ * How a colour letter is made: as render_letter changes an outline --
+ * leaned a fifth of its height for italic, turned in its box, moved to
+ * the quarter of a pixel it starts on -- but as one matrix and a move,
+ * which fn_colr.c puts every layer and every paint through. A colour
+ * letter is not thickened, neither for bold nor for its size: its
+ * layers lie over one another, and pushing each out would cover the
+ * ones beside it. In bold it keeps the wider advance and stands in the
+ * middle of it.
+ */
+LOCAL void colr_job( FONT *f, FT_UInt gi, INT phase, COLRJOB *j )
+{
+	j->lib = fn_lib;
+	j->face = f->face;
+	j->pal = f->pal;
+	j->npal = f->npal;
+	j->v1 = (BOOL)( f->colr == COLR_V1 );
+	j->m.xx = 0x10000;
+	j->m.xy = ( ( f->style & FN_ST_ITALIC ) != 0 ) ? 0x3333 : 0;
+	j->m.yx = 0;
+	j->m.yy = 0x10000;
+	j->dx = ( (FT_Pos)phase << FN_PHASE_SH ) + (FT_Pos)bold_extra(f) * 32;
+	j->dy = 0;
+	if ( f->angle != 0 ) {
+		FT_Angle	a = (FT_Angle)f->angle << 16;
+		FT_Fixed	fx = 0;
+		FT_Pos		adv, cy, h, w;
+		FT_Matrix	r;
+		FT_Vector	v;
+
+		(void)FT_Get_Advance(f->face, gi, FT_LOAD_NO_HINTING, &fx);
+		adv = ( ( fx + 0x200 ) >> 10 ) + (FT_Pos)bold_extra(f) * 64;
+		w = turn_box(f, adv, &cy, &h);
+		r.xx = FT_Cos(a);
+		r.xy = FT_Sin(a);
+		r.yx = -r.xy;
+		r.yy = r.xx;
+		FT_Matrix_Multiply(&r, &j->m);	/* leaned first, then turned */
+		v.x = -adv / 2;
+		v.y = -cy;
+		FT_Vector_Transform(&v, &r);
+		j->dx += v.x + w / 2;
+		j->dy += v.y + cy;
+	}
 }
 
 /*
@@ -966,6 +1289,38 @@ LOCAL CONST GLYPH *glyph_of( FONT *f, ID fid, UW cp, BOOL want_pixels, INT phase
 	if ( !want_pixels ) {
 		return g;
 	}
+	if ( f->colr != COLR_NONE && fn_colr_kind(face, gi) != COLR_NONE ) {
+		COLRJOB	j;
+		COLRBMP	cb;
+		UD	t = fn_now();
+		ER	er;
+
+		fn_count.made++;
+		colr_job(f, gi, phase, &j);
+		er = fn_colr_draw(&j, gi, &cb);
+		fn_count.ms_make += fn_now() - t;
+		if ( er >= E_OK ) {
+			n = cb.w * cb.h * (INT)sizeof(UW);
+			px = (GPIX *)glyph_room(g, (INT)sizeof(GPIX) + n);
+			if ( px == NULL ) {
+				Kfree(cb.px);
+				g->nopix |= bit;
+				return g;
+			}
+			px->left   = cb.left;
+			px->top    = cb.top;
+			px->w      = cb.w;
+			px->h      = cb.h;
+			px->pitch  = cb.w * (INT)sizeof(UW);
+			px->kind   = PX_BGRA;
+			px->nbytes = (INT)sizeof(GPIX) + n;
+			knl_memcpy(px->bm, cb.px, (SZ)n);
+			Kfree(cb.px);
+			g->pix[phase] = px;
+			return g;
+		}
+		/* neither form could be drawn: the plain outline, as any letter */
+	}
 	/*
 	 * No hinting. Fitting an outline to the pixel grid is by far the
 	 * most expensive thing the font library does -- on a face with
@@ -1011,7 +1366,7 @@ LOCAL CONST GLYPH *glyph_of( FONT *f, ID fid, UW cp, BOOL want_pixels, INT phase
 	px->w      = (INT)bm->width;
 	px->h      = (INT)bm->rows;
 	px->pitch  = (INT)bm->pitch;
-	px->gray   = (BOOL)( bm->pixel_mode == FT_PIXEL_MODE_GRAY );
+	px->kind   = (UB)( ( bm->pixel_mode == FT_PIXEL_MODE_GRAY ) ? PX_GRAY : PX_MONO );
 	px->nbytes = (INT)sizeof(GPIX) + n;
 	for ( row = 0; row < n; row++ ) {
 		px->bm[row] = bm->buffer[row];
@@ -1101,9 +1456,13 @@ EXPORT ER fn_open_mem( CONST UB *data, SZ size, INT index, ID *p_fid )
 	f->gsub = NULL;
 	f->gsub_len = 0;
 	f->nvsub = 0;
+	f->gsub_tried = FALSE;
+	f->liga_read = FALSE;
+	f->nlsub = 0;
 	f->from_obj = FALSE;
 	f->index = (INT)index;
 	knl_memset(&f->reg, 0, sizeof(f->reg));
+	colr_open(f);
 	f->used  = TRUE;
 	leave();
 
@@ -1361,9 +1720,13 @@ EXPORT ER fn_open_file( CONST char *path, INT index, ID *p_fid )
 	f->gsub = NULL;
 	f->gsub_len = 0;
 	f->nvsub = 0;
+	f->gsub_tried = FALSE;
+	f->liga_read = FALSE;
+	f->nlsub = 0;
 	f->from_obj = FALSE;
 	f->index = index;
 	knl_memset(&f->reg, 0, sizeof(f->reg));
+	colr_open(f);
 	f->used = TRUE;
 	leave();
 
@@ -1400,6 +1763,9 @@ EXPORT ER fn_close( ID fid )
 	}
 	f->gsub_read = FALSE;
 	f->nvsub = 0;
+	f->gsub_tried = FALSE;
+	f->liga_read = FALSE;
+	f->nlsub = 0;
 	if ( f->fd >= 0 ) {
 		fs_close(f->fd);
 		f->fd = -1;
@@ -1628,6 +1994,45 @@ LOCAL void blit( INT gid, CONST FT_Bitmap *bm, INT x, INT y, UW colour )
  * in its box when the face is turned. 'x' is where the pixels' origin
  * is put on the line, in 65536ths of a pixel, and 'base' the baseline.
  */
+/*
+ * A colour letter in an environment that records: a printed page cannot
+ * carry the face's colours as letters, so the letter goes as a picture,
+ * made at REC_FINE times its size and laid over the box it takes, the
+ * pen at x (16.16) on the baseline 'base'. FALSE when it cannot be made.
+ */
+#define REC_FINE	4
+
+LOCAL void ft_size( FONT *f, INT xpx, INT px );
+
+LOCAL BOOL rec_colour( INT gid, FONT *f, FT_UInt gi, FT_Fixed x, INT base )
+{
+	INT		opx = f->px, oxpx = f->xpx, k = REC_FINE;
+	COLRJOB		j;
+	COLRBMP		cb;
+	T_DPRECT	r;
+	ER		er;
+
+	while ( k > 1 && opx * k > 512 ) k--;
+	f->px = opx * k;
+	f->xpx = oxpx * k;
+	ft_size(f, f->xpx, f->px);
+	colr_job(f, gi, 0, &j);
+	er = fn_colr_draw(&j, gi, &cb);
+	f->px = opx;
+	f->xpx = oxpx;
+	ft_size(f, oxpx, opx);
+	if ( er < E_OK ) {
+		return FALSE;
+	}
+	r.left = (INT)( ( x + ( (FT_Fixed)cb.left << 16 ) / k ) >> 16 );
+	r.right = (INT)( ( x + ( (FT_Fixed)( cb.left + cb.w ) << 16 ) / k + 0xFFFF ) >> 16 );
+	r.top = base - ( cb.top + k - 1 ) / k;
+	r.bottom = base - ( cb.top - cb.h ) / k;
+	(void)dp_rec_bgra(gid, &r, cb.px, cb.w, cb.w, cb.h);
+	Kfree(cb.px);
+	return TRUE;
+}
+
 LOCAL void rec_letter( INT gid, FONT *f, UW cp, FT_Fixed x, INT base, UW colour )
 {
 	T_DPRECGLY	r;
@@ -1635,6 +2040,10 @@ LOCAL void rec_letter( INT gid, FONT *f, UW cp, FT_Fixed x, INT base, UW colour 
 	FT_Fixed	sx = ( f->xpx > 0 ) ? ( (FT_Fixed)f->xpx << 16 ) / f->px : 0x10000;
 	FT_Fixed	lean = ( ( f->style & FN_ST_ITALIC ) != 0 ) ? 0x3333 : 0;
 
+	if ( f->colr != COLR_NONE && fn_colr_kind(f->face, gi) != COLR_NONE
+	  && rec_colour(gid, f, gi, x, base) ) {
+		return;
+	}
 	knl_memset(&r, 0, sizeof(r));
 	r.fid = fn_id_of(f);
 	r.gi = (UINT)gi;
@@ -1673,36 +2082,125 @@ LOCAL void rec_letter( INT gid, FONT *f, UW cp, FT_Fixed x, INT base, UW colour 
 /* ---------------------------------------------------------------- the base face */
 
 /*
- * A letter the face has none of is drawn from the face of its base
- * family (T_FNREG.base) when that face has it. For the length of one
- * walk the base face is set as the face is -- its size, look and turn
- * -- and what it was set to is put back when the walk is done
- * (base_end): the base is usually a face the system draws with too.
+ * A letter the face has none of is drawn from a face of its base
+ * families (T_FNREG.base, names parted by commas, tried in that order)
+ * that has it. For the length of one walk a base face is set as the
+ * face is -- its size, look and turn -- and what it was set to is put
+ * back when the walk is done (base_end): a base is usually a face the
+ * system draws with too.
+ *
+ * A letter that is to be shown as an emoji -- one Unicode shows as an
+ * emoji unless asked otherwise (Emoji_Presentation), one followed by
+ * U+FE0F, a skin tone or the keycap's square, a regional indicator --
+ * is drawn from a face of colour letters among the face and its bases
+ * first, even when the face has a plain form of it: a watch or an
+ * umbrella in a face for Japanese is the text's own small sign, not the
+ * emoji. U+FE0E after a letter asks for its plain form.
  */
+#define BASE_MAX	4		/* base families of a face at most */
+
 typedef struct {
-	FONT		*b;		/* the base face, once set as the face */
-	T_FNSTATE	was;		/* what it was set to before */
+	INT		nb;			/* the base faces found, -1 not looked for yet */
+	FONT		*b[BASE_MAX];
+	BOOL		set[BASE_MAX];		/* set as the face, and what it was set to kept */
+	T_FNSTATE	was[BASE_MAX];
 } BASEW;
 
 LOCAL FONT *face_named( CONST UB *name, CONST FONT *not );
 
-LOCAL FONT *letter_face( FONT *f, UW cp, BASEW *w )
+/* Unicode 15.0: Emoji_Presentation (emoji-data.txt) */
+typedef struct {
+	UW	lo, hi;
+} CPRANGE;
+
+LOCAL CONST CPRANGE fn_emoji_pres[] = {
+	{ 0x231A, 0x231B }, { 0x23E9, 0x23EC }, { 0x23F0, 0x23F0 }, { 0x23F3, 0x23F3 },
+	{ 0x25FD, 0x25FE }, { 0x2614, 0x2615 }, { 0x2648, 0x2653 }, { 0x267F, 0x267F },
+	{ 0x2693, 0x2693 }, { 0x26A1, 0x26A1 }, { 0x26AA, 0x26AB }, { 0x26BD, 0x26BE },
+	{ 0x26C4, 0x26C5 }, { 0x26CE, 0x26CE }, { 0x26D4, 0x26D4 }, { 0x26EA, 0x26EA },
+	{ 0x26F2, 0x26F3 }, { 0x26F5, 0x26F5 }, { 0x26FA, 0x26FA }, { 0x26FD, 0x26FD },
+	{ 0x2705, 0x2705 }, { 0x270A, 0x270B }, { 0x2728, 0x2728 }, { 0x274C, 0x274C },
+	{ 0x274E, 0x274E }, { 0x2753, 0x2755 }, { 0x2757, 0x2757 }, { 0x2795, 0x2797 },
+	{ 0x27B0, 0x27B0 }, { 0x27BF, 0x27BF }, { 0x2B1B, 0x2B1C }, { 0x2B50, 0x2B50 },
+	{ 0x2B55, 0x2B55 }, { 0x1F004, 0x1F004 }, { 0x1F0CF, 0x1F0CF }, { 0x1F18E, 0x1F18E },
+	{ 0x1F191, 0x1F19A }, { 0x1F1E6, 0x1F1FF }, { 0x1F201, 0x1F201 }, { 0x1F21A, 0x1F21A },
+	{ 0x1F22F, 0x1F22F }, { 0x1F232, 0x1F236 }, { 0x1F238, 0x1F23A }, { 0x1F250, 0x1F251 },
+	{ 0x1F300, 0x1F320 }, { 0x1F32D, 0x1F335 }, { 0x1F337, 0x1F37C }, { 0x1F37E, 0x1F393 },
+	{ 0x1F3A0, 0x1F3CA }, { 0x1F3CF, 0x1F3D3 }, { 0x1F3E0, 0x1F3F0 }, { 0x1F3F4, 0x1F3F4 },
+	{ 0x1F3F8, 0x1F43E }, { 0x1F440, 0x1F440 }, { 0x1F442, 0x1F4FC }, { 0x1F4FF, 0x1F53D },
+	{ 0x1F54B, 0x1F54E }, { 0x1F550, 0x1F567 }, { 0x1F57A, 0x1F57A }, { 0x1F595, 0x1F596 },
+	{ 0x1F5A4, 0x1F5A4 }, { 0x1F5FB, 0x1F64F }, { 0x1F680, 0x1F6C5 }, { 0x1F6CC, 0x1F6CC },
+	{ 0x1F6D0, 0x1F6D2 }, { 0x1F6D5, 0x1F6D7 }, { 0x1F6DC, 0x1F6DF }, { 0x1F6EB, 0x1F6EC },
+	{ 0x1F6F4, 0x1F6FC }, { 0x1F7E0, 0x1F7EB }, { 0x1F7F0, 0x1F7F0 }, { 0x1F90C, 0x1F93A },
+	{ 0x1F93C, 0x1F945 }, { 0x1F947, 0x1F9FF }, { 0x1FA70, 0x1FA7C }, { 0x1FA80, 0x1FA88 },
+	{ 0x1FA90, 0x1FABD }, { 0x1FABF, 0x1FAC5 }, { 0x1FACE, 0x1FADB }, { 0x1FAE0, 0x1FAE8 },
+	{ 0x1FAF0, 0x1FAF8 },
+};
+
+LOCAL BOOL in_cpranges( CONST CPRANGE *t, INT n, UW c )
 {
-	FONT		*b;
+	INT	lo = 0, hi = n - 1;
+
+	while ( lo <= hi ) {
+		INT	mid = ( lo + hi ) / 2;
+
+		if ( c < t[mid].lo ) hi = mid - 1;
+		else if ( c > t[mid].hi ) lo = mid + 1;
+		else return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether cp, with 'next' after it, is to be shown as an emoji */
+LOCAL BOOL emoji_wanted( UW cp, UW next )
+{
+	if ( next == 0xFE0E ) {
+		return FALSE;
+	}
+	if ( next == 0xFE0F || next == 0x20E3 || ( next >= 0x1F3FB && next <= 0x1F3FF )
+	  || ( cp >= 0x1F1E6 && cp <= 0x1F1FF ) ) {
+		return TRUE;
+	}
+	return in_cpranges(fn_emoji_pres, (INT)( sizeof(fn_emoji_pres) / sizeof(fn_emoji_pres[0]) ), cp);
+}
+
+/* The base faces of f, found by their names once a walk */
+LOCAL void base_find( FONT *f, BASEW *w )
+{
+	CONST UB	*p = f->reg.base;
+	UB		name[FN_NAME_MAX];
+
+	w->nb = 0;
+	while ( *p != 0 && w->nb < BASE_MAX ) {
+		INT	n = 0;
+		FONT	*b;
+
+		while ( *p == ' ' || *p == ',' ) p++;
+		while ( *p != 0 && *p != ',' && n < FN_NAME_MAX - 1 ) name[n++] = *p++;
+		while ( n > 0 && name[n - 1] == ' ' ) n--;
+		name[n] = 0;
+		if ( n == 0 ) {
+			continue;
+		}
+		b = face_named(name, f);
+		if ( b != NULL ) {
+			w->set[w->nb] = FALSE;
+			w->b[w->nb++] = b;
+		}
+	}
+}
+
+/* Base face k set as f is, for the rest of the walk */
+LOCAL FONT *base_use( FONT *f, BASEW *w, INT k )
+{
+	FONT		*b = w->b[k];
 	T_FNSTATE	st;
 
-	if ( f->reg.base[0] == 0 || FT_Get_Char_Index(f->face, (FT_ULong)cp) != 0 ) {
-		return f;
-	}
-	b = ( w->b != NULL ) ? w->b : face_named(f->reg.base, f);
-	if ( b == NULL || FT_Get_Char_Index(b->face, (FT_ULong)cp) == 0 ) {
-		return f;
-	}
-	if ( w->b == NULL ) {
-		w->was.px = b->px;
-		w->was.style = b->style;
-		w->was.xpx = b->xpx;
-		w->was.angle = b->angle;
+	if ( !w->set[k] ) {
+		w->was[k].px = b->px;
+		w->was[k].style = b->style;
+		w->was[k].xpx = b->xpx;
+		w->was[k].angle = b->angle;
 		st.px = f->px;
 		st.style = f->style;
 		st.xpx = f->xpx;
@@ -1710,18 +2208,69 @@ LOCAL FONT *letter_face( FONT *f, UW cp, BASEW *w )
 		if ( state_put(b, &st) < E_OK ) {
 			return f;
 		}
-		w->b = b;
+		w->set[k] = TRUE;
 	}
 	b->angle = f->angle;
 	return b;
 }
 
+LOCAL BOOL has_cp( CONST FONT *f, UW cp )
+{
+	return (BOOL)( FT_Get_Char_Index(f->face, (FT_ULong)cp) != 0 );
+}
+
+LOCAL FONT *letter_face( FONT *f, UW cp, UW next, BASEW *w )
+{
+	BOOL	emoji;
+	INT	k;
+
+	if ( f->reg.base[0] == 0 ) {
+		return f;
+	}
+	emoji = emoji_wanted(cp, next);
+	if ( has_cp(f, cp) && ( !emoji || f->colr != COLR_NONE ) ) {
+		return f;
+	}
+	if ( w->nb < 0 ) {
+		base_find(f, w);
+	}
+	if ( emoji ) {
+		for ( k = 0; k < w->nb; k++ ) {
+			if ( w->b[k]->colr != COLR_NONE && has_cp(w->b[k], cp) ) {
+				return base_use(f, w, k);
+			}
+		}
+		if ( has_cp(f, cp) ) {
+			return f;
+		}
+	}
+	for ( k = 0; k < w->nb; k++ ) {
+		if ( has_cp(w->b[k], cp) ) {
+			return base_use(f, w, k);
+		}
+	}
+	return f;
+}
+
 LOCAL void base_end( BASEW *w )
 {
-	if ( w->b != NULL ) {
-		(void)state_put(w->b, &w->was);
-		w->b = NULL;
+	INT	k;
+
+	for ( k = 0; k < w->nb; k++ ) {
+		if ( w->set[k] ) {
+			(void)state_put(w->b[k], &w->was[k]);
+			w->set[k] = FALSE;
+		}
 	}
+	w->nb = -1;
+}
+
+/* The code point after the one of n bytes at s; 0 at the end */
+LOCAL UW cp_after( CONST UB *s, INT n )
+{
+	INT	m = 1;
+
+	return ( s[n] != '\0' ) ? utf8_next(s + n, &m) : 0;
 }
 
 /* ---------------------------------------------------------------- drawn at a scale */
@@ -1795,7 +2344,10 @@ LOCAL void letter_scaled( INT gid, FONT *f, UW cp, INT x, INT y, INT dx, INT dy,
 	if ( !loose && g != NULL ) {
 		pix = g->pix[phase];
 		if ( pix != NULL && pix->w > 0 && pix->h > 0 ) {
-			if ( pix->gray ) {
+			if ( pix->kind == PX_BGRA ) {
+				(void)dp_put_bgra_dev(gid, x, y, dx + pix->left, dy - pix->top,
+						      (CONST UW *)pix->bm, pix->w, pix->w, pix->h);
+			} else if ( pix->kind == PX_GRAY ) {
 				(void)dp_put_gray_dev(gid, x, y, dx + pix->left, dy - pix->top,
 						      pix->bm, pix->pitch, pix->w, pix->h, colour);
 			} else {
@@ -1825,14 +2377,15 @@ LOCAL INT walk_scaled( INT gid, FONT *f0, INT x, INT y, CONST UB *s, UW colour,
 	BASEW	bw;
 	INT	pen = 0, i = 0;
 
-	bw.b = NULL;
+	bw.nb = -1;
 	while ( s[i] != '\0' ) {
 		UW		cp;
 		INT		n = 1, q;
 		CONST GLYPH	*g;
 
 		cp = utf8_next(s + i, &n);
-		f = letter_face(f0, cp, &bw);
+		f = letter_face(f0, cp, cp_after(s + i, n), &bw);
+		cp = seq_of(f, s + i, cp, n, &n);
 		g = glyph_of(f, fn_id_of(f), cp, FALSE, 0, NULL);
 		if ( g == NULL ) {
 			i += n;
@@ -1886,7 +2439,7 @@ LOCAL INT walk( INT gid, FONT *f0, INT x, INT y, CONST UB *s, UW colour,
 	if ( sc > 100 ) {
 		return walk_scaled(gid, f0, x, y, s, colour, limit, p_fit, sc);
 	}
-	bw.b = NULL;
+	bw.nb = -1;
 	while ( s[i] != '\0' ) {
 		UW		cp;
 		INT		n = 1, q, phase;
@@ -1894,7 +2447,8 @@ LOCAL INT walk( INT gid, FONT *f0, INT x, INT y, CONST UB *s, UW colour,
 		CONST GLYPH	*g;
 
 		cp = utf8_next(s + i, &n);
-		f = letter_face(f0, cp, &bw);
+		f = letter_face(f0, cp, cp_after(s + i, n), &bw);
+		cp = seq_of(f, s + i, cp, n, &n);
 		q = ( pen + ( 1 << ( FN_PHASE_SH - 1 ) ) ) >> FN_PHASE_SH;
 		phase = ( draw && !rec ) ? ( q & ( FN_PHASES - 1 ) ) : 0;
 		g = glyph_of(f, fn_id_of(f), cp, (BOOL)( draw && !rec ), phase, &loose);
@@ -1928,7 +2482,10 @@ LOCAL INT walk( INT gid, FONT *f0, INT x, INT y, CONST UB *s, UW colour,
 				     y - f->face->glyph->bitmap_top, colour);
 				fn_count.put++;
 			} else if ( px != NULL && px->w > 0 && px->h > 0 ) {
-				if ( px->gray ) {
+				if ( px->kind == PX_BGRA ) {
+					dp_put_bgra(gid, at + px->left, y - px->top,
+						    (CONST UW *)px->bm, px->w, px->w, px->h);
+				} else if ( px->kind == PX_GRAY ) {
 					dp_put_gray(gid, at + px->left, y - px->top,
 						    px->bm, px->pitch, px->w, px->h, colour);
 				} else {
@@ -2075,14 +2632,15 @@ LOCAL INT vwalk( INT gid, FONT *f0, INT cx, INT y, CONST UB *s, UW colour )
 	INT	sc = ( gid >= 0 && !rec ) ? dp_scale(gid) : 100;
 	BASEW	bw;
 
-	bw.b = NULL;
+	bw.nb = -1;
 	while ( s[i] != '\0' ) {
 		INT		n = 1, dx = 0, dy = 0, base, adv, q = 0, phase = 0;
 		UW		cp = utf8_next(s + i, &n);
 		BOOL		turned = (BOOL)( keep != 0 ), loose = FALSE;
 		CONST GLYPH	*g;
 
-		f = letter_face(f0, cp, &bw);
+		f = letter_face(f0, cp, cp_after(s + i, n), &bw);
+		cp = seq_of(f, s + i, cp, n, &n);
 		fid = fn_id_of(f);
 		if ( keep == 0 && ( f->style & FN_ST_VERT ) != 0 ) {
 			INT	k = vert_kind(cp);
@@ -2150,7 +2708,10 @@ LOCAL INT vwalk( INT gid, FONT *f0, INT cx, INT y, CONST UB *s, UW colour )
 				     base - f->face->glyph->bitmap_top, colour);
 				fn_count.put++;
 			} else if ( px != NULL && px->w > 0 && px->h > 0 ) {
-				if ( px->gray ) {
+				if ( px->kind == PX_BGRA ) {
+					dp_put_bgra(gid, x + px->left, base - px->top,
+						    (CONST UW *)px->bm, px->w, px->w, px->h);
+				} else if ( px->kind == PX_GRAY ) {
 					dp_put_gray(gid, x + px->left, base - px->top,
 						    px->bm, px->pitch, px->w, px->h, colour);
 				} else {
@@ -2422,11 +2983,15 @@ LOCAL FONT *face_named( CONST UB *name, CONST FONT *not )
  * The first face in use of a kind: one registered with a class is of
  * the kind its class says (the ends of its strokes ornamented, CLS_SERIF,
  * or not) when serif is 0 or 1; any other by a word of its family. serif
- * below zero: by the words alone.
+ * below zero: by the words alone. A face that draws Japanese (has kana)
+ * is taken before one that does not, whatever their order: a face of
+ * Latin letters only, added to draw what another lacks (the base of the
+ * monospace face), is not to become what a general name stands for.
  */
 #define CLS_SERIF	0x6000U
+#define KANA_A		0x3042U		/* あ: a face with it draws Japanese */
 
-LOCAL ID face_with( CONST char *w1, CONST char *w2, INT serif )
+LOCAL ID face_with_of( CONST char *w1, CONST char *w2, INT serif, BOOL kana )
 {
 	INT	i;
 
@@ -2435,6 +3000,9 @@ LOCAL ID face_with( CONST char *w1, CONST char *w2, INT serif )
 		CONST char	*nm;
 
 		if ( !in_use(f) ) {
+			continue;
+		}
+		if ( kana && ( f->face == NULL || FT_Get_Char_Index(f->face, KANA_A) == 0 ) ) {
 			continue;
 		}
 		if ( serif >= 0 && f->reg.cls != 0 ) {
@@ -2450,6 +3018,13 @@ LOCAL ID face_with( CONST char *w1, CONST char *w2, INT serif )
 	}
 
 	return 0;
+}
+
+LOCAL ID face_with( CONST char *w1, CONST char *w2, INT serif )
+{
+	ID	fid = face_with_of(w1, w2, serif, TRUE);
+
+	return ( fid != 0 ) ? fid : face_with_of(w1, w2, serif, FALSE);
 }
 
 /*

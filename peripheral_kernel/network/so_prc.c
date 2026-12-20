@@ -16,7 +16,10 @@
  *	process leaves open is closed when it ends (knl_so_prc_end). Every
  *	buffer is checked to lie in the process's own pages before the
  *	stack is given it. The interface itself -- a fixed address, or
- *	asking the network for one -- is set by administrators only.
+ *	asking the network for one -- is set by administrators only, and
+ *	so is a port below net.ipv4.ip_unprivileged_port_start (a setting
+ *	given at start-up, 1024 unless it says otherwise), so that a
+ *	program of a user cannot stand in for the machine's own services.
  *
  *	The structures are the so_ calls' own (include/ts/so.h; include/ts/
  *	soapp.h is the process's side of them), so the calls pass them
@@ -25,12 +28,14 @@
  *	inside UACCESS (PAN). What is looked at here first is copied in.
  */
 
+#include "kernel.h"
 #include <tk/tkernel.h>
 #include "tstdlib.h"
 #include <ts/so.h>
 #include <ts/svc.h>
 #include <ts/proc.h>
 #include "obj/obj.h"
+#include <ts/board.h>
 #include "cpu_uaccess.h"
 
 #define ADDR_MAX	128		/* bytes of an address the calls take */
@@ -307,11 +312,41 @@ LOCAL ER svc_so_close( INT s )
 	return mine(s) ? so_close(s) : E_ID;
 }
 
+/* The first port a process of a user may bind; below it administrators only */
+LOCAL INT priv_port( void )
+{
+	static INT	start = -1;
+	UB		v[8];
+	INT		k = 0, i;
+
+	if ( start >= 0 ) {
+		return start;
+	}
+	if ( knl_bootarg(knl_bootargs, "net.ipv4.ip_unprivileged_port_start", v, sizeof(v)) ) {
+		for ( i = 0; v[i] >= '0' && v[i] <= '9' && k <= 65536; i++ ) k = k * 10 + ( v[i] - '0' );
+		start = ( i > 0 && k <= 65536 ) ? k : 1024;
+	} else {
+		start = 1024;
+	}
+	return start;
+}
+
 LOCAL ER svc_so_bind( INT s, CONST struct sockaddr *name, socklen_t namelen )
 {
+	UB	a[ADDR_MAX];
+	UINT	port;
+
 	if ( !mine(s) ) return E_ID;
 	if ( !addr_in(name, namelen) ) return E_MACV;
-	return UACCESS(so_bind(s, name, namelen));
+	/* copied in: the port looked at is the one bound */
+	UACCESS_DO(knl_memcpy(a, name, (SZ)namelen));
+	if ( namelen >= 4 && ( a[1] == AF_INET || a[1] == AF_INET6 ) ) {
+		port = ( (UINT)a[2] << 8 ) | a[3];
+		if ( port != 0 && (INT)port < priv_port() && !admin() ) {
+			return E_OACV;
+		}
+	}
+	return so_bind(s, (CONST struct sockaddr *)a, namelen);
 }
 
 LOCAL ER svc_so_connect( INT s, CONST struct sockaddr *name, socklen_t namelen )
@@ -472,8 +507,7 @@ LOCAL INT poll_list( struct pollfd *fds, struct pollfd *k, INT nfds, TMO tmout )
 }
 
 /*
- * The list may be as long as the process's limit, as Linux's poll takes
- * up to RLIMIT_NOFILE: a short one is taken in on the stack, a longer one
+ * The list may be as long as the process's limit of sockets: a short one is taken in on the stack, a longer one
  * into memory of its own for the call.
  */
 LOCAL INT svc_so_poll( struct pollfd *fds, INT nfds, TMO tmout )
@@ -517,7 +551,7 @@ EXPORT void knl_so_prc_first( INT *p_cur, INT *p_max )
 
 /*
  * The sockets the process may hold (include/ts/soapp.h). The hard limit
- * goes up only for an administrator, as Linux's only for CAP_SYS_RESOURCE.
+ * goes up only for an administrator.
  */
 LOCAL ER svc_so_getlimit( INT *p_cur, INT *p_max )
 {
@@ -656,9 +690,8 @@ LOCAL ER svc_so_getobj( INT s, TS_UUID *p_uuid )
  * configuration changes: the interface's IPv4 address, mask or gateway,
  * the name servers, IPv6's addresses, router or name servers (knl_so_netchg,
  * called by the stack, DHCP, the router advertisements' task and the
- * settings). A program waits for it to move with so_netwait, as a Linux
- * program reads its netlink socket: the browser drops its connections and
- * the names it holds when it moves (docs/tessronos 9.3.5).
+ * settings). A program waits for it to move with so_netwait: the browser drops its connections and
+ * the names it holds when it moves (docs/design 9.3.5).
  *
  * A waiter takes a bit of nc_flg of its own and knl_so_netchg sets the
  * bits of every waiter, so that one is let go however close to the change
@@ -675,6 +708,7 @@ EXPORT void knl_so_netchg( void )
 {
 	UW	used;
 
+	knl_so_etc_kick();		/* /etc/resolv.conf says the name servers there are now */
 	(void)__atomic_add_fetch(&nc_gen, 1, __ATOMIC_SEQ_CST);
 	used = __atomic_load_n(&nc_used, __ATOMIC_SEQ_CST);
 	if ( used != 0 && nc_flg > 0 ) {

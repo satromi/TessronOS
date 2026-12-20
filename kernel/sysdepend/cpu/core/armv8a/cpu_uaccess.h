@@ -22,7 +22,7 @@
 #include <sys/sysdef.h>
 
 /*
- * Privileged Access Never (docs/tessronos/04-kernel.md 4.6.1). On a
+ * Privileged Access Never (docs/design/04-kernel.md 4.6.1). On a
  * processor that has PAN (ID_AA64MMFR1_EL1.PAN), PSTATE.PAN is set from
  * the start and by every exception taken to EL1 (SCTLR_EL1.SPAN clear):
  * a load or store of the kernel's to a page EL0 may reach faults, and

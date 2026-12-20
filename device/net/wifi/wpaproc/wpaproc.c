@@ -38,10 +38,12 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/proc.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
+#include <ts/sysnote.h>
 #include "obj/obj.h"
 #include "wpa_glue.h"
 #include "wpaproc.h"
@@ -73,10 +75,10 @@ LOCAL UB		up[WPP_MAX] __attribute__((aligned(8)));
 LOCAL volatile INT	up_len;
 LOCAL UW		seq;		/* the number of the call there is */
 LOCAL volatile BOOL	ever_ready;	/* a process has said HELLO since the system started */
-LOCAL ID		lock_sem;	/* the slots, between the caller and the process's task */
+LOCAL ID		lock_sem;	/* the slots, between the caller and the process's task: a mutex (TA_INHERIT) */
 
-LOCAL void slot_lock( void )   { (void)tk_wai_sem(lock_sem, 1, TMO_FEVR); }
-LOCAL void slot_unlock( void ) { (void)tk_sig_sem(lock_sem, 1); }
+LOCAL void slot_lock( void )   { (void)tk_loc_mtx(lock_sem, TMO_FEVR); }
+LOCAL void slot_unlock( void ) { (void)tk_unl_mtx(lock_sem); }
 
 /* The semaphore emptied: what an earlier call or process left signalled */
 LOCAL void drain( ID sem )
@@ -150,7 +152,7 @@ LOCAL ER c_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size, 
 		if ( h->ret != WPP_VERSION ) return E_PAR;
 		state = S_READY;
 		ever_ready = TRUE;
-		tm_printf((UB *)"wpa: the supplicant (pid %d) is ready\n", (INT)sup_pid);
+		DLOG(WIFI, (UB *)"wpa: the supplicant (pid %d) is ready\n", (INT)sup_pid);
 	} else if ( h->kind == WPP_RET || h->kind == WPP_CB ) {
 		slot_lock();
 		if ( h->seq == seq ) {
@@ -188,6 +190,7 @@ LOCAL void w_task( INT stacd, void *exinf )
 	ID	vol, pid;
 	INT	wait_s = 1, i;
 	ER	er;
+	BOOL	told = FALSE;		/* the person told that it could not be started */
 
 	(void)stacd;
 	(void)exinf;
@@ -211,9 +214,16 @@ LOCAL void w_task( INT stacd, void *exinf )
 		}
 		if ( pid <= 0 ) {
 			state = S_AWAY;
-			tm_printf((UB *)"wpa: the supplicant could not be started (%d), again in %d s\n",
+			DLOG(WIFI, (UB *)"wpa: the supplicant could not be started (%d), again in %d s\n",
 				  (INT)pid, wait_s);
+			if ( vol > 0 && !told ) {	/* its program there, and the process not made */
+				knl_sys_note(SN_ERROR, "wifi.supplicant", NULL, NULL, "Ｗｉ－Ｆｉの認証のプログラムを起動できません",
+					     "パスワードのあるＷｉ－Ｆｉに接続できません。\n"
+					     "コンピュータを再起動してください。");
+				told = TRUE;
+			}
 		} else {
+			told = FALSE;
 			sup_pid = pid;
 			(void)tk_get_otm(&t0);
 			/* its end waited for; one that does not answer, or does not say HELLO, ended */
@@ -231,7 +241,7 @@ LOCAL void w_task( INT stacd, void *exinf )
 			(void)tk_sig_sem(up_sem, 1);		/* a caller waiting gives up now */
 			(void)tk_get_otm(&t1);
 			if ( (UD)( t1.lo - t0.lo ) >= 60000 ) wait_s = 1;
-			tm_printf((UB *)"wpa: the supplicant (pid %d) ended (%d%s), started again in %d s\n",
+			DLOG(WIFI, (UB *)"wpa: the supplicant (pid %d) ended (%d%s), started again in %d s\n",
 				  (INT)pid, ( er >= E_OK ) ? ps.exitcd : (INT)er, hung ? ", it did not answer" : "",
 				  wait_s);
 		}
@@ -262,11 +272,10 @@ LOCAL BOOL wpp_make( void )
 	cs.maxsem = 1;
 	dn_sem = tk_cre_sem(&cs);
 	up_sem = tk_cre_sem(&cs);
-	cs.isemcnt = 1;
-	lock_sem = tk_cre_sem(&cs);
+	lock_sem = tk_cre_mtx(&cm);
 	if ( call_mtx <= 0 || dn_sem <= 0 || up_sem <= 0 || lock_sem <= 0
 	  || knl_obdev_add((CONST UB *)"wpasup", NULL, &c_ops, NULL, &chan_uuid) < E_OK ) {
-		tm_putstring((UB *)"wpa: no room for the supplicant's way\n");
+		DLOG(WIFI, (UB *)"wpa: no room for the supplicant's way\n");
 		wpp_init = 3;
 		return FALSE;
 	}
@@ -341,7 +350,7 @@ EXPORT int wpp_k_xchg( unsigned char *buf, int len )
 	up_len = 0;
 	slot_unlock();
 	if ( n < 0 && state == S_READY ) {
-		tm_printf((UB *)"wpa: the supplicant did not answer in %d ms\n", WPP_ANSWER_MS);
+		DLOG(WIFI, (UB *)"wpa: the supplicant did not answer in %d ms\n", WPP_ANSWER_MS);
 		hung = TRUE;
 		state = S_AWAY;
 	}

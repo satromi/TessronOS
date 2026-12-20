@@ -1,0 +1,40 @@
+# 入力の振り分け (design 10.11.2), for tools/ui_run.py: while a menu of the desktop's own is
+# up (the second button in its window BTRON, a loop of its own that reads its input), the
+# frame of a program's window is still worked by the window layer: the window of 基本文章編集
+# running as a process is carried by its band, and the press that does it puts the menu away.
+# Then a figure with a link to a sheet is opened with 仮身一覧 running as a process (xmlopen:
+# its window at 100,60, the link at 190,107), and with a question of the desktop's own up
+# (dtpanel) it opens its menu on the link and asks the desktop how the link stands
+# (DT_RQ_LINK_STATE) and 実行's list: the desktop answers from the loop that waits for its panel.
+# BTRON stands at 0,0 to 350,225; 基本文章編集 opens at 100,100 to 700,500, its band at y 113.
+mkbig doc 30
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 30
+wait 800
+win 基本文章編集
+want ok 100 100 700 500
+click 300 60 1
+wait 600
+shot see_menu
+drag 600 113 660 153
+wait 600
+win 基本文章編集
+want ok 160 140 760 540
+shot see_moved
+xml <tad version="1.0" encoding="UTF-8"><figure>
+xml <link id="019b54a4-6ccf-72f7-e320-c98e4a0bab4e_0.xtad" vobjid="01a0d8c3-2500-7021-9a10-c1d2e3f40c31"
+xml vobjleft="10" vobjtop="10" vobjright="160" vobjbottom="29" height="19" chsz="14" frcol="#000000"
+xml chcol="#000000" tbcol="#e1f2f9" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true"/>
+xml </figure></tad>
+xmlopen 依頼の元
+wait 1500
+win 依頼の元
+logmark
+dtpanel 8000
+click 190 107 1
+expectsincein 5 short requests answered while a menu or a panel of its own is up
+wait 500
+shot see_short
+key 29
+absent !OACV!

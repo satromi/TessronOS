@@ -10,7 +10,7 @@
 /*
  *	igt12_fmt.c (x64 PC, IGT12=1 only)
  *	The formats of the 12th generation's execlists, which differ from the
- *	9th's (docs/tessronos/13-gpu.md 13.11.16):
+ *	9th's (docs/design/13-gpu.md 13.11.16):
  *
  *	  - a context's descriptor carries its engine's class and instance
  *	    beside the context number

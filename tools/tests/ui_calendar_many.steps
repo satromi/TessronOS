@@ -1,0 +1,147 @@
+# 予定表 (design 11.10) with more links in a month than its tables once held (256), for
+# tools/ui_run.py. A figure of 50 links to 仮身サンプル (xmlbig) is opened with 基本図形編集,
+# all its links taken and copied to the tray; in 予定表, 2026/12 is chosen and the tray pasted
+# 12 times: 600 links, the month's record written whole after each paste. Shown again
+# (the next month and back) it reads 600; one more paste (650) taken back (取消, from the edit
+# menu) leaves 600, read back so; closed and opened again, 2026/12 reads 600.
+# Keys with Ctrl (01): A 04, C 06, V 19, E 08.
+mkbig fig 1 0
+xml <tad version="1.0" encoding="UTF-8"><figure>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="80" vobjright="150" vobjbottom="99"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="80" vobjright="300" vobjbottom="99"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="80" vobjright="450" vobjbottom="99"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="80" vobjright="600" vobjbottom="99"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="80" vobjright="750" vobjbottom="99"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="110" vobjright="150" vobjbottom="129"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="110" vobjright="300" vobjbottom="129"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="110" vobjright="450" vobjbottom="129"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="110" vobjright="600" vobjbottom="129"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="110" vobjright="750" vobjbottom="129"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="140" vobjright="150" vobjbottom="159"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="140" vobjright="300" vobjbottom="159"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="140" vobjright="450" vobjbottom="159"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="140" vobjright="600" vobjbottom="159"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="140" vobjright="750" vobjbottom="159"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="170" vobjright="150" vobjbottom="189"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="170" vobjright="300" vobjbottom="189"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="170" vobjright="450" vobjbottom="189"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="170" vobjright="600" vobjbottom="189"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="170" vobjright="750" vobjbottom="189"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="200" vobjright="150" vobjbottom="219"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="200" vobjright="300" vobjbottom="219"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="200" vobjright="450" vobjbottom="219"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="200" vobjright="600" vobjbottom="219"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="200" vobjright="750" vobjbottom="219"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="230" vobjright="150" vobjbottom="249"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="230" vobjright="300" vobjbottom="249"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="230" vobjright="450" vobjbottom="249"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="230" vobjright="600" vobjbottom="249"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="230" vobjright="750" vobjbottom="249"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="260" vobjright="150" vobjbottom="279"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="260" vobjright="300" vobjbottom="279"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="260" vobjright="450" vobjbottom="279"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="260" vobjright="600" vobjbottom="279"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="260" vobjright="750" vobjbottom="279"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="290" vobjright="150" vobjbottom="309"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="290" vobjright="300" vobjbottom="309"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="290" vobjright="450" vobjbottom="309"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="290" vobjright="600" vobjbottom="309"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="290" vobjright="750" vobjbottom="309"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="320" vobjright="150" vobjbottom="339"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="320" vobjright="300" vobjbottom="339"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="320" vobjright="450" vobjbottom="339"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="320" vobjright="600" vobjbottom="339"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="320" vobjright="750" vobjbottom="339"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="10" vobjtop="350" vobjright="150" vobjbottom="369"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="160" vobjtop="350" vobjright="300" vobjbottom="369"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="310" vobjtop="350" vobjright="450" vobjbottom="369"/>
+xml <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="460" vobjtop="350" vobjright="600" vobjbottom="369"/> <link id="019a4370-3819-79a2-9758-881e1e0de90a_0.xtad" vobjleft="610" vobjtop="350" vobjright="750" vobjbottom="369"/>
+xml </figure></tad>
+xmlbig
+logmark
+pfig big
+expectsincein 60 figure: opened 画用紙 shapes 50 links 50
+wait 500
+logmark
+key 04 01
+expectsincein 30 figure: shapes 50 picked 50
+logmark
+key 06 01
+expectsincein 30 figure: copied to the tray 50
+logmark
+key 08 01
+expectsincein 30 figure: closed
+logmark
+open 019d6f00-1a2b-7c3d-8e4f-a1b2c3d4e5f6
+expectsince calendar: ready
+wait 800
+win 予定表
+click 425 148
+wait 500
+text 202612
+key 28
+expectsince calendar: month 2026/12 links 0
+wait 500
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+wait 1000
+shot cal_many_600
+logmark
+click 300 148
+expectsincein 60 calendar: month 2027/01
+logmark
+click 160 148
+expectsincein 60 calendar: month 2026/12 links 600
+wait 500
+logmark
+key 19 01
+expectsincein 60 calendar: pasted 50
+wait 1000
+click 720 620 1
+wait 2000
+move 740 640
+wait 1500
+move 760 646
+wait 1500
+shot cal_many_edit
+move 820 646
+wait 1500
+move 830 666
+wait 1000
+logmark
+click 830 666
+expectsincein 60 calendar: undone
+wait 500
+logmark
+click 300 148
+expectsincein 60 calendar: month 2027/01
+logmark
+click 160 148
+expectsincein 60 calendar: month 2026/12 links 600
+wait 500
+logmark
+key 08 01
+expectsincein 60 calendar: closed
+logmark
+open 019d6f00-1a2b-7c3d-8e4f-a1b2c3d4e5f6
+expectsince calendar: ready
+wait 800
+click 425 148
+wait 500
+text 202612
+key 28
+expectsincein 60 calendar: month 2026/12 links 600
+wait 1000
+shot cal_many_reopened
+# nothing it did was refused for want of a right
+absent !OACV!

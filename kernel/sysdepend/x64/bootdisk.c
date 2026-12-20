@@ -21,6 +21,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -291,7 +292,7 @@ EXPORT BOOL knl_bootdisk_find( CONST T_BOOTINFO *bi, TMO tmo )
 			name_of(knl_bootvol_name, (CONST char *)cands[i], esp);
 			if ( sys >= 0 ) name_of(knl_sysvol_name, (CONST char *)cands[i], sys);
 			if ( log >= 0 ) name_of(knl_logvol_name, (CONST char *)cands[i], log);
-			tm_printf((UB *)"bootdisk: started from %s: EFI system partition %s, system volume %s, records %s\n",
+			DLOG(FS, (UB *)"bootdisk: started from %s: EFI system partition %s, system volume %s, records %s\n",
 				  (char *)cands[i], knl_bootvol_name, ( sys >= 0 ) ? (char *)knl_sysvol_name : "(none)",
 				  ( log >= 0 ) ? (char *)knl_logvol_name : "(none)");
 			tm_sprintf((UB *)knl_bootdisk_note, (UB *)"disk %s, ESP %s, system volume %s, after %d ms",
@@ -341,7 +342,7 @@ EXPORT BOOL knl_bootdisk_again( void )
 		} else {
 			knl_logvol_name[0] = '\0';
 		}
-		tm_printf((UB *)"bootdisk: the disk started from is back as %s: EFI system partition %s,"
+		DLOG(FS, (UB *)"bootdisk: the disk started from is back as %s: EFI system partition %s,"
 			  " system volume %s, records %s\n", (char *)cands[i], knl_bootvol_name,
 			  ( sys >= 0 ) ? (char *)knl_sysvol_name : "(none)",
 			  ( log >= 0 ) ? (char *)knl_logvol_name : "(none)");

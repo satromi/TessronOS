@@ -63,6 +63,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -266,7 +267,7 @@ LOCAL void tell_msrs( void )
 		k += tm_sprintf((UB *)t + k, (CONST UB *)"the cores' current limit none; ");
 	}
 	k += tm_sprintf((UB *)t + k, (CONST UB *)"the limits' reasons: cores %x, GT %x (0: none)\n", msr_plr_core, msr_plr_gfx);
-	tm_printf((UB *)"%s", t);
+	DLOG(SYS, (UB *)"%s", t);
 
 	cpuid(6, 0, &a, &b, &c, &d);
 	k = tm_sprintf((UB *)t, (CONST UB *)"therm: start: thermal status of this core %s%s, of the package %s%s", s_ts,
@@ -292,7 +293,7 @@ LOCAL void tell_msrs( void )
 		(void)shown(MSR_HWP_REQUEST, &v, s_req);
 		k += tm_sprintf((UB *)t + k, (CONST UB *)"; HWP on, capabilities %s, request %08x%s", s_cap, (UW)( v >> 32 ), s_req);
 	}
-	tm_printf((UB *)"%s\n", t);
+	DLOG(SYS, (UB *)"%s\n", t);
 }
 
 /* A device's trip points: the methods there are, side effects none (_TMP is not among them) */
@@ -321,9 +322,9 @@ LOCAL void tell_acpi( void )
 		k += item(t + k, d, "_TC1", FALSE);
 		k += item(t + k, d, "_TC2", FALSE);
 		k += item(t + k, d, "_TSP", FALSE);
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 	}
-	if ( i == 0 ) tm_printf((UB *)"therm: no thermal zone\n");
+	if ( i == 0 ) DLOG(SYS, (UB *)"therm: no thermal zone\n");
 
 	d = knl_acpica_device("INT3400", 0);
 	if ( d != NULL && knl_acpica_path(d, path, sizeof(path)) == 0 ) {
@@ -343,7 +344,7 @@ LOCAL void tell_acpi( void )
 	/* every sensor: the line said and another begun when it is full */
 	for ( i = 0; ( d = knl_acpica_device("INT3403", i) ) != NULL; i++ ) {
 		if ( k > LINE - 200 ) {
-			tm_printf((UB *)"%s\n", t);
+			DLOG(SYS, (UB *)"%s\n", t);
 			k = tm_sprintf((UB *)t, (CONST UB *)"therm: DPTF (more)");
 		}
 		if ( knl_acpica_path(d, path, sizeof(path)) != 0 ) path[0] = '\0';
@@ -351,7 +352,7 @@ LOCAL void tell_acpi( void )
 		k += trips(t + k, d);
 	}
 	k += ec_text(t + k);
-	tm_printf((UB *)"%s\n", t);
+	DLOG(SYS, (UB *)"%s\n", t);
 }
 
 /* ---------------------------------------------------------------- the DPTF passive table */
@@ -568,14 +569,14 @@ LOCAL void dptf_setup( void )
 
 	ietm = knl_acpica_device("INT3400", 0);
 	if ( ietm == NULL || knl_acpica_path(ietm, path, sizeof(path)) != 0 ) {
-		tm_printf((UB *)"therm: DPTF policy: no manager (INT3400)\n");
+		DLOG(SYS, (UB *)"therm: DPTF policy: no manager (INT3400)\n");
 		return;
 	}
 	/* every UUID the manager lists, read again with room for them all when there were more */
 	for ( i = 16; ; i = n ) {
 		u = (UB (*)[16])Kmalloc(sizeof(UB) * 16 * (SZ)i);
 		if ( u == NULL ) {
-			tm_printf((UB *)"therm: DPTF policy: no memory for %d UUIDs: not used\n", i);
+			DLOG(SYS, (UB *)"therm: DPTF policy: no memory for %d UUIDs: not used\n", i);
 			return;
 		}
 		n = knl_acpica_uuids(ietm, "IDSP", u, i);
@@ -585,7 +586,7 @@ LOCAL void dptf_setup( void )
 	if ( n > i ) n = i;
 	if ( n < 0 || !uuid_listed(u, n, uuid_passive2) ) {
 		Kfree(u);
-		tm_printf((UB *)"therm: DPTF policy: %s does not list the passive policy 2 (IDSP, %d UUIDs): not used\n", path, n);
+		DLOG(SYS, (UB *)"therm: DPTF policy: %s does not list the passive policy 2 (IDSP, %d UUIDs): not used\n", path, n);
 		return;
 	}
 	if ( uuid_listed(u, n, uuid_passive1) ) {
@@ -593,7 +594,7 @@ LOCAL void dptf_setup( void )
 		char			ds[1][32];
 
 		if ( knl_acpica_pkg(ietm, "_TRT", dummy, ds, 0) >= 0 || knl_acpica_pkg(ietm, "_ART", dummy, ds, 0) >= 0 ) {
-			tm_printf((UB *)"therm: DPTF policy: %s has _TRT or _ART for the passive policy 1: not used\n", path);
+			DLOG(SYS, (UB *)"therm: DPTF policy: %s has _TRT or _ART for the passive policy 1: not used\n", path);
 			Kfree(u);
 			return;
 		}
@@ -604,7 +605,7 @@ LOCAL void dptf_setup( void )
 		t = (TSACPI_PSVT *)Kmalloc(sizeof(TSACPI_PSVT) * (SZ)i);
 		row = (PSVROW *)Kcalloc((SZ)i, sizeof(PSVROW));
 		if ( t == NULL || row == NULL ) {
-			tm_printf((UB *)"therm: DPTF policy: no memory for a PSVT of %d rows: not used\n", i);
+			DLOG(SYS, (UB *)"therm: DPTF policy: no memory for a PSVT of %d rows: not used\n", i);
 			if ( t != NULL ) Kfree(t);
 			if ( row != NULL ) Kfree(row);
 			row = NULL;
@@ -617,7 +618,7 @@ LOCAL void dptf_setup( void )
 		row = NULL;
 	}
 	if ( n <= 0 ) {
-		tm_printf((UB *)"therm: DPTF policy: %s has no PSVT of revision 2: not used\n", path);
+		DLOG(SYS, (UB *)"therm: DPTF policy: %s has no PSVT of revision 2: not used\n", path);
 		Kfree(t);
 		Kfree(row);
 		row = NULL;
@@ -632,11 +633,11 @@ LOCAL void dptf_setup( void )
 		if ( knl_acpica_path(t[i].target, w->name, sizeof(w->name)) != 0 ) w->name[0] = '\0';
 		s = last_name(src);
 		if ( knl_strcmp(s, "B0D4") != 0 && knl_strcmp(s, "B0DB") != 0 && knl_strcmp(s, "TCPU") != 0 ) {
-			tm_printf((UB *)"therm: DPTF policy: PSVT row %d of %s: not the processor, left out\n", i + 1, src);
+			DLOG(SYS, (UB *)"therm: DPTF policy: PSVT row %d of %s: not the processor, left out\n", i + 1, src);
 			continue;
 		}
 		if ( t[i].limit_str[0] != '\0' || t[i].limit == 0 ) {
-			tm_printf((UB *)"therm: DPTF policy: PSVT row %d: a limit of \"%s\" (no power), left out\n", i + 1, t[i].limit_str);
+			DLOG(SYS, (UB *)"therm: DPTF policy: PSVT row %d: a limit of \"%s\" (no power), left out\n", i + 1, t[i].limit_str);
 			continue;
 		}
 		c = (INT)t[i].temp - 2732;
@@ -646,7 +647,7 @@ LOCAL void dptf_setup( void )
 		w->period_s = (UW)( t[i].sample_period / 10 );
 		w->limit_uw = t[i].limit * 1000ULL;
 		w->read_mc = (INT)0x80000000;
-		tm_printf((UB *)"therm: DPTF policy: PSVT row %d: %s at %d C or more: PL1 %d mW (sample period %d s; "
+		DLOG(SYS, (UB *)"therm: DPTF policy: PSVT row %d: %s at %d C or more: PL1 %d mW (sample period %d s; "
 			  "priority %d, step %d and coefficients %d/%d not used)\n", i + 1, w->name, c,
 			  (INT)t[i].limit, (INT)w->period_s, (INT)t[i].priority, (INT)t[i].step,
 			  (INT)t[i].limit_coeff, (INT)t[i].unlimit_coeff);
@@ -655,7 +656,7 @@ LOCAL void dptf_setup( void )
 	Kfree(t);
 	if ( nrow == 0 ) return;
 	if ( !has_rapl ) {
-		tm_printf((UB *)"therm: DPTF policy: no RAPL on this processor: the table not used\n");
+		DLOG(SYS, (UB *)"therm: DPTF policy: no RAPL on this processor: the table not used\n");
 		nrow = 0;
 		return;
 	}
@@ -674,7 +675,7 @@ LOCAL void dptf_setup( void )
 	pl.locked = (BOOL)( ( v & ( 1ULL << 63 ) ) != 0 );
 	pl.en_at_start = (BOOL)( ( v & ( 1ULL << 15 ) ) != 0 );
 	pl.win_at_start = (UW)( ( v >> 17 ) & 0x7f );
-	tm_printf((UB *)"therm: DPTF policy: %d rows, the sensors read every %d s; PL1 most %d mW (thermal design %d mW, "
+	DLOG(SYS, (UB *)"therm: DPTF policy: %d rows, the sensors read every %d s; PL1 most %d mW (thermal design %d mW, "
 		      "PL1 %d mW), least %d mW%s\n", nrow, POLL_S, (INT)( pl.min_state / 1000 ), (INT)( spec / 1000 ),
 		      (INT)( uw_of(v) / 1000 ), (INT)( pl.max_state / 1000 ), pl.locked ? "; PL1 locked: nothing written" : "");
 }
@@ -801,7 +802,7 @@ LOCAL void therm_task( INT stacd, void *exinf )
 	k = tm_sprintf((UB *)t, (CONST UB *)"therm: at %d s: ", (INT)( t0 / 1000 ));
 	st_put(t, &k, last);
 	k += tm_sprintf((UB *)t + k, (CONST UB *)"; package %d C, thermal status %08x", temp_now(), (UW)pkg);
-	tm_printf((UB *)"%s\n", t);
+	DLOG(SYS, (UB *)"%s\n", t);
 	for ( ;; ) {
 		(void)tk_dly_tsk(1000);
 		s = state_now(&pkg);
@@ -827,7 +828,7 @@ LOCAL void therm_task( INT stacd, void *exinf )
 						deg, (UW)pkg, (UW)( rd_if(msr_plr_core) & 0xffff ),
 						(UW)( rd_if(msr_plr_gfx) & 0xffff ));
 				k += ec_text(t + k);
-				tm_printf((UB *)"%s\n", t);
+				DLOG(SYS, (UB *)"%s\n", t);
 				n_chg++;
 			} else {
 				chg_lost++;
@@ -847,17 +848,17 @@ LOCAL void therm_task( INT stacd, void *exinf )
 		if ( has_ptm ) wrmsr(MSR_PKG_THERM_STATUS, 0);
 		k += zones_text(t + k);
 		k += power_text(t + k);
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 		/* the idle states, the clock and the power limit over the same seconds */
 		k = tm_sprintf((UB *)t, (CONST UB *)"therm: power at %d s", (INT)( now / 1000 ));
 		k += knl_cpuidle_text(t + k);
 		k += knl_hwp_text(t + k);
 		k += dptf_text(t + k);
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 		/* what woke the processors, how much each slept, and the tasks that ran the most */
 		k = tm_sprintf((UB *)t, (CONST UB *)"therm: wake at %d s", (INT)( now / 1000 ));
 		k += knl_cpuidle_wake_text(t + k);
-		tm_printf((UB *)"%s\n", t);
+		DLOG(SYS, (UB *)"%s\n", t);
 		e0 = e;
 		knl_memset(on, 0, sizeof(on));
 		sec = 0;
@@ -914,7 +915,7 @@ EXPORT void knl_acpi_therm_start( void )
 	if ( dptf_on ) {
 		dptf_setup();
 	} else {
-		tm_printf((UB *)"therm: the DPTF passive table not used, the sensors' _TMP not read (thermdptf=1 turns it on)\n");
+		DLOG(SYS, (UB *)"therm: the DPTF passive table not used, the sensors' _TMP not read (thermdptf=1 turns it on)\n");
 	}
 	knl_memset(&ct, 0, sizeof(ct));
 	ct.tskatr = TA_HLNG | TA_RNG0;

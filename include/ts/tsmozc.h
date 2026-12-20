@@ -156,6 +156,25 @@ void tsmozc_flush(void);
 int tsmozc_words(const char *tsv, unsigned long size);
 
 /*
+ * The person's settings of the conversion, whole, in place of what was
+ * set: lines of "name<TAB>value", UTF-8, as the person's dictionary
+ * object keeps them (ts/udic.h, UD_REC_CONF). A name of mozc's
+ * configuration (config.proto) sets that, and the engine's own names
+ * what is not mozc's: list_after, the 変換 press that offers the
+ * candidate list (0 never), and roman_table, the romaji table (0
+ * mozc's own, 1 the same with a lone "n" before "n" made ん). What is
+ * not named keeps the engine's default; a name not known is passed
+ * over. 0, or below 0 when the engine is not there.
+ */
+int tsmozc_config(const char *text, unsigned long size);
+
+/*
+ * What the engine has learnt from the conversions and the predictions
+ * forgotten, and its learning files written down empty: 0, or below 0.
+ */
+int tsmozc_clear(void);
+
+/*
  * What the engine asks of the system (application/kconv supplies them).
  * Its C library's system calls are built on these: memory, the clock,
  * files, and where its output and its end go. Paths are as the engine

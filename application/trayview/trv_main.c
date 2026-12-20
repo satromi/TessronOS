@@ -10,7 +10,7 @@
 /*
  *	trv_main.c
  *	トレー: the accessory that shows everything in the tray, running as
- *	a process (docs/tessronos/11-desktop.md 11.27)
+ *	a process (docs/design/11-desktop.md 11.27)
  *
  *	The window's work area is the panel of the data box (SYSDEF_BOX_TRAYV):
  *	tags standing one under another down its left side (down="true"), a
@@ -69,6 +69,8 @@
 #include <ts/obatr.h>
 #include <ts/sysdef.h>
 #include <ts/uuid.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define KEY_1		0x1E
 #define KEY_0		0x27
@@ -123,7 +125,8 @@ static struct {
 	BOOL		tags;		/* 付せん表示 */
 	INT		level;		/* the level shown, 0 when the tray is empty */
 	INT		nlevel;
-	UB		kind[TR_LEVELS + 1];
+	UB		*kind;		/* [1..ntag]: what each level holds (malloc) */
+	INT		ntag;		/* tags: the levels the tray keeps */
 	UW		sig;		/* what the tray was, when the panel was built */
 	UD		looked;		/* when, in ms */
 	T_DPRECT	box;		/* where the set is drawn */
@@ -136,42 +139,53 @@ static void say( CONST char *s )
 	char	line[TV_TEXT + 32];
 
 	snprintf(line, sizeof(line), "trayview: %s\n", s);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 /* ---------------------------------------------------------------- the tray */
 
 /* Everything that says the tray changed, in one word */
-static UW tray_sig( CONST T_TRSTS *s )
+static UW tray_sig( CONST T_TRSTSV *s )
 {
 	UW	h = 2166136261U;
 	INT	i, k;
 
 	h = ( h ^ (UW)s->nlevel ) * 16777619U;
 	h = ( h ^ (UW)s->hand ) * 16777619U;
-	for ( i = 1; i <= TR_LEVELS; i++ ) {
-		CONST T_TRSET	*t = &s->set[i];
+	h = ( h ^ (UW)s->levels ) * 16777619U;
+	for ( i = 1; i <= s->nlevel; i++ ) {
+		CONST T_TRSETV	*t = &s->set[i];
+		CONST UB	*nm = TR_STSV_NAME(s, i);
 
 		h = ( h ^ (UW)t->nrec ) * 16777619U;
 		h = ( h ^ (UW)t->kinds ) * 16777619U;
 		h = ( h ^ (UW)t->time ) * 16777619U;
 		h = ( h ^ (UW)( t->time >> 32 ) ) * 16777619U;
-		for ( k = 0; k < TR_NAME_MAX && t->name[k] != 0; k++ ) {
-			h = ( h ^ t->name[k] ) * 16777619U;
+		for ( k = 0; k < t->namelen; k++ ) {
+			h = ( h ^ nm[k] ) * 16777619U;
 		}
 	}
 	return h;
 }
 
-static T_TRSTS *tray_now( void )
+/*
+ * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
+ * said it takes, again while a set put in meanwhile makes it more
+ */
+static T_TRSTSV *tray_now( void )
 {
-	T_TRSTS	*s = (T_TRSTS *)malloc(sizeof(T_TRSTS));
+	T_TRSTSV	*s;
+	ER		n = tr_get_stsv(NULL, 0), got;
 
-	if ( s != NULL && tr_get_sts(s) < E_OK ) {
+	while ( n > 0 ) {
+		s = malloc((size_t)n);
+		if ( s == NULL ) return NULL;
+		got = tr_get_stsv(s, n);
+		if ( got >= E_OK && got <= n ) return s;
 		free(s);
-		s = NULL;
+		n = got;
 	}
-	return s;
+	return NULL;
 }
 
 /* One record of a level, read whole; NULL when it is not there */
@@ -293,7 +307,7 @@ static BOOL only_tray_pictures( CONST T_TAD *frag )
 	return (BOOL)( n > 0 );
 }
 
-static UB kind_of( INT level, CONST T_TRSET *set )
+static UB kind_of( INT level, CONST T_TRSETV *set )
 {
 	T_TAD		*frag;
 	T_TADNODE	*body;
@@ -429,7 +443,7 @@ static INT frag_words( CONST UB *x, SZ len, UB *out, INT max, INT letters )
 }
 
 /* A row of the list: the level's number, its kind, and the start of it */
-static void row_of( INT level, CONST T_TRSET *set, UB kind, UB *out, INT max )
+static void row_of( INT level, CONST T_TRSETV *set, CONST UB *name, UB kind, UB *out, INT max )
 {
 	T_TRINF	inf;
 	UB	*b;
@@ -456,11 +470,11 @@ static void row_of( INT level, CONST T_TRSET *set, UB kind, UB *out, INT max )
 		}
 		break;
 	}
-	(void)put(out, n, max, (CONST char *)set->name);	/* nothing to read: the set's name */
+	(void)put(out, n, max, (CONST char *)name);	/* nothing to read: the set's name */
 }
 
 /* The words over the set: its kind, its size and whether it is in hand */
-static void info_words( CONST T_TRSTS *s, UB *out, INT max )
+static void info_words( CONST T_TRSTSV *s, UB *out, INT max )
 {
 	INT	n = 0;
 
@@ -471,7 +485,7 @@ static void info_words( CONST T_TRSTS *s, UB *out, INT max )
 	n = put(out, n, max, "種別：");
 	n = put(out, n, max, kind_name[st.kind[st.level]]);
 	n = put(out, n, max, "　サイズ：");
-	n = put_num(out, n, max, level_size(st.level, s->set[st.level].nrec));
+	n = put_num(out, n, max, level_size(st.level, ( st.level <= s->nlevel ) ? s->set[st.level].nrec : 0));
 	n = put(out, n, max, "バイト");
 	if ( s->hand == st.level ) {
 		n = put(out, n, max, "　（扱い中）");
@@ -573,22 +587,31 @@ static void tags_state( UW inact )
  * sheet, and in 一覧表示 the list filling the rest of it. Kept as large
  * as the work area.
  */
-static void build( CONST T_TRSTS *s )
+static void build( CONST T_TRSTSV *s )
 {
-	UB		(*names)[24] = malloc(sizeof(*names) * TR_LEVELS);
-	CONST char	*np[TR_LEVELS];
+	INT		nt = ( s->levels > s->nlevel ) ? s->levels : s->nlevel;
+	UB		(*names)[24] = malloc(sizeof(*names) * (size_t)( nt + 1 ));
+	CONST char	**np = malloc(sizeof(*np) * (size_t)( nt + 1 ));
+	UB		*kind = realloc(st.kind, (size_t)nt + 1);
 	UB		words[TV_TEXT];
 	UW		inact = 0;
 	ID		fid = fn_system();
 	INT		i, n, w = 0, h = 0, wide = 0;
 
-	if ( names == NULL ) {
+	if ( kind != NULL ) {
+		st.kind = kind;
+	}
+	if ( names == NULL || np == NULL || kind == NULL ) {
+		free(names);
+		free(np);
 		return;
 	}
+	st.ntag = nt;
 	ui_work(&ui, &w, &h);
 	st.nlevel = 0;
-	for ( i = 1; i <= TR_LEVELS; i++ ) {
-		st.kind[i] = kind_of(i, &s->set[i]);
+	st.kind[0] = K_NONE;
+	for ( i = 1; i <= nt; i++ ) {
+		st.kind[i] = ( i <= s->nlevel ) ? kind_of(i, &s->set[i]) : K_NONE;
 		if ( st.kind[i] != K_NONE ) {
 			st.nlevel = i;
 		}
@@ -602,13 +625,13 @@ static void build( CONST T_TRSTS *s )
 	if ( fid > 0 ) {
 		(void)fn_set_size(fid, TV_TAG_FH);
 	}
-	for ( i = 1; i <= TR_LEVELS; i++ ) {
+	for ( i = 1; i <= nt; i++ ) {
 		n = put_num(names[i - 1], 0, sizeof(names[0]), (SZ)i);
 		if ( st.kind[i] != K_NONE ) {
 			n = put(names[i - 1], n, sizeof(names[0]), " ");
 			(void)put(names[i - 1], n, sizeof(names[0]), kind_name[st.kind[i]]);
-		} else {
-			inact |= 1U << ( i - 1 );
+		} else if ( i <= 32 ) {
+			inact |= 1U << ( i - 1 );	/* the tags' state marks the first 32 */
 		}
 		np[i - 1] = (CONST char *)names[i - 1];
 		n = ( fid > 0 ) ? fn_width(fid, names[i - 1]) : TV_TAG_FH * 4;
@@ -617,25 +640,27 @@ static void build( CONST T_TRSTS *s )
 	if ( w > 0 && h > 0 && ( w != st.w || h != st.h || wide != st.wide ) ) {
 		lay_out(w, h, wide);
 	}
-	ui_names(&ui, N_TAGS, np, TR_LEVELS);
+	ui_names(&ui, N_TAGS, np, nt);
 	tags_state(inact);
 	free(names);
+	free(np);
 
 	info_words(s, words, sizeof(words));
 	ui_set_text(&ui, N_INFO, (CONST char *)words);
 
 	if ( st.list && st.nlevel > 0 ) {
 		UB		(*rows)[TV_TEXT] = malloc(sizeof(*rows) * (size_t)st.nlevel);
-		CONST char	*rp[TR_LEVELS];
+		CONST char	**rp = malloc(sizeof(*rp) * (size_t)st.nlevel);
 
-		if ( rows != NULL ) {
+		if ( rows != NULL && rp != NULL ) {
 			for ( i = 1; i <= st.nlevel; i++ ) {
-				row_of(i, &s->set[i], st.kind[i], rows[i - 1], TV_TEXT);
+				row_of(i, &s->set[i], TR_STSV_NAME(s, i), st.kind[i], rows[i - 1], TV_TEXT);
 				rp[i - 1] = (CONST char *)rows[i - 1];
 			}
 			ui_names(&ui, N_LIST, rp, st.nlevel);
-			free(rows);
 		}
+		free(rows);
+		free(rp);
 		ui_set_value(&ui, N_LIST, st.level);
 		ui_show(&ui, N_LIST, TRUE);
 	} else {
@@ -647,7 +672,7 @@ static void build( CONST T_TRSTS *s )
 
 static void rebuild( void )
 {
-	T_TRSTS	*s = tray_now();
+	T_TRSTSV *s = tray_now();
 
 	if ( s == NULL ) {
 		return;
@@ -713,7 +738,7 @@ static INT draw_pictures( INT gid, INT level, INT nrec, CONST T_DPRECT *r, INT s
  */
 static INT draw_set( INT gid )
 {
-	T_TRSTS		*s;
+	T_TRSTSV	*s;
 	T_TAD		*frag;
 	UB		*bytes = NULL;
 	T_DPRECT	r = st.box, in, was;
@@ -728,7 +753,7 @@ static INT draw_set( INT gid )
 	if ( s == NULL ) {
 		return 0;
 	}
-	nrec = s->set[st.level].nrec;
+	nrec = ( st.level <= s->nlevel ) ? s->set[st.level].nrec : 0;
 	free(s);
 	in = r;
 	in.left += 1;  in.top += 1;  in.right -= 1;  in.bottom -= 1;
@@ -919,7 +944,7 @@ static void menu( CONST T_OBNTM *m )
 /* Every few tenths of a second: the window built again when the tray changed */
 static void poll( void )
 {
-	T_TRSTS	*s;
+	T_TRSTSV *s;
 	char	m[96];
 
 	st.looked = ui_now();
@@ -987,7 +1012,7 @@ static BOOL event( CONST T_OBNTM *m )
 int main( void )
 {
 	T_OBNTM	m;
-	T_TRSTS	*s;
+	T_TRSTSV *s;
 	char	line[64];
 	ER	er;
 

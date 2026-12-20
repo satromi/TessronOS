@@ -37,13 +37,11 @@ void __malloc_lock( struct _reent *r )
 
 	(void)r;
 	if ( ml_sem == 0 ) {
-		T_CSEM	s;
+		T_CMTX	s;
 
 		memset(&s, 0, sizeof(s));
-		s.sematr = TA_TFIFO;
-		s.isemcnt = 1;
-		s.maxsem = 1;
-		ml_sem = tk_cre_sem(&s);
+		s.mtxatr = TA_INHERIT;
+		ml_sem = tk_cre_mtx(&s);	/* the heap's lock; taken again by its holder it counts up */
 	}
 	if ( ml_sem <= 0 ) return;
 	me = tk_get_tid();
@@ -51,7 +49,7 @@ void __malloc_lock( struct _reent *r )
 		ml_depth++;
 		return;
 	}
-	(void)tk_wai_sem(ml_sem, 1, TMO_FEVR);
+	(void)tk_loc_mtx(ml_sem, TMO_FEVR);
 	ml_owner = me;
 	ml_depth = 1;
 }
@@ -62,5 +60,5 @@ void __malloc_unlock( struct _reent *r )
 	if ( ml_sem <= 0 ) return;
 	if ( --ml_depth > 0 ) return;
 	ml_owner = 0;
-	(void)tk_sig_sem(ml_sem, 1);
+	(void)tk_unl_mtx(ml_sem);
 }

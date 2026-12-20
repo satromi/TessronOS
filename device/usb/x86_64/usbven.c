@@ -22,8 +22,8 @@
  *
  *	Frames are kept as cdcnet.c keeps them. The link is read every second
  *	at the most, when the adapters' manager asks (nothing here listens to
- *	the adapter's interrupt endpoint), and its line is said on the console
- *	in the form the PCIe drivers use. One adapter is served at a time.
+ *	the adapter's interrupt endpoint), and its line is said in the log
+ *	(DLOG USB) in the form the PCIe drivers use. One adapter is served at a time.
  */
 
 #include <sys/machine.h>
@@ -33,6 +33,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include "../usbdev.h"
 #include "../../net/netsel.h"
@@ -143,7 +144,7 @@ typedef UB	uWord[2];
 #define roundup(x, y)		( ( ( (x) + ( (y) - 1 ) ) / (y) ) * (y) )
 #define DELAY(us)		WaitUsec(us)
 #define usbd_delay_ms(d, ms)	knl_usb_wait(ms)
-#define printf(...)		tm_printf((UB *)__VA_ARGS__)
+#define printf(...)		DLOG(USB, (UB *)__VA_ARGS__)
 #define memset(d, c, n)		knl_memset(d, c, n)
 #define ETIMEDOUT		1
 #define IFCAP_VLAN_HWTAGGING	0
@@ -239,7 +240,7 @@ LOCAL BOOL ure_start( USBDEV *dev )
 	ver = ure_read_2(&ure, URE_PLA_TCR1, URE_MCU_TYPE_PLA) & URE_VERSION_MASK;
 	uv.rev = ver;
 	if ( !ure_identify(ver) ) {
-		tm_printf((UB *)"net: %04x:%04x link none: version %04x is not a chip of this driver\n",
+		DLOG(USB, (UB *)"net: %04x:%04x link none: version %04x is not a chip of this driver\n",
 			  (INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10), ver);
 		return FALSE;
 	}
@@ -333,7 +334,7 @@ LOCAL BOOL axen_start( USBDEV *dev )
 	(void)knl_usb_control(dev, RT_VENDOR_IN, AXEN_CMD_CMD(AXEN_CMD_MAC_READ_ETHER), AXEN_CMD_MAC_NODE_ID,
 			      ETHER_ADDR_LEN, uv.mac, ETHER_ADDR_LEN, NULL);
 	if ( ( uv.mac[0] | uv.mac[1] | uv.mac[2] | uv.mac[3] | uv.mac[4] | uv.mac[5] ) == 0 ) {
-		tm_printf((UB *)"net: %s %04x:%04x link none: no address read\n", uv.chip,
+		DLOG(USB, (UB *)"net: %s %04x:%04x link none: no address read\n", uv.chip,
 			  (INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10));
 		return FALSE;
 	}
@@ -372,7 +373,7 @@ LOCAL BOOL axen_start( USBDEV *dev )
 	case AXEN_USB_HS: q[1] = 0x02; q[2] = 0xa0; q[3] = AXEN_BUFSZ_HS - 1; q[4] = 0xff; break;
 	case AXEN_USB_SS: q[1] = 0x4f; q[2] = 0x00; q[3] = AXEN_BUFSZ_HS - 1; q[4] = 0xff; break;
 	default:
-		tm_printf((UB *)"net: %s: the uplink is unknown (%02x)\n", uv.chip, val);
+		DLOG(USB, (UB *)"net: %s: the uplink is unknown (%02x)\n", uv.chip, val);
 		return FALSE;
 	}
 	axen_cmd(AXEN_CMD_MAC_SET_RXSR, 5, AXEN_RX_BULKIN_QCTRL, q);
@@ -534,7 +535,7 @@ LOCAL BOOL axe_start( USBDEV *dev )
 
 	phy[0] = phy[1] = 0;
 	if ( axe_cmd(AXE_CMD_READ_PHYID, 0, 0, phy) < E_OK ) {
-		tm_printf((UB *)"net: %s %04x:%04x link none: the PHY was not read\n", uv.chip,
+		DLOG(USB, (UB *)"net: %s %04x:%04x link none: the PHY was not read\n", uv.chip,
 			  (INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10));
 		return FALSE;
 	}
@@ -555,7 +556,7 @@ LOCAL BOOL axe_start( USBDEV *dev )
 		}
 	}
 	if ( ( uv.mac[0] | uv.mac[1] | uv.mac[2] | uv.mac[3] | uv.mac[4] | uv.mac[5] ) == 0 ) {
-		tm_printf((UB *)"net: %s %04x:%04x link none: no address read\n", uv.chip,
+		DLOG(USB, (UB *)"net: %s %04x:%04x link none: no address read\n", uv.chip,
 			  (INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10));
 		return FALSE;
 	}
@@ -573,7 +574,7 @@ LOCAL BOOL axe_start( USBDEV *dev )
 	if ( uv.flags & AX772B ) rxmode |= AXE_772B_RXCMD_RH1M;
 	else if ( dev->speed == USB_SPEED_HIGH ) rxmode |= AXE_178_RXCMD_MFB;
 	if ( axe_cmd(AXE_CMD_RXCTL_WRITE, 0, rxmode, NULL) < E_OK ) {
-		tm_printf((UB *)"net: %s %04x:%04x link none: the receiver was not set\n", uv.chip,
+		DLOG(USB, (UB *)"net: %s %04x:%04x link none: the receiver was not set\n", uv.chip,
 			  (INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10));
 		return FALSE;
 	}
@@ -735,7 +736,7 @@ LOCAL INT uv_recv( void *ctx, void *frame, SZ size, TMO tmout )
 
 LOCAL void say_link( void )
 {
-	tm_printf((UB *)"net: %s %04x:%04x link %s %d %s, rev %04x, %02x:%02x:%02x:%02x:%02x:%02x, USB speed %d\n",
+	DLOG(USB, (UB *)"net: %s %04x:%04x link %s %d %s, rev %04x, %02x:%02x:%02x:%02x:%02x:%02x, USB speed %d\n",
 		  uv.chip, (INT)GET16(uv.dev->ddesc + 8), (INT)GET16(uv.dev->ddesc + 10),
 		  uv.link_up ? "up" : "down", uv.link_up ? uv.link_mbps : 0,
 		  uv.link_up ? ( uv.link_fdx ? "full" : "half" ) : "-", uv.rev,
@@ -913,7 +914,7 @@ EXPORT void knl_usbven_detach( USBDEV *dev )
 		Kfree(uv.txbuf);
 		uv.txbuf = NULL;
 	}
-	tm_printf((UB *)"net: %s link gone: the adapter was taken out\n", uv.chip);
+	DLOG(USB, (UB *)"net: %s link gone: the adapter was taken out\n", uv.chip);
 	knl_net_link_said();
 }
 

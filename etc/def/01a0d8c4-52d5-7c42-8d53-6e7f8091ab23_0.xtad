@@ -2,5 +2,6 @@
 <document>
 <p>スライド</p>
 <p>文章の仮身が指す実身を1枚ずつ画面いっぱいに映す。実時間制御TADを含むスライドはその場で再生する。プロセスで動くプログラム(basic-slide)</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-52d5-73d2-ac99-808825878a5c" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -1,0 +1,51 @@
+# ユーザ環境設定's パスワード (design 8.7.6), for tools/ui_run.py: the person logged in
+# (ktest, made with the password ktest-login as ui_run starts the machine, design 8.7.8) has a
+# password, so 〈変更...〉 asks for the password now first: a wrong one is told, two new
+# ones that differ are told, and then the change is made. The panels are the
+# desktop's, over the window of ユーザ環境設定 (at 180,90); 〈変更...〉 is at 544,497.
+# Tab goes to the next box, Enter agrees, and Enter puts away what the desktop tells.
+open 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53
+expect userenv: ready
+wait 800
+shot upw_sheet
+# the password now asked for at the top
+logmark
+click 544 497
+expectsince TessronOS desktop: panel up
+shot upw_change
+text wrong
+key 2b
+text ktest-pw2
+key 2b
+text ktest-pw2
+logmark
+key 28
+expectsince the password now typed wrong (1)
+expectsince TessronOS desktop: panel up
+key 28
+wait 800
+text ktest-login
+key 2b
+text ktest-pw2
+key 2b
+text ktest-pw3
+logmark
+key 28
+expectsince the two passwords typed differ
+expectsince TessronOS desktop: panel up
+key 28
+wait 800
+text ktest-login
+key 2b
+text ktest-pw2
+key 2b
+text ktest-pw2
+logmark
+key 28
+expectsince TessronOS desktop: panel up
+shot upw_changed
+key 28
+expectsince userenv: password (0)
+wait 500
+shot upw_done
+absent !OACV!

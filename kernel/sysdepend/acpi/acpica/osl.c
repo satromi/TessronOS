@@ -474,7 +474,7 @@ void AcpiOsVprintf( const char *Format, va_list Args )
 	char	b[256];
 
 	vsnprintf(b, sizeof(b), Format, Args);
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 }
 
 void AcpiOsRedirectOutput( void *Destination )

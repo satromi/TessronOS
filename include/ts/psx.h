@@ -89,6 +89,15 @@ extern "C" {
 #define TS_ABORT_IS_SIG(c)	( (c) <= -513 && (c) >= -512 - TS_NSIG )
 #define TS_ABORT_SIGNO(c)	( -512 - (c) )
 
+/*
+ * The exit code of a Linux process a signal only Linux has ended
+ * (SIGSTKFLT, SIGPWR, 32-64: n is Linux's number, 1-64). ts_wai_psx
+ * gives it as signal 32 + n; the Linux layer's wait4 gives n.
+ */
+#define TS_ABORT_LXSIG(n)	( -1024 - (n) )
+#define TS_ABORT_IS_LXSIG(c)	( (c) <= -1025 && (c) >= -1088 )
+#define TS_ABORT_LXSIGNO(c)	( -1024 - (c) )
+
 /* ts_sig_set: which members of T_TSSIG to take */
 #define TS_SS_CATCH	0x0001
 #define TS_SS_IGN	0x0002
@@ -160,6 +169,8 @@ IMPORT ID  ts_get_ppid( void );
 #define TS_SPN_SETSID	0x0002		/* a session of its own */
 #define TS_SPN_SIGDEF	0x0004		/* sigdef: those back to what they do by default */
 #define TS_SPN_WITHPARENT 0x0008	/* it ends when the caller does (TS_PRC_WITHPARENT) */
+#define TS_SPN_LINUX	0x0010		/* arg is in Linux's form, T_LXARG (include/ts/lx.h); the program
+					   itself says which it is (design 5.10.2) */
 
 typedef struct {
 	CONST void *arg;		/* the start-up argument, at most TS_SPN_ARG_MAX */

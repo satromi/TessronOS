@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Make the USB disks the test of many disks and volumes uses (ktest_vols,
-docs/tessronos 7.6).
+docs/design 7.6).
 
   mkvoldisk.py OUTDIR
 

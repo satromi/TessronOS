@@ -2,11 +2,15 @@
 # 実身操作 and 実行 of a link in a field of a card, done by the shared part
 # of lib/libtv (tv_vop.c). The template カード用紙 gets one field of the kind
 # 仮身 on 設計画面, a link of 仮身サンプル is dropped in it, and its
-# 属性変更, 続柄設定, 実身複製, 新版作成, 起動アプリの固定 (the menu then
-# offering 起動アプリを最新にする) and 実行's list are done; at last it is
+# 属性変更, 続柄設定, 実身複製, 新版作成, 実身操作 shown (no item of 起動固定,
+# which 管理情報 sets) and 実行's list are done; at last it is
 # carried out of the window into the window it came from. The pictures are
 # checked against the ones recorded when the program did these itself,
 # before they were moved to lib/libtv.
+# mcv_real and mcv_exec_list recorded again on 2026-12-07: the tree of
+# before the TACL fixes (final-1206) gives the same values, and the menus
+# were looked at and are right (実身操作 has no 起動固定; 実行 lists the
+# programs). Which change made them differ from the old values is not known.
 open 01a0d8c4-5334-7e95-8a06-b1c2d3e4f534
 expect mcard: ready カード用紙
 wait 800
@@ -36,7 +40,7 @@ wait 800
 shot mcv_card
 # a link of 仮身サンプル dropped in the field
 open 019a4370-3819-79a2-9758-881e1e0de90a
-win TADjsについて
+win 操作説明
 wait 2000
 drag 400 414 300 172
 expect mcard: link put 1
@@ -64,7 +68,7 @@ expect mcard: attr
 wait 3000
 shot mcv_attr
 shotsum mcv_attr 130 118 690 560
-want ok 5808dccc6ddd416b
+want ok f318120356a12577
 # the menu opens with the last chosen under the pointer, held at the top of the
 # screen: 仮身操作 at 191, 実身操作 at 211, 実行 at 291
 # 仮身操作 > 続柄設定
@@ -88,7 +92,7 @@ key 28
 wait 3000
 shot mcv_rel
 shotsum mcv_rel 130 118 690 560
-want ok 315d880df9acd9f3
+want ok cd980fb32d14bf43
 # 実身操作 > 実身複製: the field points at the copy
 click 300 172 1
 wait 1500
@@ -108,7 +112,7 @@ expect mcard: duplicated
 wait 3000
 shot mcv_dup
 shotsum mcv_dup 130 118 690 560
-want ok 7c8abd0998fc7700
+want ok 0f0dd3df8550a60b
 # 実身操作 > 新版作成, with no panel
 click 300 172 1
 wait 1500
@@ -125,30 +129,17 @@ expect mcard: menu real.newversion
 wait 3000
 shot mcv_newver
 shotsum mcv_newver 130 118 690 560
-want ok d319bb918bc643d0
-# 実身操作 > 起動アプリを固定する, and the menu then offers 起動アプリを最新にする
+want ok b995ca8520319c19
+# 実身操作: no item of 起動固定, which is set in 管理情報 alone
 click 300 172 1
 wait 1500
 move 310 211
 wait 150
 move 370 211
 wait 800
-move 400 211
-wait 150
-move 420 271
-wait 300
-click 420 271
-expect mcard: menu real.lock
-wait 1000
-click 300 172 1
-wait 1500
-move 310 211
-wait 150
-move 370 211
-wait 800
-shot mcv_real_kept
-shotsum mcv_real_kept 280 0 700 400
-want ok c935e2430392cfc9
+shot mcv_real
+shotsum mcv_real 280 0 700 400
+want ok dfac4b53c1a6d7de
 # 実行: the programs the desktop offers
 move 310 291
 wait 150
@@ -156,7 +147,7 @@ move 370 291
 wait 800
 shot mcv_exec_list
 shotsum mcv_exec_list 280 0 700 400
-want ok 8512399a25069401
+want ok 390b3d59f73468de
 key 29
 wait 200
 key 29
@@ -177,5 +168,5 @@ expect mcard: carried
 wait 3000
 shot mcv_carried
 shotsum mcv_carried 130 118 690 560
-want ok cb6feb4b3c7dbcb8
+want ok f6aad3c83a5d8f10
 absent !OACV!

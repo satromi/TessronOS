@@ -350,13 +350,25 @@ void panel_draw( void )
 	words(P_LWIDTH, s, w_lw, sizeof(w_lw));
 	(void)cx_cell_name(g_col, g_row, nm);
 	words(P_REF, nm, w_ref, sizeof(w_ref));
+	panel_field();
+}
 
-	/* the box: what is typed in the cell, or what the cell holds; left alone while it is typed into */
-	if ( !p_typed ) {
-		if ( ed_on() ) (void)ed_text((UB *)s, sizeof(s));
-		else held(s, sizeof(s));
-		words(P_FIELD, s, w_box, sizeof(w_box));
-	}
+/*
+ * The box: what is typed in the cell, or what the cell holds; left alone
+ * while it is typed into. Set as each notice is answered, before the
+ * next is read (design 10.11.2 入力と応答の順序): a key typed into the
+ * box after a press on a cell is worked on the box once that notice is
+ * read, so the box must hold the cell pressed by then, not wait for the
+ * window to be drawn when nothing more is waiting.
+ */
+void panel_field( void )
+{
+	char	s[512];
+
+	if ( !p_open || p_typed ) return;
+	if ( ed_on() ) (void)ed_text((UB *)s, sizeof(s));
+	else held(s, sizeof(s));
+	words(P_FIELD, s, w_box, sizeof(w_box));
 }
 
 /* ---------------------------------------------------------------- what the parts do */

@@ -27,8 +27,19 @@
  *	  attr[5] and a 仮身セグメント (its RECT, height, CHSIZE, four
  *	  COLORs, dlen and dlen bytes), 44 bytes and dlen
  *
+ *	A database past what these words and the description hold (more than
+ *	64 fields, a text of more than 500 letters, 30000 cards or 2000
+ *	links) is written with the format's version 0x200, the UH words
+ *	holding the lower halves, and an extension record, subtype 5: UH
+ *	version (0x200), UH reserved, UW ncards, UW datalen, UW nitems and
+ *	for each item UW offset, UW nchars, UW tchars. In 0x200 a link item's
+ *	vobjnumber has its upper half in the word after it, and a VDATA's
+ *	vobjnumber and linknumber theirs in attr[1] and attr[2]. Both are
+ *	read; one inside the description is written as 0x100, byte for byte
+ *	as before.
+ *
  *	The cards are written in their order, so the order record is left
- *	out; it is read when it is there. A link of the 印刷書式 is vobjnumber
+ *	out; it is read when it is there (in 0x100). A link of the 印刷書式 is vobjnumber
  *	1, the links of the items 5 and on. The n-th link record of the
  *	object -- the object a linknumber n points at -- is here the n-th
  *	<link> of record 0, one for each object; record 0 is written again
@@ -60,6 +71,9 @@
 #define TC_R		0x2352		/* Ｒ */
 #define TC_D		0x2344		/* Ｄ */
 #define FMT_VERSION	0x100
+#define FMT_VERSION_WIDE 0x200		/* past what 0x100 holds: the extension record has the words */
+#define EXT_HEAD	16		/* the extension record before its items */
+#define EXT_ITEM	12		/* UW offset, UW nchars, UW tchars */
 #define COL_BLACK	0x10000000U
 #define COL_WHITE	0x10FFFFFFU
 
@@ -83,6 +97,11 @@
 LOCAL UINT get16( CONST UB *p )
 {
 	return (UINT)p[0] | ( (UINT)p[1] << 8 );
+}
+
+LOCAL UINT get32( CONST UB *p )
+{
+	return get16(p) | ( get16(p + 2) << 16 );
 }
 
 LOCAL void put16( CTBUF *b, UINT v )
@@ -627,8 +646,12 @@ LOCAL UB *link_from( CONST UB *v, INT vn, CONST UB *target, INT *p_len )
 	return mem;
 }
 
-/* A VDATA of a link: its number, its link record's, and its look */
-LOCAL void vdata_put( CTBUF *b, UINT vobjno, UINT linkno, CONST UB *el, INT n )
+/*
+ * A VDATA of a link: its number, its link record's, and its look. In a
+ * record of version 0x200 (wide) the numbers' upper halves go in the
+ * link attributes' second and third words, which are 0 otherwise.
+ */
+LOCAL void vdata_put( CTBUF *b, UINT vobjno, UINT linkno, CONST UB *el, INT n, BOOL wide )
 {
 	INT	v[4], h, chsz, k;
 	UINT	attr = 0;
@@ -651,10 +674,12 @@ LOCAL void vdata_put( CTBUF *b, UINT vobjno, UINT linkno, CONST UB *el, INT n )
 	if ( !ct_attr_bool(el, n, "pictdisp", TRUE) ) attr |= V_NOPICT;
 	if ( !ct_attr_bool(el, n, "framedisp", TRUE) ) attr |= V_NOFDISP;
 	if ( ct_attr_bool(el, n, "autoopen", FALSE) ) attr |= V_AUTEXE;
-	put16(b, vobjno);
-	put16(b, linkno);
+	put16(b, vobjno & 0xFFFF);
+	put16(b, linkno & 0xFFFF);
 	put16(b, attr);
-	zeros(b, 8);
+	put16(b, wide ? vobjno >> 16 : 0);
+	put16(b, wide ? linkno >> 16 : 0);
+	zeros(b, 4);
 	for ( k = 0; k < 4; k++ ) put16(b, (UINT)( v[k] & 0xFFFF ));
 	put16(b, (UINT)( h & 0xFFFF ));
 	put16(b, ( chsz > 0 ) ? ( 0x8000U | (UINT)( chsz * 20 ) ) : 0);	/* in 1/20 point */
@@ -677,14 +702,40 @@ LOCAL INT name_index( CONST UB *v, CONST char *CONST *names, INT n, INT dflt )
 	return dflt;
 }
 
-LOCAL void read_print( MCPRINT *p, CONST UB *el, INT len )
+/* The text of an attribute, whole, as a setting's own: FALSE without memory */
+LOCAL BOOL attr_text_set( CONST UB *el, INT len, CONST char *name, UB **slot )
 {
-	UB	v[MC_LAYOUT_NAME];
+	INT	n = ct_attr_text(el, len, name, NULL, 0);
+	UB	*t;
+	BOOL	ok;
+
+	if ( n <= 0 ) return mc_print_text(slot, (CONST UB *)"", 0);
+	t = (UB *)mc_alloc(n + 1);
+	if ( t == NULL ) return FALSE;
+	(void)ct_attr_text(el, len, name, t, n + 1);
+	ok = mc_print_text(slot, t, n);
+	mc_free(t);
+	return ok;
+}
+
+LOCAL void read_print( MCDB *db, CONST UB *el, INT len )
+{
+	UB	v[16];
+	UB	*lay;
+	INT	n;
 	static CONST char *CONST side[4] = { "top", "bottom", "left", "right" };
 	INT	k;
+	MCPRINT	*p;
 
-	if ( ct_attr_text(el, len, "layout", v, sizeof(v)) < 0 ) v[0] = 0;
-	mc_print_default(p, v);
+	n = ct_attr_text(el, len, "layout", NULL, 0);
+	lay = (UB *)mc_alloc(( n > 0 ? n : 0 ) + 1);
+	if ( lay == NULL ) return;
+	if ( n > 0 ) (void)ct_attr_text(el, len, "layout", lay, n + 1);
+	else lay[0] = 0;
+	p = mc_print_of(db, lay);		/* one for each layout, as many as there are */
+	mc_print_free(p);
+	(void)mc_print_default(p, lay);
+	mc_free(lay);
 	p->across = ct_attr_int(el, len, "across", p->across);
 	p->down = ct_attr_int(el, len, "down", p->down);
 	p->gapx = ct_attr_int(el, len, "gapx", 0);
@@ -693,26 +744,23 @@ LOCAL void read_print( MCPRINT *p, CONST UB *el, INT len )
 	if ( ct_attr(el, len, "paper", v, sizeof(v)) > 0 ) p->paper = name_index(v, paper_name, MC_PAPERS, MC_PAPER_A4);
 	p->turn = ct_attr_bool(el, len, "turn", FALSE);
 	for ( k = 0; k < 4; k++ ) p->margin[k] = ct_attr_int(el, len, side[k], 20);
-	(void)ct_attr_text(el, len, "head", p->head, sizeof(p->head));
-	(void)ct_attr_text(el, len, "foot", p->foot, sizeof(p->foot));
+	(void)attr_text_set(el, len, "head", &p->head);
+	(void)attr_text_set(el, len, "foot", &p->foot);
 	if ( p->across < 1 ) p->across = 1;
 	if ( p->across > 20 ) p->across = 20;
 	if ( p->down < 0 ) p->down = 0;
 	if ( p->down > 50 ) p->down = 50;
 }
 
-/*
- * Record 0: TessronOS's settings in <microcard>, and the <link>s after
- * <mclinks/> -- the objects of the link records, in order -- as the 36
- * letters of their UUIDs in t[] (at most max); how many.
- */
-LOCAL INT read_x( MCDB *db, CONST UB *x, INT n, UB (*t)[40], INT max, INT *face )
+/* Record 0: TessronOS's settings in <microcard>, the faces of the first nf fields in face[] */
+LOCAL void read_x( MCDB *db, CONST UB *x, INT n, INT *face, INT nf )
 {
-	INT	at, end, i, nl = 0;
+	INT	at, end, i;
 
-	if ( x == NULL ) return 0;
+	if ( x == NULL ) return;
 	at = find(x, n, 0, "<microcard");
-	if ( at >= 0 ) {
+	if ( at < 0 ) return;
+	{
 		CONST UB	*el = x + at;
 		INT		len;
 
@@ -727,34 +775,46 @@ LOCAL INT read_x( MCDB *db, CONST UB *x, INT n, UB (*t)[40], INT max, INT *face 
 		db->view.names = ct_attr_bool(el, len, "names", TRUE);
 		if ( db->view.csize < 5 || db->view.csize > 48 ) db->view.csize = 10;
 		if ( db->view.lsize < 5 || db->view.lsize > 48 ) db->view.lsize = 10;
-		at = find(x, n, end, "</microcard>");
-		if ( at < 0 ) at = end;
-		for ( i = end; i < at; ) {
-			INT	e;
-
-			if ( x[i] != '<' ) {
-				i++;
-				continue;
-			}
-			e = tag_end(x, at, i);
-			if ( at_is(x + i, at - i, "<field") ) {
-				INT	k = ct_attr_int(x + i, e - i, "n", -1);
-				UB	v[16];
-
-				if ( k >= 0 && k < MC_FIELD_MAX && ct_attr(x + i, e - i, "face", v, sizeof(v)) > 0 ) {
-					face[k] = name_index(v, face_name, 3, MC_FACE_MINCHO);
-				}
-			} else if ( at_is(x + i, at - i, "<print") && db->npr < MC_PRINT_MAX ) {
-				read_print(&db->pr[db->npr++], x + i, e - i);
-			}
-			i = e;
-		}
 	}
+	at = find(x, n, end, "</microcard>");
+	if ( at < 0 ) at = end;
+	for ( i = end; i < at; ) {
+		INT	e;
+
+		if ( x[i] != '<' ) {
+			i++;
+			continue;
+		}
+		e = tag_end(x, at, i);
+		if ( at_is(x + i, at - i, "<field") ) {
+			INT	k = ct_attr_int(x + i, e - i, "n", -1);
+			UB	v[16];
+
+			if ( k >= 0 && k < nf && ct_attr(x + i, e - i, "face", v, sizeof(v)) > 0 ) {
+				face[k] = name_index(v, face_name, 3, MC_FACE_MINCHO);
+			}
+		} else if ( at_is(x + i, at - i, "<print") ) {
+			read_print(db, x + i, e - i);
+		}
+		i = e;
+	}
+}
+
+/*
+ * The <link>s of record 0 after <mclinks/> -- the objects of the link
+ * records, in order -- as the 36 letters of their UUIDs in t[] (at most
+ * max; t NULL only counts them); how many there are.
+ */
+LOCAL INT read_links( CONST UB *x, INT n, UB (*t)[40], INT max )
+{
+	INT	at, end, i, nl = 0;
+
+	if ( x == NULL ) return 0;
 	at = find(x, n, 0, "<mclinks");
 	if ( at < 0 ) return 0;
 	end = find(x, n, at, "</p>");
 	if ( end < 0 ) end = n;
-	for ( i = tag_end(x, end, at); i < end && nl < max; ) {
+	for ( i = tag_end(x, end, at); i < end; ) {
 		INT	e;
 
 		if ( !at_is(x + i, end - i, "<link") ) {
@@ -762,76 +822,174 @@ LOCAL INT read_x( MCDB *db, CONST UB *x, INT n, UB (*t)[40], INT max, INT *face 
 			continue;
 		}
 		e = link_end(x, end, i);
-		if ( !target_of(x + i, e - i, t[nl]) ) t[nl][0] = 0;
+		if ( t != NULL && nl < max && !target_of(x + i, e - i, t[nl]) ) t[nl][0] = 0;
 		nl++;
 		i = e;
 	}
 	return nl;
 }
 
-/* The VDATA of vobjnumber no in the link record, and its length; NULL none */
-LOCAL CONST UB *vdata_of( CONST MCRECS *rs, UINT no, INT *p_len )
+/* The VDATA of the link record, found by vobjnumber */
+typedef struct {
+	CONST UB	*v;		/* the link record */
+	UINT		*no;		/* each VDATA's vobjnumber, in the order they are */
+	INT		*at, *len;	/* and where it is, how long */
+	INT		n;
+	BOOL		sorted;		/* the numbers go up: found by halves */
+	BOOL		wide;		/* version 0x200: the numbers' upper halves in attr[1], attr[2] */
+} VIDX;
+
+LOCAL UINT vd_no( CONST UB *v, BOOL wide )
+{
+	return get16(v) | ( wide ? get16(v + 6) << 16 : 0 );
+}
+
+LOCAL UINT vd_link( CONST UB *v, BOOL wide )
+{
+	return get16(v + 2) | ( wide ? get16(v + 8) << 16 : 0 );
+}
+
+/* The VDATA counted and listed: FALSE without memory */
+LOCAL BOOL vidx_make( VIDX *x, CONST MCRECS *rs, BOOL wide )
 {
 	CONST UB	*v = rs->r[MC_SUB_VOBJ];
-	INT		n = rs->n[MC_SUB_VOBJ], at = 0;
+	INT		n = rs->n[MC_SUB_VOBJ], at, k, cnt = 0;
 
-	while ( v != NULL && at + VDATA_HEAD + VSEG_SIZE <= n ) {
-		INT	len = VDATA_HEAD + VSEG_SIZE + (INT)get16(v + at + VDATA_HEAD + 28);
+	x->v = v;
+	x->n = 0;
+	x->sorted = TRUE;
+	x->wide = wide;
+	x->no = NULL;
+	x->at = x->len = NULL;
+	for ( k = 0; k < 2; k++ ) {
+		at = 0;
+		cnt = 0;
+		while ( v != NULL && at + VDATA_HEAD + VSEG_SIZE <= n ) {
+			INT	len = VDATA_HEAD + VSEG_SIZE + (INT)get16(v + at + VDATA_HEAD + 28);
 
-		if ( at + len > n ) break;
-		if ( get16(v + at) == no ) {
-			*p_len = len;
-			return v + at;
+			if ( at + len > n ) break;
+			if ( k == 1 ) {
+				x->no[cnt] = vd_no(v + at, wide);
+				x->at[cnt] = at;
+				x->len[cnt] = len;
+				if ( cnt > 0 && x->no[cnt] <= x->no[cnt - 1] ) x->sorted = FALSE;
+			}
+			cnt++;
+			at += len;
 		}
-		at += len;
+		if ( k == 0 ) {
+			if ( cnt == 0 ) return TRUE;
+			x->no = (UINT *)mc_alloc((INT)sizeof(UINT) * cnt);
+			x->at = (INT *)mc_alloc((INT)sizeof(INT) * cnt);
+			x->len = (INT *)mc_alloc((INT)sizeof(INT) * cnt);
+			if ( x->no == NULL || x->at == NULL || x->len == NULL ) {
+				mc_free(x->no);
+				mc_free(x->at);
+				mc_free(x->len);
+				x->no = NULL;
+				x->at = x->len = NULL;
+				return FALSE;
+			}
+		}
 	}
-	return NULL;
+	x->n = cnt;
+	return TRUE;
+}
+
+LOCAL void vidx_free( VIDX *x )
+{
+	mc_free(x->no);
+	mc_free(x->at);
+	mc_free(x->len);
+}
+
+/* The VDATA of vobjnumber no, and its length; NULL none */
+LOCAL CONST UB *vdata_of( CONST VIDX *x, UINT no, INT *p_len )
+{
+	INT	lo = 0, hi = x->n, i;
+
+	if ( x->sorted ) {
+		while ( lo < hi ) {
+			INT	mid = ( lo + hi ) / 2;
+
+			if ( x->no[mid] < no ) lo = mid + 1;
+			else hi = mid;
+		}
+		i = ( lo < x->n && x->no[lo] == no ) ? lo : -1;
+	} else {
+		for ( i = 0; i < x->n && x->no[i] != no; i++ ) ;
+		if ( i == x->n ) i = -1;
+	}
+	if ( i < 0 ) return NULL;
+	*p_len = x->len[i];
+	return x->v + x->at[i];
 }
 
 /* The link of vobjnumber no, made from the records; NULL when it has no object */
-LOCAL UB *link_of( CONST MCRECS *rs, UINT no, UB (*t)[40], INT nt, INT *p_len )
+LOCAL UB *link_of( CONST VIDX *x, UINT no, UB (*t)[40], INT nt, INT *p_len )
 {
 	INT		len = 0;
-	CONST UB	*v = vdata_of(rs, no, &len);
+	CONST UB	*v = vdata_of(x, no, &len);
 	UINT		ln;
 
 	if ( v == NULL ) return NULL;
-	ln = get16(v + 2);
-	if ( (INT)ln >= nt || t[ln][0] == 0 ) return NULL;
+	ln = vd_link(v, x->wide);
+	if ( ln >= (UINT)nt || t[ln][0] == 0 ) return NULL;
 	return link_from(v, len, t[ln], p_len);
 }
 
 EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 {
 	CONST UB	*fm = rs->r[MC_SUB_FORMAT], *cd = rs->r[MC_SUB_CARDS], *ix = rs->r[MC_SUB_INDEX];
-	INT		fn = rs->n[MC_SUB_FORMAT], ncards, datalen, nitems, k, i, nt;
-	INT		off[MC_FIELD_MAX], face[MC_FIELD_MAX];
+	CONST UB	*ex = rs->r[MC_SUB_EXT];
+	INT		fn = rs->n[MC_SUB_FORMAT], ncards, datalen, nitems, k, i, nt, room = MC_NUM_MAX * 2 + 8;
+	INT		*off, *face;
 	UB		(*t)[40];
 	UB		*buf;
+	BOOL		wide;
+	VIDX		vx;
 	ER		er = E_OK;
 
 	mc_clear(db);
 	if ( fm == NULL || fn < FMT_HEAD || get16(fm) != TC_C || get16(fm + 2) != TC_R || get16(fm + 4) != TC_D
-	  || get16(fm + 6) != FMT_VERSION ) {
+	  || ( get16(fm + 6) != FMT_VERSION && get16(fm + 6) != FMT_VERSION_WIDE ) ) {
 		(void)mc_card_new(db, 0);
 		return E_PAR;
 	}
-	ncards = (INT)get16(fm + 8);
-	datalen = (INT)get16(fm + 10);
-	nitems = (INT)get16(fm + 30);
-	if ( nitems > MC_FIELD_MAX || fn < FMT_HEAD + IFMT_SIZE * nitems || ncards > MC_CARD_MAX ) {
+	wide = (BOOL)( get16(fm + 6) == FMT_VERSION_WIDE );
+	if ( wide ) {
+		/* the counts and sizes as words of 32 bits in the extension record */
+		if ( ex == NULL || rs->n[MC_SUB_EXT] < EXT_HEAD || get16(ex) != FMT_VERSION_WIDE ) {
+			(void)mc_card_new(db, 0);
+			return E_PAR;
+		}
+		ncards = (INT)get32(ex + 4);
+		datalen = (INT)get32(ex + 8);
+		nitems = (INT)get32(ex + 12);
+		if ( ncards < 0 || datalen < 0 || nitems < 0
+		  || (UD)rs->n[MC_SUB_EXT] < EXT_HEAD + (UD)EXT_ITEM * (UD)nitems ) {
+			(void)mc_card_new(db, 0);
+			return E_PAR;
+		}
+	} else {
+		ncards = (INT)get16(fm + 8);
+		datalen = (INT)get16(fm + 10);
+		nitems = (INT)get16(fm + 30);
+	}
+	if ( (UD)fn < FMT_HEAD + (UD)IFMT_SIZE * (UD)nitems ) {
 		(void)mc_card_new(db, 0);
 		return E_PAR;
 	}
-	for ( k = 0; k < MC_FIELD_MAX; k++ ) face[k] = -1;
-	t = (UB (*)[40])mc_alloc(40 * ( MC_LINK_MAX + 2 ));
-	buf = (UB *)mc_alloc(MC_VALUE_MAX * 2 + 8);
-	if ( t == NULL || buf == NULL ) {
-		mc_free(t);
-		mc_free(buf);
+	off = (INT *)mc_alloc((INT)sizeof(INT) * ( nitems + 1 ));
+	face = (INT *)mc_alloc((INT)sizeof(INT) * ( nitems + 1 ));
+	if ( off == NULL || face == NULL || !mc_fields_room(db, nitems) ) {
+		mc_free(off);
+		mc_free(face);
+		(void)mc_card_new(db, 0);
 		return E_NOMEM;
 	}
-	nt = read_x(db, rs->x, rs->xn, t, MC_LINK_MAX + 2, face);
+	for ( k = 0; k < nitems; k++ ) face[k] = -1;
+	read_x(db, rs->x, rs->xn, face, nitems);
 
 	/* the format */
 	for ( k = 0; k < nitems; k++ ) {
@@ -840,24 +998,53 @@ EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 		UINT		kind = get16(p + 18);
 
 		(void)from_tron(p, 8, f->name, MC_NAME_MAX);
-		off[k] = (INT)get16(p + 16);
 		f->type = ( kind == K_NUM ) ? MC_T_NUM : ( kind == K_LINK ) ? MC_T_LINK : MC_T_TEXT;
-		f->max = (INT)get16(p + 20);
-		f->width = (INT)get16(p + 22);
-		if ( f->type == MC_T_TEXT && ( f->max < 1 || f->max > MC_TEXT_MAX ) ) f->max = MC_TEXT_MAX;
+		if ( wide ) {
+			CONST UB	*e = ex + EXT_HEAD + EXT_ITEM * k;
+
+			off[k] = (INT)get32(e);
+			f->max = (INT)get32(e + 4);
+			f->width = (INT)get32(e + 8);
+		} else {
+			off[k] = (INT)get16(p + 16);
+			f->max = (INT)get16(p + 20);
+			f->width = (INT)get16(p + 22);
+		}
+		if ( f->type == MC_T_TEXT && f->max < 1 ) f->max = MC_V1_TEXT;
 		if ( f->type == MC_T_NUM && ( f->max < 1 || f->max > MC_NUM_MAX ) ) f->max = MC_NUM_MAX;
 		if ( f->type == MC_T_LINK && ( f->max < 1 || f->max > MC_LINK_LETTERS ) ) f->max = MC_LINK_LETTERS;
-		if ( f->width > MC_WIDTH_MAX ) f->width = MC_WIDTH_MAX;
+		if ( f->width < 0 || f->width > MC_WIDTH_MAX ) f->width = MC_WIDTH_MAX;
 		f->face = ( face[k] >= 0 ) ? face[k] : ( f->type == MC_T_TEXT ) ? MC_FACE_MINCHO : MC_FACE_STD;
+		/* room to read a text: a TRON character at most two letters of four bytes */
+		if ( f->type == MC_T_TEXT && off[k] >= CARD_HEAD && off[k] < datalen ) {
+			INT	words = ( datalen - off[k] ) / 2;
+
+			if ( words > f->max + 1 ) words = f->max + 1;
+			if ( words < 0x7FFFFFF0 / 8 - 8 && words * 8 + 8 > room ) room = words * 8 + 8;
+		}
 	}
 	db->nf = nitems;
+	mc_free(face);
+
+	/* the objects of the link records, and the links found by number */
+	nt = read_links(rs->x, rs->xn, NULL, 0);
+	t = (UB (*)[40])mc_alloc(40 * ( nt + 1 ));
+	buf = (UB *)mc_alloc(room);
+	if ( t == NULL || buf == NULL || !vidx_make(&vx, rs, wide) ) {
+		mc_free(t);
+		mc_free(buf);
+		mc_free(off);
+		if ( db->n == 0 ) (void)mc_card_new(db, 0);
+		return E_NOMEM;
+	}
+	nt = read_links(rs->x, rs->xn, t, nt);
 
 	/* the 印刷書式 */
 	{
 		INT	len = 0;
-		UB	*el = link_of(rs, VOBJ_LAYOUT, t, nt, &len);
+		UB	*el = link_of(&vx, VOBJ_LAYOUT, t, nt, &len);
 
-		if ( el == NULL ) el = link_of(rs, VOBJ_LAYOUT + 1, t, nt, &len);
+		if ( el == NULL ) el = link_of(&vx, VOBJ_LAYOUT + 1, t, nt, &len);
 		if ( el != NULL ) {
 			db->layout = el;
 			db->layoutlen = len;
@@ -866,17 +1053,17 @@ EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 
 	/* the cards, in the order the order record says, or as they are */
 	if ( cd == NULL ) ncards = 0;
-	if ( ncards > 0 && ( datalen < CARD_HEAD || rs->n[MC_SUB_CARDS] < datalen * ncards ) ) er = E_OBJ;
+	if ( ncards > 0 && ( datalen < CARD_HEAD || (UD)rs->n[MC_SUB_CARDS] < (UD)datalen * (UD)ncards ) ) er = E_OBJ;
 	for ( i = 0; i < ncards && er >= E_OK; i++ ) {
 		INT		at = i;
 		CONST UB	*c;
 		MCCARD		*mc;
 
-		if ( ix != NULL && rs->n[MC_SUB_INDEX] >= 2 * ncards ) {
+		if ( !wide && ix != NULL && rs->n[MC_SUB_INDEX] >= 2 * ncards ) {
 			at = (INT)( get16(ix + 2 * i) & 0x7FFF );
 			if ( at >= ncards ) at = i;
 		}
-		c = cd + datalen * at;
+		c = cd + (SZ)datalen * at;
 		if ( get16(c) != START_MARK ) {
 			er = E_OBJ;
 			break;
@@ -900,9 +1087,9 @@ EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 				UINT	no;
 				UB	*el;
 
-				if ( off[k] + 2 > datalen ) continue;
-				no = get16(p);
-				el = ( no != 0 ) ? link_of(rs, no, t, nt, &len) : NULL;
+				if ( off[k] + ( wide ? 4 : 2 ) > datalen ) continue;
+				no = get16(p) | ( wide ? get16(p + 2) << 16 : 0 );
+				el = ( no != 0 ) ? link_of(&vx, no, t, nt, &len) : NULL;
 				if ( el != NULL ) {
 					(void)mc_set(db, mc, k, el, len);
 					mc_free(el);
@@ -910,15 +1097,17 @@ EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 			} else {
 				INT	words = f->max + 1;
 
-				if ( off[k] + 2 * words > datalen ) words = ( datalen - off[k] ) / 2;
+				if ( off[k] > datalen - 2 * words ) words = ( datalen - off[k] ) / 2;
 				if ( words <= 0 ) continue;
-				len = from_tron(p, words, buf, MC_VALUE_MAX * 2);
+				len = from_tron(p, words, buf, room);
 				if ( len > 0 ) (void)mc_set(db, mc, k, buf, len);
 			}
 		}
 	}
+	vidx_free(&vx);
 	mc_free(t);
 	mc_free(buf);
+	mc_free(off);
 	if ( db->n == 0 && mc_card_new(db, 0) == NULL ) return E_NOMEM;
 	return er;
 }
@@ -957,30 +1146,85 @@ LOCAL void put_tron( CTBUF *b, CONST UB *s, INT words, INT room )
 	mc_free(t);
 }
 
+/* The links of the cards written: one a link item that has one, and the 印刷書式's */
+LOCAL INT links_out( CONST MCDB *db, BOOL found_only )
+{
+	INT	i, k, n = ( db->layout != NULL ) ? 1 : 0;
+
+	for ( i = 0; i < db->n; i++ ) {
+		if ( found_only && db->searching && !db->c[i]->found ) continue;
+		for ( k = 0; k < db->nf; k++ ) {
+			if ( db->f[k].type == MC_T_LINK && mc_get(db->c[i], k) != NULL ) n++;
+		}
+	}
+	return n;
+}
+
+/*
+ * Whether the database goes in the records as 超漢字 and B-right/V keep
+ * them (version 0x100): its fields, their sizes, the cards and the links
+ * inside what the description says. One past them is written with
+ * version 0x200 and the extension record.
+ */
+LOCAL BOOL fits_v1( CONST MCDB *db, BOOL found_only )
+{
+	INT	k;
+
+	if ( db->nf > MC_V1_FIELDS || cards_out(db, found_only) > MC_V1_CARDS ) return FALSE;
+	for ( k = 0; k < db->nf; k++ ) {
+		if ( db->f[k].type == MC_T_TEXT && db->f[k].max > MC_V1_TEXT ) return FALSE;
+	}
+	/* a layout's name, ヘッダ or フッタ past what a 0x100 reader holds is read as another or cut */
+	for ( k = 0; k < db->npr; k++ ) {
+		if ( mc_len(db->pr[k]->layout) > MC_V1_PRINT || mc_len(db->pr[k]->head) > MC_V1_PRINT
+		  || mc_len(db->pr[k]->foot) > MC_V1_PRINT ) return FALSE;
+	}
+	/* the links are numbered from VOBJ_FIRST: their numbers in a UH */
+	return (BOOL)( links_out(db, found_only) <= MC_V1_LINKS );
+}
+
 EXPORT INT mc_write_bin( CTBUF *b, CONST MCDB *db, INT sub, BOOL found_only )
 {
 	INT	i, k, datalen = CARD_HEAD, start = b->n, ncards = cards_out(db, found_only);
+	BOOL	wide = !fits_v1(db, found_only);
 	LINKS	l;
 
 	for ( k = 0; k < db->nf; k++ ) datalen += item_size(&db->f[k]);
 	switch ( sub ) {
 	case MC_SUB_FORMAT:
+		/* in a record of 0x200 the UH words hold the lower halves; the extension record has them whole */
 		put16(b, TC_C);
 		put16(b, TC_R);
 		put16(b, TC_D);
-		put16(b, FMT_VERSION);
-		put16(b, (UINT)ncards);
-		put16(b, (UINT)datalen);
+		put16(b, wide ? FMT_VERSION_WIDE : FMT_VERSION);
+		put16(b, (UINT)ncards & 0xFFFF);
+		put16(b, (UINT)datalen & 0xFFFF);
 		zeros(b, 18);
-		put16(b, (UINT)db->nf);
+		put16(b, (UINT)db->nf & 0xFFFF);
 		for ( k = 0, i = CARD_HEAD; k < db->nf; k++ ) {
 			CONST MCFIELD	*f = &db->f[k];
 
 			put_tron(b, f->name, 8, 8);		/* a name of eight letters has no TNULL */
-			put16(b, (UINT)i);
+			put16(b, (UINT)i & 0xFFFF);
 			put16(b, ( f->type == MC_T_NUM ) ? K_NUM : ( f->type == MC_T_LINK ) ? K_LINK : K_STR);
-			put16(b, (UINT)f->max);
+			put16(b, (UINT)f->max & 0xFFFF);
 			put16(b, (UINT)( f->width <= MC_WIDTH_MAX ? f->width : MC_WIDTH_MAX ));
+			i += item_size(f);
+		}
+		break;
+	case MC_SUB_EXT:
+		if ( !wide ) break;			/* left out: the format record has it all */
+		put16(b, FMT_VERSION_WIDE);
+		put16(b, 0);
+		put32(b, (UINT)ncards);
+		put32(b, (UINT)datalen);
+		put32(b, (UINT)db->nf);
+		for ( k = 0, i = CARD_HEAD; k < db->nf; k++ ) {
+			CONST MCFIELD	*f = &db->f[k];
+
+			put32(b, (UINT)i);
+			put32(b, (UINT)f->max);
+			put32(b, (UINT)( f->width <= MC_WIDTH_MAX ? f->width : MC_WIDTH_MAX ));
 			i += item_size(f);
 		}
 		break;
@@ -991,18 +1235,19 @@ EXPORT INT mc_write_bin( CTBUF *b, CONST MCDB *db, INT sub, BOOL found_only )
 			return 0;
 		}
 		if ( sub == MC_SUB_VOBJ && db->layout != NULL ) {
-			vdata_put(b, VOBJ_LAYOUT, (UINT)link_no(&l, db->layout, db->layoutlen, FALSE), db->layout, db->layoutlen);
+			vdata_put(b, VOBJ_LAYOUT, (UINT)link_no(&l, db->layout, db->layoutlen, FALSE), db->layout, db->layoutlen,
+				  wide);
 		}
 		{
 			UINT	vno = VOBJ_FIRST;
 
-			for ( i = 0; i < db->n; i++ ) {
+			for ( i = 0; i < db->n && !b->fail; i++ ) {
 				CONST MCCARD	*c = db->c[i];
 
 				if ( found_only && db->searching && !c->found ) continue;
 				if ( sub == MC_SUB_CARDS ) {
 					put16(b, START_MARK);
-					put16(b, (UINT)datalen);
+					put16(b, (UINT)datalen & 0xFFFF);
 				}
 				for ( k = 0; k < db->nf; k++ ) {
 					CONST MCFIELD	*f = &db->f[k];
@@ -1012,10 +1257,12 @@ EXPORT INT mc_write_bin( CTBUF *b, CONST MCDB *db, INT sub, BOOL found_only )
 						INT	ln = ( v != NULL ) ? link_no(&l, v, s_len(v), FALSE) : -1;
 
 						if ( sub == MC_SUB_CARDS ) {
-							put16(b, ( ln >= 0 ) ? vno : 0);
-							zeros(b, LINK_ITEM - 2);
+							/* the number's upper half in the first word unused, in 0x200 */
+							put16(b, ( ln >= 0 ) ? vno & 0xFFFF : 0);
+							put16(b, ( ln >= 0 && wide ) ? vno >> 16 : 0);
+							zeros(b, LINK_ITEM - 4);
 						} else if ( ln >= 0 ) {
-							vdata_put(b, vno, (UINT)ln, v, s_len(v));
+							vdata_put(b, vno, (UINT)ln, v, s_len(v), wide);
 						}
 						if ( ln >= 0 ) vno++;
 					} else if ( sub != MC_SUB_CARDS ) {
@@ -1078,7 +1325,7 @@ EXPORT void mc_write_x( CTBUF *b, CONST MCDB *db, CONST UB *name, BOOL found_onl
 		ct_put(b, "/>\n");
 	}
 	for ( k = 0; k < db->npr; k++ ) {
-		CONST MCPRINT	*p = &db->pr[k];
+		CONST MCPRINT	*p = db->pr[k];
 
 		ct_put(b, "<print");
 		put_esc(b, "layout", p->layout);

@@ -128,6 +128,22 @@ IMPORT void ui_close( UI *u );
  */
 IMPORT ER   ui_parts_open( UI *u );
 IMPORT void ui_parts_close( UI *u );
+/*
+ * The parts numbered first to first + n - 1 of the window's panel copied
+ * (wm_panel_clone, include/ts/uapp.h), moved dx to the right and dy down,
+ * and opened into the table as ui_parts_open opens them: map[k] the
+ * number of the copy of part first + k. How many were copied, or the
+ * error (E_NOMEM: nothing added).
+ */
+IMPORT INT  ui_clone( UI *u, INT first, INT n, INT dx, INT dy, INT *map );
+/*
+ * A key given part num, which a script names it by however the rows
+ * stand (docs/design/10-display.md 10.11.5): what the row is about,
+ * as a copy made by ui_clone is told apart from the others -- the UUID
+ * of the program a row of sndmix is for, say. key NULL or empty takes it
+ * away. E_NOEXS no such part.
+ */
+IMPORT ER   ui_key( UI *u, INT num, CONST char *key );
 
 /* A notice from the window's channel (u->port): what it was, and the part */
 IMPORT INT  ui_event( UI *u, CONST T_OBNTM *m, INT *p_num );
@@ -244,6 +260,14 @@ IMPORT INT  ui_ask( UI *u, INT num, CONST char *const *lines, INT nline );
  * far a press moves on them before it is let go.
  */
 #define UI_ATTR_TAGPULL		0x20000000U
+/*
+ * UI_ATTR_MENU: the window has no menu of its own, and the second
+ * button shows the window's default menu (SYSDEF_MENU_PLAIN, ui_plain_menu)
+ * there in ui_event: 閉じる is told as UI_EV_CLOSE, and what the tail of
+ * the menu offers (機能, ウインドウ, 小物, 実行) is done by the system.
+ * ui_event says UI_EV_MENU no more for the window.
+ */
+#define UI_ATTR_MENU		0x10000000U
 IMPORT void ui_reveal( UI *u );
 #define UI_EV_WHEEL	9
 #define UI_EV_SCROLL	10
@@ -276,6 +300,22 @@ IMPORT void ui_dlg_close( UI *q );
 /* The links of the latest drop, every one: kept until the next call; NULL none */
 IMPORT T_OBDROP *ui_drop( UI *u );
 IMPORT void ui_drop_answer( UI *u, CONST T_OBDROP *d, UINT answer, CONST char *msg );
+
+/*
+ * The menu of a window, for a program running as a process. ui_menu_make
+ * makes the menu of the definition def (its UUID as text; NULL the
+ * window's default menu, SYSDEF_MENU_PLAIN: 閉じる and the tail every
+ * window's menu ends with): its key, or the error. The program may change
+ * its items (mn_chg_atr) before ui_menu_run shows it at the press m on
+ * the window kw, waits for it and deletes it: E_OK and the item chosen in
+ * *sel, E_NOEXS when nothing was chosen or the system did what was
+ * chosen (機能, ウインドウ, 小物, 実行). ui_plain_menu is the two for the
+ * default menu: TRUE when 閉じる was chosen, for the program to close the
+ * window. Any window may have it, made with ui_open or not.
+ */
+IMPORT ID   ui_menu_make( CONST char *def );
+IMPORT ER   ui_menu_run( ID mid, ID kw, CONST T_OBNTM *m, T_MNSEL *sel );
+IMPORT BOOL ui_plain_menu( ID kw, CONST T_OBNTM *m );
 
 /* A UUID from its text ("xxxxxxxx-xxxx-..."), as the system's names are written */
 IMPORT ER   ui_uuid( CONST char *s, TS_UUID *u );

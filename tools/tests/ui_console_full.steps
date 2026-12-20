@@ -1,0 +1,53 @@
+# コンソール (design 11.29) made the screen's size by 全画面表示 with Ctrl+L, for
+# tools/ui_run.py: lines written, then Ctrl+L makes the window the screen's size
+# and a second Ctrl+L puts it back, the lines staying and drawn again each time,
+# and what is typed after going on under them. Then the menu's item does the same.
+# The window is at 100,80 to 760,500; the screen is 1280x800, the message line
+# under 780.
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+want ok 100 80 760 500
+click 420 300
+wait 200
+# 半角
+key 35
+text echo
+key 2C
+text MARK1-abcdefghijklmnopqrstuvwxyz
+key 28
+expect MARK1-abcdefghijklmnopqrstuvwxyz
+wait 500
+shot con_full_before
+# Ctrl+L: the screen's size
+key 0F 01
+wait 1000
+win コンソール
+want ok 0 0 1280 780
+wait 500
+shot con_full_on
+logmark
+text echo
+key 2C
+text MARK2-full
+key 28
+expectsince MARK2-full
+wait 500
+# Ctrl+L again: back where it stood
+key 0F 01
+wait 1000
+win コンソール
+want ok 100 80 760 500
+wait 500
+shot con_full_off
+logmark
+text echo
+key 2C
+text MARK3-back
+key 28
+expectsince MARK3-back
+wait 500
+key 08 01
+wait 300
+absent メモリが足りません
+absent !OACV!

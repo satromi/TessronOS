@@ -1,0 +1,112 @@
+<tad version="1.0" encoding="UTF-8">
+<document>
+<docScale hunit="-72" vunit="-72"/>
+<text lang="0" bpat="0"/>
+<p>
+<font size="28"><font color="#51aefb"><bold>□かな漢字変換</bold></font></font>
+</p>
+<p>
+<font size="18">□かな漢字変換とは</font>
+</p>
+<p>
+文章のウインドウや、パネルの文字を入れる欄では、かな漢字変換で日本語を入力できます。変換エンジンはMozcを移植したものです。<br/>
+<link id="019aaf9c-0e6a-7b17-bfb6-a0f6a6067133_0.xtad" vobjid="01a23f1c-9e18-741d-a75c-2385b01ab0a4" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>のほか、基本表計算、マイクロカード、電子手帳、コンソール、マイクロスクリプトなど、どのアプリケーションでも同じ変換エンジンを使うので、操作は同じです。変換の候補の一覧も、どのアプリケーションでもシステムが同じ形で出します。
+</p>
+<p>
+<font size="18">□入力モードの切り替え</font>
+</p>
+<p>
+入力モードには日本語と英字の2つがあります。
+</p>
+<p>
+・ひらがな/カタカナキーを押すと、日本語の入力になります。<br/>
+・英数キーを押すと、英字の入力になります。<br/>
+・半角/全角キーは英字を全角で入れるか半角で入れるかを切り替えます。このキーでは日本語の入力の入り切りはしません。
+</p>
+<p>
+今の入力モードは画面の下端のメッセージ行に「Rあ」(日本語)、「Ra」(英字)のように表示されます。入力モードはシステムに1つで、ウインドウを切り替えても同じモードのままです。
+</p>
+<p>
+<font size="18">□かな入力とローマ字入力</font>
+</p>
+<p>
+日本語の入力の方式は、<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997_0.xtad" vobjid="01a23f1c-9e18-76ee-a74c-01f3c5bd9524" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>の〈個人属性〉で、かな入力とローマ字入力から選びます。
+</p>
+<p>
+かな入力で使うかなの配列(JISかな、TRONかな配列、親指シフト)と英字の配列は、<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a23f1c-9e18-737f-8561-ffe257c42447" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="63" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>の「キー配列」で選びます。TRONかな配列と親指シフトでは、無変換キーを左の親指キー、変換キーを右の親指キーとして使います。親指キーを単独で押して離したときだけ、かな漢字変換の無変換と変換として働きます。
+</p>
+<p>
+<font size="18">□変換と確定</font>
+</p>
+<p>
+1. 日本語の入力モードで読みを打ちます。ローマ字入力では、打った英字がかなになります。<br/>
+2. 空白キーか変換キーを押すと、漢字に変換します。変換中の文字列には文節ごとに下線が引かれ、変換の対象の文節は反転して表示されます。<br/>
+3. 候補の一覧は、変換中の文字列の下(画面の下端に余地がないときは上)に、番号を付けて出ます。1ページに9つまで並び、候補がそれより多いときは「何番目/全部の数」が下に添えられます。数字キーを押すか、候補の行を押して選びます。<br/>
+4. Enterキーで確定します。
+</p>
+<p>
+変換の途中で英数キーを押して英字の入力にすると、そのとき見えている文字列を確定してから、英字の入力に切り替わります。確定の直後に英数キーを押しても、変換中の文字が消えたり、次の入力に混ざったりすることはありません。
+</p>
+<p>
+縦書きの文章では、変換中の文字列はカーソルの位置から縦に描かれ、文節の区切りは左側の線で示されます。
+</p>
+<p>
+<font size="18">□学習</font>
+</p>
+<p>
+変換エンジンが学習したデータは、実身「かな漢字変換の学習」の中の実身に記録されます。学習のデータは利用者ごとには分かれていません。
+</p>
+<p>
+<font size="18">□単語登録</font>
+</p>
+<p>
+よく使う言葉や、変換で出ない言葉は、<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a23f1c-9e18-74e3-a846-d3dd360bab21" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="63" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>の「単語登録」でユーザ辞書に登録できます。小物メニューか小物箱から開きます。
+</p>
+<p>
+ウインドウの上の段には、読みと単語を入れる欄、品詞の一覧、〈登録〉〈変更〉〈削除〉〈クリア〉のボタンがあります。下の段には、検索の欄と〈検索〉〈全語〉のボタン、登録した単語の一覧(読みの順に1ページ20語ずつ)、〈前頁〉〈次頁〉のボタンがあります。読み、単語、検索の欄にも、かな漢字変換で入力できます。
+</p>
+<p>
+・〈登録〉:欄の読み、単語と、選んだ品詞で登録します。同じ読みの同じ単語があれば、品詞を変えます。<br/>
+・一覧で単語を選ぶと、その単語が上の欄と品詞に入ります。<br/>
+・〈変更〉:一覧で選んだ単語を、欄の読み、単語、品詞に変えます。<br/>
+・〈削除〉:一覧で選んだ単語(選んでいなければ欄の読みと単語)を、確認してから削除します。<br/>
+・〈クリア〉:欄と選択を空にします。<br/>
+・〈検索〉:読みが検索の欄の文字列で始まるか、単語にその文字列を含むものだけを一覧に出します。全角と半角の英数字、カタカナとひらがなは区別しません。〈全語〉ですべての単語に戻ります。<br/>
+・Ctrl+Eで閉じます。
+</p>
+<p>
+品詞は、名詞、固有名詞、人名、姓、名、地名、組織、名詞サ変、名詞形動、短縮よみ、顔文字、記号、副詞、形容詞、感動詞、各種の動詞、抑制単語から選びます。読みのカタカナは、ひらがなに直して登録されます。
+</p>
+<p>
+登録、変更、削除はそのたびに辞書に書き込まれるので、閉じるときに保存の確認はありません。書き込むとすぐに、変換の候補に反映されます。登録した単語は候補の上位に出ます。英字の単語は、候補では全角で出ます。
+</p>
+<p>
+基本文章編集で文字列を選び、メニューの〈編集〉の〈単語登録〉を選ぶと、選んだ文字列の最初の行を単語の欄に入れて単語登録が開きます。
+</p>
+<p>
+ほかの変換エンジンの辞書との受け渡しもできます。
+</p>
+<p>
+・単語の行を持つ実身(ファイル変換で取り込んだテキストのファイルや、文章の実身)の仮身をウインドウにドロップすると、読み込みます。右ボタンのメニューの〈読込み(トレーから)〉は、トレーにある組を読み込みます。読めるのは、読み、単語、品詞をタブで区切ったテキスト(UTF-8)と、MS-IMEのUnicodeでの書き出し(BOM付きのUTF-16)です。Shift_JISのファイルは読みません。すでにある単語は増えません。<br/>
+・〈書出し(トレーへ)〉は、すべての単語を、読み、単語、品詞をタブで区切った文章の組にしてトレーに入れます。文章に貼り付けて保存し、<link id="019ab4b0-5083-7496-af93-7b89a5b7f8ee_0.xtad" vobjid="01a23f1c-9e18-76d7-8edb-24cadd23dce2" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>でファイルに書き出すと、MozcやMS-IMEで読み込めるテキストになります。
+</p>
+<p>
+ログインしている人は、自分だけが読み書きできる辞書「ユーザ辞書(個人)」を持ちます。初めてログインしたときに、それまでの辞書の単語をコピーして作られます。だれもログインしていないときは、共通の辞書を使います。
+</p>
+<p>
+<font size="18">□ソフトウェアキーボードとの関係</font>
+</p>
+<p>
+<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a23f1c-9e18-7d94-9d43-10d4dc2a9eb2" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="63" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>の「ソフトウェアキーボード」で打つときも、かな漢字変換は物理キーボードで打つときと同じに働きます。ソフトウェアキーボードはキーを入れるだけで、変換はキーを受け取ったウインドウの側で行われます。
+</p>
+<p>
+・英字(QWERTY)の配列では、入力モードのキーで日本語と英字を切り替えます。キーには、日本語のとき赤い「あ」、英字のとき「A」と書かれます。日本語キーボードの並びでは、半角/全角キーもあります。<br/>
+・TRON配列とμTRON配列では、英語のキーと日本語のキーで切り替えます。今の入力モードのキーの名前が赤で書かれます。<br/>
+・無変換キーと変換キーは、かな漢字変換の無変換と変換として働きます。<br/>
+・候補の一覧とメニューは、ソフトウェアキーボードより前に出るので、キーボードに隠れません。
+</p>
+<p>
+ソフトウェアキーボードの配列は、物理キーボードの配列とは別に持ちます。ソフトウェアキーボードで配列を変えても、物理キーボードの配列は変わりません。
+</p>
+</document>
+</tad>

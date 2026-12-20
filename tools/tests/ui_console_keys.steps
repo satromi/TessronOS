@@ -1,0 +1,54 @@
+# コンソール (design 11.29, 5.10.6): the keys of a Linux program that reads its terminal as a full-screen
+# program of Bun does (Claude Code's screen of Ink): the terminal raw, opened again by the name
+# /proc/self/fd/0 leads to with O_NONBLOCK, read through epoll with EPOLLONESHOT (tests/uprog/lxtest.c
+# ttyin). For tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 and the test
+# disk of a KTEST=1 CMDS=1 build (LXTEST.ELF on /boot). Letters typed, and katakana committed by
+# かな漢字変換 (Shift+無変換, then Enter), come to the program as they are ("ttyin got HEX": what it
+# read, written back to the terminal and said by the console under DLOG of APP as "console: pty [...]"),
+# also after the program started a child that closed its copy of the terminal, as Claude Code's prompt
+# starts git and shells: the epoll they share keeps the parent's item (design 5.10.11).
+open 01a0d8c4-5219-7c3e-8a41-2f6b9d0e5c11
+wait 1500
+win コンソール
+click 420 300
+wait 200
+# 半角
+key 35
+cpfile /boot/LXTEST.ELF /tmp/lxtest
+logmark
+text /tmp/lxtest ttyin 30
+key 28
+expectsince console: started on a pty
+expectsince ttyin ready
+# letters, one at a time (two typed together may come in one read or in two)
+logmark
+text a
+expectsince ttyin got 61
+logmark
+text b
+expectsince ttyin got 62
+# a child: its closing of its own 0 leaves the parent's keys coming
+logmark
+text s
+expectsince ttyin child 0
+text c
+expectsince ttyin got 63
+# アイ committed by かな漢字変換: ひらがな, the reading, Shift+無変換, Enter; its UTF-8 at once
+logmark
+key 88
+text ai
+key 8B 02
+wait 300
+key 28
+expectsince ttyin got e382a2e382a4
+# 英数, and q: the end
+key 39
+wait 200
+logmark
+text q
+expectsince ttyin ok
+# a program on the pty that ends with 0 is not said by the console; any other end would be
+wait 500
+absent lxtest: 終了コード
+shot console_keys
+absent !OACV!

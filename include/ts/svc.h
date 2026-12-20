@@ -33,12 +33,12 @@
 #define TSN_CLASS_OB		7	/* real objects (design 18.5) */
 #define TSN_CLASS_DP		8	/* drawing in a window of one's own (design 16.4.3) */
 #define TSN_CLASS_WM		9	/* what of the window layer the objects do not cover */
-#define TSN_CLASS_GP		10	/* the GPU (docs/tessronos/13-gpu.md 13.5) */
+#define TSN_CLASS_GP		10	/* the GPU (docs/design/13-gpu.md 13.5) */
 #define TSN_CLASS_SR		11	/* the serial ports (design 6.2) */
 #define TSN_CLASS_US		12	/* USB devices of a program's own (design 6.3.1) */
 
 /*
- * Rights (docs/tessronos/A-svc.md, 権限の表). A call that acts on the whole
+ * Rights (docs/design/A-svc.md, 権限の表). A call that acts on the whole
  * system -- the time and the zone, the network interface, the volumes,
  * the look of the windows, the key layouts -- is a process's to make
  * only with the right the table of rights in svc_gate.c gives it, and
@@ -211,7 +211,12 @@
 #define TSN_WM_PLACE_OPEN	TSN(9, 45)	/* and a kept place back into the view */
 #define TSN_WM_SCREEN_NEW	TSN(9, 46)	/* the screen a window with no place kept opens on */
 #define TSN_WM_SCREEN_OF	TSN(9, 47)	/* the screen a point is on, the main one when none */
-#define TSN_WM_MAX		47
+#define TSN_KM_GETV		TSN(9, 48)	/* km_get with every key given another */
+#define TSN_KM_SETV		TSN(9, 49)	/* and km_set: TSN_RIGHT_CONF_DEV */
+#define TSN_TR_GET_STSV		TSN(9, 50)	/* tr_get_sts with every level and the names whole */
+#define TSN_WM_PANEL_CLONE	TSN(9, 51)	/* parts of a panel copied whole after its last ones */
+#define TSN_WM_IDLE_HOLD	TSN(9, 52)	/* the session not locked for want of input while the caller plays a video */
+#define TSN_WM_MAX		52
 
 /* fs_ (class 2): the file management of T2EX, for a process */
 #define TSN_FS_OPEN		TSN(2, 1)
@@ -253,7 +258,24 @@
 #define TSN_FS_RENAMEAT		TSN(2, 37)
 #define TSN_FS_FSTATVFS		TSN(2, 38)
 #define TSN_FS_FSYNC		TSN(2, 39)
-#define TSN_FS_MAX		39
+#define TSN_FS_OPEN_MODE	TSN(2, 40)	/* with the mode a file is made with (7.2) */
+#define TSN_FS_OPENAT_MODE	TSN(2, 41)
+#define TSN_FS_SYMLINK		TSN(2, 42)	/* symbolic links (7.2) */
+#define TSN_FS_READLINK		TSN(2, 43)
+#define TSN_FS_LXSTAT		TSN(2, 44)
+#define TSN_FS_REF_DEV		TSN(2, 45)	/* how a disk's volume is in use, by its device object key (7.2) */
+#define TSN_FS_FSEARCH		TSN(2, 46)	/* whether the caller may look names up in an open directory (7.2) */
+#define TSN_FS_PREAD		TSN(2, 47)	/* reading and writing at an offset given (7.2) */
+#define TSN_FS_PWRITE		TSN(2, 48)
+#define TSN_FS_READV		TSN(2, 49)	/* readv and writev as one transfer of the offset (7.2) */
+#define TSN_FS_WRITEV		TSN(2, 50)
+#define TSN_FS_STATX		TSN(2, 51)	/* the times to the nanosecond (7.2) */
+#define TSN_FS_FSTATX		TSN(2, 52)
+#define TSN_FS_UTIMENS		TSN(2, 53)
+#define TSN_FS_FUTIMENS		TSN(2, 54)
+#define TSN_FS_LOCK		TSN(2, 55)	/* advisory locks: fcntl's and flock (7.2.6) */
+#define TSN_FS_MKFIFO		TSN(2, 56)	/* a FIFO made (7.2.7) */
+#define TSN_FS_MAX		56
 
 /*
  * so_ (class 5): the sockets of a process, which are its own and are
@@ -414,7 +436,8 @@
 #endif
 #define TSN_TS_SET_SBX		TSN(1, 38)	/* groups of calls the caller shuts itself out of (include/ts/sbx.h) */
 #define TSN_TS_GET_SBX		TSN(1, 39)
-#define TSN_TS_MAX		39
+#define TSN_TS_GET_REAL		TSN(1, 40)	/* the system clock in ns since 1985 (include/ts/time.h) */
+#define TSN_TS_MAX		40
 
 /* class 3: calendar */
 #define TSN_DT_GETTIME		TSN(3, 1)
@@ -501,7 +524,18 @@
 #define TSN_OB_REF_OBJ2	TSN(7, 64)	/* ob_ref_obj with the name apart (TSN_OB_REF_OBJ: the form before) */
 #define TSN_OB_CNV_VOL	TSN(7, 65)	/* TSN_RIGHT_ADMIN: a volume converted to the format's version 5 (ts/tsfsck.h) */
 #define TSN_OB_CNV_BOOT	TSN(7, 66)	/* what the conversion at start did, once */
-#define TSN_OB_MAX		66
+#define TSN_OB_SEAL	TSN(7, 67)	/* a seal of data with the calling user's key (design 8.7.5) */
+#define TSN_OB_UNSEAL	TSN(7, 68)	/* whether a seal is the one the data has for the calling user */
+#define TSN_OB_SEAL_RESET	TSN(7, 69)	/* a user's seal key made anew: the user, or an administrator */
+#define TSN_OB_XF_REFRESH	TSN(7, 70)	/* a file object's record 0 and metadata made again from record 1 (ts_xf_refresh) */
+#define TSN_OB_XF_CREATE	TSN(7, 71)	/* an empty file object made in a box and linked there (ts_xf_create) */
+#define TSN_OB_FND_USR	TSN(7, 72)	/* an object of the caller's own of a kind, in USRES (design 8.7.7) */
+#define TSN_OB_PUT_USR	TSN(7, 73)	/* an object of the caller's put in their own object as of a kind */
+#define TSN_OB_SCH_LNK	TSN(7, 74)	/* links of a box named so, looked up with the box's x (ob_sch_lnk) */
+#define TSN_OB_SYN_ETC	TSN(7, 75)	/* /etc/passwd and /etc/group written again as the system is now (design 8.7.10) */
+#define TSN_OB_REF_TIM	TSN(7, 76)	/* an object's times to the nanosecond (ts/ob.h) */
+#define TSN_OB_SET_TIM	TSN(7, 77)
+#define TSN_OB_MAX		77
 
 /* class 6: tm_ */
 #define TSN_TM_PUTSTRING	TSN(6, 1)
@@ -513,7 +547,7 @@
  * A kernel built for its tests only (USE_KTEST): a word of the
  * process's at x0 read by the kernel, with the way to it opened after
  * the kernel has made sure of it (x1 = 1) or straight (x1 = 0), which
- * PAN refuses (docs/tessronos/04-kernel.md 4.6.1). Answers E_RSFN in
+ * PAN refuses (docs/design/04-kernel.md 4.6.1). Answers E_RSFN in
  * any other kernel.
  */
 #define TSN_TM_PAN_PROBE	TSN(6, 0x7ff0)

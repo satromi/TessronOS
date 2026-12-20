@@ -187,7 +187,6 @@ IMPORT CONST CF_ITEM *cf_user_item( CONST char *key );
 IMPORT CONST CF_ITEM *cf_user_look( UINT look );
 
 #define CF_USER_NAME	"USER_NAME"
-#define CF_NAME_MAX	12		/* letters of a person's name */
 
 /* ------------------------------------------------------------ the windows' look */
 
@@ -281,6 +280,30 @@ IMPORT ER   knl_conf_link_put( CONST char *uuid, CONST char *role, CONST TS_UUID
 IMPORT INT  knl_conf_links_get( CONST char *uuid, CONST char *role, TS_UUID *buf, INT max );
 IMPORT ER   knl_conf_link_add( CONST char *uuid, CONST char *role, CONST TS_UUID *target, CONST char *label );
 IMPORT ER   knl_conf_link_drop( CONST char *uuid, CONST char *role, CONST TS_UUID *target );
+
+/* A line of record 1 of a settings object (its UUID as text) written: the key's value, "" for the key alone */
+IMPORT ER   knl_conf_line_put( CONST char *uuid, CONST char *key, CONST char *val );
+
+/*
+ * 外観の設定 (usres.conf.look, design 8.7.8): the colour scheme and the
+ * wallpaper, each person's, as an object of their own object in USRES
+ * written in the form of the machine's settings -- SCHEME and WALLPAPER
+ * in record 1, the link with CF_ROLE_WALL in record 0. The machine's
+ * own lines are kept, as the login screen's. In the kernel (uconf.c):
+ * knl_look_take_machine writes the machine's lines and link into look,
+ * for one who had the machine's before the look was each person's;
+ * knl_look_may says whether the calling process may keep a look it sets
+ * (it may write its person's look, or acts for the system); and
+ * knl_look_keep_scheme and knl_look_keep_wall keep what a process set
+ * through the system object (obsys.c) in its person's look. The line
+ * CF_LOOK_TAKEN of the machine's settings says the persons there were
+ * given the machine's look, which is done once.
+ */
+#define CF_LOOK_TAKEN	"LOOK_TAKEN"
+IMPORT ER   knl_look_take_machine( CONST TS_UUID *look );
+IMPORT ER   knl_look_may( void );
+IMPORT void knl_look_keep_scheme( UINT n );
+IMPORT void knl_look_keep_wall( CONST TS_UUID *u, INT mode );
 
 /* 機器の設定: a Bluetooth device paired, its object holding the keys (device/bt), one link each */
 #define CF_ROLE_BTDEV	"tessronos.btdevice"

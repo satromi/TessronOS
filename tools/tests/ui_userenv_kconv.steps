@@ -1,0 +1,91 @@
+# ユーザ環境設定's かな漢字変換設定 (design 11.7), for tools/ui_run.py on a MOZC=1 build: the button
+# on 〈個人属性〉 opens the window (subordinate to the main one), each sheet is shot; 句読点 set
+# to 「，．」 and put back (元に戻して終了) leaves a comma typed in 単語登録's search box 「、」,
+# and set again and kept (更新して終了) makes it 「，」. The main window is at 180,90: 〈かな漢字変換設定〉
+# at 459,279. The settings window is at 230,140: its tags 〈動作〉〈変換補助〉〈キー割当〉〈ローマ字〉
+# at 260,184 / 320,184 / 397,184 / 470,184, 句読点's 「，．」 at 555,229. Ctrl+E closes a window,
+# and the question's 更新して終了 (the middle of the screen) is at 790,440, 元に戻して終了 at 660,440.
+kanji 60
+open 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53
+expect userenv: ready
+wait 800
+win ユーザ環境設定
+click 459 279
+expect userenv: kconv window open
+wait 800
+win かな漢字変換設定
+shot kc_action
+click 320 184
+wait 300
+shot kc_assist
+click 397 184
+wait 300
+shot kc_keymap
+click 470 184
+wait 300
+shot kc_romaji
+click 260 184
+wait 300
+# 句読点: 「，．」, written at once and read by the converter, then put back
+logmark
+click 555 229
+expectsince kconv: settings read
+key 08 01
+wait 800
+shot kc_ask
+move 660 440
+wait 150
+logmark
+click 660 440
+expect userenv: kconv put back
+expectsince kconv: settings read
+key 08 01
+expect userenv: closed
+open 01a0d8c4-5312-7c23-8d34-5e6f7b8c9d12
+expect worddic: ready
+wait 800
+win 単語登録
+click 407 356
+key 88
+text a,
+key 28
+click 605 356
+expect worddic: found 0 for "あ、"
+shot kc_typed_touten
+key 08 01
+wait 500
+# set again and kept: 「，」
+open 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53
+expect userenv: ready
+wait 800
+click 459 279
+expect userenv: kconv window open
+wait 800
+win かな漢字変換設定
+shot kc_again
+# made the window in use first: here it comes up behind the keys of the window before it
+click 260 184
+wait 300
+logmark
+click 555 229
+expectsince kconv: settings read
+key 08 01
+wait 800
+move 790 440
+wait 150
+click 790 440
+expect userenv: kconv kept
+key 08 01
+expect userenv: closed
+open 01a0d8c4-5312-7c23-8d34-5e6f7b8c9d12
+expect worddic: ready
+wait 800
+win 単語登録
+click 407 356
+key 88
+text a,
+key 28
+click 605 356
+expect worddic: found 0 for "あ，"
+shot kc_typed_comma
+absent !OACV!

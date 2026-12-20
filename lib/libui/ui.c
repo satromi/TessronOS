@@ -29,6 +29,7 @@
 #include <ts/time.h>
 #include <ts/hid.h>
 #include <ts/uuid.h>
+#include <ts/sysdef.h>
 
 /* ---------------------------------------------------------------- metadata */
 
@@ -282,7 +283,13 @@ EXPORT UB *ui_obj_name( CONST TS_UUID *u )
 
 /* A panel of the box made and placed on the window at (x, y) of its work area */
 /* beside: placed beside what the program draws itself (ui_strip): its boxes take no keys until pressed */
-LOCAL ER panel_make( UI *u, INT num, INT x, INT y, TS_UUID *p_pnl, ID *p_key, BOOL beside )
+/*
+ * A panel of the box: put on u's window at x, y when u has one, its notices
+ * (req, NULL none) to port asked first, since once it is on the window it
+ * can be found there and its parts worked
+ */
+LOCAL ER panel_make( UI *u, INT num, INT x, INT y, TS_UUID *p_pnl, ID *p_key, BOOL beside,
+		     ID port, CONST T_OBNTF *req )
 {
 	T_OBCRE	c;
 	T_OBMAP	m;
@@ -307,6 +314,11 @@ LOCAL ER panel_make( UI *u, INT num, INT x, INT y, TS_UUID *p_pnl, ID *p_key, BO
 		return (ER)key;
 	}
 	*p_key = key;
+	if ( req != NULL && ( port <= 0 || ob_ntf_evt(key, OB_REC_ANY, (T_OBNTF *)req, port) <= 0 ) ) {
+		ob_cls_obj(key);
+		(void)ob_del_obj(p_pnl);
+		return E_OBJ;
+	}
 	if ( u->kw > 0 ) {
 		memset(&m, 0, sizeof(m));
 		m.x = x;
@@ -320,14 +332,15 @@ LOCAL ER panel_make( UI *u, INT num, INT x, INT y, TS_UUID *p_pnl, ID *p_key, BO
 	return E_OK;
 }
 
-/* Room for one part more in u's table, twice as large when it is full: FALSE when there is not the memory */
-LOCAL BOOL parts_room( UI *u )
+/* Room for want parts in u's table, twice as large when it is short (or want): FALSE when there is not the memory */
+LOCAL BOOL parts_room_for( UI *u, INT want )
 {
 	UIPART	*t;
 	INT	room;
 
-	if ( u->np < u->room ) return TRUE;
+	if ( want <= u->room ) return TRUE;
 	room = ( u->room > 0 ) ? u->room * 2 : 32;
+	if ( room < want ) room = want;
 	t = (UIPART *)realloc(u->p, sizeof(UIPART) * (size_t)room);
 	if ( t == NULL ) return FALSE;
 	u->p = t;
@@ -335,18 +348,42 @@ LOCAL BOOL parts_room( UI *u )
 	return TRUE;
 }
 
+LOCAL BOOL parts_room( UI *u )
+{
+	return parts_room_for(u, u->np + 1);
+}
+
+/* The part the panel's link record i names opened into u->p[i], known by its number */
+LOCAL void part_open( UI *u, INT i, CONST TS_UUID *pu )
+{
+	UIPART	*p = &u->p[i];
+	char	*j = NULL;
+
+	p->key = ob_opn_obj(pu, OB_OP_R | OB_OP_W | OB_OP_PROT);
+	p->num = 0;
+	p->kind = 0;
+	if ( p->key > 0 && ob_atr_read(p->key, 0, (UB **)&j) >= 0 ) {
+		p->num = json_num(j, "part", 0);	/* read whole: the keys may come anywhere */
+		p->kind = (UINT)json_num(j, "kind", 0);
+		if ( p->kind == TG_PARTS && u->tags == 0 ) u->tags = p->num;
+		free(j);
+	}
+	/* a part the program has no number for is not worked: let go */
+	if ( p->key > 0 && p->num == 0 ) {
+		ob_cls_obj(p->key);
+		p->key = 0;
+	}
+}
+
 EXPORT ER ui_parts_open( UI *u )
 {
 	TS_UUID	pu;
 	SZ	asz = 0;
-	char	*j = NULL;
 	INT	i;
 
 	u->np = 0;
 	u->tags = 0;
 	for ( i = 0; ; i++ ) {
-		UIPART	*p;
-
 		if ( ob_rea_rec(u->pk, OB_WR_KIND + i, 0, &pu, sizeof(pu), &asz) < E_OK
 		  || asz < (SZ)sizeof(pu) ) {
 			break;
@@ -355,25 +392,78 @@ EXPORT ER ui_parts_open( UI *u )
 			ui_parts_close(u);		/* not some of them: a panel worked without its last parts is not one */
 			return E_NOMEM;
 		}
-		p = &u->p[i];
-		p->key = ob_opn_obj(&pu, OB_OP_R | OB_OP_W | OB_OP_PROT);
-		p->num = 0;
-		p->kind = 0;
-		if ( p->key > 0 && ob_atr_read(p->key, 0, (UB **)&j) >= 0 ) {
-			p->num = json_num(j, "part", 0);	/* read whole: the keys may come anywhere */
-			p->kind = (UINT)json_num(j, "kind", 0);
-			if ( p->kind == TG_PARTS && u->tags == 0 ) u->tags = p->num;
-			free(j);
-			j = NULL;
-		}
-		/* a part the program has no number for is not worked: let go */
-		if ( p->key > 0 && p->num == 0 ) {
-			ob_cls_obj(p->key);
-			p->key = 0;
-		}
+		part_open(u, i, &pu);
 		u->np = i + 1;
 	}
 	return E_OK;
+}
+
+LOCAL UIPART *part( UI *u, INT num );
+
+EXPORT INT ui_clone( UI *u, INT first, INT n, INT dx, INT dy, INT *map )
+{
+	TS_UUID		pu;
+	T_OBWPOS	wp;
+	SZ		asz = 0;
+	INT		cnt, i, k;
+
+	if ( n <= 0 || map == NULL ) return E_PAR;
+	/* the table's room first, so that every copy the panel is given is worked */
+	if ( !parts_room_for(u, u->np + n) ) return E_NOMEM;
+	cnt = wm_panel_clone(u->pk, first, n, map);
+	if ( cnt < 0 ) return cnt;
+	/* the copies stand after the parts the table has: opened as ui_parts_open opens them */
+	for ( i = u->np; i < u->room; i++ ) {
+		if ( ob_rea_rec(u->pk, OB_WR_KIND + i, 0, &pu, sizeof(pu), &asz) < E_OK
+		  || asz < (SZ)sizeof(pu) ) {
+			break;
+		}
+		part_open(u, i, &pu);
+		u->np = i + 1;
+	}
+	if ( dx != 0 || dy != 0 ) {
+		for ( k = 0; k < n; k++ ) {
+			UIPART	*p = ( map[k] > 0 ) ? part(u, map[k]) : NULL;
+
+			if ( p == NULL || ob_rea_rec(p->key, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) < E_OK ) continue;
+			wp.left += dx;
+			wp.right += dx;
+			wp.top += dy;
+			wp.bottom += dy;
+			(void)ob_wri_rec(p->key, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
+		}
+	}
+	return cnt;
+}
+
+EXPORT ER ui_key( UI *u, INT num, CONST char *key )
+{
+	UIPART	*p = part(u, num);
+	char	*j;
+	size_t	n = ( key != NULL ) ? strlen(key) : 0, i, k;
+	ER	er;
+
+	if ( p == NULL ) return E_NOEXS;
+	/* {"key":"..."}, the key escaped as JSON: each byte six wide at most */
+	j = (char *)malloc(n * 6 + 16);
+	if ( j == NULL ) return E_NOMEM;
+	k = (size_t)sprintf(j, "{\"key\":\"");
+	for ( i = 0; i < n; i++ ) {
+		UB	c = (UB)key[i];
+
+		if ( c == '"' || c == '\\' ) {
+			j[k++] = '\\';
+			j[k++] = (char)c;
+		} else if ( c < 0x20 ) {
+			k += (size_t)sprintf(j + k, "\\u%04x", (UINT)c);
+		} else {
+			j[k++] = (char)c;
+		}
+	}
+	k += (size_t)sprintf(j + k, "\"}");
+	er = ob_set_atr(p->key, (CONST UB *)j, (SZ)k);
+	free(j);
+	return er;
 }
 
 EXPORT void ui_parts_close( UI *u )
@@ -410,6 +500,79 @@ LOCAL char	ui_parent[40];			/* what ui_sub asked for the next window: its window
 EXPORT void ui_attr( UINT attr )
 {
 	ui_more_attr = attr;
+}
+
+/*
+ * The windows made with UI_ATTR_MENU, by their key: the second button
+ * shows the default menu there (ui_event). As many as the program has
+ * open, in a table grown as it needs.
+ */
+LOCAL ID	*plain_kw = NULL;
+LOCAL INT	plain_n = 0, plain_room = 0;
+
+LOCAL BOOL plain_has( ID kw )
+{
+	INT	i;
+
+	for ( i = 0; i < plain_n; i++ ) {
+		if ( plain_kw[i] == kw ) return TRUE;
+	}
+	return FALSE;
+}
+
+LOCAL ER plain_add( ID kw )
+{
+	if ( plain_n >= plain_room ) {
+		INT	room = ( plain_room > 0 ) ? plain_room * 2 : 4;
+		ID	*t = realloc(plain_kw, sizeof(ID) * (size_t)room);
+
+		if ( t == NULL ) return E_NOMEM;
+		plain_kw = t;
+		plain_room = room;
+	}
+	plain_kw[plain_n++] = kw;
+	return E_OK;
+}
+
+LOCAL void plain_del( ID kw )
+{
+	INT	i;
+
+	for ( i = 0; i < plain_n; i++ ) {
+		if ( plain_kw[i] == kw ) {
+			plain_kw[i] = plain_kw[--plain_n];
+			return;
+		}
+	}
+}
+
+EXPORT ID ui_menu_make( CONST char *def )
+{
+	TS_UUID	d;
+	ID	mid = 0;
+	ER	er;
+
+	if ( ui_uuid(( def != NULL ) ? def : SYSDEF_MENU_PLAIN, &d) < E_OK ) return E_PAR;
+	er = mn_cre_men(&d, &mid);
+	return ( er < E_OK ) ? (ID)er : mid;
+}
+
+EXPORT ER ui_menu_run( ID mid, ID kw, CONST T_OBNTM *m, T_MNSEL *sel )
+{
+	ER	er = mn_pop_men(mid, kw, m->x, m->y, m->when, sel);
+
+	(void)mn_del_men(mid);
+	return er;
+}
+
+EXPORT BOOL ui_plain_menu( ID kw, CONST T_OBNTM *m )
+{
+	T_MNSEL	sel;
+	ID	mid = ui_menu_make(NULL);
+
+	if ( mid < E_OK ) return FALSE;
+	memset(&sel, 0, sizeof(sel));
+	return (BOOL)( ui_menu_run(mid, kw, m, &sel) >= E_OK && strcmp((CONST char *)sel.code, "close") == 0 );
 }
 
 EXPORT void ui_bar( UI *u, INT lo, INT hi, INT clo, INT chi )
@@ -490,6 +653,26 @@ LOCAL void first_shown( UI *u )
 	}
 }
 
+/*
+ * The keys given to a window made to take them later ("keyslater"), now
+ * that its keys are asked for and its panel and parts are on it: a key
+ * typed from now on has a panel to go to and a program told of it
+ * (design 10.11.2). A window the system would not have given the keys
+ * to on its making is not given them.
+ */
+LOCAL void keys_now( UI *u )
+{
+	T_OBWPOS	wp;
+	SZ		asz = 0;
+
+	if ( u->kw <= 0 || ob_rea_rec(u->kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) < E_OK
+	  || ( wp.flags & OB_WP_SHOWN ) == 0 ) {
+		return;
+	}
+	wp.flags |= OB_WP_FOCUS;
+	(void)ob_wri_rec(u->kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
+}
+
 /* A window made hidden (UI_ATTR_HIDDEN) shown, in front, its parts as they were set */
 EXPORT void ui_reveal( UI *u )
 {
@@ -497,7 +680,7 @@ EXPORT void ui_reveal( UI *u )
 	SZ		asz = 0;
 
 	if ( u->kw <= 0 || ob_rea_rec(u->kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) < E_OK ) return;
-	wp.flags |= OB_WP_SHOWN;
+	wp.flags |= OB_WP_SHOWN | OB_WP_FOCUS;	/* the keys too, when it was made to take them on being ready */
 	wp.z = 0;
 	(void)ob_wri_rec(u->kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	first_shown(u);
@@ -520,13 +703,13 @@ LOCAL ER open_win( UI *u, ID port, CONST char *box, INT num, INT x, INT y )
 	TS_UUID		pnl;
 	ID		pk;
 	UINT		attr;
-	BOOL		hidden, pull;
+	BOOL		hidden, pull, plain;
 
 	memset(u, 0, sizeof(*u));
 	if ( ui_uuid(box, &u->box) < E_OK ) return E_PAR;
 
 	/* the panel first, standing on its own, for its size and its name */
-	if ( panel_make(u, num, 0, 0, &pnl, &pk, FALSE) < E_OK ) return E_OBJ;
+	if ( panel_make(u, num, 0, 0, &pnl, &pk, FALSE, 0, NULL) < E_OK ) return E_OBJ;
 	if ( ob_rea_rec(pk, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) < E_OK ) {
 		ob_cls_obj(pk);
 		(void)ob_del_obj(&pnl);
@@ -548,7 +731,8 @@ LOCAL ER open_win( UI *u, ID port, CONST char *box, INT num, INT x, INT y )
 	ui_more_attr = 0;			/* what ui_attr asked was for this window alone */
 	hidden = (BOOL)( ( attr & UI_ATTR_HIDDEN ) != 0 );
 	pull = (BOOL)( ( attr & UI_ATTR_TAGPULL ) != 0 );
-	attr &= ~UI_ATTR_TAGPULL;
+	plain = (BOOL)( ( attr & UI_ATTR_MENU ) != 0 );
+	attr &= ~( UI_ATTR_TAGPULL | UI_ATTR_MENU );
 	{
 		/* framed, with a title bar unless asked not to */
 		UINT	wa = ( ( attr & UI_ATTR_UNTITLED ) != 0 ) ? WM_ATTR_FRAME : WM_ATTR_FRAME | WM_ATTR_TITLE;
@@ -562,6 +746,8 @@ LOCAL ER open_win( UI *u, ID port, CONST char *box, INT num, INT x, INT y )
 				 y + u->h + 34, wa | attr);
 		}
 		if ( hidden ) snprintf(json + strlen(json), sizeof(json) - strlen(json), ",\"hidden\":1");
+		/* the keys once it is ready for them: its keys asked for and its panel on it (keys_now) */
+		snprintf(json + strlen(json), sizeof(json) - strlen(json), ",\"keyslater\":1");
 	}
 	if ( ui_shows_obj[0] != 0 ) {
 		/* the object the window says it shows (wm_obj_shows): one window for it */
@@ -601,25 +787,11 @@ LOCAL ER open_win( UI *u, ID port, CONST char *box, INT num, INT x, INT y )
 		wp.bottom = y + u->h + fh;
 		(void)ob_wri_rec(u->kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	}
-	/* placed on the window, filling its work area */
-	{
-		T_OBMAP	m;
-
-		memset(&m, 0, sizeof(m));
-		if ( u->kw <= 0 || ob_map_rec(pk, 0, u->kw, &m) < E_OK ) {
-			ob_cls_obj(pk);
-			(void)ob_del_obj(&pnl);
-			ui_close(u);
-			return E_OBJ;
-		}
-	}
-	u->pnl = pnl;
-	u->pk = pk;
-	if ( ui_parts_open(u) < E_OK ) {
-		ui_close(u);
-		return E_NOMEM;
-	}
-
+	/*
+	 * Told before the panel is put on the window: from then on it can be
+	 * found there and its parts worked (a script's operation, tacl.h), and
+	 * a press made before the program listened would be lost
+	 */
 	if ( port > 0 ) {
 		u->port = port;			/* the other window's: u->ch stays none */
 	} else {
@@ -633,19 +805,47 @@ LOCAL ER open_win( UI *u, ID port, CONST char *box, INT num, INT x, INT y )
 	if ( attr != 0 ) {
 		req.events |= OB_E_WHEEL | OB_E_SCROLL | OB_E_REDRAW;	/* its bar and its size */
 	}
-	if ( u->port <= 0 || ob_ntf_evt(u->kw, OB_REC_ANY, &req, u->port) <= 0 ) {
+	if ( u->port <= 0 || u->kw <= 0 || ob_ntf_evt(u->kw, OB_REC_ANY, &req, u->port) <= 0 ) {
+		ob_cls_obj(pk);
+		(void)ob_del_obj(&pnl);
 		ui_close(u);
 		return E_OBJ;
 	}
 	/* its tags pulled out only when the program said it carries them (UI_ATTR_TAGPULL): else a press that moves still chooses */
 	req.events = pull ? OB_E_CHANGE | OB_E_PULL : OB_E_CHANGE;
 	req.id = 1;
-	if ( ob_ntf_evt(u->pk, OB_REC_ANY, &req, u->port) <= 0 ) {
+	if ( ob_ntf_evt(pk, OB_REC_ANY, &req, u->port) <= 0 ) {
+		ob_cls_obj(pk);
+		(void)ob_del_obj(&pnl);
 		ui_close(u);
 		return E_OBJ;
 	}
+	/* placed on the window, filling its work area */
+	{
+		T_OBMAP	m;
+
+		memset(&m, 0, sizeof(m));
+		if ( ob_map_rec(pk, 0, u->kw, &m) < E_OK ) {
+			ob_cls_obj(pk);
+			(void)ob_del_obj(&pnl);
+			ui_close(u);
+			return E_OBJ;
+		}
+	}
+	u->pnl = pnl;
+	u->pk = pk;
+	if ( ui_parts_open(u) < E_OK ) {
+		ui_close(u);
+		return E_NOMEM;
+	}
+	/* no menu of its own: the second button shows the default menu (ui_event) */
+	if ( plain && plain_add(u->kw) < E_OK ) {
+		ui_close(u);
+		return E_NOMEM;
+	}
 	if ( !hidden ) {
 		first_shown(u);		/* seen from now, its panel filling it with the parts of its box */
+		keys_now(u);
 	}
 	return E_OK;
 }
@@ -688,7 +888,10 @@ EXPORT void ui_close( UI *u )
 		ob_cls_obj(u->pk);
 		(void)ob_del_obj(&u->pnl);
 	}
-	if ( u->kw > 0 ) ob_cls_obj(u->kw);
+	if ( u->kw > 0 ) {
+		plain_del(u->kw);
+		ob_cls_obj(u->kw);
+	}
 	(void)ob_del_obj(&u->win);
 	u->port = u->kw = u->pk = 0;
 }
@@ -751,7 +954,12 @@ EXPORT INT ui_event( UI *u, CONST T_OBNTM *m, INT *p_num )
 		return UI_EV_CLOSE;
 	case OB_E_PRESS:
 		/* the second button opens the window's menu wherever it is pressed, on a part as well */
-		return ( m->code == 1 ) ? UI_EV_MENU : UI_EV_NONE;
+		if ( m->code != 1 ) return UI_EV_NONE;
+		if ( u->kw > 0 && plain_has(u->kw) ) {
+			/* a window with no menu of its own: the default one, 閉じる closing it */
+			return ui_plain_menu(u->kw, m) ? UI_EV_CLOSE : UI_EV_NONE;
+		}
+		return UI_EV_MENU;
 	case OB_E_KEY:
 		return UI_EV_KEY;
 	case OB_E_DROP:
@@ -1065,18 +1273,25 @@ EXPORT INT ui_ask( UI *u, INT num, CONST char *const *lines, INT nline )
 	{
 		T_OBWPOS	wp;
 		T_OBCRE		c;
-		char		json[96];
+		char		json[96], title[128], *meta = NULL;
 		INT		pw, ph;
 
-		if ( panel_make(&q, num, 0, 0, &q.pnl, &q.pk, FALSE) < E_OK ) return 0;
+		if ( panel_make(&q, num, 0, 0, &q.pnl, &q.pk, FALSE, 0, NULL) < E_OK ) return 0;
 		(void)ob_rea_rec(q.pk, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 		pw = wp.right - wp.left;
 		ph = wp.bottom - wp.top;
+		/* the window named as the panel is, as ui_dlg_open names its own */
+		title[0] = 0;
+		if ( ob_atr_read(q.pk, 0, (UB **)&meta) >= 0 ) {
+			json_str(meta, "name", title, sizeof(title));
+			free(meta);
+		}
 		ask_place(u, pw, ph, &x, &y);
-		snprintf(json, sizeof(json), "{\"rect\":[%d,%d,%d,%d],\"attr\":256}", x, y, x + pw, y + ph);
+		snprintf(json, sizeof(json), "{\"rect\":[%d,%d,%d,%d],\"attr\":256,\"keyslater\":1}", x, y, x + pw, y + ph);
 		memset(&c, 0, sizeof(c));
 		c.type = OB_T_WINDOW;
 		c.sub = OB_S_WINDOW;
+		c.name = (CONST UB *)title;
 		c.json = (CONST UB *)json;
 		c.jsonsz = (SZ)strlen(json);
 		if ( ob_cre_obj(&c, &q.win) < E_OK || ( q.kw = ob_opn_obj(&q.win, OB_OP_R | OB_OP_W | OB_OP_PROT) ) <= 0 ) {
@@ -1084,6 +1299,19 @@ EXPORT INT ui_ask( UI *u, INT num, CONST char *const *lines, INT nline )
 			(void)ob_del_obj(&q.pnl);
 			return 0;
 		}
+		/*
+		 * Told before the panel is put on its window, from where it can
+		 * be found and its buttons pushed; the window takes the keys
+		 * once its parts are open (keys_now), so that a key typed into
+		 * it finds them
+		 */
+		memset(&req, 0, sizeof(req));
+		req.events = OB_E_CHANGE;
+		req.id = 2;
+		(void)ob_ntf_evt(q.pk, OB_REC_ANY, &req, u->port);
+		req.events = OB_E_KEY | OB_E_CLOSE;
+		req.id = 3;
+		(void)ob_ntf_evt(q.kw, OB_REC_ANY, &req, u->port);
 		{
 			T_OBMAP	m;
 
@@ -1102,13 +1330,7 @@ EXPORT INT ui_ask( UI *u, INT num, CONST char *const *lines, INT nline )
 		ui_set_text(&q, i + 1, lines[i]);
 	}
 	first_shown(&q);
-	memset(&req, 0, sizeof(req));
-	req.events = OB_E_CHANGE;
-	req.id = 2;
-	(void)ob_ntf_evt(q.pk, OB_REC_ANY, &req, u->port);
-	req.events = OB_E_KEY | OB_E_CLOSE;
-	req.id = 3;
-	(void)ob_ntf_evt(q.kw, OB_REC_ANY, &req, u->port);
+	keys_now(&q);
 
 	/* each notice waited for: the program sleeps until the panel is worked */
 	while ( answer < 0 ) {
@@ -1147,10 +1369,14 @@ EXPORT ER ui_strip( UI *u, CONST char *box, INT num, ID kw, ID port, INT x, INT 
 	memset(u, 0, sizeof(*u));
 	if ( ui_uuid(box, &u->box) < E_OK || kw <= 0 ) return E_PAR;
 	u->kw = kw;
-	if ( panel_make(u, num, x, y, &u->pnl, &u->pk, TRUE) < E_OK ) {
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE;
+	req.id = 1;
+	if ( port <= 0 || panel_make(u, num, x, y, &u->pnl, &u->pk, TRUE, port, &req) < E_OK ) {
 		u->kw = 0;
 		return E_OBJ;
 	}
+	u->port = port;
 	if ( ob_rea_rec(u->pk, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
 		u->w = wp.right - wp.left;
 		u->h = wp.bottom - wp.top;
@@ -1159,14 +1385,6 @@ EXPORT ER ui_strip( UI *u, CONST char *box, INT num, ID kw, ID port, INT x, INT 
 		ui_strip_close(u);
 		return E_NOMEM;
 	}
-	memset(&req, 0, sizeof(req));
-	req.events = OB_E_CHANGE;
-	req.id = 1;
-	if ( port <= 0 || ob_ntf_evt(u->pk, OB_REC_ANY, &req, port) <= 0 ) {
-		ui_strip_close(u);
-		return E_OBJ;
-	}
-	u->port = port;
 	return E_OK;
 }
 
@@ -1184,6 +1402,45 @@ EXPORT void ui_strip_close( UI *u )
 
 /* ---------------------------------------------------------------- a panel worked while it is up */
 
+/*
+ * Where a panel of pw x ph stands over the window ui_sub named (another
+ * program's, as a function of 〈機能〉 shows its work over the window it
+ * works on): in the middle of that window, kept on its screen. FALSE
+ * when the window's place cannot be read
+ */
+LOCAL BOOL over_place( INT pw, INT ph, INT *p_x, INT *p_y )
+{
+	T_OBWPOS	wp;
+	T_DPRECT	on, scr;
+	TS_UUID		pu;
+	SZ		asz = 0;
+	ID		k;
+	ER		er;
+
+	if ( ui_uuid(ui_parent, &pu) < E_OK || ( k = ob_opn_obj(&pu, OB_OP_R) ) <= 0 ) {
+		return FALSE;
+	}
+	er = ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
+	ob_cls_obj(k);
+	if ( er < E_OK || wp.right <= wp.left || wp.bottom <= wp.top ) {
+		return FALSE;
+	}
+	on.left = wp.left;
+	on.top = wp.top;
+	on.right = wp.right;
+	on.bottom = wp.bottom;
+	wm_centre_in(&on, pw, ph, p_x, p_y);
+	scr.left = scr.top = scr.right = scr.bottom = 0;
+	wm_screen_of(( wp.left + wp.right ) / 2, ( wp.top + wp.bottom ) / 2, &scr);
+	if ( scr.right > scr.left ) {
+		if ( *p_x + pw > scr.right ) *p_x = scr.right - pw;
+		if ( *p_y + ph > scr.bottom ) *p_y = scr.bottom - ph;
+		if ( *p_x < scr.left ) *p_x = scr.left;
+		if ( *p_y < scr.top ) *p_y = scr.top;
+	}
+	return TRUE;
+}
+
 EXPORT ER ui_dlg_open( UI *u, INT num, UI *q )
 {
 	T_OBWPOS	wp;
@@ -1196,7 +1453,7 @@ EXPORT ER ui_dlg_open( UI *u, INT num, UI *q )
 
 	memset(q, 0, sizeof(*q));
 	q->box = u->box;
-	if ( panel_make(q, num, 0, 0, &q->pnl, &q->pk, FALSE) < E_OK ) return E_OBJ;
+	if ( panel_make(q, num, 0, 0, &q->pnl, &q->pk, FALSE, 0, NULL) < E_OK ) return E_OBJ;
 	(void)ob_rea_rec(q->pk, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz);
 	pw = wp.right - wp.left;
 	ph = wp.bottom - wp.top;
@@ -1206,8 +1463,14 @@ EXPORT ER ui_dlg_open( UI *u, INT num, UI *q )
 		free(meta);
 	}
 
-	ask_place(u, pw, ph, &x, &y);
-	snprintf(json, sizeof(json), "{\"rect\":[%d,%d,%d,%d],\"attr\":256}", x, y, x + pw, y + ph);
+	if ( ui_parent[0] == 0 || !over_place(pw, ph, &x, &y) ) ask_place(u, pw, ph, &x, &y);
+	snprintf(json, sizeof(json), "{\"rect\":[%d,%d,%d,%d],\"attr\":256,\"keyslater\":1", x, y, x + pw, y + ph);
+	if ( ui_parent[0] != 0 ) {
+		/* a subordinate window of the one ui_sub named: it moves with it, and is hidden with it */
+		snprintf(json + strlen(json), sizeof(json) - strlen(json), ",\"sub\":\"%s\"", ui_parent);
+		ui_parent[0] = 0;
+	}
+	snprintf(json + strlen(json), sizeof(json) - strlen(json), "}");
 	memset(&c, 0, sizeof(c));
 	c.type = OB_T_WINDOW;
 	c.sub = OB_S_WINDOW;
@@ -1219,6 +1482,18 @@ EXPORT ER ui_dlg_open( UI *u, INT num, UI *q )
 		(void)ob_del_obj(&q->pnl);
 		return E_OBJ;
 	}
+	/*
+	 * Told before the panel is put on its window: from then on it can be
+	 * found there and its buttons pushed (a script's operation, tacl.h),
+	 * and a push made before the program listened would be lost
+	 */
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE;
+	req.id = 2;
+	(void)ob_ntf_evt(q->pk, OB_REC_ANY, &req, u->port);
+	req.events = OB_E_KEY | OB_E_CLOSE;
+	req.id = 3;
+	(void)ob_ntf_evt(q->kw, OB_REC_ANY, &req, u->port);
 	memset(&m, 0, sizeof(m));
 	if ( ob_map_rec(q->pk, 0, q->kw, &m) < E_OK ) {
 		ui_dlg_close(q);
@@ -1230,14 +1505,8 @@ EXPORT ER ui_dlg_open( UI *u, INT num, UI *q )
 		ui_dlg_close(q);
 		return E_NOMEM;
 	}
-	memset(&req, 0, sizeof(req));
-	req.events = OB_E_CHANGE;
-	req.id = 2;
-	(void)ob_ntf_evt(q->pk, OB_REC_ANY, &req, u->port);
-	req.events = OB_E_KEY | OB_E_CLOSE;
-	req.id = 3;
-	(void)ob_ntf_evt(q->kw, OB_REC_ANY, &req, u->port);
 	first_shown(q);
+	keys_now(q);			/* the keys once its keys are asked for and its parts are open */
 	return E_OK;
 }
 

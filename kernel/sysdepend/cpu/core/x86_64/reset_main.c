@@ -15,6 +15,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -117,16 +118,16 @@ LOCAL void print_boot_info( CONST T_BOOTINFO *bi )
 
 		if ( bi->mem[i].type == BI_MEM_FREE ) free += bi->mem[i].size;
 		if ( bi->mem[i].type == BI_MEM_FREE && bi->mem[i].size < 0x100000 ) continue;
-		tm_printf((UB*)"TessronOS: mem %x%08x-%x%08x %s\n",
+		DLOG(KNL, (UB*)"TessronOS: mem %x%08x-%x%08x %s\n",
 			(UW)(s >> 32), (UW)s, (UW)(e >> 32), (UW)e, mem_name(bi->mem[i].type));
 	}
 	for ( i = 0; i < knl_mem_range_n; i++ ) {
 		UD	e = knl_mem_range[i].start + knl_mem_range[i].size;
-		tm_printf((UB*)"TessronOS: RAM[%d] %x%08x-%x%08x (%d MB)\n", i,
+		DLOG(KNL, (UB*)"TessronOS: RAM[%d] %x%08x-%x%08x (%d MB)\n", i,
 			(UW)(knl_mem_range[i].start >> 32), (UW)knl_mem_range[i].start,
 			(UW)(e >> 32), (UW)e, (UW)(knl_mem_range[i].size >> 20));
 	}
-	tm_printf((UB*)"TessronOS: pages %d total, %d free (%d MB, the firmware left %d MB); Imalloc %x%08x-%x%08x\n",
+	DLOG(KNL, (UB*)"TessronOS: pages %d total, %d free (%d MB, the firmware left %d MB); Imalloc %x%08x-%x%08x\n",
 		(UW)knl_pf_total_count(-1), (UW)knl_pf_free_count(-1), (UW)(knl_pf_free_count(-1) >> 8),
 		(UW)(free >> 20),
 		(UW)((UBINT)knl_lowmem_top >> 32), (UW)(UBINT)knl_lowmem_top,
@@ -168,12 +169,12 @@ EXPORT void reset_main( UD bi_pa )
 		char	shown[BI_CMDLINE_LEN];
 
 		bi_cmdline_hide_key(bi->cmdline, shown);
-		tm_printf((UB*)"\nTessronOS x64: kernel %x%08x at %x%08x, %d KB; firmware \"%s\"; settings \"%s\"\n",
+		DLOG(KNL, (UB*)"\nTessronOS x64: kernel %x%08x at %x%08x, %d KB; firmware \"%s\"; settings \"%s\"\n",
 			(UW)(bi->kimg_va >> 32), (UW)bi->kimg_va, (UW)(bi->kimg_pa >> 32), (UW)bi->kimg_pa,
 			(UW)(bi->kimg_size >> 10), bi->fw_vendor, shown);
 	}
 #else
-	tm_printf((UB*)"\nTessronOS x64: kernel %x%08x at %x%08x, %d KB; firmware \"%s\"; settings \"%s\"\n",
+	DLOG(KNL, (UB*)"\nTessronOS x64: kernel %x%08x at %x%08x, %d KB; firmware \"%s\"; settings \"%s\"\n",
 		(UW)(bi->kimg_va >> 32), (UW)bi->kimg_va, (UW)(bi->kimg_pa >> 32), (UW)bi->kimg_pa,
 		(UW)(bi->kimg_size >> 10), bi->fw_vendor, bi->cmdline);
 #endif

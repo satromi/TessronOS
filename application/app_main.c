@@ -15,6 +15,7 @@
 
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 
 LOCAL ID	sem_id;
 LOCAL ID	tskA_id, tskB_id;
@@ -24,7 +25,7 @@ LOCAL void tskA( INT stacd, void *exinf )
 	INT	i;
 
 	for ( i = 0; i < 3; i++ ) {
-		tm_printf((UB*)"tskA: %d\n", i);
+		DLOG(APP, (UB*)"tskA: %d\n", i);
 		tk_dly_tsk(200);
 	}
 	tk_sig_sem(sem_id, 1);
@@ -36,7 +37,7 @@ LOCAL void tskB( INT stacd, void *exinf )
 	INT	i;
 
 	for ( i = 0; i < 3; i++ ) {
-		tm_printf((UB*)"tskB: %d\n", i);
+		DLOG(APP, (UB*)"tskB: %d\n", i);
 		tk_dly_tsk(300);
 	}
 	tk_sig_sem(sem_id, 1);
@@ -67,7 +68,7 @@ EXPORT INT usermain( void )
 	SYSTIM	tim;
 	ER	err;
 
-	tm_printf((UB*)"TessronOS usermain: start\n");
+	DLOG(APP, (UB*)"TessronOS usermain: start\n");
 
 	csem.exinf  = NULL;
 	csem.sematr = TA_TFIFO | TA_FIRST;
@@ -90,7 +91,7 @@ EXPORT INT usermain( void )
 
 	err = tk_wai_sem(sem_id, 2, 5000);
 	tk_get_tim(&tim);
-	tm_printf((UB*)"TessronOS usermain: done (err=%d, systim=%x:%08x ms)\n", err, tim.hi, tim.lo);
+	DLOG(APP, (UB*)"TessronOS usermain: done (err=%d, systim=%x:%08x ms)\n", err, tim.hi, tim.lo);
 
 	return 0;
 #endif /* USE_KTEST */

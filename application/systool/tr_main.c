@@ -137,6 +137,38 @@ static INT picked( TS_UUID **p_ids )
 }
 
 /*
+ * What did not go told on the standard panel: the object (or how many
+ * there were) and why, from what the desktop answered (DT_RQ_PURGE)
+ */
+static void told_fail( CONST TS_UUID *first, INT fail, ER why )
+{
+	UB		l1[WM_LABEL_MAX * 2];
+	CONST char	*l2;
+	INT		at = 0;
+
+	if ( fail == 1 ) {
+		UB	*nm = tl_name_dup(first);
+
+		at = st_cat(l1, at, sizeof(l1), "実身「");
+		at = st_cat(l1, at, sizeof(l1), ( nm != NULL ) ? (CONST char *)nm : "");
+		free(nm);
+		at = st_cat(l1, at, sizeof(l1), "」を削除できませんでした。");
+	} else {
+		at = st_cat_n(l1, at, sizeof(l1), fail);
+		at = st_cat(l1, at, sizeof(l1), "件の実身を削除できませんでした。");
+	}
+	switch ( why ) {
+	case E_OACV:	l2 = "削除する権利がないか、削除できない属性の実身です。"; break;
+	case E_OBJ:	l2 = "ほかの実身から参照されているか、システムが使っている実身です。"; break;
+	case E_NOEXS:	l2 = "実身はすでにありません。"; break;
+	case E_RONLY:	l2 = "削除できない実身です。"; break;
+	case E_IO:	l2 = "ディスクの読み書きに失敗しました。"; break;
+	default:	l2 = "削除の途中でエラーが起きました。"; break;
+	}
+	st_tell((CONST char *)l1, l2);
+}
+
+/*
  * 削除: the objects taken thrown away for good, once it has been agreed
  * to. The desktop closes a window of its own showing one first; what
  * they linked to loses those links, and may itself become a 屑実身.
@@ -147,10 +179,12 @@ static void purge( void )
 	T_DTREQ	rq;
 	T_DTANS	an;
 	UB	l1[WM_LABEL_MAX * 2];
-	INT	n = picked(&ids), i, at = 0, done = 0;
-	ER	er;
+	INT	n = picked(&ids), i, at = 0, done = 0, fail = 0;
+	ER	er, why = E_OK;
+	TS_UUID	first;
 	char	s[48];
 
+	memset(&first, 0, sizeof(first));
 	if ( n == 0 ) {
 		free(ids);
 		return;
@@ -177,14 +211,28 @@ static void purge( void )
 		rq.win = g_win;
 		memset(&an, 0, sizeof(an));
 		er = ask_desktop(&rq, &an, 30 * 60 * 1000);	/* the administrator's password may be asked */
-		if ( er >= E_OK ) done++;
+		if ( er >= E_OK ) {
+			done++;
+		} else if ( er != E_ABORT ) {
+			/* the first that did not go says why; the password not given says nothing */
+			if ( fail == 0 ) {
+				why = er;
+				first = ids[i];
+			}
+			fail++;
+		}
 		snprintf(s, sizeof(s), "purge (%d)", (INT)er);
 		note(s);
 	}
-	free(ids);
 	snprintf(s, sizeof(s), "purged %d of %d", done, n);
 	note(s);
 	remake();
+	if ( fail > 0 ) {
+		/* the list as it is now shown under the panel, not the one before the deletion */
+		if ( g_dirty ) fg_paint(TRUE);
+		told_fail(&first, fail, why);
+	}
+	free(ids);
 }
 
 /* 再探索: every count made again from the records, once it has been agreed to, and what came of it told */

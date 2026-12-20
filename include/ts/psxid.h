@@ -9,9 +9,9 @@
 
 /*
  *	psxid.h
- *	The numbers a POSIX program sees for users and groups (design 5.8.1)
+ *	The numbers a POSIX program sees for users and groups (design 8.7)
  *
- *	A user or a group is an object named by its UUID (design 18.10).
+ *	A user or a group is an object named by its UUID (design 8.7).
  *	POSIX wants a small number: the fixed ones have numbers of their
  *	own, any other is folded into PSX_ID_HASHED and up from its UUID, so
  *	that the kernel (stat) and the C library (getuid, getpwuid) give the

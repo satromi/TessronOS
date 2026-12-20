@@ -9,7 +9,7 @@
 
 /*
  *	igt_rplan.c
- *	The plan of compositing on the render engine (docs/tessronos/
+ *	The plan of compositing on the render engine (docs/design/
  *	13-gpu.md 13.11.14): a part of the screen as rectangles, each a
  *	compute shader of mesa/igt_cp_shaders.h run over it, in the order
  *	compose.c lays the stages.
@@ -138,10 +138,12 @@ LOCAL INT round_of( CONST T_CPWIN *w, CONST T_DPRECT *r )
 
 LOCAL UD cov_of( PLAN *p, INT rad )
 {
-	return ( rad > 0 && rad <= CP_ROUND_MAX && p->env->cov[rad] != 0 ) ? p->env->cov[rad] : p->env->cov[0];
+	UD	a = ( rad > 0 && p->env->cov != NULL ) ? p->env->cov(p->env->ctx, rad) : 0;
+
+	return ( a != 0 ) ? a : p->env->cov0;
 }
 
-/* Level k (1 .. CP_BLUR_DEPTH) of a spread, in T1 */
+/* Level k (1 up to the plan's depth) of a spread, in T1 */
 LOCAL UD lv_at( PLAN *p, INT k )
 {
 	return p->env->t1 + (UD)cp_lv_row(p->d->rows, k) * p->d->pitch;
@@ -185,7 +187,7 @@ LOCAL void spread( PLAN *p, CONST T_CPPIECE *pc, INT npc, INT rad )
 	par[CP_PL_B] = (UW)sp[0].w[1];
 	par[CP_PL_M] = (UW)sp[0].w[2];
 	buf[CP_B_AUX] = p->back;
-	buf[CP_B_COV] = p->env->cov[0];
+	buf[CP_B_COV] = p->env->cov0;
 
 	for ( k = 1; k <= depth; k++ ) {
 		for ( i = 0; i < n; i++ ) r[i] = sp[i].down[k];
@@ -268,7 +270,7 @@ LOCAL BOOL lay_window( PLAN *p, CONST T_CPWIN *w, UD src )
 	so.r = w->outer.right;  so.b = w->outer.bottom;
 
 	npc = cp_pieces(d, w, pc);
-	brad = ( w->blur > CP_BLUR_MAX ) ? CP_BLUR_MAX : w->blur;
+	brad = w->blur;
 	if ( brad > 0 ) {
 		for ( i = 0; i < npc; i++ ) {
 			if ( pc[i].a < 255 ) spreads = TRUE;
@@ -365,7 +367,7 @@ EXPORT INT igt_rplan( CONST T_CPDST *d, CONST UW *ground, UINT gpitch, CONST T_C
 	par[CP_PD_W] = gpitch / 4;
 	par[CP_PD_H] = (UW)d->rows;
 	buf[CP_B_AUX] = p.back;
-	buf[CP_B_COV] = env->cov[0];
+	buf[CP_B_COV] = env->cov0;
 	lay(&p, CP_FS_COPY, d->box.left, d->box.top, d->box.right, d->box.bottom, par, buf);
 
 	/* 2. the windows, up to the first the shaders do not lay */

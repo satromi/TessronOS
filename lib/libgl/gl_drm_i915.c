@@ -11,7 +11,7 @@
  *	gl_drm_i915.c
  *	The DRM shim's part for Intel's GPU (x64): the requests of i915 that
  *	Mesa's iris makes, given to the GPU SVCs of a process (gp_,
- *	docs/tessronos/13-gpu.md 13.11.9). It is read in at the end of
+ *	docs/design/13-gpu.md 13.11.9). It is read in at the end of
  *	gl_drm.c, whose tables (the descriptors, the BOs by number, the
  *	synchronisation objects, the sync_file descriptors) it shares.
  *
@@ -76,6 +76,7 @@ typedef struct {
 	uint8_t		cls[I9_MAP];	/* the class of each entry */
 	int8_t		hwc[I9_MAP];	/* the hardware context of each entry, -1 none yet */
 	int8_t		ring_hwc[2];	/* without a map: the render and the copy ring's */
+	uint32_t	bad_base;	/* the descriptor's failed jobs (job_failures) when it was made */
 } I9GCTX;
 
 struct i915_fd {
@@ -904,6 +905,7 @@ static int i9_execbuf( int fd, int ctx, struct drm_i915_gem_execbuffer2 *eb )
 			free(h);
 			return set_errno((ER)fence);
 		}
+		job_submitted(ctx, fence);
 	}
 	free(h);
 	COUNT(nbatch[eng == GPU_ENG_COPY ? 1 : 0], 1);
@@ -964,6 +966,7 @@ static int i9_sync_wait( int fd, int ctx, const uint32_t *handles, uint32_t n, i
 			if ( !sig && f > 0 ) {
 				er = fake ? E_OK : gp_wai_fen(ctx, f, 0);
 				if ( er == E_IO ) COUNT(nwait_io, 1);
+				job_ended(ctx, f, er);
 				if ( er == E_OK || er == E_IO ) {
 					sync_set(handles[i], 1, f);
 					sig = 1;
@@ -1225,6 +1228,7 @@ static int i915_request( int fd, int ctx, unsigned long request, void *arg )
 		}
 		pthread_mutex_lock(&mu);
 		r = ctx_create(s, &cc, request == DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT);
+		if ( r == 0 ) gem_ctx(s, cc.ctx_id)->bad_base = c->nbad;
 		pthread_mutex_unlock(&mu);
 		if ( r < 0 ) return -1;
 		if ( request == DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT ) {
@@ -1278,12 +1282,32 @@ static int i915_request( int fd, int ctx, unsigned long request, void *arg )
 	}
 	case DRM_IOCTL_I915_REG_READ:
 		return i9_reg_read(fd, s, arg);
+	/*
+	 * A batch that did not finish (the engine refused a command, or it
+	 * ran past the time limit and the kernel reset the engine) is told as
+	 * a reset while the context's batch was active, as i915 tells a hang
+	 * the context caused. Every batch of the descriptor's contexts that
+	 * failed after a GEM context was made counts for it: the kernel's
+	 * failure says which job, not which GEM context, and the driver takes
+	 * the worst of its contexts and makes them all again anyway. A reset
+	 * of the engine for another program's batch keeps this program's
+	 * hardware contexts, so nothing is told as pending.
+	 */
 	case DRM_IOCTL_I915_GET_RESET_STATS: {
 		struct drm_i915_reset_stats	*rs = arg;
+		uint32_t			nbad = fake ? 0 : job_failures(fd);
+		I9GCTX				*g;
 
-		rs->reset_count = 0;
-		rs->batch_active = 0;
+		pthread_mutex_lock(&mu);
+		g = gem_ctx(s, rs->ctx_id);
+		rs->reset_count = nbad;
+		rs->batch_active = ( g != NULL ) ? nbad - g->bad_base : 0;
 		rs->batch_pending = 0;
+		pthread_mutex_unlock(&mu);
+		if ( g == NULL ) {
+			errno = ENOENT;
+			return -1;
+		}
 		return 0;
 	}
 	case DRM_IOCTL_I915_GEM_EXECBUFFER2:
@@ -1532,7 +1556,7 @@ void ts_gl_drm_tell( const char *why )
  */
 int ts_gpu_fd_ioctl( int fd, unsigned long request, void *arg )
 {
-	if ( fd >= GPUFD_BASE && fd < GPUFD_BASE + GPUFD_MAX && fd_ctx(fd) > 0 ) {
+	if ( fd >= GPUFD_BASE && fd < GPUFD_END && fd_ctx(fd) > 0 ) {
 		return drmIoctl(fd, request, arg);
 	}
 	errno = ENOTTY;
@@ -1563,7 +1587,7 @@ __attribute__((weak)) int ioctl( int fd, unsigned long request, ... )
  */
 int ts_gpu_fd_fstat( int fd, struct stat *st )
 {
-	if ( fd < GPUFD_BASE || fd >= GPUFD_BASE + GPUFD_MAX || fd_ctx(fd) <= 0 ) {
+	if ( fd < GPUFD_BASE || fd >= GPUFD_END || fd_ctx(fd) <= 0 ) {
 		errno = EBADF;
 		return -1;
 	}

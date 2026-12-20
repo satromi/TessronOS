@@ -31,6 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 static ID	cmd = -1, ans = -1;
 static ID	host_key = -1, host_port = -1;
@@ -65,21 +67,22 @@ static BOOL media_room( INT inst )
 	return ok;
 }
 
-/* What the loader is to read */
-#define LQ	32
-static struct {
-	INT	inst, gen, kind;
-	RTM_SRC	src;
-}		lq[LQ];
-static volatile INT	lq_w = 0, lq_r = 0;
+/* What the loader is to read: as many as are asked for, in their order */
+typedef struct LQENT {
+	struct LQENT	*next;
+	INT		inst, gen, kind;
+	RTM_SRC		src;
+} LQENT;
+static LQENT		*lq_head = NULL, *lq_tail = NULL;
 static ID	lq_sem = -1, lq_lk = -1;
+#define LQ_SEM_MAX	0x7FFFFFFF	/* the semaphore counts the entries: no count of its own */
 
 EXPORT void rtm_log( CONST char *s )
 {
 	char	b[200];
 
 	snprintf(b, sizeof(b), "rtmedia: %s\n", s);
-	tm_putstring((CONST UB *)b);
+	DLOG(APP, (CONST UB *)b);
 }
 
 EXPORT void rtm_answer( UINT op, INT inst, INT gen, D v, INT w, INT h )
@@ -168,8 +171,9 @@ static void loader_task( INT stacd, void *exinf )
 	(void)stacd;
 	(void)exinf;
 	for ( ;; ) {
-		INT	k, inst, gen;
+		INT	inst, gen;
 		RTM_SRC	src;
+		LQENT	*q;
 		UB	*data;
 		SZ	size = 0;
 		ER	er;
@@ -177,13 +181,18 @@ static void loader_task( INT stacd, void *exinf )
 		INT	frames = 0;
 
 		if ( tk_wai_sem(lq_sem, 1, TMO_FEVR) < E_OK ) break;
-		(void)tk_wai_sem(lq_lk, 1, TMO_FEVR);
-		k = lq_r % LQ;
-		inst = lq[k].inst;
-		gen = lq[k].gen;
-		src = lq[k].src;
-		lq_r++;
-		(void)tk_sig_sem(lq_lk, 1);
+		(void)tk_loc_mtx(lq_lk, TMO_FEVR);
+		q = lq_head;
+		if ( q != NULL ) {
+			lq_head = q->next;
+			if ( lq_head == NULL ) lq_tail = NULL;
+		}
+		(void)tk_unl_mtx(lq_lk);
+		if ( q == NULL ) continue;
+		inst = q->inst;
+		gen = q->gen;
+		src = q->src;
+		free(q);
 
 		data = read_all(&src, &size, &er);
 		if ( data == NULL ) {
@@ -287,18 +296,25 @@ static BOOL command( CONST RTM_CMD *c )
 		media[i].kind = c->u.open.kind;
 		media[i].loading = TRUE;
 		mix_unlock();
-		(void)tk_wai_sem(lq_lk, 1, TMO_FEVR);
-		if ( lq_w - lq_r < LQ ) {
-			lq[lq_w % LQ].inst = i;
-			lq[lq_w % LQ].gen = c->gen;
-			lq[lq_w % LQ].kind = c->u.open.kind;
-			lq[lq_w % LQ].src = c->u.open.src;
-			lq_w++;
-			(void)tk_sig_sem(lq_lk, 1);
+		{
+			LQENT	*q = (LQENT *)malloc(sizeof(LQENT));
+
+			if ( q == NULL ) {
+				rtm_log("no memory to ask for a medium to be read");
+				rtm_answer(RTM_A_ERROR, i, c->gen, RT_ERR_ABORTED, 0, 0);
+				break;
+			}
+			q->next = NULL;
+			q->inst = i;
+			q->gen = c->gen;
+			q->kind = c->u.open.kind;
+			q->src = c->u.open.src;
+			(void)tk_loc_mtx(lq_lk, TMO_FEVR);
+			if ( lq_tail != NULL ) lq_tail->next = q;
+			else lq_head = q;
+			lq_tail = q;
+			(void)tk_unl_mtx(lq_lk);
 			(void)tk_sig_sem(lq_sem, 1);
-		} else {
-			(void)tk_sig_sem(lq_lk, 1);
-			rtm_answer(RTM_A_ERROR, i, c->gen, RT_ERR_ABORTED, 0, 0);
 		}
 		break;
 	case RTM_PLAY:
@@ -334,7 +350,7 @@ static BOOL command( CONST RTM_CMD *c )
 	case RTM_MIDI: {
 		INT	k;
 
-		for ( k = 0; k < c->u.midi.n && k < 16; k++ ) mix_midi(c->stream, c->u.midi.msg[k], c->at);
+		for ( k = 0; k < c->u.midi.n && k < RTM_MIDI_MAX; k++ ) mix_midi(c->stream, c->u.midi.msg[k], c->at);
 		break;
 	}
 	case RTM_STREAM:
@@ -420,11 +436,15 @@ int main( void )
 	memset(&cs, 0, sizeof(cs));
 	cs.sematr = TA_TFIFO;
 	cs.isemcnt = 0;
-	cs.maxsem = LQ;
+	cs.maxsem = LQ_SEM_MAX;
 	lq_sem = tk_cre_sem(&cs);
-	cs.isemcnt = 1;
-	cs.maxsem = 1;
-	lq_lk = tk_cre_sem(&cs);
+	{
+		T_CMTX	cm;
+
+		memset(&cm, 0, sizeof(cm));
+		cm.mtxatr = TA_INHERIT;
+		lq_lk = tk_cre_mtx(&cm);	/* the queue's lock */
+	}
 	memset(&ct, 0, sizeof(ct));
 	ct.tskatr = TA_HLNG | TA_RNG3;
 	ct.task = (FP)loader_task;

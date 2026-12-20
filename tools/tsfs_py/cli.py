@@ -13,7 +13,7 @@ import sys
 
 from .error import TsfsError
 from .image import BlockImage, find_tsfs_partition, read_partitions
-from .layout import parse_uuid
+from .layout import VERSION_CUR, parse_uuid
 
 
 def parse_size(text):
@@ -72,26 +72,27 @@ def open_device(path, args, writable=False, length=None, create=False):
 
 def add_format_arg(parser):
     """--format: the version of the format a volume is made in."""
-    parser.add_argument("--format", type=int, choices=(4, 5), default=None,
-                        metavar="{4,5}",
+    parser.add_argument("--format", type=int, choices=(4, 5, 6), default=None,
+                        metavar="{4,5,6}",
                         help="the version of the format to make the volume "
-                             "in (5 unless the environment says otherwise)")
+                             "in (6 unless the environment says otherwise; "
+                             "4 and 5 are kept for tests)")
 
 
-def format_version(args, make_default=5):
+def format_version(args, make_default=VERSION_CUR):
     """The version a volume is made in: --format; else TSFS_FORMAT in
     the environment; else, under make (MAKELEVEL is set), make_default;
-    else 5."""
+    else the newest (6)."""
     if getattr(args, "format", None):
         return args.format
     env = os.environ.get("TSFS_FORMAT", "").strip()
     if env:
-        if env not in ("4", "5"):
-            raise TsfsError("TSFS_FORMAT is %r, not 4 or 5" % env)
+        if env not in ("4", "5", "6"):
+            raise TsfsError("TSFS_FORMAT is %r, not 4, 5 or 6" % env)
         return int(env)
     if os.environ.get("MAKELEVEL"):
         return make_default
-    return 5
+    return VERSION_CUR
 
 
 def uuid_arg(text):

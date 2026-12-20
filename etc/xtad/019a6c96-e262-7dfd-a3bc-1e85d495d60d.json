@@ -1,17 +1,17 @@
 {
-  "name": "TADjsについて",
+  "name": "操作説明",
   "relationship": [],
   "linktype": false,
   "makeDate": "2025-11-10T07:06:59.063Z",
-  "updateDate": "2026-01-25T04:25:35.436Z",
-  "accessDate": "2026-01-25T04:25:34.150Z",
+  "updateDate": "2026-12-04T12:38:10.000Z",
+  "accessDate": "2026-12-04T12:38:10.000Z",
   "periodDate": null,
   "refCount": 3,
   "recordCount": 1,
   "editable": true,
   "deletable": true,
   "readable": true,
-  "maker": "TADjs User",
+  "maker": "TessronOS",
   "window": {
     "pos": {
       "x": 142,
@@ -34,7 +34,7 @@
     "backgroundColor": "#ffffff",
     "scrollPos": {
       "x": 0,
-      "y": 800
+      "y": 0
     },
     "wordWrap": true
   },

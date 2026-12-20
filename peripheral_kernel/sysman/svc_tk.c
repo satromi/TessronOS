@@ -261,6 +261,16 @@ LOCAL ER svc_tk_chg_pri( ID tid, PRI pri )
 	(void)main_task(t, &base);
 	if ( pri != TPRI_INI && pri < base ) return E_PAR;
 	CORE(t, er, tk_chg_pri(tid, pri));
+	if ( er >= E_OK && pri == TPRI_INI && base > 0 ) {
+		T_RTSK	rt;
+		ER	r;
+
+		/* a task's first priority may be above its process's base since the nice value was raised */
+		CORE(t, r, tk_ref_tsk(tid, &rt));
+		if ( r >= E_OK && rt.tskbpri < base ) {
+			CORE(t, er, tk_chg_pri(tid, base));
+		}
+	}
 	return er;
 }
 

@@ -521,7 +521,7 @@ EXPORT ER prn_sheet( CONST T_PRNJOB *job, CONST T_PRNSET *set, INT k, UW *px,
 	all.top = 0;
 	all.right = lw;
 	all.bottom = lh;
-	dp_set_target(gid, page, (UINT)( lw * 4 ), 0, 0);
+	dp_set_target(gid, page, (UINT)( lw * 4 ), lh, 0, 0);
 	dp_set_origin(gid, 0, 0);
 	dp_set_frame(gid, &all);
 	dp_set_visible(gid, &all);

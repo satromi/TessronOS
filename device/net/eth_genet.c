@@ -11,7 +11,7 @@
  *	eth_genet.c
  *	Ethernet of the BCM2711: the RJ45 socket of the Raspberry Pi 4, the
  *	Raspberry Pi 400 and the Compute Module 4's carrier (design 10.4;
- *	docs/tessronos/03-platform.md 3.6).
+ *	docs/design/03-platform.md 3.6).
  *
  *	The controller is the SoC's GENET, version 5, at 0xFD58_0000. Its
  *	PHY is a Broadcom BCM54213PE on GENET's own management bus, at MDIO
@@ -53,7 +53,7 @@
  *	the protocol stack above keeps what is its own.
  *
  *	NOT VERIFIED ON HARDWARE: QEMU's raspi4b has no GENET. What to check
- *	on a board is listed in docs/tessronos/03-platform.md 3.6.4.
+ *	on a board is listed in docs/design/03-platform.md 3.6.4.
  */
 
 #include <sys/machine.h>
@@ -63,6 +63,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include <ts/board.h>
 #include "sysman/pfalloc.h"
@@ -316,12 +317,12 @@ LOCAL ER phy_find( void )
 		id1 = phy_read(a, MII_ID1);
 		id2 = phy_read(a, MII_ID2);
 		if ( id1 == E_TMOUT ) {
-			tm_printf((UB *)"genet: management bus timed out at address %d\n", (INT)a);
+			DLOG(NET, (UB *)"genet: management bus timed out at address %d\n", (INT)a);
 			return E_IO;
 		}
 		if ( id1 >= 0 && id2 >= 0 && id1 != 0xffff && ( id1 != 0 || id2 != 0 ) ) {
 			gen.phy = a;
-			tm_printf((UB *)"genet: PHY %04x:%04x at address %d\n", id1, id2, (INT)a);
+			DLOG(NET, (UB *)"genet: PHY %04x:%04x at address %d\n", id1, id2, (INT)a);
 			return E_OK;
 		}
 	}
@@ -386,7 +387,7 @@ LOCAL ER phy_speed( void )
 	out_w(EXT_RGMII_OOB_CTRL, in_w(EXT_RGMII_OOB_CTRL) | RGMII_LINK);
 	if ( !gen.up ) knl_net_link_said();
 	gen.up = TRUE;
-	tm_printf((UB *)"genet: link up %s %s\n", spd, fd ? "full" : "half");
+	DLOG(NET, (UB *)"genet: link up %s %s\n", spd, fd ? "full" : "half");
 	return E_OK;
 }
 
@@ -432,7 +433,7 @@ LOCAL void link_check( void )
 	} else if ( gen.up ) {
 		gen.up = FALSE;
 		out_w(EXT_RGMII_OOB_CTRL, in_w(EXT_RGMII_OOB_CTRL) & ~RGMII_LINK);
-		tm_printf((UB *)"genet: link down\n");
+		DLOG(NET, (UB *)"genet: link down\n");
 		knl_net_link_said();
 	}
 }
@@ -570,7 +571,7 @@ EXPORT ER net_send( CONST void *frame, SZ len )
 		gen.idle = 0;			/* an answer may be on its way */
 	} else if ( !gen.told_tx ) {
 		gen.told_tx = TRUE;
-		tm_printf((UB *)"genet: a frame did not go (produced %d, consumed %d, cmd %08x)\n",
+		DLOG(NET, (UB *)"genet: a frame did not go (produced %d, consumed %d, cmd %08x)\n",
 			  (INT)gen.tx_prod, (INT)( in_w(TDMA_CONS_INDEX) & INDEX_MASK ), in_w(UMAC_CMD));
 	}
 	tk_unl_mtx(gen.mtxid);
@@ -739,15 +740,15 @@ EXPORT INT knl_genet_init( void )
 	UW	rev, v;
 
 	if ( !knl_dtb_okay(GENET_DT_PATH) ) {
-		tm_printf((UB *)"genet: not in the device tree, or disabled there\n");
+		DLOG(NET, (UB *)"genet: not in the device tree, or disabled there\n");
 		return 0;
 	}
 	rev = in_w(SYS_REV_CTRL);
 	if ( rev == 0 || rev == 0xFFFFFFFFU ) {
-		tm_printf((UB *)"genet: does not answer at %08x (%08x)\n", (UW)GENET_PA, rev);
+		DLOG(NET, (UB *)"genet: does not answer at %08x (%08x)\n", (UW)GENET_PA, rev);
 		return 0;
 	}
-	tm_printf((UB *)"genet: revision %08x (major %d)\n", rev, (INT)( ( rev >> 24 ) & 0x0f ));
+	DLOG(NET, (UB *)"genet: revision %08x (major %d)\n", rev, (INT)( ( rev >> 24 ) & 0x0f ));
 
 	cmtx.exinf = NULL;
 	cmtx.mtxatr = TA_TFIFO;
@@ -796,7 +797,7 @@ EXPORT INT knl_genet_init( void )
 	rings_init();
 
 	if ( phy_find() < E_OK ) {
-		tm_printf((UB *)"genet: no PHY answers on the management bus\n");
+		DLOG(NET, (UB *)"genet: no PHY answers on the management bus\n");
 		return 0;
 	}
 	phy_delays();
@@ -805,7 +806,7 @@ EXPORT INT knl_genet_init( void )
 	out_w(UMAC_CMD, in_w(UMAC_CMD) | CMD_PROMISC | CMD_TX_EN | CMD_RX_EN);
 
 	gen_found = TRUE;
-	tm_printf((UB *)"genet: %02x:%02x:%02x:%02x:%02x:%02x phy %d %s\n",
+	DLOG(NET, (UB *)"genet: %02x:%02x:%02x:%02x:%02x:%02x phy %d %s\n",
 		  gen.mac[0], gen.mac[1], gen.mac[2], gen.mac[3], gen.mac[4], gen.mac[5],
 		  gen.phy, gen.up ? "up" : "down");
 	return 1;

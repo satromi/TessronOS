@@ -80,11 +80,13 @@ static INT work( UI *q, void (*changed)( UI *q, INT num ) )
 
 static void names_of_fields( UI *q, INT num )
 {
-	CONST char	*nm[MC_FIELD_MAX];
+	CONST char	**nm = malloc(sizeof(char *) * (size_t)( g_db.nf + 1 ));
 	INT		k;
 
+	if ( nm == NULL ) return;		/* the part keeps the names it had */
 	for ( k = 0; k < g_db.nf; k++ ) nm[k] = (CONST char *)g_db.f[k].name;
 	ui_names(q, num, nm, g_db.nf);
+	free(nm);
 }
 
 /* ---------------------------------------------------------------- 表示設定 */
@@ -127,25 +129,22 @@ void dlg_view( void )
 
 void dlg_status( void )
 {
-	char	a[120], b[120];
+	char	a[160], b[160];
 	CONST char *l[2];
-	INT	datalen = 4, k, more, links = mc_link_count(&g_db);
+	INT	links = mc_link_count(&g_db);
 
-	for ( k = 0; k < g_db.nf; k++ ) {
-		datalen += ( g_db.f[k].type == MC_T_NUM ) ? 8 : ( g_db.f[k].type == MC_T_LINK ) ? 48 : 2 * ( g_db.f[k].max + 1 );
-	}
-	/* the cards a record holds, as far as the program reads one */
-	more = ( OUT_MAX - g_db.n * datalen ) / datalen;
-	if ( more > MC_CARD_MAX - g_db.n ) more = MC_CARD_MAX - g_db.n;
-	if ( more < 0 ) more = 0;
-	snprintf(a, sizeof(a), "カード枚数：現在 %d 枚、あと約 %d 枚追加できます", g_db.n, more);
-	snprintf(b, sizeof(b), "仮身数：現在 %d 個、あと %d 個格納できます", links, MC_LINK_MAX - links);
+	/*
+	 * Cards and links are as many as memory holds; past these the
+	 * records are written in the form 超漢字 does not read (mc_bin.c)
+	 */
+	snprintf(a, sizeof(a), "カード枚数：現在 %d 枚（%d 枚までは超漢字と同じ形で保存します）", g_db.n, MC_V1_CARDS);
+	snprintf(b, sizeof(b), "仮身数：現在 %d 個（%d 個までは超漢字と同じ形で保存します）", links, MC_V1_LINKS);
 	l[0] = a;
 	l[1] = b;
 	{
 		char	s[80];
 
-		snprintf(s, sizeof(s), "status cards %d more %d links %d", g_db.n, more, links);
+		snprintf(s, sizeof(s), "status cards %d links %d", g_db.n, links);
 		note(s);
 	}
 	(void)ui_ask(&g_ui, PN_STATUS, l, 2);
@@ -298,21 +297,38 @@ BOOL dlg_format( INT lost )
 
 /* ---------------------------------------------------------------- 印刷, 印刷設定 */
 
-#define LAYOUT_MAX	16
-
-static UB	lay_name[LAYOUT_MAX + 1][MC_LAYOUT_NAME];
-static TS_UUID	lay_obj[LAYOUT_MAX + 1];
-static INT	nlay;
+/* The list (一覧表) and the layouts after it, as many as the cabinet has */
+static UB	*lay_list[1] = { (UB *)"一覧表(標準形式)" };
+static UB	**lay_name = lay_list;
+static TS_UUID	*lay_obj;
+static INT	nlay, lay_own;		/* the names shown, and how many of them are made for it */
 
 static void layouts( UI *q, INT num )
 {
-	CONST char	*nm[LAYOUT_MAX + 1];
-	INT		k;
+	CONST char	**nm;
+	INT		k, n;
 
-	snprintf((char *)lay_name[0], MC_LAYOUT_NAME, "一覧表(標準形式)");
-	nlay = 1 + layout_names(lay_name + 1, lay_obj + 1, LAYOUT_MAX);
-	for ( k = 0; k < nlay; k++ ) nm[k] = (CONST char *)lay_name[k];
-	ui_names(q, num, nm, nlay);
+	if ( lay_name != lay_list ) layout_names_free(lay_name, 1, lay_own);
+	free(lay_obj);
+	lay_name = lay_list;
+	lay_obj = NULL;
+	nlay = 1;
+	lay_own = 0;
+	n = layout_names(&lay_name, &lay_obj, 1);
+	if ( n < 0 ) {
+		/* without memory for the layouts: the list alone */
+		lay_name = lay_list;
+		n = 0;
+	}
+	if ( lay_name != lay_list ) lay_name[0] = lay_list[0];
+	nlay = 1 + n;
+	lay_own = n;
+	nm = malloc(sizeof(char *) * (size_t)nlay);
+	if ( nm == NULL ) nlay = 1;
+	for ( k = 0; nm != NULL && k < nlay; k++ ) nm[k] = (CONST char *)lay_name[k];
+	if ( nm != NULL ) ui_names(q, num, nm, nlay);
+	else ui_names(q, num, (CONST char *[]){ (CONST char *)lay_list[0] }, 1);
+	free(nm);
 	ui_set_value(q, num, 1);
 }
 
@@ -347,7 +363,7 @@ void dlg_print( void )
 {
 	UI	q;
 	INT	a;
-	UB	lay[MC_LAYOUT_NAME];
+	char	*lay;
 	BOOL	one = FALSE;
 
 	ed_commit();
@@ -357,15 +373,16 @@ void dlg_print( void )
 	print_count(&q);
 	note("print panel");
 	a = work(&q, print_changed);
-	snprintf((char *)lay, sizeof(lay), "%s", (CONST char *)layout_chosen(&q, 11));
-	one = (BOOL)( ui_value(&q, 12) == 1 && lay[0] != 0 );
+	lay = strdup((CONST char *)layout_chosen(&q, 11));
+	one = (BOOL)( lay != NULL && ui_value(&q, 12) == 1 && lay[0] != 0 );
 	ui_dlg_close(&q);
 	if ( a == B_OK ) {
-		ER	er = merge_print(lay, one);
+		ER	er = ( lay != NULL ) ? merge_print((CONST UB *)lay, one) : E_NOMEM;
 
-		if ( er == E_LIMIT ) warn("印刷ページ数が500ページを超えます。", "検索で対象のカードを絞ってください。");
+		if ( er == E_NOMEM ) warn("印刷できませんでした。", "メモリが足りません。");
 		else if ( er < E_OK && er != E_ABORT ) warn("印刷できませんでした。", NULL);
 	}
+	free(lay);
 	redraw_all();
 }
 
@@ -392,8 +409,8 @@ static void setup_show( UI *q )
 static void setup_keep( UI *q )
 {
 	MCPRINT	*p = mc_print_of(&g_db, layout_chosen(q, 11));
-	INT	v = 0, n;
-	char	s[64];
+	INT	v = 0;
+	char	*t;
 
 	if ( ui_fields(q, 12, &v, 1) >= 0 ) p->across = ( v >= 1 && v <= 20 ) ? v : 1;
 	if ( ui_fields(q, 13, &v, 1) >= 0 ) p->down = ( v >= 0 && v <= 50 ) ? v : 1;
@@ -403,14 +420,17 @@ static void setup_keep( UI *q )
 	v = ui_value(q, 17) - 1;
 	p->paper = ( v >= 0 && v < MC_PAPERS ) ? v : MC_PAPER_A4;
 	p->turn = (BOOL)( ui_value(q, 18) == 2 );
-	n = ui_text(q, 19, s, sizeof(s));
-	if ( n < 0 ) n = 0;
-	s[n < (INT)sizeof(s) ? n : (INT)sizeof(s) - 1] = 0;
-	snprintf((char *)p->head, sizeof(p->head), "%s", s);
-	n = ui_text(q, 20, s, sizeof(s));
-	if ( n < 0 ) n = 0;
-	s[n < (INT)sizeof(s) ? n : (INT)sizeof(s) - 1] = 0;
-	snprintf((char *)p->foot, sizeof(p->foot), "%s", s);
+	/* the texts as long as they were typed; without memory the ones kept stay */
+	t = ui_text_all(q, 19);
+	if ( t != NULL ) {
+		(void)mc_print_text(&p->head, (CONST UB *)t, (INT)strlen(t));
+		free(t);
+	}
+	t = ui_text_all(q, 20);
+	if ( t != NULL ) {
+		(void)mc_print_text(&p->foot, (CONST UB *)t, (INT)strlen(t));
+		free(t);
+	}
 }
 
 static INT	setup_was;

@@ -10,7 +10,7 @@
 /*
  *	wps_eap.c
  *	The enterprise networks' authentication (802.1X) in the process
- *	wpasupp (docs/tessronos/09-network.md 9.6.11): the EAPOL supplicant
+ *	wpasupp (docs/design/09-network.md 9.6.11): the EAPOL supplicant
  *	and EAP's peer with PEAP-MSCHAPv2 and EAP-TLS. When EAP has succeeded,
  *	the state machine of the 4-way handshake takes the PMK from here
  *	(wpa_sm_set_eapol), as for any network; the rest is as in wpa_glue.c.

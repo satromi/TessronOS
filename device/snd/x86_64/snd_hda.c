@@ -39,7 +39,7 @@
  *	something is plugged in, the built-in one when not: the pin tells
  *	of it by an unsolicited response (tagged, in the RIRB among the
  *	answers to the verbs), or, when it cannot, is looked at every half
- *	second. The first recordings note in the console the path, its
+ *	second. The first recordings note in the log (DLOG SND) the path, its
  *	gains, the jack and the peaks of a few blocks. What a codec of a particular machine wants besides
  *	(pin configurations of its own, a GPIO for the speaker's amplifier,
  *	processing coefficients) has its place in hda_quirks(), to be filled
@@ -51,7 +51,7 @@
  *	such a controller is taken like the others. What is wired past the
  *	DSP (SoundWire, I2S, digital microphones) they do not reach; which
  *	it is, is read from the ACPI table NHLT and the namespace, said in
- *	the console and in the system object's record of sound (hda_why).
+ *	the log (DLOG SND) and in the system object's record of sound (hda_why).
  *
  *	Levels: DN_SDVOLMAIN and its kin set the output amplifiers on the
  *	paths (the converters' and the pins'), DN_SDVOLMIC and DN_SDGAININ
@@ -66,6 +66,7 @@
 #include <ts/pm.h>
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/pcie.h>
 #include "sysman/pfalloc.h"
 #include "sysdepend/acpi/acpi.h"
@@ -231,7 +232,7 @@ LOCAL WIDGET	*wid;
 LOCAL PATH	*outp;				/* a path for every output pin that has one */
 LOCAL INT	nout = 0;
 LOCAL UB	*seen;				/* a widget's mark while a path is looked for */
-LOCAL UB	*logbuf;			/* the console's lines of a path or a list of connections */
+LOCAL UB	*logbuf;			/* the log's lines of a path or a list of connections */
 /*
  * The input paths: to the built-in microphone (or the one input there
  * is) and to the jack's; while recording, the jack's is taken when
@@ -672,7 +673,7 @@ LOCAL void path_set( PATH *p, BOOL out )
 
 /*
  * What a particular codec wants besides the specification's walk. The
- * codec's vendor and device are in codec_vendor (and in the console).
+ * codec's vendor and device are in codec_vendor (and in the log, DLOG SND).
  * The Surface Go 2's Realtek ALC298 wants nothing more for its
  * speaker, its headphones and its two microphones: its built-in
  * digital microphone (pin 0x12) is an input pin like any other, reached
@@ -694,7 +695,7 @@ LOCAL CONST char *dev_name( UINT d )
 	}
 }
 
-/* A widget's connections in the console, after what is said of it */
+/* A widget's connections in the log (DLOG SND), after what is said of it */
 LOCAL void log_widget( CONST char *what, UINT nid )
 {
 	WIDGET	*w = w_of(nid);
@@ -705,7 +706,7 @@ LOCAL void log_widget( CONST char *what, UINT nid )
 	for ( i = 0; i < w->nconn; i++ ) {
 		b += tm_sprintf(b, (UB *)" %d", w->conn[i]);
 	}
-	tm_printf((UB *)"TessronOS: hda: %s %d: caps %08x, amp in %08x, out %08x, takes%s\n",
+	DLOG(SND, (UB *)"TessronOS: hda: %s %d: caps %08x, amp in %08x, out %08x, takes%s\n",
 		  what, nid, w->caps, w->ampin, w->ampout, ( w->nconn > 0 ) ? logbuf : (UB *)" nothing");
 }
 
@@ -736,7 +737,7 @@ LOCAL void log_inputs( void )
 		WIDGET	*w = w_of(nid);
 
 		if ( w->type == W_PIN && ( w->pincaps & PC_IN ) && ( w->config >> 30 ) != PORT_NONE ) {
-			tm_printf((UB *)"TessronOS: hda: input pin %d: caps %08x (%s%s%s), amp in %08x\n", nid, w->caps,
+			DLOG(SND, (UB *)"TessronOS: hda: input pin %d: caps %08x (%s%s%s), amp in %08x\n", nid, w->caps,
 				  ( w->caps & WC_DIGITAL ) ? "digital" : "analogue",
 				  ( w->pincaps & PC_PRESENCE ) ? ", senses plugging" : "",
 				  ( w->caps & WC_UNSOL ) ? ", tells of it" : "", w->ampin);
@@ -753,7 +754,7 @@ LOCAL void log_path( CONST char *what, PATH *p )
 	for ( i = 0; i < p->n; i++ ) {
 		b += tm_sprintf(b, (UB *)( ( i == 0 ) ? "%d" : " > %d" ), p->nid[i]);
 	}
-	tm_printf((UB *)"TessronOS: hda: input path (%s): converter %s (pin)\n", what, logbuf);
+	DLOG(SND, (UB *)"TessronOS: hda: input path (%s): converter %s (pin)\n", what, logbuf);
 }
 
 /*
@@ -785,11 +786,11 @@ LOCAL void in_setup( void )
 		in_have[k] = ( pin[k] != 0
 			       && in_path_to(pin[k], ( k == IN_JACK && in_have[IN_INT] ) ? inp[IN_INT].nid[0] : 0, &inp[k]) );
 		if ( pin[k] != 0 && !in_have[k] ) {
-			tm_printf((UB *)"TessronOS: hda: no input converter reaches pin %d\n", pin[k]);
+			DLOG(SND, (UB *)"TessronOS: hda: no input converter reaches pin %d\n", pin[k]);
 		}
 	}
 	if ( in_have[IN_INT] && in_have[IN_JACK] && ( w_of(pin[IN_JACK])->pincaps & PC_PRESENCE ) == 0 ) {
-		tm_printf((UB *)"TessronOS: hda: pin %d cannot tell what is plugged in: pin %d records\n",
+		DLOG(SND, (UB *)"TessronOS: hda: pin %d cannot tell what is plugged in: pin %d records\n",
 			  pin[IN_JACK], pin[IN_INT]);
 		in_have[IN_JACK] = FALSE;
 	}
@@ -812,7 +813,7 @@ LOCAL void in_setup( void )
 /*
  * Room for the walk, as the group's widgets are counted: the widgets,
  * the marks, an output path for every pin, the two input paths, and the
- * console's line (a path's gains, 24 bytes a widget at most; a list of
+ * log's line (a path's gains, 24 bytes a widget at most; a list of
  * connections, 127 entries of 6). FALSE when there is not enough memory.
  */
 LOCAL BOOL walk_room( void )
@@ -855,7 +856,7 @@ LOCAL void walk_codec( void )
 		}
 	}
 	if ( afg == 0 ) {
-		tm_printf((UB *)"TessronOS: hda: codec %d (%08x) has no audio function group\n", cad, codec_vendor);
+		DLOG(SND, (UB *)"TessronOS: hda: codec %d (%08x) has no audio function group\n", cad, codec_vendor);
 		return;
 	}
 	verb(afg, V_SET_POWER, 0);
@@ -863,7 +864,7 @@ LOCAL void walk_codec( void )
 	wstart = (UH)( ( n >> 16 ) & 0xff );
 	wcount = (UH)( n & 0xff );
 	if ( !walk_room() ) {
-		tm_printf((UB *)"TessronOS: hda: no memory for the %d widgets of codec %d\n", wcount, cad);
+		DLOG(SND, (UB *)"TessronOS: hda: no memory for the %d widgets of codec %d\n", wcount, cad);
 		afg = 0;
 		return;
 	}
@@ -871,7 +872,7 @@ LOCAL void walk_codec( void )
 		WIDGET	*w = w_of(nid);
 
 		if ( w->type == W_PIN ) {
-			tm_printf((UB *)"TessronOS: hda: pin %d: config %08x (%s%s), caps %08x, %d connections\n",
+			DLOG(SND, (UB *)"TessronOS: hda: pin %d: config %08x (%s%s), caps %08x, %d connections\n",
 				  nid, w->config, dev_name(( w->config >> 20 ) & 0xf),
 				  ( ( w->config >> 30 ) == 1 ) ? ", not wired" : "", w->pincaps, w->nconn);
 		}
@@ -898,7 +899,7 @@ LOCAL void walk_codec( void )
 		}
 	}
 	for ( i = 0; i < nout; i++ ) {
-		tm_printf((UB *)"TessronOS: hda: output path %d: pin %d ... converter %d (%d widgets)\n", i,
+		DLOG(SND, (UB *)"TessronOS: hda: output path %d: pin %d ... converter %d (%d widgets)\n", i,
 			  outp[i].nid[0], outp[i].nid[outp[i].n - 1], outp[i].n);
 	}
 	in_setup();
@@ -1006,7 +1007,7 @@ LOCAL ER hda_play_start( CONST UB *id, UW *rate, INT *channels )
 	playing = TRUE;
 	*rate = RATE;
 	*channels = 2;
-	tm_printf((UB *)"TessronOS: hda plays at %d Hz (%d blocks of %d frames)\n", RATE, NBLK, BLK_FRAMES);
+	DLOG(SND, (UB *)"TessronOS: hda plays at %d Hz (%d blocks of %d frames)\n", RATE, NBLK, BLK_FRAMES);
 	return E_OK;
 }
 
@@ -1022,7 +1023,7 @@ LOCAL void hda_play_stop( void )
 		verb(outp[i].nid[outp[i].n - 1], V_SET_STREAM, 0);
 	}
 	playing = FALSE;
-	tm_printf((UB *)"TessronOS: hda stops: %u blocks played\n", out_blocks);
+	DLOG(SND, (UB *)"TessronOS: hda stops: %u blocks played\n", out_blocks);
 }
 
 LOCAL BOOL hda_play_running( void )
@@ -1039,7 +1040,7 @@ LOCAL BOOL jack_sense( void )
 	return ( r != ~0U && ( r & 0x80000000U ) != 0 );
 }
 
-/* The gains a path's amplifiers were given, for the console */
+/* The gains a path's amplifiers were given, for the log (DLOG SND) */
 LOCAL void log_take( CONST char *why, PATH *p )
 {
 	UB	*b = logbuf;
@@ -1054,7 +1055,7 @@ LOCAL void log_take( CONST char *why, PATH *p )
 					( w->ampin >> 8 ) & 0x7f, w->ampin & 0x7f);
 		}
 	}
-	tm_printf((UB *)"TessronOS: hda: %s: pin %d through converter %d, jack %s, level %04x, gains%s\n", why,
+	DLOG(SND, (UB *)"TessronOS: hda: %s: pin %d through converter %d, jack %s, level %04x, gains%s\n", why,
 		  p->nid[p->n - 1], p->nid[0], !in_have[IN_JACK] ? "not used" : jack_in ? "plugged in" : "empty",
 		  vol_in, ( logbuf[0] != '\0' ) ? logbuf : (UB *)" none");
 }
@@ -1099,7 +1100,7 @@ LOCAL void peak_log( void )
 	for ( i = 0; i < peak_n; i++ ) {
 		b += tm_sprintf(b, (UB *)" %d:%d/%d", peak_at[i], peak_l[i], peak_r[i]);
 	}
-	tm_printf((UB *)"TessronOS: hda: recorded peaks (block:left/right of 32767):%s\n", buf);
+	DLOG(SND, (UB *)"TessronOS: hda: recorded peaks (block:left/right of 32767):%s\n", buf);
 	peak_n = -1;
 }
 
@@ -1148,7 +1149,7 @@ LOCAL ER hda_rec_start( UW rate, UW *dev_rate, INT *channels )
 	recording = TRUE;
 	*dev_rate = RATE;
 	*channels = 2;
-	tm_printf((UB *)"TessronOS: hda records at %d Hz\n", RATE);
+	DLOG(SND, (UB *)"TessronOS: hda records at %d Hz\n", RATE);
 	peak_n = -1;
 	if ( rec_logs < 3 ) {
 		rec_logs++;
@@ -1172,7 +1173,7 @@ LOCAL void hda_rec_stop( void )
 	if ( peak_n > 0 ) {
 		peak_log();
 	}
-	tm_printf((UB *)"TessronOS: hda stops recording: %u blocks\n", in_blocks);
+	DLOG(SND, (UB *)"TessronOS: hda stops recording: %u blocks\n", in_blocks);
 }
 
 LOCAL BOOL hda_rec_running( void )
@@ -1298,7 +1299,7 @@ LOCAL BOOL ctrl_start( UH *p_st )
 	(void)wait8(GCTL, GCTL_CRST, 0, 100);
 	w32(GCTL, r32(GCTL) | GCTL_CRST);
 	if ( !wait8(GCTL, GCTL_CRST, GCTL_CRST, 100) ) {
-		tm_printf((UB *)"TessronOS: hda: the controller does not come out of reset\n");
+		DLOG(SND, (UB *)"TessronOS: hda: the controller does not come out of reset\n");
 		return FALSE;
 	}
 	WaitUsec(1000);
@@ -1366,14 +1367,14 @@ LOCAL void hda_pm_resume( void *arg, INT how )
 
 	if ( !pm_ok ) return;
 	if ( !ctrl_start(&st) ) {
-		tm_printf((UB *)"hda: the controller did not start after the sleep\n");
+		DLOG(SND, (UB *)"hda: the controller did not start after the sleep\n");
 		return;
 	}
 	verb(afg, V_SET_POWER, 0);
 	for ( i = 0; i < wcount; i++ ) verb(wstart + i, V_SET_POWER, 0);
 	WaitUsec(10000);
 	hda_ok = TRUE;
-	tm_printf((UB *)"hda: back from the sleep, codecs %04x\n", st);
+	DLOG(SND, (UB *)"hda: back from the sleep, codecs %04x\n", st);
 	if ( pm_play ) (void)hda_play_start(NULL, &r, &c);
 	if ( pm_rec ) (void)hda_rec_start(RATE, &r, &c);
 }
@@ -1443,7 +1444,7 @@ LOCAL void codec_choose( UH st )
 		if ( first == 15 ) first = c;
 		cad = c;
 		id = param(0, P_VENDOR);
-		tm_printf((UB *)"TessronOS: hda: codec %d answers: %04x:%04x\n", c, id >> 16, id & 0xffff);
+		DLOG(SND, (UB *)"TessronOS: hda: codec %d answers: %04x:%04x\n", c, id >> 16, id & 0xffff);
 		if ( !found_analog && id != ~0U && id != 0 && !display_codec(id) ) {
 			found_analog = TRUE;
 			first = c;
@@ -1516,7 +1517,7 @@ LOCAL BOOL i2s_codec_find( void )
 
 	for ( i = 0; knl_acpica_ready() && i < (INT)( sizeof(hid) / sizeof(hid[0]) ); i++ ) {
 		if ( knl_acpica_has_hid(hid[i]) > 0 ) {
-			tm_printf((UB *)"hda: the namespace has the I2S codec %s\n", hid[i]);
+			DLOG(SND, (UB *)"hda: the namespace has the I2S codec %s\n", hid[i]);
 			found = TRUE;
 		}
 	}
@@ -1537,43 +1538,43 @@ LOCAL void hda_why( void )
 	f.analog = found_analog;
 	f.int_mic = in_have[IN_INT] && ( w_of(inp[IN_INT].nid[inp[IN_INT].n - 1])->config >> 30 ) == PORT_FIXED;
 	if ( t == NULL ) {
-		tm_printf((UB *)"hda: no NHLT table\n");
+		DLOG(SND, (UB *)"hda: no NHLT table\n");
 	} else {
 		INT	len = (INT)( (UW)t[4] | ( (UW)t[5] << 8 ) | ( (UW)t[6] << 16 ) | ( (UW)t[7] << 24 ) );
 
 		if ( knl_hda_nhlt(t, len, &f.nhlt_dmic, &f.nhlt_ssp) ) {
-			tm_printf((UB *)"hda: NHLT: %d endpoints, %d on digital microphones, %d on I2S\n", t[36], f.nhlt_dmic,
+			DLOG(SND, (UB *)"hda: NHLT: %d endpoints, %d on digital microphones, %d on I2S\n", t[36], f.nhlt_dmic,
 				  f.nhlt_ssp);
 		} else {
-			tm_printf((UB *)"hda: NHLT of %d bytes is not well formed (%d microphones, %d I2S before that)\n", len,
+			DLOG(SND, (UB *)"hda: NHLT of %d bytes is not well formed (%d microphones, %d I2S before that)\n", len,
 				  f.nhlt_dmic, f.nhlt_ssp);
 		}
 	}
 	if ( knl_acpica_ready() ) {
 		sdw = knl_acpica_sdw(&f.sdw_devs, path, sizeof(path));
-		tm_printf((UB *)"hda: SoundWire in the namespace: %d controllers%s%s, %d peripherals\n", sdw,
+		DLOG(SND, (UB *)"hda: SoundWire in the namespace: %d controllers%s%s, %d peripherals\n", sdw,
 			  ( sdw > 0 ) ? " at " : "", path, f.sdw_devs);
 		f.i2s_codec = i2s_codec_find();
 	} else {
-		tm_printf((UB *)"hda: the namespace is not read: SoundWire and I2S codecs not looked for\n");
+		DLOG(SND, (UB *)"hda: the namespace is not read: SoundWire and I2S codecs not looked for\n");
 	}
 	hda_note = knl_hda_judge(&f);
-	tm_printf((UB *)"hda: built-in sound: codecs %04x, %s codec other than a display's, %s fixed microphone: note %04x\n",
+	DLOG(SND, (UB *)"hda: built-in sound: codecs %04x, %s codec other than a display's, %s fixed microphone: note %04x\n",
 		  f.codecs, f.analog ? "a" : "no", f.int_mic ? "a" : "no", hda_note);
 	if ( hda_note & SND_NOTE_SOUNDWIRE ) {
-		tm_printf((UB *)"hda: the speakers are on SoundWire behind the audio DSP, which has no driver here: silent\n");
+		DLOG(SND, (UB *)"hda: the speakers are on SoundWire behind the audio DSP, which has no driver here: silent\n");
 	}
 	if ( hda_note & SND_NOTE_I2S ) {
-		tm_printf((UB *)"hda: the speakers are on I2S behind the audio DSP, which has no driver here: silent\n");
+		DLOG(SND, (UB *)"hda: the speakers are on I2S behind the audio DSP, which has no driver here: silent\n");
 	}
 	if ( hda_note & SND_NOTE_NOCODEC ) {
-		tm_printf((UB *)"hda: no codec answers on the link, and nothing tells of SoundWire or I2S\n");
+		DLOG(SND, (UB *)"hda: no codec answers on the link, and nothing tells of SoundWire or I2S\n");
 	}
 	if ( hda_note & SND_NOTE_DISPLAY ) {
-		tm_printf((UB *)"hda: only a display's codec answers: sound can go to a screen alone\n");
+		DLOG(SND, (UB *)"hda: only a display's codec answers: sound can go to a screen alone\n");
 	}
 	if ( hda_note & SND_NOTE_MIC_DSP ) {
-		tm_printf((UB *)"hda: the built-in microphones are digital ones behind the audio DSP: they do not record\n");
+		DLOG(SND, (UB *)"hda: the built-in microphones are digital ones behind the audio DSP: they do not record\n");
 	}
 }
 
@@ -1603,11 +1604,11 @@ LOCAL ER hda_start( void )
 		return E_NOEXS;
 	}
 	if ( p.subclass != 0x03 ) {
-		tm_printf((UB *)"TessronOS: hda: %04x:%04x at %d:%d.%d has the audio DSP on (class %02x.%02x, version %d.%d):"
+		DLOG(SND, (UB *)"TessronOS: hda: %04x:%04x at %d:%d.%d has the audio DSP on (class %02x.%02x, version %d.%d):"
 			  " taken through its HD Audio registers\n", p.vendor, p.device, p.bus, p.dev, p.fn, p.class_code,
 			  p.subclass, r8(VMAJ), r8(VMIN));
 		if ( r8(VMAJ) != 1 ) {
-			tm_printf((UB *)"TessronOS: hda: those are not HD Audio registers\n");
+			DLOG(SND, (UB *)"TessronOS: hda: those are not HD Audio registers\n");
 			return E_NOEXS;
 		}
 	}
@@ -1625,7 +1626,7 @@ LOCAL ER hda_start( void )
 		return E_IO;
 	}
 
-	tm_printf((UB *)"TessronOS: hda %04x:%04x at %x%08x, version %d.%d, %d input and %d output streams, "
+	DLOG(SND, (UB *)"TessronOS: hda %04x:%04x at %x%08x, version %d.%d, %d input and %d output streams, "
 		  "codecs %04x\n", p.vendor, p.device, (UW)( (UD)base >> 32 ), (UW)base, r8(VMAJ), r8(VMIN),
 		  iss, oss, st);
 	found_codecs = st;
@@ -1634,7 +1635,7 @@ LOCAL ER hda_start( void )
 	}
 	codec_choose(st);
 	walk_codec();
-	tm_printf((UB *)"TessronOS: hda: codec %d %04x:%04x, function group %d, widgets %d-%d, "
+	DLOG(SND, (UB *)"TessronOS: hda: codec %d %04x:%04x, function group %d, widgets %d-%d, "
 		  "%d output paths, %s input\n", cad, codec_vendor >> 16, codec_vendor & 0xffff, afg, wstart,
 		  wstart + wcount - 1, nout, has_in ? "an" : "no");
 	hda_ok = ( afg != 0 );

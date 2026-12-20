@@ -1,0 +1,38 @@
+{
+  "name": "util",
+  "relationship": [],
+  "linktype": false,
+  "makeDate": "2026-12-04T00:00:00Z",
+  "updateDate": "2026-12-04T00:00:00Z",
+  "accessDate": "2026-12-04T00:00:00Z",
+  "periodDate": null,
+  "refCount": 1,
+  "recordCount": 2,
+  "editable": true,
+  "deletable": true,
+  "readable": true,
+  "maker": "TessronOS",
+  "applist": {
+    "basic-text-editor": {
+      "defaultOpen": true
+    }
+  },
+  "tessronos": {
+    "file": {
+      "name": "util.h",
+      "mediatype": "text/x-c",
+      "size": 21,
+      "source": "system"
+    },
+    "records": [
+      {
+        "n": 0,
+        "rt": 1
+      },
+      {
+        "n": 1,
+        "rt": 15
+      }
+    ]
+  }
+}

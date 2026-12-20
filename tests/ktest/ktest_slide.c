@@ -90,6 +90,49 @@ LOCAL void test_pages( void )
 	KT_ASSERT_EQ(pages_of(none, ids, 4, &w, &h), 0);
 }
 
+/* 300 slides: the links are counted first and all of them are the slides (256 were, before) */
+LOCAL void test_pages_many( void )
+{
+	static char	xml[300 * 140 + 200];
+	CONST char	*hex = "0123456789abcdef";
+	T_TAD		*doc = NULL;
+	TS_UUID		*ids, u;
+	INT		i, n = 0, w = 0, h = 0, cnt;
+
+	n = 0;
+	for ( i = 0; "<tad version=\"1.0\" encoding=\"UTF-8\"><document>"[i] != 0; i++ ) {
+		xml[n++] = "<tad version=\"1.0\" encoding=\"UTF-8\"><document>"[i];
+	}
+	for ( cnt = 0; cnt < 300; cnt++ ) {
+		CONST char	*a = "<p><link id=\"019d0000-0000-7000-8000-000000000";
+		CONST char	*b = "_0.xtad\" vobjid=\"019d0000-0000-7000-8000-0000000000f1\"/></p>";
+
+		for ( i = 0; a[i] != 0; i++ ) xml[n++] = a[i];
+		xml[n++] = hex[cnt >> 8 & 15];
+		xml[n++] = hex[cnt >> 4 & 15];
+		xml[n++] = hex[cnt & 15];
+		for ( i = 0; b[i] != 0; i++ ) xml[n++] = b[i];
+	}
+	{
+		CONST char	*e = "</document></tad>";
+
+		for ( i = 0; e[i] != 0; i++ ) xml[n++] = e[i];
+	}
+	xml[n] = 0;
+	KT_ASSERT_ER(tad_parse((CONST UB *)xml, n, NULL, &doc), E_OK);
+	if ( doc == NULL ) return;
+	KT_ASSERT_EQ(sl_pages(doc, NULL, 0, &w, &h), 300);
+	ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * 300);
+	KT_ASSERT(ids != NULL);
+	if ( ids != NULL ) {
+		KT_ASSERT_EQ(sl_pages(doc, ids, 300, &w, &h), 300);
+		KT_ASSERT_ER(ts_str_to_uuid("019d0000-0000-7000-8000-00000000012b", &u), E_OK);
+		KT_ASSERT_EQ(ts_uuid_cmp(&ids[299], &u), 0);	/* the last, in the order it stands */
+		Kfree(ids);
+	}
+	tad_free(doc);
+}
+
 LOCAL void test_fit( void )
 {
 	T_DPRECT	r;
@@ -322,6 +365,7 @@ EXPORT void ktest_slide( void )
 {
 	tm_printf((UB *)"\n[slide] スライド (design 11.11)\n");
 	KT_RUN(test_pages);
+	KT_RUN(test_pages_many);
 	KT_RUN(test_fit);
 	KT_RUN(test_sample);
 	KT_RUN(test_process_svc);

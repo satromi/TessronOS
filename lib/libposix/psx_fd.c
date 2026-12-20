@@ -20,6 +20,7 @@
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/uio.h>
+#include <sys/file.h>
 #include <termios.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -59,9 +60,13 @@ int __psx_errno_fs( int er )
 	  case EX_NOSPC:	return ENOSPC;
 	  case EX_ROFS:		return EROFS;
 	  case EX_PIPE:		return EPIPE;
+	  case EX_SPIPE:	return ESPIPE;
 	  case EX_NAMETOOLONG:	return ENAMETOOLONG;
 	  case EX_NOTEMPTY:	return ENOTEMPTY;
 	  case EX_NOTSUP:	return ENOTSUP;
+	  case EX_LOOP:		return ELOOP;
+	  case EX_DEADLK:	return EDEADLK;
+	  case EX_NOLCK:	return ENOLCK;
 	  default:		return EIO;
 	}
 }
@@ -155,6 +160,9 @@ static UINT fs_flags( int flags )
 	if ( flags & O_DIRECTORY )	f |= 0x1000;
 	if ( flags & O_NONBLOCK )	f |= 0x2000;
 	if ( flags & O_NOCTTY )		f |= 0x4000;
+#ifdef O_NOFOLLOW
+	if ( flags & O_NOFOLLOW )	f |= 0x8000;
+#endif
 	return f;
 }
 
@@ -174,12 +182,12 @@ static int open_path( const char *path, int flags, mode_t mode )
 
 		return fcntl(n, F_DUPFD, 0);
 	}
-	kfd = fs_open(p, fs_flags(flags));
+	/* a file made here is given the mode at once, as Linux's open; one already there keeps its own */
+	kfd = ( ( flags & O_CREAT ) != 0 )
+		? fs_open_mode(p, fs_flags(flags), (UINT)( mode & ~__psx_umask & 07777 ))
+		: fs_open(p, fs_flags(flags));
 	if ( kfd < 0 ) {
 		return __psx_fail_fs(kfd);
-	}
-	if ( ( flags & O_CREAT ) != 0 ) {
-		(void)fs_chmod(p, (UINT)( mode & ~__psx_umask & 07777 ));
 	}
 	fd = __psx_fd_new(kfd, 0, ( flags & O_CLOEXEC ) != 0);
 	if ( fd >= 0 ) __psx_fd[fd].path = strdup(p);	/* for fchdir and the calls named "at" */
@@ -332,9 +340,10 @@ off_t _lseek( int fd, off_t off, int whence )
 		return -1;
 	}
 	r = fs_lseek(e->kfd, (D)off, whence);
-	if ( r == EX_INVAL ) {
+	if ( r == EX_SPIPE || r == EX_INVAL ) {
 		T_FSXSTAT x;
 
+		/* a pipe: EX_SPIPE, or EX_INVAL from a kernel before R1.600 */
 		if ( fs_fxstat(e->kfd, &x) >= 0 && ( x.st.mode & FS_IFMT ) == FS_IFIFO ) {
 			errno = ESPIPE;
 			return -1;
@@ -400,7 +409,7 @@ int _stat( const char *path, struct nl_stat *n )
 int fstat( int fd, struct stat *st )
 {
 	PSXFD		*e = __psx_fd_get(fd);
-	T_FSXSTAT	x;
+	T_FSSTATX	x;
 	ER		er;
 
 	if ( e == NULL ) return -1;
@@ -411,9 +420,9 @@ int fstat( int fd, struct stat *st )
 		st->st_nlink = 1;
 		return 0;
 	}
-	er = fs_fxstat(e->kfd, &x);
+	er = fs_fstatx(e->kfd, &x, (SZ)sizeof(x));
 	if ( er < 0 ) return __psx_fail_fs(er);
-	__psx_stat_of(&x, st);
+	__psx_statx_of(&x, st);
 	return 0;
 }
 
@@ -518,25 +527,141 @@ int _fcntl( int fd, int cmd, int arg )
 			}
 			return top;
 		}
-	  case F_GETLK:
-	  case F_SETLK:
-	  case F_SETLKW:
-		return 0;			/* no locks: every lock is had at once */
 	  default:
 		errno = EINVAL;
 		return -1;
 	}
 }
 
+/*
+ * The record locks of fcntl (design 7.2, the locks of files): the process's locks of the
+ * file layer (fs_lock), the same ones the Linux programs take. l_pid of
+ * F_GETLK is the holder's process, -1 for a lock of an open file.
+ */
+static int rec_lock( int fd, int cmd, struct flock *fl )
+{
+	PSXFD	*e = __psx_fd_get(fd);
+	T_FSLOCK lk;
+	off_t	base = 0;
+	struct stat st;
+	INT	c;
+	ER	er;
+
+	if ( e == NULL ) return -1;
+	if ( fl == NULL ) {
+		errno = EFAULT;
+		return -1;
+	}
+	if ( e->kind != PK_FS ) {
+		errno = EBADF;
+		return -1;
+	}
+	switch ( fl->l_type ) {
+	  case F_RDLCK:	lk.type = FS_LK_RDLCK; break;
+	  case F_WRLCK:	lk.type = FS_LK_WRLCK; break;
+	  case F_UNLCK:	lk.type = FS_LK_UNLCK; break;
+	  default:	errno = EINVAL; return -1;
+	}
+	if ( fl->l_whence == SEEK_CUR ) {
+		base = lseek(fd, 0, SEEK_CUR);
+		if ( base < 0 ) base = 0;
+	} else if ( fl->l_whence == SEEK_END ) {
+		if ( fstat(fd, &st) < 0 ) return -1;
+		base = st.st_size;
+	} else if ( fl->l_whence != SEEK_SET ) {
+		errno = EINVAL;
+		return -1;
+	}
+	lk.start = (D)base + (D)fl->l_start;
+	lk.len = (D)fl->l_len;
+	lk.pid = 0;
+	c = ( cmd == F_GETLK ) ? FS_LK_GET : ( cmd == F_SETLK ) ? FS_LK_SET : FS_LK_WAIT;
+	er = fs_lock(e->kfd, c, &lk);
+	if ( er < 0 ) return __psx_fail_fs(er);
+	if ( cmd == F_GETLK ) {
+		fl->l_type = ( lk.type == FS_LK_RDLCK ) ? F_RDLCK : ( lk.type == FS_LK_WRLCK ) ? F_WRLCK : F_UNLCK;
+		if ( lk.type != FS_LK_UNLCK ) {
+			fl->l_whence = SEEK_SET;
+			fl->l_start = (long)lk.start;
+			fl->l_len = (long)lk.len;
+			fl->l_pid = (short)lk.pid;
+		}
+	}
+	return 0;
+}
+
 int fcntl( int fd, int cmd, ... )
 {
 	va_list	ap;
-	int	arg;
+	int	arg = 0;
+	struct flock *fl = NULL;
 
 	va_start(ap, cmd);
-	arg = va_arg(ap, int);
+	if ( cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW ) {
+		fl = va_arg(ap, struct flock *);
+	} else {
+		arg = va_arg(ap, int);
+	}
 	va_end(ap);
+	if ( cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW ) {
+		return rec_lock(fd, cmd, fl);
+	}
 	return _fcntl(fd, cmd, arg);
+}
+
+/* flock: the open file's lock of the whole file, apart from the record locks */
+int flock( int fd, int op )
+{
+	PSXFD	*e = __psx_fd_get(fd);
+	T_FSLOCK lk;
+	INT	c;
+	ER	er;
+
+	if ( e == NULL ) return -1;
+	switch ( op & ~LOCK_NB ) {
+	  case LOCK_SH:	lk.type = FS_LK_RDLCK; break;
+	  case LOCK_EX:	lk.type = FS_LK_WRLCK; break;
+	  case LOCK_UN:	lk.type = FS_LK_UNLCK; break;
+	  default:	errno = EINVAL; return -1;
+	}
+	if ( e->kind != PK_FS ) return 0;		/* the console: no one else's file */
+	lk.start = 0;
+	lk.len = 0;
+	lk.pid = 0;
+	c = FS_LK_FLOCK | ( ( ( op & LOCK_NB ) != 0 || lk.type == FS_LK_UNLCK ) ? FS_LK_SET : FS_LK_WAIT );
+	er = fs_lock(e->kfd, c, &lk);
+	return ( er < 0 ) ? __psx_fail_fs(er) : 0;
+}
+
+/* lockf: a record lock of the process from the offset, len bytes on (0: to the end) */
+int lockf( int fd, int cmd, off_t len )
+{
+	struct flock fl;
+
+	fl.l_whence = SEEK_CUR;
+	fl.l_start = 0;
+	fl.l_len = len;
+	fl.l_pid = 0;
+	switch ( cmd ) {
+	  case F_ULOCK:
+		fl.l_type = F_UNLCK;
+		return rec_lock(fd, F_SETLK, &fl);
+	  case F_LOCK:
+		fl.l_type = F_WRLCK;
+		return rec_lock(fd, F_SETLKW, &fl);
+	  case F_TLOCK:
+		fl.l_type = F_WRLCK;
+		return rec_lock(fd, F_SETLK, &fl);
+	  case F_TEST:
+		fl.l_type = F_WRLCK;
+		if ( rec_lock(fd, F_GETLK, &fl) < 0 ) return -1;
+		if ( fl.l_type == F_UNLCK || fl.l_pid == (short)getpid() ) return 0;
+		errno = EACCES;
+		return -1;
+	  default:
+		errno = EINVAL;
+		return -1;
+	}
 }
 
 void closefrom( int from )
@@ -760,56 +885,90 @@ int ftruncate( int fd, off_t len )
 	return ( er < 0 ) ? __psx_fail_fs(er) : 0;
 }
 
+/*
+ * pread and pwrite: at off, the descriptor's offset neither read nor
+ * moved (threads sharing it may use it at once); ESPIPE for what is
+ * not a file of the file layer, and for a pipe or a terminal
+ */
+static ssize_t prw( int fd, void *buf, size_t n, off_t off, int wr )
+{
+	PSXFD	*e = __psx_fd_get(fd);
+	INT	r;
+
+	if ( e == NULL ) return -1;
+	if ( e->kind != PK_FS ) {
+		errno = ESPIPE;
+		return -1;
+	}
+	if ( off < 0 ) {
+		errno = EINVAL;
+		return -1;
+	}
+	do {
+		r = wr ? fs_pwrite(e->kfd, buf, (SZ)n, (D)off) : fs_pread(e->kfd, buf, (SZ)n, (D)off);
+	} while ( r == EX_INTR && __psx_restart() );
+	return ( r < 0 ) ? __psx_fail_fs(r) : r;
+}
+
 ssize_t pread( int fd, void *buf, size_t n, off_t off )
 {
-	off_t	was = lseek(fd, 0, SEEK_CUR);
-	int	r;
-
-	if ( was < 0 || lseek(fd, off, SEEK_SET) < 0 ) return -1;
-	r = _read(fd, buf, n);
-	(void)lseek(fd, was, SEEK_SET);
-	return r;
+	return prw(fd, buf, n, off, 0);
 }
 
 ssize_t pwrite( int fd, const void *buf, size_t n, off_t off )
 {
-	off_t	was = lseek(fd, 0, SEEK_CUR);
-	int	r;
+	return prw(fd, (void *)buf, n, off, 1);
+}
 
-	if ( was < 0 || lseek(fd, off, SEEK_SET) < 0 ) return -1;
-	r = _write(fd, buf, n);
-	(void)lseek(fd, was, SEEK_SET);
-	return r;
+/*
+ * readv and writev: a file of the file layer takes the vector as one
+ * transfer at its offset, under the offset's lock (fs_readv,
+ * fs_writev), so that another thread's read or write of it comes before
+ * or after the whole; the console a piece at a time. struct iovec is
+ * T_FSIOV.
+ */
+#ifndef IOV_MAX
+#define IOV_MAX	1024
+#endif
+_Static_assert(sizeof(struct iovec) == sizeof(T_FSIOV)
+	       && __builtin_offsetof(struct iovec, iov_len) == __builtin_offsetof(T_FSIOV, len),
+	       "struct iovec is passed as T_FSIOV");
+
+static ssize_t rwv( int fd, const struct iovec *iov, int n, int wr )
+{
+	PSXFD	*e = __psx_fd_get(fd);
+	ssize_t	done = 0;
+	INT	r;
+	int	i;
+
+	if ( e == NULL ) return -1;
+	if ( n < 0 || n > IOV_MAX ) {
+		errno = EINVAL;
+		return -1;
+	}
+	if ( e->kind == PK_FS ) {
+		do {
+			r = wr ? fs_writev(e->kfd, (const T_FSIOV *)iov, n) : fs_readv(e->kfd, (const T_FSIOV *)iov, n);
+		} while ( r == EX_INTR && __psx_restart() );
+		return ( r < 0 ) ? __psx_fail_fs(r) : r;
+	}
+	for ( i = 0; i < n; i++ ) {
+		r = wr ? _write(fd, iov[i].iov_base, iov[i].iov_len) : _read(fd, iov[i].iov_base, iov[i].iov_len);
+		if ( r < 0 ) return ( done > 0 ) ? done : -1;
+		done += r;
+		if ( (size_t)r < iov[i].iov_len ) break;
+	}
+	return done;
 }
 
 ssize_t readv( int fd, const struct iovec *iov, int n )
 {
-	ssize_t	done = 0;
-	int	i;
-
-	for ( i = 0; i < n; i++ ) {
-		int r = _read(fd, iov[i].iov_base, iov[i].iov_len);
-
-		if ( r < 0 ) return ( done > 0 ) ? done : -1;
-		done += r;
-		if ( (size_t)r < iov[i].iov_len ) break;
-	}
-	return done;
+	return rwv(fd, iov, n, 0);
 }
 
 ssize_t writev( int fd, const struct iovec *iov, int n )
 {
-	ssize_t	done = 0;
-	int	i;
-
-	for ( i = 0; i < n; i++ ) {
-		int r = _write(fd, iov[i].iov_base, iov[i].iov_len);
-
-		if ( r < 0 ) return ( done > 0 ) ? done : -1;
-		done += r;
-		if ( (size_t)r < iov[i].iov_len ) break;
-	}
-	return done;
+	return rwv(fd, iov, n, 1);
 }
 
 int getdtablesize( void )

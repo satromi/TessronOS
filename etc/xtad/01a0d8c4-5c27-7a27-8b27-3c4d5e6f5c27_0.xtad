@@ -1,0 +1,72 @@
+<tad version="1.0" encoding="UTF-8" filename="文字数を数える">
+<document>
+<p>// 文字数を数える</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>文章の実身の文字数(空白と改行を除いた数も)、段落の数、行の数、</p>
+<p>//<tab/>中に置いた仮身の数を数えて、パネルで知らせます。文章は読むだけで、</p>
+<p>//<tab/>書き換えません。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身をダブルクリックすると、下の「sample」の行に置いた</p>
+<p>//<tab/>　仮身が指す文章(週報の見本)を数えます。</p>
+<p>//<tab/>・ほかの文章を数えるには、その行の仮身を、数えたい文章の仮身に置き</p>
+<p>//<tab/>　換えて保存します。</p>
+<p>//<tab/>・文章の管理情報の〈付箋指定〉にこの台本の仮身をドロップして付箋に</p>
+<p>//<tab/>　すると、その文章を開くたびに数えます。基本文章編集のウインドウに</p>
+<p>//<tab/>　付箋として貼ると、そのウインドウの文章を数えます。</p>
+<p>//</p>
+<p>// 必要な権限: なし(宣言なし。許可を尋ねずに動きます)</p>
+<p></p>
+<p>import { tell, message } from 'btron:desk';</p>
+<p></p>
+<p>// 数える文章(付箋から動かしたときは、付箋の相手の文章)</p>
+<p>const sample = <link id="01a0d8c4-5c22-7a22-8b22-3c4d5e6f5c22_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000005" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>;</p>
+<p></p>
+<p>function theDoc() {</p>
+<p><tab/>const t = tacl.target;</p>
+<p><tab/>if (t === null) return sample;</p>
+<p><tab/>if ('shows' in t) return t.shows || sample;</p>
+<p><tab/>return t;</p>
+<p>}</p>
+<p></p>
+<p>// xmlTAD の本文を文字に戻す</p>
+<p>function lettersOf(xml) {</p>
+<p><tab/>return xml</p>
+<p><tab/><tab/>.replace(/&lt;link\b[^&gt;]*\/&gt;/g, '')</p>
+<p><tab/><tab/>.replace(/&lt;link\b[^&gt;]*&gt;[\s\S]*?&lt;\/link&gt;/g, '')</p>
+<p><tab/><tab/>.replace(/&lt;br\s*\/?&gt;/g, '\n')</p>
+<p><tab/><tab/>.replace(/&lt;tab\s*\/?&gt;/g, '\t')</p>
+<p><tab/><tab/>.replace(/&lt;\/p&gt;/g, '\n')</p>
+<p><tab/><tab/>.replace(/&lt;[^&gt;]*&gt;/g, '')</p>
+<p><tab/><tab/>.replace(/&amp;lt;/g, '&lt;').replace(/&amp;gt;/g, '&gt;').replace(/&amp;quot;/g, '"').replace(/&amp;apos;/g, "'")</p>
+<p><tab/><tab/>.replace(/&amp;#(\d+);/g, (m, n) =&gt; String.fromCodePoint(Number(n)))</p>
+<p><tab/><tab/>.replace(/&amp;#x([0-9a-fA-F]+);/g, (m, n) =&gt; String.fromCodePoint(parseInt(n, 16)))</p>
+<p><tab/><tab/>.replace(/&amp;amp;/g, '&amp;');</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const doc = theDoc();</p>
+<p><tab/>const xml = doc.read(0);</p>
+<p><tab/>const at = xml.search(/&lt;document[\s&gt;]/);</p>
+<p><tab/>if (at &lt; 0) {</p>
+<p><tab/><tab/>await tell(`「${doc.name}」は文章ではありません。`, '文章の実身で動かしてください。');</p>
+<p><tab/><tab/>return null;</p>
+<p><tab/>}</p>
+<p><tab/>const body = xml.slice(at);</p>
+<p><tab/>// 段落の中の改行を除き、文書の書式の行の空白も除く</p>
+<p><tab/>const text = lettersOf(body.replace(/\r?\n/g, ''));</p>
+<p><tab/>const chars = Array.from(text.replace(/\n/g, '')).length;</p>
+<p><tab/>const solid = Array.from(text.replace(/[\s　]/g, '')).length;</p>
+<p><tab/>const paras = (body.match(/&lt;p[\s&gt;]/g) || []).length;</p>
+<p><tab/>const lines = paras + (body.match(/&lt;br\s*\/?&gt;/g) || []).length;</p>
+<p><tab/>const links = (body.match(/&lt;link\b/g) || []).length;</p>
+<p></p>
+<p><tab/>message(`「${doc.name}」: ${chars} 文字`);</p>
+<p><tab/>await tell(`「${doc.name}」`,</p>
+<p><tab/><tab/>   `文字数 ${chars}(空白と改行を除くと ${solid})`,</p>
+<p><tab/><tab/>   `段落 ${paras}、行 ${lines}、仮身 ${links}`);</p>
+<p><tab/>return { chars, solid, paras, lines, links };</p>
+<p>}</p>
+</document>
+</tad>

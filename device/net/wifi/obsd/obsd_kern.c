@@ -1361,6 +1361,7 @@ snprintf(char *buf, size_t size, const char *fmt, ...)
  */
 static char	line[512];
 static int	line_len;
+static int	panicking;	/* the lines of a panic go to the console in every build */
 
 static void
 say(const char *s)
@@ -1372,7 +1373,10 @@ say(const char *s)
 			if (line[line_len - 1] != '\n')
 				line[line_len++] = '\n';
 			line[line_len] = '\0';
-			obsd_hc_puts(line);
+			if (panicking)
+				obsd_hc_alert(line);
+			else
+				obsd_hc_puts(line);
 			line_len = 0;
 		}
 	}
@@ -1417,6 +1421,7 @@ panic(const char *fmt, ...)
 	va_list ap;
 	int sem;
 
+	panicking = 1;
 	say("obsd: panic: ");
 	va_start(ap, fmt);
 	(void)vprintf(fmt, ap);

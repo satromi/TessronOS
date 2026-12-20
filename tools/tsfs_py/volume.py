@@ -18,8 +18,9 @@ from .btree import BTree, TREE_GC, TREE_OBJ, TREE_ORPHAN
 from .error import TsfsError
 from .groups import Maps, fresh_map, head_fields, head_problems, map_crcs
 from .journal import Journal
-from .layout import (BLOCK_SIZE, COMPAT_GROWN, INCOMPAT_FMT5, INCOMPAT_GROWING,
-                     NIL_UUID, ST_CLEAN, VERSION, VERSION5, Superblock,
+from .layout import (BLOCK_SIZE, COMPAT_GROWN, INCOMPAT_FMT5, INCOMPAT_FMT6,
+                     INCOMPAT_GROWING, NIL_UUID, ST_CLEAN, VERSION, VERSION5,
+                     VERSION6, Superblock,
                      gen_uuid7, grown_count, layout, now_tron)
 from .obj import ObjectBlock
 
@@ -135,9 +136,9 @@ class Volume(object):
                journal_seq=None, version=VERSION):
         """Make a volume as ts_format_blk does: the journal head cleared,
         each group's map and head, superblock B (generation 1), A
-        (generation 2), and a copy of A in each spare. `version` is 4 or 5 (the
-        superblock's version 5 and FMT5)."""
-        if version not in (VERSION, VERSION5):
+        (generation 2), and a copy of A in each spare. `version` is 4, 5 (the
+        superblock's version 5 and FMT5) or 6 (version 6, FMT5 and FMT6)."""
+        if version not in (VERSION, VERSION5, VERSION6):
             raise TsfsError("there is no version %r of the format" % version)
         nblk = dev.nblk
         jblocks, agb, agn = layout(nblk)
@@ -156,9 +157,11 @@ class Volume(object):
         sb.state = ST_CLEAN
         sb.mkfs_time = now_tron() if mkfs_time is None else mkfs_time
         sb.vol_uuid = vol_uuid if vol_uuid is not None else gen_uuid7()
-        if version == VERSION5:
-            sb.version = VERSION5
+        if version in (VERSION5, VERSION6):
+            sb.version = version
             sb.incompat |= INCOMPAT_FMT5
+        if version == VERSION6:
+            sb.incompat |= INCOMPAT_FMT6
         sb.set_label(label)
 
         vol = cls(dev, sb, writable=True)
@@ -219,6 +222,10 @@ class Volume(object):
     @property
     def v5(self):
         return self.sb.v5
+
+    @property
+    def v6(self):
+        return self.sb.v6
 
     def limits(self):
         return self.sb.limits()

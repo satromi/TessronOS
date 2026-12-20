@@ -2,5 +2,6 @@
 <document>
 <p>キー配列</p>
 <p>キーボードの配列を絵で示し、絵のキーで入力する画面キーボードの小物。英字の配列、かなの配列、キーボードの形、表示を選び、キーを別のキーに付け替える。絵のキーを押しても入力の対象は移らず、文字はそれまで入力していたウインドウに入る。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997_0.xtad" vobjid="01a0d8c4-52e8-76c4-b1d1-b57922cf0625" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

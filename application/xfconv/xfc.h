@@ -24,7 +24,6 @@
 #include <ts/vobjsz.h>
 
 #define XFC_ENT_FIRST	64		/* entries a list makes room for first; doubled when full */
-#define XFC_WIN_MAX	8		/* windows at once: the media and the file lists */
 #define XFC_HIST	8		/* directories a file list remembers */
 
 /* What an entry of a list is */
@@ -97,10 +96,10 @@ IMPORT void xfc_conn_free( XFCCONN *c );
 #define XFC_DM_ACTIVE	2		/* the server connects: EPRT, PORT when it is refused */
 
 /* The connections over sockets (xfc_net.c) */
-#define XNET_MAX	4
 typedef struct {
-	INT	s[XNET_MAX];		/* the socket of each connection, -1 none */
-	UINT	addr[XNET_MAX];		/* the host it reached, network order */
+	INT	*s;			/* the socket of each connection, -1 none: as many as are open, grown (xfc_net.c) */
+	UINT	*addr;			/* the host it reached, network order */
+	INT	cap;			/* connections s and addr have room for */
 	UINT	tmo;			/* ms a read waits */
 	UINT	lport;			/* the active way: the port to listen on, 0 any */
 } XFCNET;
@@ -168,6 +167,10 @@ typedef struct {
 } XWIN;
 
 IMPORT void xfc_net_init( XFCNET *n, T_FTPNET *net, UINT tmo, UINT lport );
+/* The connections of from taken over by n (made by xfc_net_init), from holding none */
+IMPORT void xfc_net_take( XFCNET *n, XFCNET *from );
+/* The room for the connections let go (the sockets are closed by the FTP session) */
+IMPORT void xfc_net_free( XFCNET *n );
 IMPORT ER   xfc_net_up( void );		/* an address for the interface, by DHCP when it has none */
 
 /* The settings kept in the program object's metadata (tessronos.xfconv) */
@@ -176,6 +179,7 @@ IMPORT ER   xfc_conf_save( CONST XFCCONN *c, INT n );
 
 IMPORT void xfc_uuid_str( CONST TS_UUID *u, char *out );
 IMPORT BOOL xfc_uuid_parse( CONST char *s, TS_UUID *u );
+IMPORT BOOL xfc_cabinet( TS_UUID *u );		/* the person's cabinet (USRES) */
 
 /* ---------------------------------------------------------------- drawing (xfc_draw.c) */
 

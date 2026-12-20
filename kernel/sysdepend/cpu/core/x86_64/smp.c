@@ -17,6 +17,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -309,6 +310,18 @@ EXPORT INT ts_ref_cpu( T_TSCPU *pk, SZ size )
 	return knl_num_prc;
 }
 
+/* The context switches of every processor since the start (ctxt of Linux's /proc/stat) */
+EXPORT UD knl_ctxsw_total( void )
+{
+	UD	n = 0;
+	INT	i;
+
+	for ( i = 0; i < knl_num_prc; i++ ) {
+		n += __atomic_load_n(&PCPU(i)->ctxsw_cnt, __ATOMIC_RELAXED);
+	}
+	return n;
+}
+
 #if CNF_STK_WATCH
 /*
  * make STKWATCH=1 (design 4.7.6): while a task is not running, nothing
@@ -485,16 +498,37 @@ LOCAL void knl_ipi_dispatch_handler( UINT intno, UW iar )
  * which changes nothing when there is nothing to change; its handler
  * counts it, and the count is what is waited for. Called with
  * interrupts enabled, so that two processors doing this at once each
- * take the other's. A processor that does not answer within a bound
- * (one stopped) is not waited for longer.
+ * take the other's. A processor that leaves the online state (stopped)
+ * is not waited for; one that does not answer within SYNC_MS (its
+ * interrupts held off that long) is given up on and recorded
+ * (knl_sync_abandoned).
  */
-#define SYNC_SPINS	20000000
+#define SYNC_MS		1000
+
+LOCAL UW	sync_late = 0;		/* processors given up on, counted */
+LOCAL INT	sync_late_cpu = -1;	/* the last of them */
+
+/* Counter cycles of ms milliseconds */
+LOCAL UD ms_cyc( UD ms )
+{
+	UD	f = knl_cntfrq;
+
+	return ( f != 0 ) ? f / 1000 * ms : ms * 1000000ULL;
+}
+
+/* How many times knl_sync_cores gave up on a processor, and the last one */
+EXPORT UW knl_sync_abandoned( INT *p_cpu )
+{
+	if ( p_cpu != NULL ) *p_cpu = sync_late_cpu;
+	return __atomic_load_n(&sync_late, __ATOMIC_RELAXED);
+}
 
 EXPORT void knl_sync_cores( UD ttbr0 )
 {
 	T_PCPU		*me = knl_pcpu();
 	T_PRCSET	mask;
-	INT		i, n;
+	INT		i;
+	UD		t0, lim = ms_cyc(SYNC_MS);
 
 	Asm("mfence" ::: "memory");
 	prcset_zero(&mask);
@@ -510,26 +544,112 @@ EXPORT void knl_sync_cores( UD ttbr0 )
 	}
 	if ( prcset_empty(&mask) ) return;
 	knl_send_ipi(&mask, SGI_DISPATCH);
-	for ( n = 0; n < SYNC_SPINS && !prcset_empty(&mask); n++ ) {
+	t0 = ReadSysCounterSync();
+	while ( !prcset_empty(&mask) ) {
 		for ( i = prcset_next(&mask, 0, knl_num_prc); i >= 0; i = prcset_next(&mask, i + 1, knl_num_prc) ) {
-			if ( *(volatile UD *)&PCPU(i)->ipi_cnt != PCPU(i)->sync_seen ) {
+			if ( *(volatile UD *)&PCPU(i)->ipi_cnt != PCPU(i)->sync_seen
+			  || __atomic_load_n(&PCPU(i)->state, __ATOMIC_ACQUIRE) != PC_ONLINE ) {
 				prcset_del(&mask, i);
 			}
+		}
+		if ( !prcset_empty(&mask) && ReadSysCounterSync() - t0 > lim ) {
+			sync_late_cpu = prcset_next(&mask, 0, knl_num_prc);
+			__atomic_add_fetch(&sync_late, 1, __ATOMIC_RELAXED);
+			DLOG(KNL, (UB *)"TessronOS: CPU%d did not take the interrupt of a code change in %d ms\n",
+				  sync_late_cpu, SYNC_MS);
+			break;
 		}
 		CpuRelax();
 	}
 }
 
 /*
- * SGI_STOP: park this processor (panic, shutdown)
+ * SGI_STOP: this processor stops for good (panic, shutdown). Its state
+ * leaves PC_ONLINE: that is what knl_stop_others counts, and the waits
+ * of the others for it (knl_sync_cores, the translations to drop) end.
  */
-LOCAL void knl_ipi_stop_handler( UINT intno, UW iar )
+LOCAL volatile BOOL	stop_asked = FALSE;	/* knl_stop_others: an NMI also stops */
+LOCAL UW		stop_lost = 0;		/* processors that did not stop even by NMI, counted */
+
+LOCAL void stop_here( void )
 {
-	knl_apic_eoi();
 	disint();
+	__atomic_store_n(&knl_pcpu()->state, PC_STOPPED, __ATOMIC_RELEASE);
 	for (;;) {
 		Asm("hlt");
 	}
+}
+
+LOCAL void knl_ipi_stop_handler( UINT intno, UW iar )
+{
+	knl_apic_eoi();
+	stop_here();
+}
+
+/* NMI (exc_hdl.c): a stop the interrupt did not reach; returns when none was asked */
+EXPORT BOOL knl_smp_stop_nmi( void )
+{
+	if ( !__atomic_load_n(&stop_asked, __ATOMIC_ACQUIRE) || knl_pcpu()->state != PC_ONLINE ) {
+		return FALSE;
+	}
+	stop_here();
+	return TRUE;
+}
+
+/* How many of the other processors are still online, waited for up to ms */
+LOCAL INT online_others( UD ms )
+{
+	T_PCPU	*me = knl_pcpu();
+	UD	t0 = ReadSysCounterSync(), lim = ms_cyc(ms);
+	INT	i, n;
+
+	for ( ;; ) {
+		for ( n = 0, i = 0; i < knl_num_prc; i++ ) {
+			T_PCPU	*p = PCPU(i);
+
+			if ( p != NULL && p != me && __atomic_load_n(&p->state, __ATOMIC_ACQUIRE) == PC_ONLINE ) n++;
+		}
+		if ( n == 0 || ReadSysCounterSync() - t0 > lim ) return n;
+		CpuRelax();
+	}
+}
+
+/*
+ * The other processors stopped, before the machine goes off or starts
+ * again (hw_setting.c), this one with its interrupts off. SGI_STOP
+ * reaches each where its interrupts are on, so never inside a spinlock;
+ * one that has not stopped in STOP_IPI_MS (its interrupts held off that
+ * long) is sent an NMI, which stops it wherever it is, and one that has
+ * not stopped even then in STOP_NMI_MS is recorded (stop_lost). How many
+ * did not stop.
+ */
+#define STOP_IPI_MS	1000
+#define STOP_NMI_MS	10
+
+EXPORT INT knl_stop_others( void )
+{
+	T_PCPU	*me = knl_pcpu();
+	INT	i, n;
+
+	if ( knl_num_prc <= 1 ) return 0;
+	__atomic_store_n(&stop_asked, TRUE, __ATOMIC_RELEASE);
+	knl_send_ipi_others(SGI_STOP);
+	n = online_others(STOP_IPI_MS);
+	if ( n == 0 ) return 0;
+	DLOG(KNL, (UB *)"TessronOS: %d CPUs did not take the stop in %d ms: an NMI sent to each\n", n, STOP_IPI_MS);
+	for ( i = 0; i < knl_num_prc; i++ ) {
+		T_PCPU	*p = PCPU(i);
+
+		if ( p != NULL && p != me && __atomic_load_n(&p->state, __ATOMIC_ACQUIRE) == PC_ONLINE ) {
+			knl_apic_send(p->apic_id, 0, APIC_DM_NMI);
+		}
+	}
+	n = online_others(STOP_NMI_MS);
+	if ( n > 0 ) {
+		stop_lost += (UW)n;
+		DLOG(KNL, (UB *)"TessronOS: %d CPUs did not stop even by an NMI\n", n);
+	}
+	return n;
 }
 
 /* SGI_CALL: the machine goes to sleep, this processor parks (kernel/sysdepend/x64/pm.c) */
@@ -589,24 +709,42 @@ LOCAL T_PRCSET	slice_yield;
  * A running task keeps its processor. Another takes, first, one whose
  * task has just given way, then an idle one, so that a turn moves no
  * task that keeps running to another processor.
+ *
+ * The free processors the task may run on are worked out first, a word
+ * of 64 at a time over the online ones. knl_reschedule asks this of
+ * every ready task it passes, and most of those it passes are tasks
+ * held to processors that are not free: for each of them the answer is
+ * then the few words of the set, not a look at every free processor.
  */
 LOCAL INT knl_pick_prc( TCB *tcb, CONST T_PRCSET *free )
 {
-	INT	i, n = knl_num_prc, r = tcb->runprc - 1;
+	T_PRCSET	c;
+	INT		i, k, n = knl_num_prc, nw = PRCSET_W(n - 1) + 1, r = tcb->runprc - 1;
+	BOOL		any = prcset_empty(&tcb->assprc);
+	UBINT		got = 0;
 
-	if ( tcb->runprc != 0 && prcset_has(free, r) && prcset_may(&tcb->assprc, r) ) {
+	for ( k = 0; k < nw; k++ ) {
+		c.w[k] = free->w[k] & ( any ? ~(UBINT)0 : tcb->assprc.w[k] );
+		got |= c.w[k];
+	}
+	if ( got == 0 ) {
+		return -1;			/* none of its processors is free */
+	}
+	if ( tcb->runprc != 0 && r < n && prcset_has(&c, r) ) {
 		return r;
 	}
-	for ( i = prcset_next(free, 0, n); i >= 0; i = prcset_next(free, i + 1, n) ) {
-		if ( prcset_has(&slice_yield, i) && prcset_may(&tcb->assprc, i) ) return i;
+	for ( k = 0; k < nw; k++ ) {
+		UBINT	w = c.w[k] & slice_yield.w[k];
+
+		if ( w != 0 ) {
+			i = k * PRCSET_BITS + __builtin_ctzl(w);
+			if ( i < n ) return i;
+		}
 	}
-	for ( i = prcset_next(free, 0, n); i >= 0; i = prcset_next(free, i + 1, n) ) {
-		if ( PCPU(i)->ctxtsk == NULL && prcset_may(&tcb->assprc, i) ) return i;
+	for ( i = prcset_next(&c, 0, n); i >= 0; i = prcset_next(&c, i + 1, n) ) {
+		if ( PCPU(i)->ctxtsk == NULL ) return i;
 	}
-	for ( i = prcset_next(free, 0, n); i >= 0; i = prcset_next(free, i + 1, n) ) {
-		if ( prcset_may(&tcb->assprc, i) ) return i;
-	}
-	return -1;
+	return prcset_next(&c, 0, n);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -785,16 +923,6 @@ EXPORT void knl_reschedule( void )
 	}
 
 	if ( n_free > 0 ) {
-		/* The task holding the object lock goes first */
-		tcb = rq->klocktsk;
-		if ( tcb != NULL && !knl_task_assigned(tcb) ) {
-			prc = knl_pick_prc(tcb, &free);
-			if ( prc >= 0 ) {
-				sch_choose(PCPU(prc), tcb);
-				prcset_del(&free, prc);
-				n_free--;
-			}
-		}
 		for ( pri = rq->top_priority; pri < NUM_TSKPRI && n_free > 0; pri++ ) {
 			for ( q = rq->tskque[pri].next; q != &rq->tskque[pri] && n_free > 0; q = q->next ) {
 				tcb = (TCB*)q;
@@ -1026,6 +1154,8 @@ IMPORT UB	knl_tramp_gdt[], knl_tramp_pm32[], knl_tramp_lm64[];
 
 #define TRAMP_OFF(sym)	( (UBINT)(sym) - (UBINT)knl_tramp_start )
 
+IMPORT void	knl_apic_sleep_quiet( void );	/* apic.c */
+
 LOCAL UD	tramp_pa;
 
 /*
@@ -1045,7 +1175,22 @@ EXPORT void knl_secondary_main( INT i )
 	knl_apic_cpu_init();			/* its timer stopped: PRC 1's serves the queue */
 	knl_lockup_cpu_init();
 
-	__atomic_store_n(&p->state, PC_ONLINE, __ATOMIC_RELEASE);
+	/*
+	 * Online only while the processor that started it still waits: once
+	 * it has given up (PC_STOPPED) it sends INIT, and this one, having
+	 * touched nothing of the system's, only waits for that
+	 */
+	{
+		UINT	want = PC_BOOTING;
+
+		if ( !__atomic_compare_exchange_n(&p->state, &want, PC_ONLINE, FALSE,
+						  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ) {
+			knl_apic_sleep_quiet();
+			for (;;) {
+				Asm("cli; hlt");
+			}
+		}
+	}
 
 	/* Pick up work that was queued before this processor came online */
 	{
@@ -1161,7 +1306,7 @@ EXPORT void knl_smp_wake_others( void )
 		t0 = knl_get_mono_ns();
 		while ( knl_pm_back_count() == back ) {
 			if ( knl_get_mono_ns() - t0 > 500000000ULL ) {
-				tm_printf((UB *)"TessronOS: CPU of APIC %d did not come back from S3\n", p->apic_id);
+				DLOG(KNL, (UB *)"TessronOS: CPU of APIC %d did not come back from S3\n", p->apic_id);
 				knl_apic_send(p->apic_id, 0, APIC_DM_INIT);
 				p->state = PC_STOPPED;
 				knl_pm_cpu_lost();
@@ -1262,7 +1407,7 @@ LOCAL void topo_tell( INT listed )
 
 		p->core_key = p->apic_id >> smt;
 		p->pkg_key = ( core >= 32 ) ? 0 : p->apic_id >> core;
-		tm_printf((UB *)"cpu: PRC %d APIC %d: %s, signature %08x, CPUID 7 %08x %08x %08x, address bits %d/%d, XSAVE %d\n",
+		DLOG(KNL, (UB *)"cpu: PRC %d APIC %d: %s, signature %08x, CPUID 7 %08x %08x %08x, address bits %d/%d, XSAVE %d\n",
 			  p->prcid, p->apic_id, ( p->id_kind == 0x40 ) ? "performance core" :
 			  ( p->id_kind == 0x20 ) ? "efficient core" : ( p->id_kind == 0 ) ? "one kind" : "other kind",
 			  p->id_sig, p->id_7b, p->id_7c, p->id_7d, ( p->id_addr >> 8 ) & 0xff, p->id_addr & 0xff, p->id_xsave);
@@ -1270,9 +1415,9 @@ LOCAL void topo_tell( INT listed )
 		if ( p->id_kind == 0x20 ) neff++;
 	}
 	if ( nperf + neff > 0 ) {
-		tm_printf((UB *)"TessronOS: a hybrid processor: %d threads of performance cores, %d of efficient cores\n", nperf, neff);
+		DLOG(KNL, (UB *)"TessronOS: a hybrid processor: %d threads of performance cores, %d of efficient cores\n", nperf, neff);
 	}
-	tm_printf((UB*)"TessronOS: %d of %d CPUs online (%d package%s, %d cores, %d threads)\n",
+	DLOG(KNL, (UB*)"TessronOS: %d of %d CPUs online (%d package%s, %d cores, %d threads)\n",
 		  knl_num_prc, listed, topo_count(TRUE), ( topo_count(TRUE) == 1 ) ? "" : "s",
 		  topo_count(FALSE), knl_num_prc);
 }
@@ -1305,12 +1450,13 @@ EXPORT void knl_smp_start_secondaries( void )
 {
 #if USE_SMP
 	INT	i, k, n = knl_acpi.ncpu, left = 0, failed = 0;
+	BOOL	gave_up;
 	UD	t0;
 	UB	*t;
 	UB	stage[48];
 
 	if ( n <= 1 || !tramp_setup() ) {
-		tm_printf((UB*)"TessronOS: 1 of %d CPUs online\n", ( n > 0 ) ? n : 1);
+		DLOG(KNL, (UB*)"TessronOS: 1 of %d CPUs online\n", ( n > 0 ) ? n : 1);
 		return;
 	}
 	t = (UB *)PA2VA(tramp_pa);
@@ -1331,12 +1477,12 @@ EXPORT void knl_smp_start_secondaries( void )
 			break;
 		}
 		if ( !knl_x2apic_on && id > 0xfe ) {
-			tm_printf((UB*)"TessronOS: CPU of APIC %d left: its ID needs the x2APIC\n", id);
+			DLOG(KNL, (UB*)"TessronOS: CPU of APIC %d left: its ID needs the x2APIC\n", id);
 			continue;
 		}
 		p = pcpu_take();
 		if ( p == NULL ) {
-			tm_printf((UB*)"TessronOS: no memory for CPU of APIC %d\n", id);
+			DLOG(KNL, (UB*)"TessronOS: no memory for CPU of APIC %d\n", id);
 			break;
 		}
 		p->self = p;
@@ -1356,14 +1502,30 @@ EXPORT void knl_smp_start_secondaries( void )
 		WaitUsec(200);
 		knl_apic_send(id, (UW)( tramp_pa >> 12 ), APIC_DM_SIPI);
 
+		/*
+		 * Given 200ms. Past that, the state is moved BOOTING -> STOPPED
+		 * by compare and exchange, as the processor moves it BOOTING ->
+		 * ONLINE: only one of the two succeeds. When this one does, the
+		 * other has not gone online and holds nothing of the system's;
+		 * INIT holds it, and its data is given back only after INIT has
+		 * had the time to take it (it may still be in the trampoline).
+		 * When it does not, the processor came online just then.
+		 */
 		t0 = knl_get_mono_ns();
 		while ( __atomic_load_n(&p->state, __ATOMIC_ACQUIRE) != PC_ONLINE ) {
 			if ( knl_get_mono_ns() - t0 > 200000000ULL ) break;	/* 200ms */
 			CpuRelax();
 		}
-		if ( p->state != PC_ONLINE ) {
-			tm_printf((UB*)"TessronOS: CPU of APIC %d did not come online\n", id);
+		{
+			UINT	want = PC_BOOTING;
+
+			gave_up = __atomic_compare_exchange_n(&p->state, &want, PC_STOPPED, FALSE,
+							      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+		}
+		if ( gave_up ) {
+			DLOG(KNL, (UB*)"TessronOS: CPU of APIC %d did not come online\n", id);
 			knl_apic_send(id, 0, APIC_DM_INIT);	/* held until a start-up IPI */
+			WaitUsec(10000);
 			knl_pcpu_p[k] = NULL;
 			knl_spin_held_p[k] = NULL;
 			pcpu_give(p);
@@ -1378,15 +1540,15 @@ EXPORT void knl_smp_start_secondaries( void )
 	knl_fbcon_stage("the kernel: the other CPUs started");
 	topo_tell(n);
 	if ( left > 0 || knl_acpi.ncpu_over > 0 ) {
-		tm_printf((UB*)"TessronOS: %d CPUs beyond the %d supported (CNF_MAX_PRCID) left\n",
+		DLOG(KNL, (UB*)"TessronOS: %d CPUs beyond the %d supported (CNF_MAX_PRCID) left\n",
 			  left + knl_acpi.ncpu_over, CNF_MAX_PRCID);
 	}
 	if ( knl_acpi.ncpu_later > 0 ) {
-		tm_printf((UB*)"TessronOS: %d CPUs the firmware may bring online later not started\n",
+		DLOG(KNL, (UB*)"TessronOS: %d CPUs the firmware may bring online later not started\n",
 			  knl_acpi.ncpu_later);
 	}
 	if ( failed > 0 ) {
-		tm_printf((UB*)"TessronOS: %d CPUs did not come online\n", failed);
+		DLOG(KNL, (UB*)"TessronOS: %d CPUs did not come online\n", failed);
 	}
 #endif /* USE_SMP */
 }

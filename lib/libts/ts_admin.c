@@ -10,7 +10,7 @@
 /*
  *	ts_admin.c
  *	The administrator's rights for one operation, asked of the desktop
- *	(DT_RQ_ADMIN of include/ts/dtreq.h, docs/tessronos/08-object.md 8.7)
+ *	(DT_RQ_ADMIN of include/ts/dtreq.h, docs/design/08-object.md 8.7)
  *
  *	A program started from the desktop acts for the person at the
  *	machine. A call that only an administrator may make answers it

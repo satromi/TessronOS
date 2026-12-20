@@ -1,0 +1,81 @@
+# 同時ログイン 段階4: what the kernel keeps of the person at the machine follows each
+# switch of the session (docs/design 8.7.8 段階4の実装), for tools/ui_run.py. ktest (the
+# person ui_run logs in) opens ネットワーク設定; a second person (kt4, of the ordinary users'
+# group) is made and logs in beside ktest's locked session. Each switch has かな漢字変換 read
+# the dictionary of the person now at the machine (the system's on the screen of the login,
+# then kt4's) and ユーザ情報 taken for them; ネットワーク設定, open in ktest's session, opens
+# in kt4's as a window of their own (one object, one window in each session). Back to ktest,
+# their dictionary and settings again, and their ネットワーク設定 as it was. kt4 logged out by
+# ほかの利用者をログアウト....
+mkuser kt4 kt4-login
+want ok
+open 01a0d8c4-52b5-7a41-8c61-2d7e9f0a1b31
+expect netenv: ready
+wait 800
+nwin ネットワーク設定
+want ok 1
+# ユーザの切り替え: the screen of the login is nobody's: no words, no learning
+logmark
+session switch
+want ok
+expectsincein 30 TessronOS desktop: login screen up (login)
+expectsincein 10 kconv: the user dictionary of the person now at the machine read
+logmark
+login kt4 kt4-login
+want ok
+expectsincein 60 TessronOS desktop: logged in: session
+expectsincein 10 kconv: the user dictionary of the person now at the machine read
+expectsincein 10 user:
+expectsincein 90 TessronOS desktop: the first window is up
+wait 1000
+session list
+# ネットワーク設定 is open in ktest's session: kt4 opens it in their own, not ktest's brought up
+nwin ネットワーク設定
+want ok 0
+logmark
+open 01a0d8c4-52b5-7a41-8c61-2d7e9f0a1b31
+expectsincein 30 netenv: ready
+wait 800
+nwin ネットワーク設定
+want ok 1
+shot ses4_kt4
+# back to ktest: their words and settings again, their window as it was
+logmark
+session switch
+want ok
+expectsincein 30 TessronOS desktop: login screen up (login)
+login ktest ktest-login
+want ok
+expectsincein 60 TessronOS desktop: logged in: session
+expectsincein 10 kconv: the user dictionary of the person now at the machine read
+wait 1500
+nwin ネットワーク設定
+want ok 1
+shot ses4_back
+# kt4 logged out: ktest's own password, kt4 chosen, ログアウト
+logmark
+session others
+want ok
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+logmark
+text ktest-login
+key 28
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+logmark
+key 28
+expectsincein 30 TessronOS desktop: panel up
+wait 300
+logmark
+key 28
+expectsincein 30 logged out by an administrator
+expectsincein 60 logged out (0)
+wait 3000
+session list
+nwin ネットワーク設定
+want ok 1
+absent ended by force
+absent !OACV!
+absent !EXCEPTION!
+absent !STACK!

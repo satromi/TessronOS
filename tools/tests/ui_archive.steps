@@ -1,7 +1,7 @@
 # 書庫管理 (design 11.20), for tools/ui_run.py: an archive object made
 # from the template 空書庫 out of the 原紙箱 into the BTRON window and
 # opened; the window moved aside and the link 実身/仮身 carried out of
-# the text TADjsについて into it; the panel that asks lists what was
+# the text 操作説明 into it; the panel that asks lists what was
 # found, and Enter (its 〈作成〉) makes the book. 書籍情報 (Ctrl+I) and
 # 実身名一覧 (Ctrl+L), panels of the data box, shown and put away with
 # Esc; the book carried into the
@@ -21,14 +21,14 @@ drag 500 163 800 413
 wait 500
 shot arc_empty
 # the window's work area is at 510,428 from here
-drag 315 323 760 716
-expect archive: found 1 objects
+drag 200 492 760 716
+expect archive: found 16 objects
 expect archive: asked to make
 wait 500
 shot arc_found
 # 〈作成〉, the emphasised button
 key 28
-expect archive: packed 1 objects
+expect archive: packed 16 objects
 wait 800
 # the archive's window given the keys again (the panel had them)
 click 760 716
@@ -53,10 +53,10 @@ drag 560 512 300 110
 wait 1000
 shot arc_ask
 key 28
-expect archive: unpacked 1 objects
+expect archive: unpacked 16 objects
 wait 1000
 shot arc_unpacked
-drag 315 323 760 716
+drag 200 492 760 716
 expect archive: drop refused
 click 760 716
 wait 500

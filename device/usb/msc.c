@@ -40,12 +40,21 @@
  *
  *	A disk taken out while it is open stays registered, answering every
  *	request with an error, until the last one closes it.
+ *
+ *	A disk's requests come one at a time, under a lock of the disk's own
+ *	(mtx, a mutex with priority inheritance). The USB manager's lock is
+ *	held only to look at the disk and to bring the device back; the
+ *	bulk transfers of a controller that can (bulk_unlocked) are waited
+ *	for without it, so that the keyboards, the pointers and the other
+ *	devices go on while a slow disk takes its time. The device stays
+ *	while a request is under way (busy): its going waits for the request.
  */
 
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/blk.h>
 #include <ts/ob.h>
 #include "usbdev.h"
@@ -84,6 +93,8 @@
 #define SCSI_TYPE_CDROM		0x05
 
 typedef struct {
+	ID	mtx;		/* one request at a time; kept with the entry */
+	volatile BOOL busy;	/* a request under way: the device does not go meanwhile */
 	BOOL	used;
 	BOOL	gone;		/* the device went; the name waits to go */
 	BOOL	registered;
@@ -110,7 +121,7 @@ typedef struct {
 	UW	n_rd, n_wr, n_sync;
 	UW	ms_rd, ms_wr, ms_sync;
 	UW	max_rd, max_wr, max_sync;
-	/* the requests that failed, for the console and USB.TXT */
+	/* the requests that failed, for the log (DLOG USB) and USB.TXT */
 	UW	n_fail;
 	UB	sense[3];	/* the last sense: key, ASC, ASCQ */
 	BOOL	sync_said;	/* told once that SYNCHRONIZE CACHE was refused */
@@ -118,7 +129,7 @@ typedef struct {
 	BOOL	recovering;	/* within it: its own commands are not recovered again */
 	BOOL	expect_ua;	/* a reset was made: the unit attention it brings is not an error */
 	UW	n_recover;	/* recoveries made, for USB.TXT */
-	/* the last commands, oldest at hist_next, for the console when the transport fails */
+	/* the last commands, oldest at hist_next, for the log (DLOG USB) when the transport fails */
 	struct {
 		UB	op;
 		UD	lba;
@@ -132,7 +143,7 @@ typedef struct {
 	BOOL	fault_bot;
 } MSCDEV;
 
-#define MSC_FAIL_SAID	16	/* failed requests told on the console, each disk */
+#define MSC_FAIL_SAID	16	/* failed requests told in the log (DLOG USB), each disk */
 
 /*
  * A disk's entry is made when a disk first takes its place, and kept for
@@ -156,6 +167,53 @@ LOCAL MSCTBL	*msc_tbl = NULL;
 /* The entry at a place, NULL while none was made there */
 #define MSC_AT(i)	( msc_tbl->e[(i)] )
 LOCAL BOOL	msc_notify = FALSE;	/* a disk came or went */
+
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
+
+/* The manager's lock taken when the caller does not hold it: whether it was */
+LOCAL BOOL ulock( void )
+{
+	if ( knl_usb_held() ) {
+		return FALSE;
+	}
+	knl_usb_lock();
+	return TRUE;
+}
+
+LOCAL void uunlock( BOOL took )
+{
+	if ( took ) {
+		knl_usb_unlock();
+	}
+}
+
+/* The disk's own lock, counted as one of the kernel's locks of the task */
+LOCAL void mlock( MSCDEV *m )
+{
+	(void)tk_loc_mtx(m->mtx, TMO_FEVR);
+	knl_klock_hold(1);
+}
+
+LOCAL BOOL mtrylock( MSCDEV *m )
+{
+	if ( tk_loc_mtx(m->mtx, TMO_POL) < E_OK ) {
+		return FALSE;
+	}
+	knl_klock_hold(1);
+	return TRUE;
+}
+
+LOCAL void munlock( MSCDEV *m )
+{
+	knl_klock_hold(-1);
+	(void)tk_unl_mtx(m->mtx);
+}
+
+/* The device gone or going: nothing more is sent to it */
+LOCAL BOOL msc_gone( MSCDEV *m )
+{
+	return (BOOL)( m->gone || m->dev == NULL || m->dev->leaving );
+}
 
 /* ---------------------------------------------------------------- transport */
 
@@ -182,21 +240,21 @@ LOCAL ER bot_reset( MSCDEV *m )
 	return ( e1 < E_OK ) ? e1 : e2;
 }
 
-/* The commands remembered, oldest first, on the console */
+/* The commands remembered, oldest first, in the log (DLOG USB) */
 LOCAL void hist_say( MSCDEV *m )
 {
 	INT	i, k;
 
-	tm_printf((UB *)"usb: %s: the last commands, oldest first (command, block, bytes, answer, ms):", m->devnm);
+	DLOG(USB, (UB *)"usb: %s: the last commands, oldest first (command, block, bytes, answer, ms):", m->devnm);
 	for ( i = 0; i < MSC_HIST; i++ ) {
 		k = ( m->hist_next + i ) % MSC_HIST;
 		if ( m->hist[k].op == 0 && m->hist[k].len == 0 && m->hist[k].ms == 0 && m->hist[k].res == 0 ) {
 			continue;
 		}
-		tm_printf((UB *)" %02x %ld %u %d %u;", m->hist[k].op, (D)m->hist[k].lba,
+		DLOG(USB, (UB *)" %02x %ld %u %d %u;", m->hist[k].op, (D)m->hist[k].lba,
 			  m->hist[k].len, m->hist[k].res, m->hist[k].ms);
 	}
-	tm_printf((UB *)"\n");
+	DLOG(USB, (UB *)"\n");
 }
 
 LOCAL void msc_settle( MSCDEV *m );
@@ -212,6 +270,7 @@ LOCAL void msc_settle( MSCDEV *m );
 LOCAL BOOL msc_recover( MSCDEV *m, INT why )
 {
 	ER	er;
+	BOOL	took = ulock();		/* the device brought back under the manager's lock */
 
 	m->recovering = TRUE;
 	m->n_recover++;
@@ -221,26 +280,44 @@ LOCAL BOOL msc_recover( MSCDEV *m, INT why )
 	} else {
 		er = knl_usb_reset_device(m->dev);
 	}
-	tm_printf((UB *)"usb: %s: the transport failed (%d): the port reset (%d)\n", m->devnm, why, (INT)er);
-	if ( er < E_OK && !m->gone ) {
+	DLOG(USB, (UB *)"usb: %s: the transport failed (%d): the port reset (%d)\n", m->devnm, why, (INT)er);
+	if ( er < E_OK && !msc_gone(m) ) {
 		er = bot_reset(m);
-		tm_printf((UB *)"usb: %s: the Bulk-Only reset (%d)\n", m->devnm, (INT)er);
+		DLOG(USB, (UB *)"usb: %s: the Bulk-Only reset (%d)\n", m->devnm, (INT)er);
 	}
-	if ( er >= E_OK && !m->gone ) {
+	if ( er >= E_OK && !msc_gone(m) ) {
 		msc_settle(m);
 	}
 	m->expect_ua = TRUE;
 	m->recovering = FALSE;
+	uunlock(took);
 
 	return ( er >= E_OK );
 }
 
+/*
+ * A controller that cannot wait for a bulk transfer without the manager's
+ * lock is asked for it under the lock
+ */
 LOCAL ER bulk( MSCDEV *m, BOOL in, UB *data, INT len, INT *actual, TMO tmo )
 {
 	USBHC	*hc = m->dev->hc;
+	BOOL	took = hc->bulk_unlocked ? FALSE : ulock();
+	ER	er;
 
-	return hc->ops->bulk(hc, m->dev, in ? &m->ep_in : &m->ep_out, data, len,
-			     actual, tmo);
+	er = hc->ops->bulk(hc, m->dev, in ? &m->ep_in : &m->ep_out, data, len,
+			   actual, tmo);
+	uunlock(took);
+	return er;
+}
+
+/* A halt of an endpoint cleared, under the manager's lock */
+LOCAL void clear_halt( MSCDEV *m, UB addr )
+{
+	BOOL	took = ulock();
+
+	knl_usb_clear_halt(m->dev, addr);
+	uunlock(took);
 }
 
 /* What is left of a command's time, at least a millisecond */
@@ -268,7 +345,7 @@ LOCAL INT bot_once( MSCDEV *m, CONST UB *cdb, INT cdblen, UB *data, INT len,
 	if ( moved != NULL ) {
 		*moved = 0;
 	}
-	if ( m->gone ) {
+	if ( msc_gone(m) ) {
 		return E_IO;
 	}
 	if ( m->fault > 0 && !m->recovering ) {
@@ -304,7 +381,7 @@ LOCAL INT bot_once( MSCDEV *m, CONST UB *cdb, INT cdblen, UB *data, INT len,
 		er = bulk(m, in, data + done, piece, &n, left_of(end));
 		if ( er == E_OBJ ) {
 			/* it stalled the data: clear it, the status still comes */
-			knl_usb_clear_halt(m->dev, in ? m->ep_in.addr : m->ep_out.addr);
+			clear_halt(m, in ? m->ep_in.addr : m->ep_out.addr);
 			break;
 		}
 		if ( er < E_OK ) {
@@ -323,16 +400,16 @@ LOCAL INT bot_once( MSCDEV *m, CONST UB *cdb, INT cdblen, UB *data, INT len,
 	n = 0;
 	er = bulk(m, TRUE, csw, sizeof(csw), &n, left_of(end));
 	if ( er == E_OBJ ) {
-		knl_usb_clear_halt(m->dev, m->ep_in.addr);
+		clear_halt(m, m->ep_in.addr);
 		er = bulk(m, TRUE, csw, sizeof(csw), &n, left_of(end));
 	}
 	if ( er < E_OK || n < 13 || GET32(csw) != CSW_SIG || GET32(csw + 4) != m->tag ) {
-		USB_LOG("usb: disk: status %d, %d bytes, %08x tag %08x (%08x)\n",
+		DLOG(USB, (UB *)"usb: disk: status %d, %d bytes, %08x tag %08x (%08x)\n",
 			(INT)er, n, GET32(csw), GET32(csw + 4), m->tag);
 		return ( er < E_OK ) ? er : E_IO;
 	}
 	if ( csw[12] == 2 ) {			/* the device lost step */
-		USB_LOG("usb: %s: phase error in the status of command %02x\n", m->devnm, cdb[0]);
+		DLOG(USB, (UB *)"usb: %s: phase error in the status of command %02x\n", m->devnm, cdb[0]);
 		return E_IO;
 	}
 
@@ -363,7 +440,7 @@ LOCAL INT bot_cmd( MSCDEV *m, CONST UB *cdb, INT cdblen, UB *data, INT len,
 		if ( st == 0 ) {
 			m->expect_ua = FALSE;
 		}
-		if ( st >= 0 || m->gone || m->recovering || tries >= MSC_RETRIES ) {
+		if ( st >= 0 || msc_gone(m) || m->recovering || tries >= MSC_RETRIES ) {
 			return st;
 		}
 		tries++;
@@ -505,15 +582,15 @@ LOCAL void msc_settle( MSCDEV *m )
 		}
 		break;				/* not ready, no medium: the command says so */
 	}
-	if ( changed && m->medium && !m->gone ) {
+	if ( changed && m->medium && !msc_gone(m) ) {
 		if ( scsi_capacity(m) < E_OK || m->nblocks != nblocks || m->blksz != blksz ) {
-			tm_printf((UB *)"usb: %s: another medium after the reset (%ld blocks of %u, was %ld of %u)\n",
+			DLOG(USB, (UB *)"usb: %s: another medium after the reset (%ld blocks of %u, was %ld of %u)\n",
 				  m->devnm, (D)m->nblocks, m->blksz, (D)nblocks, blksz);
 			m->medium = FALSE;
 			m->notify_media = TRUE;
 		}
 	}
-	tm_printf((UB *)"usb: %s: after the reset: %d unit attentions, test unit ready %d, medium %s\n",
+	DLOG(USB, (UB *)"usb: %s: after the reset: %d unit attentions, test unit ready %d, medium %s\n",
 		  m->devnm, ua, st, !m->medium ? "gone" : changed ? "the same" : "kept");
 }
 
@@ -575,7 +652,7 @@ LOCAL BOOL scsi_protected( MSCDEV *m )
 }
 
 /*
- * A read or a write the device failed, told on the console (the first
+ * A read or a write the device failed, told in the log (DLOG USB, the first
  * MSC_FAIL_SAID of each disk) with what it said: the transport's error,
  * or the command's status and the sense that followed, and how much
  * moved. Counted for USB.TXT.
@@ -587,11 +664,11 @@ LOCAL void msc_fail( MSCDEV *m, BOOL wr, UD lba, UW nblk, INT st, BOOL sensed, I
 		return;
 	}
 	if ( sensed ) {
-		tm_printf((UB *)"usb: %s: %s of %d blocks at %ld failed: status %d, sense %02x/%02x/%02x, %d bytes moved\n",
+		DLOG(USB, (UB *)"usb: %s: %s of %d blocks at %ld failed: status %d, sense %02x/%02x/%02x, %d bytes moved\n",
 			  m->devnm, wr ? "write" : "read", (INT)nblk, (D)lba, st,
 			  m->sense[0], m->sense[1], m->sense[2], moved);
 	} else {
-		tm_printf((UB *)"usb: %s: %s of %d blocks at %ld failed: %s %d, %d bytes moved\n",
+		DLOG(USB, (UB *)"usb: %s: %s of %d blocks at %ld failed: %s %d, %d bytes moved\n",
 			  m->devnm, wr ? "write" : "read", (INT)nblk, (D)lba,
 			  ( st < 0 ) ? "transport" : "status", st, moved);
 	}
@@ -693,7 +770,7 @@ LOCAL ER scsi_sync( MSCDEV *m )
 		(void)scsi_sense(m, NULL);	/* the condition is cleared */
 		if ( !m->sync_said ) {
 			m->sync_said = TRUE;
-			tm_printf((UB *)"usb: %s: SYNCHRONIZE CACHE refused (sense %02x/%02x/%02x): "
+			DLOG(USB, (UB *)"usb: %s: SYNCHRONIZE CACHE refused (sense %02x/%02x/%02x): "
 				  "taken as a device without a cache to empty\n", m->devnm,
 				  m->sense[0], m->sense[1], m->sense[2]);
 		}
@@ -762,11 +839,52 @@ LOCAL ER msc_close( ID devid, UINT option, void *exinf )
 	return E_OK;
 }
 
+/* The words of s (n bytes, padded with spaces) put after the n0 bytes of out (max with the nought): the length then */
+LOCAL INT name_add( UB *out, INT n0, INT max, CONST UB *s, INT n )
+{
+	INT	a = 0, i;
+
+	while ( n > 0 && ( s[n - 1] == ' ' || s[n - 1] == 0 ) ) n--;
+	while ( a < n && s[a] == ' ' ) a++;
+	if ( a < n && n0 > 0 && n0 < max - 1 ) out[n0++] = ' ';
+	for ( i = a; i < n && n0 < max - 1; i++ ) {
+		out[n0++] = ( s[i] >= 0x20 && s[i] < 0x7F ) ? s[i] : (UB)'?';
+	}
+	out[n0] = 0;
+	return n0;
+}
+
+/* TDN_DISKNAME: the maker and the product INQUIRY said */
+LOCAL ER msc_diskname( MSCDEV *m, T_DEVREQ *req )
+{
+	UB	t[TDN_DISKNAME_MAX];
+	INT	n, i;
+
+	if ( req->cmd != TDC_READ || req->size <= 0 ) {
+		return E_PAR;
+	}
+	n = name_add(t, 0, (INT)sizeof(t), m->vendor, 8);
+	n = name_add(t, n, (INT)sizeof(t), m->model, 16);
+	if ( n == 0 ) {
+		return E_NOEXS;
+	}
+	for ( i = 0; i <= n && i < (INT)req->size; i++ ) {
+		( (UB *)req->buf )[i] = t[i];
+	}
+	( (UB *)req->buf )[i - 1] = 0;
+	req->asize = i;
+	return E_OK;
+}
+
 LOCAL ER msc_attr( MSCDEV *m, INT unitno, T_DEVREQ *req )
 {
 	DiskInfo	*info;
 	UD		start, nblk;
 	ER		er;
+
+	if ( req->start == TDN_DISKNAME ) {
+		return msc_diskname(m, req);
+	}
 
 	if ( req->start != TDN_DISKINFO || req->cmd != TDC_READ ) {
 		return E_PAR;
@@ -802,11 +920,21 @@ LOCAL ER msc_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 	req->asize = 0;
 	req->error = E_OK;
 
+	/*
+	 * One request at a time on the disk, under its own lock; the manager's
+	 * lock only to see that the disk is there and to mark it busy, which
+	 * keeps the device from going until the request is over
+	 */
+	mlock(m);
 	knl_usb_lock();
-	if ( m->gone || !m->used ) {
+	if ( m->gone || !m->used || m->dev == NULL ) {
+		knl_usb_unlock();
 		req->error = E_IO;
-		goto done;
+		munlock(m);
+		return E_OK;
 	}
+	m->busy = TRUE;
+	knl_usb_unlock();
 	if ( req->start == TDN_FLUSH && req->cmd == TDC_WRITE ) {
 		UW	t0 = knl_usb_ms(), ms;
 
@@ -900,7 +1028,10 @@ LOCAL ER msc_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 	req->error = er;
 
     done:
+	knl_usb_lock();
+	m->busy = FALSE;
 	knl_usb_unlock();
+	munlock(m);
 
 	return E_OK;
 }
@@ -1051,7 +1182,22 @@ EXPORT ER knl_msc_attach( USBDEV *dev )
 			break;			/* i is its place */
 		}
 	}
-	knl_memset(m, 0, sizeof(*m));
+	{
+		ID	mtx = m->mtx;		/* the lock stays with the entry */
+
+		knl_memset(m, 0, sizeof(*m));
+		m->mtx = mtx;
+	}
+	if ( m->mtx <= 0 ) {
+		T_CMTX	cm;
+
+		cm.exinf = NULL;
+		cm.mtxatr = TA_INHERIT;
+		m->mtx = tk_cre_mtx(&cm);
+		if ( m->mtx <= 0 ) {
+			return E_LIMIT;
+		}
+	}
 	m->no = i;
 	m->dev = dev;
 	for ( p = dev->cfg; p != NULL; p = knl_usb_next_desc(p, end) ) {
@@ -1078,7 +1224,7 @@ EXPORT ER knl_msc_attach( USBDEV *dev )
 		}
 	}
 	if ( m->ep_in.addr == 0 || m->ep_out.addr == 0 ) {
-		USB_LOG("usb: disk: no bulk endpoints\n");
+		DLOG(USB, (UB *)"usb: disk: no bulk endpoints\n");
 		return E_NOSPT;
 	}
 	m->used = TRUE;
@@ -1089,7 +1235,7 @@ EXPORT ER knl_msc_attach( USBDEV *dev )
 	cdb[4] = sizeof(inq);
 	i = bot_cmd(m, cdb, 6, inq, sizeof(inq), TRUE, &n);
 	if ( i != 0 || n < 36 || ( (inq[0] & 0x1f) != SCSI_TYPE_DISK && (inq[0] & 0x1f) != SCSI_TYPE_CDROM ) ) {
-		USB_LOG("usb: disk: INQUIRY answered %d, %d bytes, type %d\n",
+		DLOG(USB, (UB *)"usb: disk: INQUIRY answered %d, %d bytes, type %d\n",
 			i, n, inq[0] & 0x1f);
 		/* not a disk this driver serves (a card reader's other LUN, a tape) */
 		m->used = FALSE;
@@ -1110,7 +1256,7 @@ EXPORT ER knl_msc_attach( USBDEV *dev )
 	m->last_poll = knl_usb_ms();
 	dev->msc = m;
 	knl_memcpy(dev->devnm, m->devnm, sizeof(m->devnm));
-	USB_LOG("usb: %s: %s %s, %d blocks of %d%s%s%s, %d partitions, write cache %s\n",
+	DLOG(USB, (UB *)"usb: %s: %s %s, %d blocks of %d%s%s%s, %d partitions, write cache %s\n",
 		m->devnm, m->vendor, m->model, (UW)m->nblocks, (INT)m->blksz,
 		m->cdrom ? ", CD-ROM" : "", m->removable ? ", removable" : "",
 		m->readonly ? ", read only" : "", m->tbl.n,
@@ -1140,6 +1286,10 @@ EXPORT void knl_msc_detach( USBDEV *dev )
 	}
 	m->gone = TRUE;
 	m->medium = FALSE;
+	/* a request under way finishes first: it fails at once, the device going (dev->leaving) */
+	while ( m->busy ) {
+		knl_usb_wait(2);
+	}
 	m->dev = NULL;
 	dev->msc = NULL;
 	/*
@@ -1175,13 +1325,18 @@ EXPORT void knl_msc_poll( void )
 		if ( !m->removable || (INT)(now - m->last_poll) < MEDIA_POLL_MS ) {
 			continue;
 		}
+		/* a disk at a request has its medium in: it is asked another time */
+		if ( m->busy || !mtrylock(m) ) {
+			continue;
+		}
 		m->last_poll = now;
 		was = m->medium;
 		if ( scsi_ready(m, 1) == was ) {
+			munlock(m);
 			continue;
 		}
 		msc_medium(m);
-		tm_printf((UB *)"usb: %s: the medium %s (asked again: %s)\n", m->devnm,
+		DLOG(USB, (UB *)"usb: %s: the medium %s (asked again: %s)\n", m->devnm,
 			  was ? "did not answer ready" : "answered ready",
 			  m->medium ? "there" : "not there");
 		if ( m->medium != was ) {
@@ -1189,6 +1344,7 @@ EXPORT void knl_msc_poll( void )
 			msc_register(m);
 			m->notify_media = TRUE;
 		}
+		munlock(m);
 	}
 }
 

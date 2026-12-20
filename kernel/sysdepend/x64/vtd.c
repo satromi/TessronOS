@@ -10,7 +10,7 @@
 /*
  *	vtd.c (x64 PC)
  *	Intel VT-d, the IOMMU of the chipset, as the firmware hands it over
- *	(docs/tessronos/03-platform.md 3.10.9).
+ *	(docs/design/03-platform.md 3.10.9).
  *
  *	TessronOS does not use VT-d: every driver gives its devices physical
  *	addresses, and the messages of MSI and MSI-X are written in the
@@ -40,9 +40,14 @@
  *	The fault records are told again later on demand
  *	(knl_vtd_faults), so that a device that does not answer can be
  *	looked at for what the unit stopped.
+ *
+ *	Every unit the table names is kept: the units are counted as the
+ *	table is told, then a place for each is allocated and filled. The
+ *	same for AMD's units in the IVRS table.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -87,11 +92,10 @@ IMPORT CONST void	*knl_acpi_table( CONST char *sig, INT index );	/* acpi.c */
 #define PMEN_EPM	0x80000000U
 #define PMEN_PRS	0x00000001U
 
-#define VTD_MAX		8
 #define WAIT_US		100000		/* each change, at most */
 
-LOCAL UBINT	vtd_base[VTD_MAX];
-LOCAL UD	vtd_pa[VTD_MAX];
+LOCAL UBINT	*vtd_base = NULL;	/* vtd_n of them */
+LOCAL UD	*vtd_pa = NULL;
 LOCAL INT	vtd_n = 0;
 
 Inline UB rb( CONST UB *p, INT o ) { return p[o]; }
@@ -113,11 +117,11 @@ LOCAL void say_scopes( CONST UB *s, INT at, INT len )
 		UB	t = rb(s, at);
 
 		if ( sl < 6 || at + sl > len ) break;
-		tm_printf((UB *)"vtd:     scope %s, id %d, bus %d", kind[( t < 6 ) ? t : 0], rb(s, at + 4), rb(s, at + 5));
+		DLOG(KNL, (UB *)"vtd:     scope %s, id %d, bus %d", kind[( t < 6 ) ? t : 0], rb(s, at + 4), rb(s, at + 5));
 		for ( k = at + 6; k + 1 < at + sl; k += 2 ) {
-			tm_printf((UB *)" / %d.%d", rb(s, k), rb(s, k + 1));
+			DLOG(KNL, (UB *)" / %d.%d", rb(s, k), rb(s, k + 1));
 		}
-		tm_printf((UB *)"\n");
+		DLOG(KNL, (UB *)"\n");
 		at += sl;
 	}
 }
@@ -152,7 +156,7 @@ LOCAL INT say_faults( INT i )
 		UW	sid = (UW)( hi & 0xffff ), fr = (UW)( ( hi >> 32 ) & 0xff );
 
 		if ( ( hi & ( 1ULL << 63 ) ) == 0 ) continue;
-		tm_printf((UB *)"vtd:   fault %d: from %d:%d.%d, reason %02x (%s), %s, address %lx\n", k, sid >> 8,
+		DLOG(KNL, (UB *)"vtd:   fault %d: from %d:%d.%d, reason %02x (%s), %s, address %lx\n", k, sid >> 8,
 			  ( sid >> 3 ) & 0x1f, sid & 7, fr, fault_why(fr),
 			  ( fr >= 0x20 ) ? "interrupt" : ( ( hi >> 62 ) & 1 ) ? "read" : "write", lo & ~0xfffULL);
 		n++;
@@ -170,7 +174,7 @@ LOCAL BOOL gcmd_clear( UBINT b, UW bit )
 		if ( ( r32(b, R_GSTS) & bit ) == 0 ) return TRUE;
 		WaitUsec(10);
 	}
-	tm_printf((UB *)"vtd:   GCMD %08x written over GSTS %08x; GSTS %08x after %d ms\n", ( st & ST_KEEP ) & ~bit, st,
+	DLOG(KNL, (UB *)"vtd:   GCMD %08x written over GSTS %08x; GSTS %08x after %d ms\n", ( st & ST_KEEP ) & ~bit, st,
 		  r32(b, R_GSTS), WAIT_US / 1000);
 	return FALSE;
 }
@@ -179,9 +183,9 @@ LOCAL void say_unit( INT i, CONST char *when )
 {
 	UBINT	b = vtd_base[i];
 
-	tm_printf((UB *)"vtd:   unit %d at %lx %s: VER %08x CAP %016lx ECAP %016lx GSTS %08x RTADDR %016lx\n", i,
+	DLOG(KNL, (UB *)"vtd:   unit %d at %lx %s: VER %08x CAP %016lx ECAP %016lx GSTS %08x RTADDR %016lx\n", i,
 		  vtd_pa[i], when, r32(b, R_VER), r64(b, R_CAP), r64(b, R_ECAP), r32(b, R_GSTS), r64(b, R_RTADDR));
-	tm_printf((UB *)"vtd:   unit %d: FSTS %08x FECTL %08x PMEN %08x low %08x-%08x high %016lx-%016lx; "
+	DLOG(KNL, (UB *)"vtd:   unit %d: FSTS %08x FECTL %08x PMEN %08x low %08x-%08x high %016lx-%016lx; "
 		  "IQA %016lx IQH %lx IQT %lx; IRTA %016lx\n", i, r32(b, R_FSTS), r32(b, R_FECTL), r32(b, R_PMEN),
 		  r32(b, R_PLMBASE), r32(b, R_PLMLIMIT), r64(b, R_PHMBASE), r64(b, R_PHMLIMIT), r64(b, R_IQA),
 		  r64(b, R_IQH), r64(b, R_IQT), r64(b, R_IRTA));
@@ -192,28 +196,35 @@ LOCAL void turn_off( INT i )
 {
 	UBINT	b = vtd_base[i];
 	UW	st = r32(b, R_GSTS), t;
+	UD	iqh, iqt;
+	BOOL	off;
 
 	if ( st & ST_TE ) {
-		tm_printf((UB *)"vtd:   unit %d: translation was on: %s\n", i,
-			  gcmd_clear(b, ST_TE) ? "turned off" : "NOT turned off");
+		off = gcmd_clear(b, ST_TE);
+		DLOG(KNL, (UB *)"vtd:   unit %d: translation was on: %s\n", i,
+			  off ? "turned off" : "NOT turned off");
 	}
 	if ( st & ST_IRE ) {
-		tm_printf((UB *)"vtd:   unit %d: interrupt remapping was on (compatibility format %s): %s\n", i,
-			  ( st & ST_CFI ) ? "let through" : "blocked", gcmd_clear(b, ST_IRE) ? "turned off" : "NOT turned off");
+		off = gcmd_clear(b, ST_IRE);
+		DLOG(KNL, (UB *)"vtd:   unit %d: interrupt remapping was on (compatibility format %s): %s\n", i,
+			  ( st & ST_CFI ) ? "let through" : "blocked", off ? "turned off" : "NOT turned off");
 	}
 	if ( st & ST_QIE ) {
 		for ( t = 0; t < WAIT_US && r64(b, R_IQH) != r64(b, R_IQT); t += 10 ) {
 			WaitUsec(10);
 		}
-		tm_printf((UB *)"vtd:   unit %d: the invalidation queue was on (head %lx, tail %lx): %s\n", i,
-			  r64(b, R_IQH), r64(b, R_IQT), gcmd_clear(b, ST_QIE) ? "turned off" : "NOT turned off");
+		iqh = r64(b, R_IQH);
+		iqt = r64(b, R_IQT);
+		off = gcmd_clear(b, ST_QIE);
+		DLOG(KNL, (UB *)"vtd:   unit %d: the invalidation queue was on (head %lx, tail %lx): %s\n", i,
+			  iqh, iqt, off ? "turned off" : "NOT turned off");
 	}
 	if ( r32(b, R_PMEN) & PMEN_EPM ) {
 		w32(b, R_PMEN, 0);
 		for ( t = 0; t < WAIT_US && ( r32(b, R_PMEN) & PMEN_PRS ) != 0; t += 10 ) {
 			WaitUsec(10);
 		}
-		tm_printf((UB *)"vtd:   unit %d: the protected memory regions were on: %s\n", i,
+		DLOG(KNL, (UB *)"vtd:   unit %d: the protected memory regions were on: %s\n", i,
 			  ( r32(b, R_PMEN) & ( PMEN_EPM | PMEN_PRS ) ) == 0 ? "turned off" : "NOT turned off");
 	}
 }
@@ -230,55 +241,72 @@ LOCAL void vtd_set_keep( BOOL keep );
  * switch for translation and for the interrupt remapping is IommuEn of the
  * control register; the queues stop with it.
  */
-#define AMDVI_MAX		8
 #define AMDVI_CONTROL		0x18
 #define AMDVI_STATUS		0x2020
 #define AMDVI_EN		U64(0x1)
 
-LOCAL UD	amdvi_pa[AMDVI_MAX];
+LOCAL UD	*amdvi_pa = NULL;	/* amdvi_n of them */
 LOCAL INT	amdvi_n = 0;
+
+/* Whether a block of the IVRS table names a unit, with the address of its registers */
+LOCAL BOOL amdvi_block( CONST UB *t, INT at, INT len, UD *p_base, INT *p_sl )
+{
+	UB	type = rb(t + at, 0);
+	UH	sl = rh(t + at, 2);
+
+	*p_sl = sl;
+	if ( sl < 4 || at + sl > len ) return FALSE;
+	if ( ( type != 0x10 && type != 0x11 && type != 0x40 ) || sl < 24 ) return FALSE;
+	*p_base = (UD)rw(t + at, 8) | ( (UD)rw(t + at, 12) << 32 );
+	return ( *p_base != 0 );
+}
 
 LOCAL void amdvi_off( INT i, CONST char *when )
 {
 	UBINT	r = DEV_BASE(amdvi_pa[i]);
 	UD	ctl = in_d(r + AMDVI_CONTROL);
 
-	tm_printf((UB *)"iommu: AMD unit %d at %lx: control %lx, status %lx%s\n", i, amdvi_pa[i], ctl,
+	DLOG(KNL, (UB *)"iommu: AMD unit %d at %lx: control %lx, status %lx%s\n", i, amdvi_pa[i], ctl,
 		  in_d(r + AMDVI_STATUS), when);
 	if ( ( ctl & AMDVI_EN ) != 0 ) {
 		out_d(r + AMDVI_CONTROL, ctl & ~AMDVI_EN);
-		tm_printf((UB *)"iommu: AMD unit %d turned off: control %lx\n", i, in_d(r + AMDVI_CONTROL));
+		DLOG(KNL, (UB *)"iommu: AMD unit %d turned off: control %lx\n", i, in_d(r + AMDVI_CONTROL));
 	}
 }
 
 LOCAL void amdvi_init( BOOL keep )
 {
 	CONST UB	*t = (CONST UB *)knl_acpi_table("IVRS", 0);
-	INT		len, at, i;
+	INT		len, at, i, sl, n = 0;
+	UD		base;
 
 	if ( t == NULL ) {
 		return;
 	}
 	len = (INT)rw(t, 4);
-	tm_printf((UB *)"iommu: IVRS %d bytes, IVinfo %08x\n", len, rw(t, 36));
-	for ( at = 48; at + 4 <= len; ) {
-		UB	type = rb(t + at, 0);
-		UH	sl = rh(t + at, 2);
-
+	DLOG(KNL, (UB *)"iommu: IVRS %d bytes, IVinfo %08x\n", len, rw(t, 36));
+	for ( at = 48; at + 4 <= len; at += sl ) {
+		if ( amdvi_block(t, at, len, &base, &sl) ) n++;
 		if ( sl < 4 || at + sl > len ) break;
-		if ( ( type == 0x10 || type == 0x11 || type == 0x40 ) && sl >= 24 && amdvi_n < AMDVI_MAX ) {
-			UD	base = (UD)rw(t + at, 8) | ( (UD)rw(t + at, 12) << 32 );
+	}
+	amdvi_pa = ( n > 0 ) ? (UD *)Kcalloc((SZ)n, sizeof(UD)) : NULL;
+	if ( n > 0 && amdvi_pa == NULL ) {
+		DLOG(KNL, (UB *)"iommu: no memory for the %d blocks of the IVRS table: its units left as they are\n", n);
+		return;
+	}
+	for ( at = 48; at + 4 <= len; at += sl ) {
+		if ( amdvi_block(t, at, len, &base, &sl) ) {
 			INT	k;
 
 			/* one unit can have a block of each type */
 			for ( k = 0; k < amdvi_n && amdvi_pa[k] != base; k++ ) ;
-			if ( k == amdvi_n && base != 0 ) amdvi_pa[amdvi_n++] = base;
+			if ( k == amdvi_n ) amdvi_pa[amdvi_n++] = base;
 		}
-		at += sl;
+		if ( sl < 4 || at + sl > len ) break;
 	}
 	for ( i = 0; i < amdvi_n; i++ ) {
 		if ( keep ) {
-			tm_printf((UB *)"iommu: AMD unit %d at %lx: control %lx kept (vtd=keep)\n", i, amdvi_pa[i],
+			DLOG(KNL, (UB *)"iommu: AMD unit %d at %lx: control %lx kept (vtd=keep)\n", i, amdvi_pa[i],
 				  in_d(DEV_BASE(amdvi_pa[i]) + AMDVI_CONTROL));
 		} else {
 			amdvi_off(i, "");
@@ -289,18 +317,18 @@ LOCAL void amdvi_init( BOOL keep )
 EXPORT void knl_vtd_init( BOOL keep )
 {
 	CONST UB	*t = (CONST UB *)knl_acpi_table("DMAR", 0);
-	INT		len, at, i;
+	INT		len, at, i, n = 0;
 	BOOL		any_on = FALSE;
 
 	vtd_set_keep(keep);
 	amdvi_init(keep);
 
 	if ( t == NULL ) {
-		tm_printf((UB *)"vtd: no DMAR table: no VT-d\n");
+		DLOG(KNL, (UB *)"vtd: no DMAR table: no VT-d\n");
 		return;
 	}
 	len = (INT)rw(t, 4);
-	tm_printf((UB *)"vtd: DMAR %d bytes, address width %d bits, flags %02x (interrupt remapping %s, x2APIC opt out %s, "
+	DLOG(KNL, (UB *)"vtd: DMAR %d bytes, address width %d bits, flags %02x (interrupt remapping %s, x2APIC opt out %s, "
 		  "DMA protection asked for %s)\n", len, rb(t, 36) + 1, rb(t, 37), ( rb(t, 37) & 1 ) ? "yes" : "no",
 		  ( rb(t, 37) & 2 ) ? "yes" : "no", ( rb(t, 37) & 4 ) ? "yes" : "no");
 	for ( at = 48; at + 4 <= len; ) {
@@ -310,32 +338,52 @@ EXPORT void knl_vtd_init( BOOL keep )
 		if ( sl < 4 || at + sl > len ) break;
 		switch ( type ) {
 		case 0:
-			tm_printf((UB *)"vtd:   DRHD unit %d: registers %lx, segment %d, flags %02x%s\n", vtd_n, rd(s, 8),
+			DLOG(KNL, (UB *)"vtd:   DRHD unit %d: registers %lx, segment %d, flags %02x%s\n", n, rd(s, 8),
 				  rh(s, 6), rb(s, 4), ( rb(s, 4) & 1 ) ? " (every device not named elsewhere)" : "");
 			say_scopes(s, 16, sl);
-			if ( vtd_n < VTD_MAX ) {
-				vtd_pa[vtd_n] = rd(s, 8);
-				vtd_base[vtd_n] = (UBINT)DEV_BASE(rd(s, 8));
-				vtd_n++;
-			}
+			n++;
 			break;
 		case 1:
-			tm_printf((UB *)"vtd:   RMRR: memory %lx-%lx kept for DMA, segment %d\n", rd(s, 8), rd(s, 16), rh(s, 6));
+			DLOG(KNL, (UB *)"vtd:   RMRR: memory %lx-%lx kept for DMA, segment %d\n", rd(s, 8), rd(s, 16), rh(s, 6));
 			say_scopes(s, 24, sl);
 			break;
 		case 2:
-			tm_printf((UB *)"vtd:   ATSR: flags %02x, segment %d\n", rb(s, 4), rh(s, 6));
+			DLOG(KNL, (UB *)"vtd:   ATSR: flags %02x, segment %d\n", rb(s, 4), rh(s, 6));
 			say_scopes(s, 8, sl);
 			break;
 		case 3:
-			tm_printf((UB *)"vtd:   RHSA: unit at %lx in proximity domain %d\n", rd(s, 8), rw(s, 16));
+			DLOG(KNL, (UB *)"vtd:   RHSA: unit at %lx in proximity domain %d\n", rd(s, 8), rw(s, 16));
 			break;
 		case 4:
-			tm_printf((UB *)"vtd:   ANDD: ACPI device %d\n", rb(s, 7));
+			DLOG(KNL, (UB *)"vtd:   ANDD: ACPI device %d\n", rb(s, 7));
 			break;
 		default:
-			tm_printf((UB *)"vtd:   structure %d, %d bytes\n", type, sl);
+			DLOG(KNL, (UB *)"vtd:   structure %d, %d bytes\n", type, sl);
 			break;
+		}
+		at += sl;
+	}
+	if ( n > 0 ) {
+		vtd_pa = (UD *)Kcalloc((SZ)n, sizeof(UD));
+		vtd_base = (UBINT *)Kcalloc((SZ)n, sizeof(UBINT));
+		if ( vtd_pa == NULL || vtd_base == NULL ) {
+			DLOG(KNL, (UB *)"vtd: no memory for its %d unit(s): left as the firmware left them\n", n);
+			if ( vtd_pa != NULL ) Kfree(vtd_pa);
+			if ( vtd_base != NULL ) Kfree(vtd_base);
+			vtd_pa = NULL;
+			vtd_base = NULL;
+			return;
+		}
+	}
+	for ( at = 48; at + 4 <= len && vtd_n < n; ) {
+		CONST UB	*s = t + at;
+		UH		sl = rh(s, 2);
+
+		if ( sl < 4 || at + sl > len ) break;
+		if ( rh(s, 0) == 0 ) {
+			vtd_pa[vtd_n] = rd(s, 8);
+			vtd_base[vtd_n] = (UBINT)DEV_BASE(rd(s, 8));
+			vtd_n++;
 		}
 		at += sl;
 	}
@@ -344,19 +392,19 @@ EXPORT void knl_vtd_init( BOOL keep )
 
 		say_unit(i, "as the firmware left it");
 		if ( say_faults(i) == 0 ) {
-			tm_printf((UB *)"vtd:   unit %d: no fault recorded\n", i);
+			DLOG(KNL, (UB *)"vtd:   unit %d: no fault recorded\n", i);
 		}
 		if ( ( st & ( ST_TE | ST_IRE | ST_QIE ) ) != 0 || ( r32(vtd_base[i], R_PMEN) & PMEN_EPM ) != 0 ) {
 			any_on = TRUE;
 			if ( keep ) {
-				tm_printf((UB *)"vtd:   unit %d: left on (vtd=keep)\n", i);
+				DLOG(KNL, (UB *)"vtd:   unit %d: left on (vtd=keep)\n", i);
 			} else {
 				turn_off(i);
 				say_unit(i, "now");
 			}
 		}
 	}
-	tm_printf((UB *)"vtd: %d unit(s); %s\n", vtd_n, !any_on ? "the firmware left them all off"
+	DLOG(KNL, (UB *)"vtd: %d unit(s); %s\n", vtd_n, !any_on ? "the firmware left them all off"
 		  : keep ? "what the firmware left on is kept (vtd=keep)" : "what the firmware left on is turned off");
 }
 
@@ -393,10 +441,10 @@ EXPORT void knl_vtd_faults( CONST char *why )
 	INT	i;
 
 	for ( i = 0; i < vtd_n; i++ ) {
-		tm_printf((UB *)"vtd: (%s) unit %d: GSTS %08x FSTS %08x PMEN %08x\n", why, i, r32(vtd_base[i], R_GSTS),
+		DLOG(KNL, (UB *)"vtd: (%s) unit %d: GSTS %08x FSTS %08x PMEN %08x\n", why, i, r32(vtd_base[i], R_GSTS),
 			  r32(vtd_base[i], R_FSTS), r32(vtd_base[i], R_PMEN));
 		if ( say_faults(i) == 0 ) {
-			tm_printf((UB *)"vtd:   unit %d: no fault recorded\n", i);
+			DLOG(KNL, (UB *)"vtd:   unit %d: no fault recorded\n", i);
 		}
 	}
 }
@@ -445,7 +493,7 @@ EXPORT ER knl_vtd_test_qi( void )
 		q[1] = pa + 2048;
 		*(volatile UD *)( b + R_IQT ) = 16;
 		for ( t = 0; t < WAIT_US && *done != 1; t += 10 ) WaitUsec(10);
-		if ( *done != 1 ) tm_printf((UB *)"vtd: the test's invalidation wait did not end\n");
+		if ( *done != 1 ) DLOG(KNL, (UB *)"vtd: the test's invalidation wait did not end\n");
 		turn_off(0);
 		if ( r32(b, R_GSTS) & ST_QIE ) er = E_OBJ;	/* did not come off */
 	}

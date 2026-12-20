@@ -1,0 +1,43 @@
+<tad version="1.0" encoding="UTF-8" filename="ログインの画面のデータボックス">
+<document>
+<p>ログインの画面のデータボックス</p>
+<p>デスクトップがシステムのセッションに出す画面のパネルの定義。パネル1はログインの画面とロックの画面(利用者の一覧、その他の利用者の名前、パスワード、知らせ、時刻とマシンの名前)、パネル2は名前のある利用者がいないときに出す最初の利用者を作る画面、パネル3は〈電源...〉で出すパネル。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,440,392" title="ログイン">
+<text x="16" y="30">利用者：</text>
+<list num="1" rect="16,40,424,184"></list>
+<text x="16" y="214">名前：</text>
+<box num="2" rect="120,194,424,220" jp="true"/>
+<text x="16" y="250">パスワード：</text>
+<secret num="3" rect="120,230,424,256"/>
+<text num="4" x="16" y="286"> </text>
+<text num="5" x="16" y="316"> </text>
+<button num="12" rect="16,350,136,376">電源...</button>
+<button num="11" rect="304,350,424,376" answer="ok" emph="true">ログイン</button>
+</panel>
+<panel num="2" rect="0,0,520,372" title="最初の利用者の作成">
+<text num="7" x="16" y="30">このマシンを使う人を作ります。</text>
+<text num="8" x="16" y="54">今のデスクトップの内容はこの人に引き継ぎます。</text>
+<text x="16" y="94">名前：</text>
+<box num="1" rect="232,74,504,100" jp="true"/>
+<text x="16" y="130">パスワード：</text>
+<secret num="2" rect="232,110,504,136"/>
+<text x="16" y="166">確認のためもう一度：</text>
+<secret num="3" rect="232,146,504,172"/>
+<text num="9" x="16" y="202">管理者のパスワード：</text>
+<secret num="4" rect="232,182,504,208"/>
+<text num="5" x="16" y="238"> </text>
+<text num="6" x="16" y="268"> </text>
+<button num="12" rect="16,330,136,356">電源...</button>
+<button num="11" rect="384,330,504,356" answer="ok" emph="true">作成</button>
+</panel>
+<panel num="3" rect="0,0,360,200" title="電源">
+<text x="16" y="30">どうしますか。</text>
+<button num="1" rect="16,48,344,74">シャットダウン</button>
+<button num="2" rect="16,84,344,110">再起動</button>
+<button num="3" rect="16,120,344,146">スリープ</button>
+<button num="4" rect="224,160,344,186" answer="cancel">取消</button>
+</panel>
+</databox>
+</tad>

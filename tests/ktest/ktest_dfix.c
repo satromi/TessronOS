@@ -1427,8 +1427,9 @@ LOCAL BOOL lb_same_prt( CONST T_OBPRT *a, CONST T_OBPRT *b )
 /*
  * The top of a volume 区画作成 makes is made below the object layer; given
  * the person's protection (knl_obfile_top_prot, as the desktop does), it
- * has the protection the desktop gave the top it made before (om_cre_obj
- * in a task that makes for the person): owner, group, mode, ACL the same
+ * has the owner, group and ACL the desktop gives an object it makes for
+ * the person (om_cre_obj in a task that makes for the person), and mode
+ * rw-r--r--, for the other users and machines a medium is carried to
  */
 LOCAL void test_label_prot( void )
 {
@@ -1441,12 +1442,17 @@ LOCAL void test_label_prot( void )
 	KT_ASSERT(lb_copy(copy, &top));
 	KT_ASSERT_ER(ob_att_vol(DEV, TSFS_STORE_BLK), E_OK);
 	knl_ob_make_for_person(TRUE);
-	KT_ASSERT_ER(knl_obfile_top_prot(DEV, knl_ob_session_crd()), E_OK);
+	KT_ASSERT_ER(knl_obfile_top_prot(DEV, knl_ses_crd(knl_ses_front())), E_OK);
 	KT_ASSERT_ER(om_cre_obj(DEV, (CONST UB *)"PROT", OM_BODY_FIG, &old), E_OK);
 	knl_ob_make_for_person(FALSE);
 	a = knl_ob_prt_get(&top);
 	b = knl_ob_prt_get(&old);
 	KT_ASSERT(a != NULL && b != NULL);
+	if ( a != NULL && b != NULL ) {
+		KT_ASSERT_EQ(a->mode, 0644);
+		KT_ASSERT_EQ(b->mode, 0600);
+		b->mode = a->mode;
+	}
 	KT_ASSERT(lb_same_prt(a, b));
 	if ( a != NULL ) {
 		tm_printf((UB *)"  the top: mode %o, %d ACL entries\n", a->mode, a->nacl);

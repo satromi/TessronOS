@@ -1,4 +1,4 @@
-# The network adapters and the Wi-Fi on the x64 PC (docs/tessronos/09-network.md 9.6), for
+# The network adapters and the Wi-Fi on the x64 PC (docs/design/09-network.md 9.6), for
 # tools/x64/ui_run64.py with the image of make TARGET=_X64_ DESKTOP=1 UITEST=1 WIFI=1 sdimg:
 # システム環境設定 〈機器〉〈機器情報〉〈ネットワークアダプタ〉 lists 自動 and the adapters (QEMU:
 # virtio-net, in use); the one to use is the row chosen in the list (自動 at 420,396, 有線 virtio-net

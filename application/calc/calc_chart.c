@@ -31,13 +31,14 @@
 static CONST char *CONST colours[6] = { "#51aefb", "#ff7f50", "#90ee90", "#dda0dd", "#f0e68c", "#87ceeb" };
 static CONST char *CONST kinds[CX_CH_KINDS] = { "clustered-bar", "stacked-bar", "line", "stacked-line" };
 
-#define SERIES_MAX	64
-#define LABEL_MAX	512
-
+/*
+ * The labels and series of a chart, as many as its range has: the
+ * tables are made for the range's rows and columns, whatever their number.
+ */
 typedef struct {
 	INT	nl, ns;
-	UB	*label[LABEL_MAX];
-	double	*v[SERIES_MAX];		/* v[series][label] */
+	UB	**label;		/* nl of them */
+	double	**v;			/* v[series][label], ns of them */
 } DATA;
 
 /* Math.round */
@@ -71,26 +72,52 @@ static void data_free( DATA *d )
 {
 	INT	i;
 
-	for ( i = 0; i < d->nl; i++ ) free(d->label[i]);
-	for ( i = 0; i < d->ns; i++ ) free(d->v[i]);
-	d->nl = d->ns = 0;
+	if ( d->label != NULL ) {
+		for ( i = 0; i < d->nl; i++ ) free(d->label[i]);
+	}
+	if ( d->v != NULL ) {
+		for ( i = 0; i < d->ns; i++ ) free(d->v[i]);
+	}
+	free(d->label);
+	free(d->v);
+	memset(d, 0, sizeof(*d));
 }
 
-/* The labels and series of a range */
-static void data_of( CONST CXSHEET *s, CONST CXRANGE *r, DATA *d )
+/*
+ * The labels and series of a range, every row and every column of it.
+ * FALSE when memory ran out: then it holds none, rather than a part
+ * of the chart that would be drawn or written as if it were all.
+ */
+static BOOL data_of( CONST CXSHEET *s, CONST CXRANGE *r, DATA *d )
 {
-	INT	row, col, k;
+	INT	nl = r->r1 - r->r0 + 1, ns = r->c1 - r->c0, row, col, k;
 
 	memset(d, 0, sizeof(*d));
-	for ( row = r->r0; row <= r->r1 && d->nl < LABEL_MAX; row++ ) {
-		CONST CXCELL	*c = cx_get(s, r->c0, row);
-
-		d->label[d->nl++] = (UB *)strdup(( c != NULL ) ? (CONST char *)cx_shown(c) : "");
+	if ( nl <= 0 ) return TRUE;
+	if ( ns < 0 ) ns = 0;
+	d->label = calloc((size_t)nl, sizeof(UB *));
+	d->v = calloc((size_t)ns + 1, sizeof(double *));
+	if ( d->label == NULL || d->v == NULL ) {
+		data_free(d);
+		return FALSE;
 	}
-	for ( col = r->c0 + 1; col <= r->c1 && d->ns < SERIES_MAX; col++ ) {
+	for ( row = r->r0; row <= r->r1; row++ ) {
+		CONST CXCELL	*c = cx_get(s, r->c0, row);
+		UB		*w = (UB *)strdup(( c != NULL ) ? (CONST char *)cx_shown(c) : "");
+
+		if ( w == NULL ) {
+			data_free(d);
+			return FALSE;
+		}
+		d->label[d->nl++] = w;
+	}
+	for ( col = r->c0 + 1; col <= r->c1; col++ ) {
 		double	*v = calloc((size_t)( d->nl + 1 ), sizeof(double));
 
-		if ( v == NULL ) break;
+		if ( v == NULL ) {
+			data_free(d);
+			return FALSE;
+		}
 		for ( k = 0; k < d->nl; k++ ) {
 			double	x = cell_number(s, col, r->r0 + k);
 
@@ -98,6 +125,7 @@ static void data_of( CONST CXSHEET *s, CONST CXRANGE *r, DATA *d )
 		}
 		d->v[d->ns++] = v;
 	}
+	return TRUE;
 }
 
 /* The patterns: the ground's colour, then each series' */
@@ -149,7 +177,13 @@ static void label( CTBUF *b, INT left, INT top, INT width, INT z, CONST UB *w, I
 	ct_put(b, "\"/>\r\n<docScale hunit=\"-72\" vunit=\"-72\"/>\r\n<text lang=\"0\" bpat=\"0\" zIndex=\"");
 	put_num(b, z);
 	ct_put(b, "\"/>\r\n<font size=\"10\"/>\n<font face=\"sans-serif\"/>\n<font color=\"#000000\"/>\n<text align=\"center\"/>\n");
-	cx_esc(b, w, (INT)strlen((CONST char *)w));
+	{
+		/* cut to the box's width with "…" like the other parts; whole when there is no memory to cut in */
+		char	*f = fit_text(w, 10, width);
+
+		cx_esc(b, ( f != NULL ) ? (CONST UB *)f : w, (INT)strlen( ( f != NULL ) ? f : (CONST char *)w ));
+		free(f);
+	}
 	ct_put(b, "\n</document>\n");
 }
 
@@ -305,7 +339,11 @@ static void chart_shapes( CTBUF *b, CONST CXSHEET *s, CONST CXCHART *c, INT ox, 
 	DATA	d;
 
 	memset(&d, 0, sizeof(d));
-	if ( c->has_range ) data_of(s, &c->range, &d);
+	if ( c->has_range && !data_of(s, &c->range, &d) ) {
+		/* no memory for its cells: the text fails, not a chart without them */
+		b->fail = TRUE;
+		return;
+	}
 	shapes(b, c->kind, c->right - c->left, c->bottom - c->top, &d, ox, oy);
 	data_free(&d);
 }
@@ -348,9 +386,7 @@ void chart_draw( INT i )
 {
 	T_DPRECT	r, clip;
 	CTBUF		b;
-	UB		*buf = malloc(512 * 1024);
 
-	if ( buf == NULL ) return;
 	chart_box(i, &r);
 	clip = r;
 	if ( clip.left < grid_left() ) clip.left = grid_left();
@@ -358,13 +394,14 @@ void chart_draw( INT i )
 	if ( clip.right > g_w ) clip.right = g_w;
 	if ( clip.bottom > g_h ) clip.bottom = g_h;
 	if ( clip.right > clip.left && clip.bottom > clip.top ) {
-		ct_buf(&b, buf, 512 * 1024);
+		/* the figure's text grows with the chart's shapes, however many */
+		ct_buf_grow(&b, 64 * 1024, ct_more);
 		ct_put(&b, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<figure>\n");
 		chart_shapes(&b, &g_s, &g_s.ch[i], 0, 0);
 		ct_put(&b, "</figure>\n</tad>\n");
 		if ( !b.fail ) (void)dp_draw_tad(g_gid, &clip, r.left, r.top, b.p, b.n);
+		(void)ct_more(b.p, 0);
 	}
-	free(buf);
 }
 
 /* A chart of the cells taken, put to their right; FALSE when they hold no series or no labels */
@@ -372,18 +409,17 @@ BOOL chart_insert( INT kind )
 {
 	CXRANGE	r;
 	CXCHART	c;
-	DATA	d;
-	INT	k;
+	INT	row;
 	BOOL	any = FALSE;
 
 	range_of(&r);
-	data_of(&g_s, &r, &d);
-	for ( k = 0; k < d.nl; k++ ) {
-		if ( d.label[k][0] != 0 ) any = TRUE;
+	/* a label in the first column, and a column of values after it */
+	for ( row = r.r0; row <= r.r1 && !any; row++ ) {
+		CONST CXCELL	*l = cx_get(&g_s, r.c0, row);
+
+		if ( l != NULL && cx_shown(l)[0] != 0 ) any = TRUE;
 	}
-	k = d.ns;
-	data_free(&d);
-	if ( k == 0 || !any ) return FALSE;
+	if ( r.c1 <= r.c0 || !any ) return FALSE;
 	memset(&c, 0, sizeof(c));
 	c.kind = kind;
 	snprintf(c.name, sizeof(c.name), "%s", kinds[kind]);
@@ -396,7 +432,7 @@ BOOL chart_insert( INT kind )
 	if ( !cx_chart_add(&g_s, &c) ) return FALSE;
 	g_chart = g_s.nch - 1;
 	g_cells_on = FALSE;
-	g_changed = TRUE;
+	changed(NULL);
 	return TRUE;
 }
 

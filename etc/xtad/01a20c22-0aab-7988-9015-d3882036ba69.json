@@ -1,0 +1,51 @@
+{
+  "name": "電卓で計算する付箋",
+  "relationship": [],
+  "linktype": false,
+  "makeDate": "2026-11-24T12:00:00.000Z",
+  "updateDate": "2026-11-24T12:00:00.000Z",
+  "accessDate": "2026-11-24T12:00:00.000Z",
+  "periodDate": null,
+  "refCount": 1,
+  "recordCount": 1,
+  "editable": true,
+  "deletable": true,
+  "readable": true,
+  "maker": "TessronOS",
+  "window": {
+    "pos": {
+      "x": 120,
+      "y": 120
+    },
+    "width": 300,
+    "height": 110,
+    "minWidth": 200,
+    "minHeight": 100,
+    "resizable": true,
+    "scrollable": true,
+    "maximize": false,
+    "maximizable": true,
+    "minimizable": true,
+    "closable": true,
+    "alwaysOnTop": false,
+    "skipTaskbar": false,
+    "frame": true,
+    "transparent": false,
+    "backgroundColor": "#ffffff",
+    "scrollPos": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "applist": {
+    "microscript": {
+      "name": "マイクロスクリプト",
+      "defaultOpen": true
+    },
+    "basic-figure-editor": {
+      "name": "基本図形編集",
+      "defaultOpen": false
+    }
+  },
+  "microscriptSV": null
+}

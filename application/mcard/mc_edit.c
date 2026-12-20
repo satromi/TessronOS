@@ -31,15 +31,17 @@
 #include "mc.h"
 #include <ts/kconv.h>
 
-#define TEXT_MAX	( MC_VALUE_MAX + 64 )
 #define LIST_MAX	4096
+#define SHORT_TEXT	512		/* letters measured on the stack; longer ones in memory of their own */
 #define IME_GROUND	0x00FFFFFFU
 #define IME_INK		0x00000000U
 #define IME_TARGET	0x000050A0U
 
 static BOOL	on;
 static INT	ekind, eidx;
-static UB	buf[TEXT_MAX];
+static UB	buf0[1];
+static UB	*buf = buf0;		/* what is typed: room for cap bytes, made twice as large as it fills */
+static INT	cap = 1;
 static INT	len, caret;
 static BOOL	all;			/* everything is taken: the next letter replaces it */
 static INT	shown_from;
@@ -67,14 +69,34 @@ static void dirty( void )
 	g_cw.dirty = TRUE;
 }
 
+/* Room for n bytes typed and the terminator: FALSE, and said, when memory runs out */
+static BOOL room( INT n )
+{
+	INT	m;
+	UB	*p;
+
+	if ( n + 1 <= cap ) return TRUE;
+	m = ( cap < 256 ) ? 256 : cap;
+	while ( m < n + 1 ) m *= 2;
+	p = malloc((size_t)m);
+	if ( p == NULL ) {
+		say("メモリが足りません");
+		return FALSE;
+	}
+	memcpy(p, buf, (size_t)len + 1);
+	if ( buf != buf0 ) free(buf);
+	buf = p;
+	cap = m;
+	return TRUE;
+}
+
 void ed_insert( CONST UB *s, INT n )
 {
+	if ( n <= 0 || !room(( all ? 0 : len ) + n) ) return;
 	if ( all ) {
 		len = caret = 0;
 		all = FALSE;
 	}
-	if ( len + n >= TEXT_MAX - 1 ) n = TEXT_MAX - 1 - len;
-	if ( n <= 0 ) return;
 	memmove(buf + caret + n, buf + caret, (size_t)( len - caret ));
 	memcpy(buf + caret, s, (size_t)n);
 	len += n;
@@ -130,7 +152,8 @@ void ed_begin( INT kind, INT k, CONST UB *text, BOOL take_all )
 	if ( text != NULL ) {
 		INT	n = (INT)strlen((CONST char *)text);
 
-		if ( n > TEXT_MAX - 1 ) n = TEXT_MAX - 1;
+		/* without room for it the box is begun empty */
+		if ( !room(n) ) n = 0;
 		memcpy(buf, text, (size_t)n);
 		buf[n] = 0;
 		len = caret = n;
@@ -146,13 +169,16 @@ void ed_begin( INT kind, INT k, CONST UB *text, BOOL take_all )
 	dirty();
 }
 
-INT ed_text( UB *o, INT max )
+UB *ed_text( INT *p_n )
 {
-	INT	n = ( len < max - 1 ) ? len : max - 1;
+	UB	*o = malloc((size_t)len + 1);
 
-	memcpy(o, buf, (size_t)n);
-	o[n] = 0;
-	return n;
+	*p_n = 0;
+	if ( o == NULL ) return NULL;
+	memcpy(o, buf, (size_t)len);
+	o[len] = 0;
+	*p_n = len;
+	return o;
 }
 
 /* The system's list of candidates put away */
@@ -309,11 +335,27 @@ BOOL ed_key( UINT key, UINT mods, UINT mode )
 	return FALSE;
 }
 
+/* The list's bar worked (OB_CAND_PREV and above): the converter's list turned that many pages with the page keys */
+static BOOL page_turn( UINT code )
+{
+	INT	r = -1, steps;
+
+	for ( steps = ob_cand_pages(code, first, total); steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
+		r = kc_hid_key(kid, ( steps > 0 ) ? OB_CAND_PGDN : OB_CAND_PGUP, 0, kmode, &out);
+		if ( r < 0 || r == KC_NOTMINE ) break;
+	}
+	if ( r >= 0 && r != KC_NOTMINE ) take(r);
+	return (BOOL)( r >= 0 && r != KC_NOTMINE );
+}
+
+/* A press on the system's list: a name taken, or its pages turned */
 void ed_pick( INT row )
 {
 	INT	r;
 
-	if ( on && list && kid > 0 && row >= 0 && row < ncand ) {
+	if ( on && list && kid > 0 && row >= 0 && (UINT)row >= OB_CAND_PREV ) {
+		if ( page_turn((UINT)row) ) dirty();
+	} else if ( on && list && kid > 0 && row >= 0 && row < ncand ) {
 		r = kc_choose(kid, first + row, &out);
 		if ( r >= 0 && r != KC_NOTMINE ) take(r);
 		dirty();
@@ -322,12 +364,16 @@ void ed_pick( INT row )
 
 static INT width_of( INT a, INT b, INT px )
 {
-	UB	s[TEXT_MAX];
+	UB	st[SHORT_TEXT], *s = st;
+	INT	w;
 
 	if ( b <= a ) return 0;
+	if ( b - a >= SHORT_TEXT && ( s = malloc((size_t)( b - a ) + 1) ) == NULL ) return 0;
 	memcpy(s, buf + a, (size_t)( b - a ));
 	s[b - a] = 0;
-	return dp_text_width(s, px);
+	w = dp_text_width(s, px);
+	if ( s != st ) free(s);
+	return w;
 }
 
 void ed_caret_at( INT x )
@@ -400,7 +446,7 @@ static void ime_text( INT x, INT y, INT px, INT lh )
 void ed_draw( void )
 {
 	T_DPRECT	r, c;
-	UB		s[TEXT_MAX];
+	UB		st[SHORT_TEXT], *s = st;
 	INT		px = card_px(), w, end, cx, y;
 
 	if ( !on || g_cw.gid < 0 || !card_box(ekind, eidx, &r) ) {
@@ -409,7 +455,13 @@ void ed_draw( void )
 	}
 	w = r.right - r.left - 8;
 	if ( shown_from > caret ) shown_from = caret;
-	while ( shown_from < caret && width_of(shown_from, caret, px) > w - 4 ) shown_from = step(shown_from, 1);
+	if ( shown_from < caret && width_of(shown_from, caret, px) > w - 4 ) {
+		/* the caret out of sight on the right: back from it as far as the width goes */
+		shown_from = caret;
+		while ( shown_from > 0 && width_of(step(shown_from, -1), caret, px) <= w - 4 ) {
+			shown_from = step(shown_from, -1);
+		}
+	}
 	end = shown_from;
 	while ( end < len ) {
 		INT	next = step(end, 1);
@@ -419,10 +471,15 @@ void ed_draw( void )
 	}
 	(void)dp_fill_rect(g_cw.gid, &r, all ? C_ROW : C_PAPER);
 	(void)dp_frame_rect(g_cw.gid, &r, C_PICK, 2);
+	if ( end - shown_from >= SHORT_TEXT && ( s = malloc((size_t)( end - shown_from ) + 1) ) == NULL ) {
+		s = st;
+		end = shown_from;
+	}
 	memcpy(s, buf + shown_from, (size_t)( end - shown_from ));
 	s[end - shown_from] = 0;
 	y = r.top + ( r.bottom - r.top + px ) / 2 - px / 8;
 	(void)dp_text(g_cw.gid, r.left + 4, y, s, C_TEXT, px);
+	if ( s != st ) free(s);
 	cx = r.left + 4 + width_of(shown_from, caret, px);
 	if ( busy() ) {
 		ime_text(cx, r.top + 2, px, r.bottom - r.top - 4);

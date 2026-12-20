@@ -262,7 +262,9 @@ LOCAL ER image_obj( PRNDOC *doc, INT obj, INT w, INT h, INT comps, CONST UB *row
 LOCAL PRNRES *picture( PRNDOC *doc, CONST T_DPRECIMG *im )
 {
 	UD	h = 14695981039346656037ULL;
-	INT	x, y, w = im->w, ht = im->h, comps = doc->gray ? 1 : 3, step = 1;
+	BOOL	bgra = (BOOL)( im->kind == DP_REC_BGRA );
+	INT	x, y, w = bgra ? im->pw : im->w, ht = bgra ? im->ph : im->h;
+	INT	comps = doc->gray ? 1 : 3, step = 1;
 	PRNRES	*r;
 	UB	*rows, *alpha = NULL;
 	BOOL	clear = FALSE;
@@ -274,7 +276,7 @@ LOCAL PRNRES *picture( PRNDOC *doc, CONST T_DPRECIMG *im )
 	h = fnv(h, &im->colour, sizeof(im->colour));
 	h = fnv(h, &doc->gray, sizeof(doc->gray));
 	for ( y = 0; y < ht; y++ ) {
-		if ( im->kind == DP_REC_ARGB ) {
+		if ( im->kind == DP_REC_ARGB || bgra ) {
 			h = fnv(h, (CONST UW *)im->px + (SZ)y * im->pitch, sizeof(UW) * (SZ)w);
 		} else if ( im->kind == DP_REC_MONO ) {
 			h = fnv(h, (CONST UB *)im->px + (SZ)y * im->pitch, (SZ)( w + 7 ) / 8);
@@ -311,8 +313,8 @@ LOCAL PRNRES *picture( PRNDOC *doc, CONST T_DPRECIMG *im )
 	if ( doc->quality == PRN_Q_FAST && im->kind == DP_REC_ARGB && w >= 64 && ht >= 64 ) {
 		step = 2;
 	}
-	w = ( im->w + step - 1 ) / step;
-	ht = ( im->h + step - 1 ) / step;
+	w = ( ( bgra ? im->pw : im->w ) + step - 1 ) / step;
+	ht = ( ( bgra ? im->ph : im->h ) + step - 1 ) / step;
 	rows = (UB *)Kmalloc((SZ)w * ht * comps + 1);
 	alpha = (UB *)Kmalloc((SZ)w * ht + 1);
 	if ( rows == NULL || alpha == NULL ) {
@@ -326,7 +328,20 @@ LOCAL PRNRES *picture( PRNDOC *doc, CONST T_DPRECIMG *im )
 			UB	a = 255;
 			SZ	o = (SZ)y * w + x;
 
-			if ( im->kind == DP_REC_ARGB ) {
+			if ( bgra ) {
+				/* premultiplied: the colour itself, and its cover as the mask */
+				UW	p = ((CONST UW *)im->px)[(SZ)y * im->pitch + x];
+				UW	pa = p >> 24;
+
+				a = (UB)pa;
+				c = 0x00FFFFFFU;
+				if ( pa != 0 ) {
+					c = ( ( ( ( ( p >> 16 ) & 0xFF ) * 255 + pa / 2 ) / pa ) << 16 )
+					    | ( ( ( ( ( p >> 8 ) & 0xFF ) * 255 + pa / 2 ) / pa ) << 8 )
+					    | ( ( ( p & 0xFF ) * 255 + pa / 2 ) / pa );
+				}
+				clear = TRUE;
+			} else if ( im->kind == DP_REC_ARGB ) {
 				c = ((CONST UW *)im->px)[(SZ)y * step * im->pitch + x * step];
 				if ( c == im->colour || c == IMG_CLEAR ) {
 					a = 0;

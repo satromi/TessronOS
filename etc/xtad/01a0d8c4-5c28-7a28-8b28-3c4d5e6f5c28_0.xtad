@@ -1,0 +1,70 @@
+<tad version="1.0" encoding="UTF-8" filename="書類の控えを取る">
+<document>
+<p>// 書類の控えを取る</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>箱の中の文章と図形を、そのときの中身のまま複製して「控え 2026-11-27 10:30」</p>
+<p>//<tab/>という新しい箱にまとめ、その箱の仮身を元の箱の終わりに置いて開きます。</p>
+<p>//<tab/>書き直す前の中身を残しておきたいときに使います。台本と箱は複製しません。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身をダブルクリックすると、下の「boxDefault」の行に置いた</p>
+<p>//<tab/>　仮身が指す箱(見本の書類)の控えを取ります。</p>
+<p>//<tab/>・ほかの箱の控えを取るには、その行の仮身を、その箱の仮身に置き換えて</p>
+<p>//<tab/>　保存します。箱の管理情報の〈付箋指定〉で付箋にすると、付箋の相手の</p>
+<p>//<tab/>　箱の控えを取ります。</p>
+<p>//</p>
+<p>// 必要な権限: object(実身を複製し、箱に仮身を置く)</p>
+<p>//<tab/>初めて動かすときに、許可を尋ねるパネルが出ます。</p>
+<p></p>
+<p>import { place } from 'btron:obj';</p>
+<p>import { Device } from 'btron:dev';</p>
+<p>import { open, ask, message } from 'btron:desk';</p>
+<p></p>
+<p>// 控えを取る箱(付箋から動かしたときは、付箋の相手の箱)</p>
+<p>const boxDefault = <link id="01a0d8c4-5c21-7a21-8b21-3c4d5e6f5c21_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000006" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:true},&quot;basic-figure-editor&quot;:{&quot;name&quot;:&quot;基本図形編集&quot;,&quot;defaultOpen&quot;:false}}"/>;</p>
+<p>// 控えをまとめる箱のもとにする原紙(仮身一覧)</p>
+<p>const boxPaper = <link id="0199ce60-532a-7670-b8bc-84c970de11dc_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000007" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="92" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:true},&quot;basic-figure-editor&quot;:{&quot;name&quot;:&quot;基本図形編集&quot;,&quot;defaultOpen&quot;:false}}"/>;</p>
+<p></p>
+<p>const pad = (n) =&gt; String(n).padStart(2, '0');</p>
+<p></p>
+<p>function theBox() {</p>
+<p><tab/>const t = tacl.target;</p>
+<p><tab/>if (t === null) return boxDefault;</p>
+<p><tab/>if ('shows' in t) return t.shows || boxDefault;</p>
+<p><tab/>return t;</p>
+<p>}</p>
+<p></p>
+<p>// 複製するもの: 文章と図形。台本と、仮身一覧で開く箱は除く</p>
+<p>function worth(o) {</p>
+<p><tab/>if (o === null || o instanceof Device || !o.exists) return false;</p>
+<p><tab/>const apps = o.attr('applist') || {};</p>
+<p><tab/>if (apps.tacl) return false;</p>
+<p><tab/>if (apps['virtual-object-list'] &amp;&amp; apps['virtual-object-list'].defaultOpen) return false;</p>
+<p><tab/>const k = o.kind;</p>
+<p><tab/>return k === '文章' || k === '図形';</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const box = theBox();</p>
+<p><tab/>const docs = box.links().filter(worth);</p>
+<p><tab/>if (docs.length === 0) {</p>
+<p><tab/><tab/>message(`「${box.name}」には、控えを取る文章も図形もありません`);</p>
+<p><tab/><tab/>return 0;</p>
+<p><tab/>}</p>
+<p><tab/>const go = await ask(`「${box.name}」の文章と図形 ${docs.length} 件の控えを取ります。`,</p>
+<p><tab/><tab/><tab/>     docs.slice(0, 3).map((o) =&gt; o.name).join('、') + (docs.length &gt; 3 ? ' ほか' : ''),</p>
+<p><tab/><tab/><tab/>     'よろしいですか。');</p>
+<p><tab/>if (!go) return 0;</p>
+<p></p>
+<p><tab/>const now = new Date();</p>
+<p><tab/>const name = `控え ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;</p>
+<p><tab/>const keep = boxPaper.copy(name);</p>
+<p><tab/>for (const o of docs) place(keep, o.copy(o.name));</p>
+<p><tab/>place(box, keep);</p>
+<p><tab/>await open(keep);</p>
+<p><tab/>message(`「${name}」に ${docs.length} 件の控えを取りました`);</p>
+<p><tab/>return docs.length;</p>
+<p>}</p>
+</document>
+</tad>

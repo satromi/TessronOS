@@ -9,7 +9,7 @@
 
 /*
  *	gpu_svc.c
- *	The GPU for processes: SVC class 10, gp_ (docs/tessronos/13-gpu.md
+ *	The GPU for processes: SVC class 10, gp_ (docs/design/13-gpu.md
  *	13.5, include/ts/gpuapp.h).
  *
  *	A context belongs to the process that opened it and has a table of
@@ -64,6 +64,7 @@
 #include <tm/tmonitor.h>
 #include "sysman/pfalloc.h"
 #include "gpudev.h"
+#include <ts/dlog.h>
 
 #define GP_BO_FIRST	64		/* entries of a new context */
 #define GP_BO_MAX	16384		/* entries a context grows to */
@@ -337,7 +338,7 @@ LOCAL INT svc_gp_opn_gpu( void )
 		old = NULL;
 		grown = (GPCTX *)Kmalloc((SZ)want * (SZ)sizeof(GPCTX));
 		if ( grown == NULL ) {
-			tm_printf((UB *)"gpu: no memory for %d contexts\n", want);
+			DLOG(GPU, (UB *)"gpu: no memory for %d contexts\n", want);
 			Kfree(ent);
 			knl_gpu_as_put(as);
 			return E_NOMEM;
@@ -769,7 +770,7 @@ LOCAL INT svc_gp_shr_bo( INT ctx, UINT handle )
 	add = (GPNAME *)Kmalloc(sizeof(GPNAME));	/* made before the lock: used when there is no name yet */
 	if ( add == NULL ) {
 		knl_gpu_bo_put(bo);
-		tm_printf((UB *)"gpu: no memory for a shared name\n");
+		DLOG(GPU, (UB *)"gpu: no memory for a shared name\n");
 		return E_NOMEM;
 	}
 	ISpinLock(&gp_lock, &imask);
@@ -946,7 +947,7 @@ LOCAL ER svc_gp_bnd_bo( INT ctx, UINT handle, UD va )
 		if ( xbo == NULL ) break;
 		knl_gpu_as_unbind_at(as, xbo, xva);
 		if ( nth <= EVICT_TELL ) {
-			tm_printf((UB *)"gpu: number %u placed at %lx (%ld pages) over number %u at %lx (%ld pages), "
+			DLOG(GPU, (UB *)"gpu: number %u placed at %lx (%ld pages) over number %u at %lx (%ld pages), "
 				  "which is taken out of the space (%u so far)\n", handle, (unsigned long)va,
 				  (long)knl_gpu_bo_npages(bo), xh, (unsigned long)xva, (long)knl_gpu_bo_npages(xbo),
 				  nth);

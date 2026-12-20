@@ -17,9 +17,16 @@
  *	side of a pseudo terminal, ptsN, each time ptmx is opened, and taken
  *	away once both sides are closed. Opened as files of the POSIX view
  *	(objfs, knl_ttydev_open) they work as below; read or written through
- *	the object layer, null, zero, full and random give and take bytes and
- *	the terminals answer E_NOSPT. random and urandom read the random
- *	source as the caller. tty is the terminal of the caller's session.
+ *	the object layer, null, zero, full and random give and take bytes,
+ *	and ptsN has the two sides of its pseudo terminal as records: 1 the
+ *	master's (read what the programs wrote, write what is typed), 2 the
+ *	slave's (read what was typed through the line discipline, write what
+ *	a program puts out). Neither waits: E_TMOUT when there is nothing to
+ *	read or no room, 0 bytes at the end. ptsN is owned by the user of the
+ *	process that opened ptmx (rw--w----), so that only that user and the
+ *	administrators reach the terminal through either. tty and ptmx are
+ *	opened as files only. random and urandom read the random source as
+ *	the caller. tty is the terminal of the caller's session.
  *
  *	A pseudo terminal has two sides. Opening ptmx makes one and gives
  *	its master side to the opener: what the master writes is what was
@@ -49,18 +56,22 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/fs.h>
+#include <ts/fswait.h>
 #include <ts/ob.h>
 #include <ts/psx.h>
 #include <ts/dt.h>
 #include <ts/time.h>
 #include "../obj/obj.h"
 
-#define PTY_MAX		64
 #define PTY_INQ		4096		/* bytes typed and not yet read */
 #define PTY_OUTQ	16384		/* bytes written and not yet taken by the master */
 #define PTY_LINES	256		/* lines ended and not yet read */
 #define PTY_EDIT	1024		/* bytes of the line being edited */
-#define PTY_SLICE	50
+
+/* The records of ptsN's object: the two sides of the terminal */
+#define PTS_MASTER	1		/* read what the programs wrote, write what is typed */
+#define PTS_SLAVE	2		/* read what was typed, write what a program puts out */
+#define PTS_NREC	3
 
 #define VDISABLE	0xFF
 
@@ -145,10 +156,29 @@ typedef struct {
 	INT		outhead, outlen;
 	INT		column;			/* where the echo is, for taking a tab back */
 	T_OBEDGE	out_edge;		/* told on ptsN's record 1 (ts/ob.h): armed by a read that found nothing */
+	T_OBEDGE	in_edge;		/* told on record 2 when the slave has something to read */
+
+	TS_UUID		pts_u;		/* the slave's device object (ptsN), while pts_ok */
+	BOOL		pts_ok;
+	TS_UUID		owner;		/* the user of the process that opened the master: owns ptsN */
+	UW		gen;		/* which terminal of this number it is: a key of ptsN knows its own */
+	T_FSWQ		wq;		/* who waits on either side, and fs_poll (design 7.2, waits) */
 } PTY;
 
-LOCAL PTY	*pty_tab[PTY_MAX];
+/*
+ * The terminals made, by number. Each lives in memory of its own for good
+ * (the number is reused), and the table of them is replaced by a larger
+ * one when full: the new one is published with one store, and the old
+ * one is kept, since dv_which reads the table without the lock.
+ */
+typedef struct {
+	INT	cap;
+	PTY	*p[1];			/* cap of them */
+} PTYTAB;
+
+LOCAL PTYTAB	*pty_tab;
 LOCAL ID	pty_mtxid = 0;
+LOCAL UW	pty_gen = 0;		/* under the lock */
 LOCAL TS_TIME	dev_mtime = 0;
 
 /* Signals to send once the lock is let go */
@@ -479,27 +509,43 @@ LOCAL INT readable( PTY *p )
 
 LOCAL PTY *pty_new( void )
 {
-	INT	i;
-	PTY	*p;
+	INT	i, cap = ( pty_tab != NULL ) ? pty_tab->cap : 0;
+	PTY	*p = NULL;
 
-	for ( i = 0; i < PTY_MAX; i++ ) {
-		if ( pty_tab[i] == NULL ) {
+	for ( i = 0; i < cap; i++ ) {
+		if ( pty_tab->p[i] == NULL ) {
 			p = (PTY *)Kcalloc(1, sizeof(PTY));
 			if ( p == NULL ) return NULL;
-			pty_tab[i] = p;
+			pty_tab->p[i] = p;
 			break;
 		}
-		if ( !pty_tab[i]->used ) {
-			p = pty_tab[i];
+		if ( !pty_tab->p[i]->used ) {
+			p = pty_tab->p[i];
 			knl_memset(p, 0, sizeof(PTY));
 			break;
 		}
 	}
-	if ( i >= PTY_MAX ) {
-		return NULL;
+	if ( p == NULL ) {
+		/* all in use: a table twice as large, the numbers so far the same */
+		INT	ncap = ( cap > 0 ) ? cap * 2 : 16;
+		PTYTAB	*nt = (PTYTAB *)Kcalloc(1, sizeof(PTYTAB) + sizeof(PTY *) * (SZ)ncap);
+
+		if ( nt == NULL ) return NULL;
+		for ( i = 0; i < cap; i++ ) nt->p[i] = pty_tab->p[i];
+		nt->cap = ncap;
+		p = (PTY *)Kcalloc(1, sizeof(PTY));
+		if ( p == NULL ) {
+			Kfree(nt);
+			return NULL;
+		}
+		nt->p[cap] = p;
+		i = cap;
+		pty_tab = nt;			/* the table before is not let go */
 	}
+	knl_fs_wq_init(&p->wq);
 	p->used = TRUE;
 	p->no = i;
+	p->gen = ++pty_gen;
 	tio_default(&p->tio);
 	p->ws.ws_row = 24;
 	p->ws.ws_col = 80;
@@ -509,7 +555,25 @@ LOCAL PTY *pty_new( void )
 
 LOCAL PTY *pty_of( INT no )
 {
-	return ( no >= 0 && no < PTY_MAX && pty_tab[no] != NULL && pty_tab[no]->used ) ? pty_tab[no] : NULL;
+	PTYTAB	*t = pty_tab;
+
+	return ( t != NULL && no >= 0 && no < t->cap && t->p[no] != NULL && t->p[no]->used ) ? t->p[no] : NULL;
+}
+
+/* The foreground group of terminal no (Linux's tpgid in proc's stat), 0 for none */
+EXPORT ID knl_ttydev_fg( INT no )
+{
+	PTY	*p;
+	ID	g = 0;
+
+	if ( pty_mtxid <= 0 ) {
+		return 0;
+	}
+	tk_loc_mtx(pty_mtxid, TMO_FEVR);
+	p = pty_of(no);
+	if ( p != NULL ) g = p->pgrp;
+	tk_unl_mtx(pty_mtxid);
+	return g;
 }
 
 /* ---------------------------------------------------------------- the device objects */
@@ -539,8 +603,6 @@ LOCAL DVOBJ dv_objs[] = {
 };
 #define DV_NOBJS	( (INT)( sizeof(dv_objs) / sizeof(dv_objs[0]) ) )
 
-LOCAL TS_UUID	pts_u[PTY_MAX];
-LOCAL BOOL	pts_ok[PTY_MAX];
 
 /* What a read or write through the object (ob_rea_rec, not a file of the POSIX view) does */
 LOCAL INT dvo_text( void *ctx, UB *t, INT n, INT max )
@@ -607,39 +669,154 @@ LOCAL ER dvo_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size
 
 LOCAL CONST T_OBDVOPS dvo_ops_666 = DVO_OPS(0666);
 LOCAL CONST T_OBDVOPS dvo_ops_644 = DVO_OPS(0644);
-LOCAL CONST T_OBDVOPS dvo_ops_pts = DVO_OPS(0620);
+
+/*
+ * ptsN through the object layer: the pseudo terminal it is the slave
+ * of (ctx), as a key opened on it found it. The terminal of a number is
+ * made again for another opener with the same object (its UUID is kept
+ * under the name), so a key remembers which one it was opened on (pos)
+ * and reaches nothing once that one is gone.
+ */
+LOCAL INT	master_read( PTY *p, UB *d, SZ len, BOOL nonblock );
+LOCAL INT	master_write( PTY *p, CONST UB *s, SZ len );
+LOCAL INT	slave_take( PTY *p, UB *d, SZ len );
+LOCAL INT	slave_write( PTY *p, CONST UB *s, SZ len, BOOL nonblock );
+LOCAL void	pty_tell( PTY *p );
+
+LOCAL INT pts_text( void *ctx, UB *t, INT n, INT max )
+{
+	(void)ctx;
+	return knl_oj_put(t, n, max, "<p>The slave side of a pseudo terminal (design 5.8.4). "
+			  "Record 1 is the master's side: what the programs wrote is read, "
+			  "what is typed is written. Record 2 is the slave's: what was typed is read "
+			  "through the line discipline, what a program puts out is written.</p>");
+}
+
+LOCAL INT pts_attr( void *ctx, UB *j, INT n, INT max )
+{
+	PTY	*p = (PTY *)ctx;
+
+	n = knl_oj_put(j, n, max, ",\"virtual\":true,\"posix\":true,\"pty\":");
+	return knl_oj_put_num(j, n, max, p->no);
+}
+
+/* The terminal a key reaches: the one it was opened on, still in use; NULL none */
+LOCAL PTY *pts_of( void *ctx, CONST UD *pos )
+{
+	PTY	*p = (PTY *)ctx;
+
+	return ( p != NULL && p->used && p->pts_ok && (UD)p->gen == *pos ) ? p : NULL;
+}
+
+LOCAL void pts_opened( void *ctx, UD *pos )
+{
+	PTY	*p = (PTY *)ctx;
+
+	lock();
+	*pos = ( p->used ) ? (UD)p->gen : 0;
+	unlock();
+}
+
+LOCAL ER pts_owner( void *ctx, TS_UUID *p_user )
+{
+	PTY	*p = (PTY *)ctx;
+
+	lock();
+	*p_user = p->owner;
+	unlock();
+	return E_OK;
+}
+
+LOCAL ER pts_rea( void *ctx, UD *pos, INT recno, D off, void *buf, SZ size, SZ *p_asize )
+{
+	PTY	*p;
+	INT	n;
+
+	(void)off;
+	*p_asize = 0;
+	if ( recno != PTS_MASTER && recno != PTS_SLAVE ) return E_NOEXS;
+	if ( size < 0 || size > 0x7FFFFFFF ) return E_PAR;
+	if ( ( p = pts_of(ctx, pos) ) == NULL ) return E_NOEXS;
+	if ( recno == PTS_MASTER ) {
+		n = master_read(p, (UB *)buf, size, TRUE);
+		if ( n == EX_AGAIN ) return E_TMOUT;
+	} else {
+		lock();
+		n = slave_take(p, (UB *)buf, size);
+		if ( n < 0 ) knl_obedge_arm(&p->in_edge);	/* nothing to read: told of what comes next */
+		unlock();
+		if ( n < 0 ) return E_TMOUT;
+		if ( n > 0 ) knl_fs_wake_q(&p->wq);
+	}
+	if ( n < 0 ) return E_IO;
+	*p_asize = n;
+	return E_OK;
+}
+
+LOCAL ER pts_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize )
+{
+	PTY	*p;
+	INT	n;
+
+	(void)off;
+	*p_asize = 0;
+	if ( recno != PTS_MASTER && recno != PTS_SLAVE ) return E_NOEXS;
+	if ( size < 0 || size > 0x7FFFFFFF ) return E_PAR;
+	if ( ( p = pts_of(ctx, pos) ) == NULL ) return E_NOEXS;
+	n = ( recno == PTS_MASTER ) ? master_write(p, (CONST UB *)buf, size)
+				    : slave_write(p, (CONST UB *)buf, size, TRUE);
+	if ( n == EX_AGAIN ) return E_TMOUT;
+	if ( n < 0 ) return E_IO;
+	*p_asize = n;
+	return E_OK;
+}
+
+LOCAL CONST T_OBDVOPS dvo_ops_pts = {
+	OB_S_CHAR, "posix", PTS_NREC, 0620, 0, 0, pts_text, pts_attr, pts_rea, pts_wri, NULL,
+	pts_opened, NULL, pts_owner
+};
 
 /* The name of the slave side of pty no: "ptsN" */
+#define PTS_NAME_MAX	16		/* "pts" and the digits of an INT */
+
 LOCAL void pts_name( INT no, UB *name )
 {
-	INT	k = 0;
+	INT	k = 0, n = 0;
+	UB	d[12];
 
 	name[k++] = 'p';
 	name[k++] = 't';
 	name[k++] = 's';
-	if ( no >= 10 ) name[k++] = (UB)( '0' + no / 10 );
-	name[k++] = (UB)( '0' + no % 10 );
+	do { d[n++] = (UB)( '0' + no % 10 ); no /= 10; } while ( no > 0 );
+	while ( n > 0 ) name[k++] = d[--n];
 	name[k] = 0;
 }
 
-LOCAL void pts_add( INT no )
+LOCAL void pts_add( PTY *p )
 {
-	UB	name[8];
+	UB	name[PTS_NAME_MAX];
 
-	pts_name(no, name);
-	pts_ok[no] = ( knl_obdev_add(name, NULL, &dvo_ops_pts, (void *)(UBINT)DV_SLAVE, &pts_u[no]) >= E_OK );
-	knl_objfs_dev_sync(1000);		/* listed in dev before the opener looks for it */
+	pts_name(p->no, name);
+	p->pts_ok = ( knl_obdev_add(name, NULL, &dvo_ops_pts, p, &p->pts_u) >= E_OK );
+	if ( p->pts_ok ) {
+		/*
+		 * linked in dev here, by the opener as the kernel, before the
+		 * opening of the master returns: the opener finds ptsN at once
+		 * without waiting for the task that keeps dev (objfs.c)
+		 */
+		(void)knl_objfs_dev_link(&p->pts_u, TRUE);
+	}
 }
 
-LOCAL void pts_del( INT no )
+LOCAL void pts_del( PTY *p )
 {
-	UB	name[8];
+	UB	name[PTS_NAME_MAX];
 
-	if ( no < 0 || no >= PTY_MAX || !pts_ok[no] ) return;
-	pts_name(no, name);
+	if ( !p->pts_ok ) return;
+	pts_name(p->no, name);
 	(void)knl_obdev_del(name);
-	pts_ok[no] = FALSE;
-	knl_objfs_dev_sync(TMO_POL);
+	(void)knl_objfs_dev_link(&p->pts_u, FALSE);	/* out of dev as the terminal goes */
+	p->pts_ok = FALSE;
 }
 
 EXPORT void knl_ttydev_start( void )
@@ -686,6 +863,7 @@ LOCAL void slave_open( PTY *p, UINT oflags )
 LOCAL ER dv_which( CONST TS_UUID *u, UINT *p_kind, INT *p_no )
 {
 	INT	i;
+	PTYTAB	*t;
 
 	*p_no = -1;
 	for ( i = 0; i < DV_NOBJS; i++ ) {
@@ -694,14 +872,28 @@ LOCAL ER dv_which( CONST TS_UUID *u, UINT *p_kind, INT *p_no )
 			return EX_OK;
 		}
 	}
-	for ( i = 0; i < PTY_MAX; i++ ) {
-		if ( pts_ok[i] && ts_uuid_cmp(&pts_u[i], u) == 0 ) {
+	t = pty_tab;
+	for ( i = 0; t != NULL && i < t->cap; i++ ) {
+		PTY	*p = t->p[i];
+
+		if ( p != NULL && p->pts_ok && ts_uuid_cmp(&p->pts_u, u) == 0 ) {
 			*p_kind = DV_SLAVE;
 			*p_no = i;
 			return EX_OK;
 		}
 	}
 	return EX_NOENT;
+}
+
+/* Which of dv_objs the device u is, -1 for a slave by its own name (ptsN) or none */
+LOCAL INT dv_index( CONST TS_UUID *u )
+{
+	INT	i;
+
+	for ( i = 0; i < DV_NOBJS; i++ ) {
+		if ( dv_objs[i].ok && ts_uuid_cmp(&dv_objs[i].u, u) == 0 ) return i;
+	}
+	return -1;
 }
 
 EXPORT BOOL knl_ttydev_is( CONST TS_UUID *u )
@@ -718,6 +910,7 @@ EXPORT ER knl_ttydev_open( CONST TS_UUID *u, UINT oflags, T_FILE *f )
 	INT	no;
 	PTY	*p;
 	ER	er;
+	TS_UUID	who;
 
 	if ( pty_mtxid <= 0 ) {
 		return EX_NOENT;
@@ -729,14 +922,19 @@ EXPORT ER knl_ttydev_open( CONST TS_UUID *u, UINT oflags, T_FILE *f )
 	f->priv = kind;
 	f->obj = NULL;
 	f->mode = FS_IFCHR;
+	f->dir_sect = (UD)( dv_index(u) + 1 );	/* the device file opened: its name and stat (0: ptsN) */
 	switch ( kind ) {
 	  case DV_MASTER:
+		who = knl_ob_crd_of(ts_get_pid())->user;	/* before the lock: the object layer's lock is not taken under it */
 		lock();
 		p = pty_new();
-		if ( p != NULL ) p->masters = 1;
+		if ( p != NULL ) {
+			p->masters = 1;
+			p->owner = who;
+		}
 		unlock();
 		if ( p == NULL ) return EX_NOSPC;
-		pts_add(p->no);
+		pts_add(p);
 		f->obj = p;
 		f->ino = 0x100 + (UD)p->no;
 		return EX_OK;
@@ -767,7 +965,8 @@ LOCAL ER dv_close( T_FILE *f )
 {
 	PTY	*p = (PTY *)f->obj;
 	SIGOUT	so;
-	INT	no = -1, gone = -1;
+	INT	no = -1;
+	BOOL	gone = FALSE;
 
 	so.n = 0;
 	if ( p == NULL ) {
@@ -778,6 +977,7 @@ LOCAL ER dv_close( T_FILE *f )
 		p->masters--;
 		if ( p->masters == 0 ) {
 			p->hung = TRUE;
+			(void)knl_obedge_came(&p->in_edge);	/* the end, for a reader of the slave's record */
 			if ( p->pgrp > 0 ) {
 				sig_add(&so, p->pgrp, TS_SIGHUP);
 				sig_add(&so, p->pgrp, TS_SIGCONT);
@@ -789,21 +989,22 @@ LOCAL ER dv_close( T_FILE *f )
 	}
 	if ( p->masters == 0 && p->slaves == 0 ) {
 		if ( p->sid != 0 ) no = p->no;
-		gone = p->no;		/* kept until its slave's object is gone too */
+		gone = TRUE;		/* kept until its slave's object is gone too */
 	}
 	unlock();
 	f->obj = NULL;
+	pty_tell(p);
+	knl_fs_wake_q(&p->wq);		/* before it may be made anew (pty_new) */
 	sig_send(&so);
 	if ( no >= 0 ) {
 		knl_psx_tty_gone(no);
 	}
-	if ( gone >= 0 ) {
-		pts_del(gone);
+	if ( gone ) {
+		pts_del(p);
 		lock();
 		if ( p->masters == 0 && p->slaves == 0 ) p->used = FALSE;
 		unlock();
 	}
-	knl_fs_wake();
 	return EX_OK;
 }
 
@@ -842,11 +1043,50 @@ LOCAL ER background( PTY *p, INT sig )
 	return EX_INTR;
 }
 
+/*
+ * What the slave may read now taken, under the lock: the bytes (at most
+ * len), 0 at the end (the master gone, or VEOF at the start of a line),
+ * -1 when there is nothing yet
+ */
+LOCAL INT slave_take( PTY *p, UB *d, SZ len )
+{
+	INT	n, i;
+
+	if ( p->hung ) {
+		return 0;
+	}
+	n = readable(p);
+	if ( n < 0 ) {				/* VEOF at the start of a line */
+		p->lhead = ( p->lhead + 1 ) % PTY_LINES;
+		p->nlines--;
+		return 0;
+	}
+	if ( n == 0 ) {
+		return -1;
+	}
+	if ( n > len ) n = (INT)len;
+	for ( i = 0; i < n; i++ ) {
+		d[i] = p->inq[p->inhead];
+		p->inhead = ( p->inhead + 1 ) % PTY_INQ;
+	}
+	p->inlen -= n;
+	if ( ( p->tio.c_lflag & T_ICANON ) != 0 ) {
+		p->lines[p->lhead] -= n;
+		if ( p->lines[p->lhead] == 0 ) {
+			p->lhead = ( p->lhead + 1 ) % PTY_LINES;
+			p->nlines--;
+		}
+	}
+	return n;
+}
+
 LOCAL INT slave_read( T_FILE *f, PTY *p, UB *d, SZ len )
 {
-	UD	start = 0, now;
-	INT	n, i, got = 0;
+	UD	start = 0, now, until;
+	INT	n, r;
 	ER	er;
+	T_FSWAITER w;
+	BOOL	waiting = FALSE;
 
 	er = background(p, TS_SIGTTIN);
 	if ( er < EX_OK ) {
@@ -854,61 +1094,56 @@ LOCAL INT slave_read( T_FILE *f, PTY *p, UB *d, SZ len )
 	}
 	(void)ts_get_mono(&start);
 	for ( ;; ) {
+		if ( waiting ) knl_fs_wait_arm(&w);
+		until = 0;
 		lock();
-		if ( p->hung ) {
+		n = slave_take(p, d, len);
+		if ( n >= 0 ) {
 			unlock();
-			return 0;
-		}
-		n = readable(p);
-		if ( n < 0 ) {				/* VEOF at the start of a line */
-			p->lhead = ( p->lhead + 1 ) % PTY_LINES;
-			p->nlines--;
-			unlock();
-			return 0;
-		}
-		if ( n > 0 ) {
-			BOOL canon = ( ( p->tio.c_lflag & T_ICANON ) != 0 );
-
-			if ( n > len ) n = (INT)len;
-			for ( i = 0; i < n; i++ ) {
-				d[i] = p->inq[p->inhead];
-				p->inhead = ( p->inhead + 1 ) % PTY_INQ;
-			}
-			p->inlen -= n;
-			if ( canon ) {
-				p->lines[p->lhead] -= n;
-				if ( p->lines[p->lhead] == 0 ) {
-					p->lhead = ( p->lhead + 1 ) % PTY_LINES;
-					p->nlines--;
-				}
-			}
-			unlock();
-			knl_fs_wake();
-			return n;
+			if ( n > 0 ) knl_fs_wake_q(&p->wq);
+			r = n;
+			break;
 		}
 		if ( ( p->tio.c_lflag & T_ICANON ) == 0 ) {
 			UINT	vmin = p->tio.c_cc[V_MIN], vtime = p->tio.c_cc[V_TIME];
 
 			if ( vmin == 0 && vtime == 0 ) {
 				unlock();
-				return got;
+				r = 0;
+				break;
 			}
 			if ( vmin == 0 ) {
 				(void)ts_get_mono(&now);
 				if ( ( now - start ) / 100000000ULL >= vtime ) {
 					unlock();
-					return 0;
+					r = 0;
+					break;
 				}
+				until = start + (UD)vtime * 100000000ULL;	/* VTIME, in tenths of a second */
 			}
 		}
 		unlock();
 		if ( ( f->oflags & FS_O_NONBLOCK ) != 0 ) {
-			return EX_AGAIN;
+			r = EX_AGAIN;
+			break;
 		}
-		if ( !knl_fs_wait_slice(PTY_SLICE) ) {
-			return EX_INTR;
+		if ( !waiting ) {
+			/* on the queue first, then looked at again */
+			if ( knl_fs_wait_begin(&w) < E_OK ) {
+				r = EX_NOMEM;
+				break;
+			}
+			(void)knl_fs_wait_add(&w, &p->wq);
+			waiting = TRUE;
+			continue;
+		}
+		if ( knl_fs_wait(&w, until) == EX_INTR ) {
+			r = EX_INTR;
+			break;
 		}
 	}
+	if ( waiting ) knl_fs_wait_end(&w);
+	return r;
 }
 
 /*
@@ -918,15 +1153,21 @@ LOCAL INT slave_read( T_FILE *f, PTY *p, UB *d, SZ len )
  */
 LOCAL void pty_tell( PTY *p )
 {
-	if ( knl_obedge_take(&p->out_edge) && p->no >= 0 && p->no < PTY_MAX && pts_ok[p->no] ) {
-		knl_obdev_post(&pts_u[p->no], 1, OB_E_CHANGE, NULL);
+	if ( knl_obedge_take(&p->out_edge) && p->pts_ok ) {
+		knl_obdev_post(&p->pts_u, PTS_MASTER, OB_E_CHANGE, NULL);
+	}
+	if ( knl_obedge_take(&p->in_edge) && p->pts_ok ) {
+		knl_obdev_post(&p->pts_u, PTS_SLAVE, OB_E_CHANGE, NULL);
 	}
 }
 
-LOCAL INT slave_write( T_FILE *f, PTY *p, CONST UB *s, SZ len )
+LOCAL INT slave_write( PTY *p, CONST UB *s, SZ len, BOOL nonblock )
 {
 	SZ	done = 0;
 	ER	er;
+	T_FSWAITER w;
+	BOOL	waiting = FALSE;
+	INT	r = 0;
 
 	if ( ( p->tio.c_lflag & T_TOSTOP ) != 0 ) {
 		er = background(p, TS_SIGTTOU);
@@ -935,10 +1176,12 @@ LOCAL INT slave_write( T_FILE *f, PTY *p, CONST UB *s, SZ len )
 	while ( done < len ) {
 		INT	room;
 
+		if ( waiting ) knl_fs_wait_arm(&w);
 		lock();
 		if ( p->hung ) {
 			unlock();
-			return ( done > 0 ) ? (INT)done : EX_IO;
+			r = EX_IO;
+			break;
 		}
 		room = PTY_OUTQ - p->outlen;
 		if ( room >= 2 ) {
@@ -960,25 +1203,41 @@ LOCAL INT slave_write( T_FILE *f, PTY *p, CONST UB *s, SZ len )
 			(void)dt_gettime(&p->mtime);
 			unlock();
 			pty_tell(p);
-			knl_fs_wake();
+			knl_fs_wake_q(&p->wq);
 			continue;
 		}
 		unlock();
-		if ( ( f->oflags & FS_O_NONBLOCK ) != 0 ) {
-			return ( done > 0 ) ? (INT)done : EX_AGAIN;
+		if ( nonblock ) {
+			r = EX_AGAIN;
+			break;
 		}
-		if ( !knl_fs_wait_slice(PTY_SLICE) ) {
-			return ( done > 0 ) ? (INT)done : EX_INTR;
+		if ( !waiting ) {
+			/* on the queue first, then looked at again */
+			if ( knl_fs_wait_begin(&w) < E_OK ) {
+				r = EX_NOMEM;
+				break;
+			}
+			(void)knl_fs_wait_add(&w, &p->wq);
+			waiting = TRUE;
+			continue;
+		}
+		if ( knl_fs_wait(&w, 0) == EX_INTR ) {
+			r = EX_INTR;
+			break;
 		}
 	}
-	return (INT)done;
+	if ( waiting ) knl_fs_wait_end(&w);
+	return ( done > 0 || r == 0 ) ? (INT)done : r;
 }
 
-LOCAL INT master_read( T_FILE *f, PTY *p, UB *d, SZ len )
+LOCAL INT master_read( PTY *p, UB *d, SZ len, BOOL nonblock )
 {
-	INT	n, i;
+	INT	n, i, r;
+	T_FSWAITER w;
+	BOOL	waiting = FALSE;
 
 	for ( ;; ) {
+		if ( waiting ) knl_fs_wait_arm(&w);
 		lock();
 		if ( p->outlen > 0 ) {
 			n = ( len < p->outlen ) ? (INT)len : p->outlen;
@@ -988,19 +1247,34 @@ LOCAL INT master_read( T_FILE *f, PTY *p, UB *d, SZ len )
 			}
 			p->outlen -= n;
 			unlock();
-			knl_fs_wake();
-			return n;
+			knl_fs_wake_q(&p->wq);
+			r = n;
+			break;
 		}
-		if ( ( f->oflags & FS_O_NONBLOCK ) != 0 ) {
+		if ( nonblock ) {
 			knl_obedge_arm(&p->out_edge);	/* nothing to read: told of what comes next */
 			unlock();
-			return EX_AGAIN;
+			r = EX_AGAIN;
+			break;
 		}
 		unlock();
-		if ( !knl_fs_wait_slice(PTY_SLICE) ) {
-			return EX_INTR;
+		if ( !waiting ) {
+			/* on the queue first, then looked at again */
+			if ( knl_fs_wait_begin(&w) < E_OK ) {
+				r = EX_NOMEM;
+				break;
+			}
+			(void)knl_fs_wait_add(&w, &p->wq);
+			waiting = TRUE;
+			continue;
+		}
+		if ( knl_fs_wait(&w, 0) == EX_INTR ) {
+			r = EX_INTR;
+			break;
 		}
 	}
+	if ( waiting ) knl_fs_wait_end(&w);
+	return r;
 }
 
 LOCAL INT master_write( PTY *p, CONST UB *s, SZ len )
@@ -1013,10 +1287,13 @@ LOCAL INT master_write( PTY *p, CONST UB *s, SZ len )
 	for ( i = 0; i < len; i++ ) {
 		input_byte(p, s[i], &so);
 	}
+	if ( readable(p) != 0 ) {
+		(void)knl_obedge_came(&p->in_edge);	/* told once the lock is let go (pty_tell) */
+	}
 	unlock();
 	pty_tell(p);
+	knl_fs_wake_q(&p->wq);
 	sig_send(&so);
-	knl_fs_wake();
 	return (INT)len;
 }
 
@@ -1032,7 +1309,7 @@ LOCAL INT dv_read( T_FILE *f, void *buf, SZ len )
 		for ( i = 0; i < len; i++ ) d[i] = 0;
 		return (INT)len;
 	  case DV_RANDOM:	return rnd_read(buf, len);
-	  case DV_MASTER:	return master_read(f, (PTY *)f->obj, d, len);
+	  case DV_MASTER:	return master_read((PTY *)f->obj, d, len, ( f->oflags & FS_O_NONBLOCK ) != 0);
 	  case DV_SLAVE:	return slave_read(f, (PTY *)f->obj, d, len);
 	  default:		return EX_ISDIR;
 	}
@@ -1046,9 +1323,69 @@ LOCAL INT dv_write( T_FILE *f, CONST void *buf, SZ len )
 	  case DV_RANDOM:	return (INT)len;
 	  case DV_FULL:		return EX_NOSPC;
 	  case DV_MASTER:	return master_write((PTY *)f->obj, (CONST UB *)buf, len);
-	  case DV_SLAVE:	return slave_write(f, (PTY *)f->obj, (CONST UB *)buf, len);
+	  case DV_SLAVE:	return slave_write((PTY *)f->obj, (CONST UB *)buf, len, ( f->oflags & FS_O_NONBLOCK ) != 0);
 	  default:		return EX_ISDIR;
 	}
+}
+
+/*
+ * Reading and writing at an offset (pread, pwrite): the devices whose
+ * bytes do not depend on where they are read (null, zero, full, random)
+ * take it as a read or write; a terminal has no offset (ESPIPE).
+ */
+LOCAL INT dv_prwv( T_FILE *f, CONST T_FSIOV *iov, INT cnt, BOOL wr )
+{
+	SZ	total = 0;
+	INT	i, r = 0;
+
+	if ( f->priv != DV_NULL && f->priv != DV_ZERO && f->priv != DV_FULL && f->priv != DV_RANDOM ) {
+		return EX_SPIPE;
+	}
+	for ( i = 0; i < cnt; i++ ) {
+		if ( iov[i].len == 0 ) continue;
+		r = wr ? dv_write(f, iov[i].base, iov[i].len) : dv_read(f, iov[i].base, iov[i].len);
+		if ( r < 0 ) break;
+		total += r;
+		if ( r < iov[i].len ) break;
+	}
+	return ( total > 0 || r >= 0 ) ? (INT)total : r;
+}
+
+LOCAL INT dv_preadv( T_FILE *f, CONST T_FSIOV *iov, INT cnt, UD off )	{ return dv_prwv(f, iov, cnt, FALSE); }
+LOCAL INT dv_pwritev( T_FILE *f, CONST T_FSIOV *iov, INT cnt, UD off )	{ return dv_prwv(f, iov, cnt, TRUE); }
+
+/*
+ * Under the lock: wait until the master has taken what was written
+ * (tcdrain, TCSETSW), or the master is gone. The lock is let go while
+ * it waits, and held again when it returns.
+ */
+LOCAL ER out_drain( PTY *p )
+{
+	T_FSWAITER w;
+	ER	er = EX_OK;
+
+	if ( p->outlen == 0 || p->hung ) {
+		return EX_OK;
+	}
+	unlock();
+	if ( knl_fs_wait_begin(&w) < E_OK ) {
+		lock();
+		return EX_NOMEM;
+	}
+	(void)knl_fs_wait_add(&w, &p->wq);
+	for ( ;; ) {
+		knl_fs_wait_arm(&w);
+		lock();
+		if ( p->outlen == 0 || p->hung ) break;
+		unlock();
+		if ( knl_fs_wait(&w, 0) == EX_INTR ) {
+			lock();
+			er = EX_INTR;
+			break;
+		}
+	}
+	knl_fs_wait_end(&w);
+	return er;
 }
 
 LOCAL ER dv_ioctl( T_FILE *f, UINT cmd, void *arg )
@@ -1070,11 +1407,16 @@ LOCAL ER dv_ioctl( T_FILE *f, UINT cmd, void *arg )
 		*(T_FSTERMIOS *)arg = p->tio;
 		break;
 	  case FS_IOC_TCSETSF:
-		in_flush(p);
+	  case FS_IOC_TCSETSW:
+		er = out_drain(p);		/* once what was written has been taken (unlocks while it waits) */
+		if ( er < EX_OK ) break;
+		if ( cmd == FS_IOC_TCSETSF ) in_flush(p);
 		/* FALLTHROUGH */
 	  case FS_IOC_TCSETS:
-	  case FS_IOC_TCSETSW:
 		tio_set(p, (CONST T_FSTERMIOS *)arg);
+		if ( readable(p) != 0 ) {
+			(void)knl_obedge_came(&p->in_edge);	/* a line being edited readable now */
+		}
 		break;
 	  case FS_IOC_GWINSZ:
 		*(T_FSWINSZ *)arg = p->ws;
@@ -1135,7 +1477,12 @@ LOCAL ER dv_ioctl( T_FILE *f, UINT cmd, void *arg )
 		}
 		break;
 	  case FS_IOC_GPTN:
-		*(INT *)arg = p->no;
+		/* the master's request: a slave is not asked which it is (ENOTTY, as Linux) */
+		if ( f->priv != DV_MASTER ) {
+			er = EX_NOTTY;
+		} else {
+			*(INT *)arg = p->no;
+		}
 		break;
 	  case FS_IOC_NREAD:
 		v = ( f->priv == DV_MASTER ) ? p->outlen : readable(p);
@@ -1147,14 +1494,20 @@ LOCAL ER dv_ioctl( T_FILE *f, UINT cmd, void *arg )
 		if ( v == 1 || v == 2 ) p->outhead = p->outlen = 0;
 		break;
 	  case FS_IOC_DRAIN:
+		er = out_drain(p);
+		break;
+	  case FS_IOC_SPTLCK:
+		/* the master's request; a slave is never locked: opened once ptmx gave its number */
+		if ( f->priv != DV_MASTER ) er = EX_NOTTY;
 		break;
 	  default:
 		er = EX_NOTTY;
 		break;
 	}
 	unlock();
+	pty_tell(p);
+	knl_fs_wake_q(&p->wq);
 	sig_send(&so);
-	knl_fs_wake();
 	return er;
 }
 
@@ -1186,6 +1539,17 @@ LOCAL UINT dv_poll( T_FILE *f, UINT events )
 	}
 }
 
+/* A waiter of fs_poll put on the terminal's queue; the other files of /dev never wait */
+LOCAL void dv_pollwait( T_FILE *f, UINT events, struct fs_waiter *w )
+{
+	PTY	*p = (PTY *)f->obj;
+
+	(void)events;
+	if ( p != NULL && ( f->priv == DV_MASTER || f->priv == DV_SLAVE ) ) {
+		(void)knl_fs_wait_add(w, &p->wq);
+	}
+}
+
 LOCAL void st_of( UINT kind, INT no, T_FSXSTAT *st )
 {
 	st->st.mode = ( kind == DV_DIR || kind == DV_PTSDIR ) ? ( FS_IFDIR | 0755 ) : ( FS_IFCHR | 0666 );
@@ -1196,15 +1560,95 @@ LOCAL void st_of( UINT kind, INT no, T_FSXSTAT *st )
 	st->rdev = ( kind == DV_SLAVE && no >= 0 ) ? 0x500 + (UINT)no : kind;
 }
 
+/*
+ * What stat tells of the device file u beyond what its object tells (the
+ * mode and owner are the object's protection): its number, the device's
+ * number, the size (0) and the time of the last change. The same for a path (stat) and
+ * for a descriptor opened by that path (fstat), as on Linux; a master
+ * opened through ptmx is the file ptmx. FALSE when u is not a device of
+ * this file.
+ */
+EXPORT BOOL knl_ttydev_st( CONST TS_UUID *u, T_FSXSTAT *st )
+{
+	T_FSXSTAT x;
+	UINT	kind;
+	INT	no;
+	PTY	*p;
+
+	if ( pty_mtxid <= 0 ) return FALSE;
+	knl_memset(&x, 0, sizeof(x));
+	lock();
+	if ( dv_which(u, &kind, &no) < EX_OK ) {
+		unlock();
+		return FALSE;
+	}
+	st_of(kind, no, &x);
+	p = ( kind == DV_SLAVE && no >= 0 ) ? pty_of(no) : NULL;
+	if ( p != NULL ) x.st.mtime = (UD)p->mtime;
+	unlock();
+	st->st.ino = x.st.ino;
+	st->st.size = 0;
+	st->st.mtime = x.st.mtime;
+	st->rdev = x.rdev;
+	return TRUE;
+}
+
+/* The device object an open file of this file was opened by: FALSE once a ptsN has gone */
+EXPORT BOOL knl_ttydev_uuid( T_FILE *f, TS_UUID *u )
+{
+	PTY	*p = (PTY *)f->obj;
+	BOOL	ok = FALSE;
+
+	if ( f->dir_sect >= 1 && f->dir_sect <= (UD)DV_NOBJS ) {
+		*u = dv_objs[f->dir_sect - 1].u;
+		return TRUE;
+	}
+	if ( p == NULL || pty_mtxid <= 0 ) return FALSE;
+	lock();
+	if ( p->pts_ok ) {
+		*u = p->pts_u;
+		ok = TRUE;
+	}
+	unlock();
+	return ok;
+}
+
+/*
+ * The path that names the device file an open file was opened by:
+ * "/dev/null", "/dev/ptmx" for a master, "/dev/ptsN" for a slave opened
+ * by its own name, "/dev/tty" for one opened as the caller's terminal.
+ */
+EXPORT ER knl_ttydev_name_of( T_FILE *f, char *path, INT max )
+{
+	UB	name[PTS_NAME_MAX];
+	CONST char *nm;
+	PTY	*p = (PTY *)f->obj;
+	INT	n, k;
+
+	if ( f->dir_sect >= 1 && f->dir_sect <= (UD)DV_NOBJS ) {
+		nm = dv_objs[f->dir_sect - 1].name;
+	} else if ( p != NULL && f->priv == DV_SLAVE ) {
+		pts_name(p->no, name);
+		nm = (CONST char *)name;
+	} else {
+		return EX_NOTSUP;
+	}
+	for ( k = 0; nm[k] != 0; k++ ) ;
+	if ( 5 + k >= max ) return EX_NAMETOOLONG;
+	knl_memcpy(path, "/dev/", 5);
+	for ( n = 0; n <= k; n++ ) path[5 + n] = nm[n];
+	return EX_OK;
+}
+
 LOCAL ER dv_fxstat( T_FILE *f, T_FSXSTAT *st )
 {
 	PTY	*p = (PTY *)f->obj;
+	TS_UUID	u;
 
-	st_of((UINT)f->priv, ( p != NULL ) ? p->no : -1, st);
-	if ( p != NULL ) {
-		st->st.mtime = (UD)p->mtime;
-		if ( f->priv == DV_MASTER ) st->st.ino = 0x100 + (UD)p->no;
-	}
+	st_of((UINT)f->priv, ( p != NULL && f->dir_sect == 0 ) ? p->no : -1, st);
+	if ( p != NULL ) st->st.mtime = (UD)p->mtime;
+	/* the numbers of the device file it was opened by, as stat of its path gives them */
+	if ( knl_ttydev_uuid(f, &u) ) (void)knl_ttydev_st(&u, st);
 	return EX_OK;
 }
 
@@ -1213,7 +1657,10 @@ EXPORT CONST T_FIMP knl_fimp_ttydev = {
 	.close    = dv_close,
 	.read     = dv_read,
 	.write    = dv_write,
+	.preadv   = dv_preadv,
+	.pwritev  = dv_pwritev,
 	.fxstat   = dv_fxstat,
 	.ioctl    = dv_ioctl,
 	.poll     = dv_poll,
+	.pollwait = dv_pollwait,
 };

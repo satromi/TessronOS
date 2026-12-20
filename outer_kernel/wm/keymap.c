@@ -316,7 +316,7 @@ EXPORT ER km_map_set( CONST UB *from, CONST UB *to, INT n )
 	UB	t[256];
 	INT	i;
 
-	if ( n < 0 || n > KM_MAP_MAX ) {
+	if ( n < 0 || n > KM_MAP_ALL ) {
 		return E_PAR;
 	}
 	knl_memset(t, 0, sizeof(t));
@@ -337,8 +337,8 @@ LOCAL CONST char	km_hex[] = "0123456789ABCDEF";
 
 EXPORT INT km_map_text( char *buf, INT max )
 {
-	UB	f[KM_MAP_MAX], t[KM_MAP_MAX];
-	INT	n = km_map_get(f, t, KM_MAP_MAX), i, k = 0;
+	UB	f[KM_MAP_ALL], t[KM_MAP_ALL];
+	INT	n = km_map_get(f, t, KM_MAP_ALL), i, k = 0;
 
 	for ( i = 0; i < n && k + 6 < max; i++ ) {
 		if ( k > 0 ) buf[k++] = ',';
@@ -361,10 +361,11 @@ LOCAL INT hexval( char c )
 
 EXPORT void km_map_parse( CONST char *s )
 {
-	UB	f[KM_MAP_MAX], t[KM_MAP_MAX];
+	UB	f[KM_MAP_ALL], t[KM_MAP_ALL];
 	INT	n = 0, d[4], i;
 
-	while ( s != NULL && *s != 0 && n < KM_MAP_MAX ) {
+	/* every pair the line has: a key given twice is given what it is given last */
+	while ( s != NULL && *s != 0 && n < KM_MAP_ALL ) {
 		for ( i = 0; i < 4; i++ ) d[i] = hexval(s[i]);
 		if ( d[0] < 0 || d[1] < 0 || d[2] < 0 || d[3] < 0 ) {
 			break;
@@ -409,7 +410,7 @@ EXPORT ER km_set_kana( INT layout )
 
 EXPORT ER km_map_save( void )
 {
-	char	s[CF_VAL_MAX];
+	char	s[KM_MAP_ALL * 5 + 1];		/* every key: four digits and a comma each */
 
 	(void)km_map_text(s, sizeof(s));
 	return wm_dev_conf_put("KBMAP", s);
@@ -472,7 +473,48 @@ EXPORT ER km_get( T_KMSTATE *st )
 	return E_OK;
 }
 
+EXPORT ER km_getv( T_KMSTATEV *st )
+{
+	if ( st == NULL ) {
+		return E_PAR;
+	}
+	knl_memset(st, 0, sizeof(*st));
+	st->latin = km_latin();
+	st->kana = km_kana();
+	st->us = (BOOL)( wm_num(LK_KBD_US, 0) != 0 );
+	st->nmap = km_map_get(st->from, st->to, KM_MAP_ALL);
+	return E_OK;
+}
+
 EXPORT ER km_set( CONST T_KMSTATE *st, UINT what )
+{
+	T_KMSTATEV	*v;
+	ER		er;
+
+	if ( st == NULL ) {
+		return E_PAR;
+	}
+	if ( ( what & KM_SET_MAP ) != 0 && ( st->nmap < 0 || st->nmap > KM_MAP_MAX ) ) {
+		return E_PAR;
+	}
+	v = (T_KMSTATEV *)Kcalloc(1, sizeof(T_KMSTATEV));
+	if ( v == NULL ) {
+		return E_NOMEM;
+	}
+	v->latin = st->latin;
+	v->kana = st->kana;
+	v->us = st->us;
+	v->nmap = st->nmap;
+	if ( st->nmap > 0 ) {
+		knl_memcpy(v->from, st->from, (SZ)st->nmap);
+		knl_memcpy(v->to, st->to, (SZ)st->nmap);
+	}
+	er = km_setv(v, what);
+	Kfree(v);
+	return er;
+}
+
+EXPORT ER km_setv( CONST T_KMSTATEV *st, UINT what )
 {
 	INT	i;
 	ER	er = E_OK;
@@ -488,7 +530,7 @@ EXPORT ER km_set( CONST T_KMSTATE *st, UINT what )
 		return E_PAR;
 	}
 	if ( ( what & KM_SET_MAP ) != 0 ) {
-		if ( st->nmap < 0 || st->nmap > KM_MAP_MAX ) {
+		if ( st->nmap < 0 || st->nmap > KM_MAP_ALL ) {
 			return E_PAR;
 		}
 		for ( i = 0; i < st->nmap; i++ ) {

@@ -18,6 +18,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -27,9 +28,7 @@
 #include "sysdepend.h"
 
 IMPORT BOOL	knl_acpi_os_alone;	/* acpi_os.c */
-
-/* Time for the other processors to take the stop and halt */
-#define PARK_US		10000
+IMPORT INT	knl_stop_others( void );	/* smp.c */
 
 EXPORT void knl_startup_hw( void )
 {
@@ -43,13 +42,14 @@ EXPORT void knl_startup_hw( void )
  * and the sleep registers are written. A processor stops only where its
  * interrupts are on, never inside a spinlock, so what the interpreter
  * waits on afterwards is at most a semaphore a stopped task held, which
- * knl_acpi_os_alone takes as free.
+ * knl_acpi_os_alone takes as free. The stopped processors are counted
+ * (knl_stop_others); one that does not take the stop is stopped by an
+ * NMI, wherever it is, and one that does not stop even then is recorded.
  */
 LOCAL void alone( void )
 {
 	disint();
-	knl_send_ipi_others(SGI_STOP);
-	WaitUsec(PARK_US);
+	(void)knl_stop_others();
 	knl_acpi_os_alone = TRUE;
 }
 
@@ -57,7 +57,7 @@ LOCAL void alone( void )
 EXPORT void knl_shutdown_hw( void )
 {
 	alone();
-	tm_putstring((UB*)"\n<< TessronOS: system off >>\n");
+	DLOG(SYS, (UB*)"\n<< TessronOS: system off >>\n");
 	(void)knl_acpica_poweroff();
 	(void)knl_acpi_poweroff();
 	tm_putstring((UB*)"TessronOS: the machine did not turn off (S5 refused or no \\_S5)\n");

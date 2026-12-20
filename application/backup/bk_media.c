@@ -17,7 +17,10 @@
  *	only, and let go when the work is done. The boot disk is always
  *	there: the system mounts it for itself and its device object is
  *	the system's alone, so its files are reached where the system has
- *	it in the file layer, without asking for the device. The person is
+ *	it in the file layer, without asking for the device. Only an
+ *	administrator reads or writes there (design 7.2), so a person
+ *	who is not is asked for the administrator's password when it is
+ *	opened, and the rights are given back when it is let go. The person is
  *	shown each by its device object's name, never by the place the
  *	file layer has mounted it at. Beside the media, a volume may be a
  *	real object of its own.
@@ -156,9 +159,15 @@ EXPORT INT bk_media_list( BKMEDIA **p_m )
 EXPORT ER bk_media_open( BKMEDIA *m, BOOL write )
 {
 	static const TS_UUID zero;
+	T_FSSTAT st;
 	ER	er;
 
 	if ( m->kind != BK_MED_DIR || m->mounted ) return E_OK;
+	if ( m->boot && !m->adm && fs_statvfs(m->dir, &st) == EX_ACCES ) {
+		er = ts_admin_ask("起動ディスクの読み書き", NULL);
+		if ( er < E_OK ) return er;
+		m->adm = TRUE;
+	}
 	if ( m->boot || memcmp(&m->obj, &zero, sizeof(zero)) == 0 ) {
 		return E_OK;			/* a place of the file layer's (the boot disk's, or a batch's) */
 	}
@@ -188,6 +197,10 @@ EXPORT void bk_media_close( BKMEDIA *m )
 	}
 	if ( m->key > 0 ) ob_cls_obj(m->key);
 	m->key = 0;
+	if ( m->adm ) {
+		(void)ob_end_adm();
+		m->adm = FALSE;
+	}
 }
 
 /*

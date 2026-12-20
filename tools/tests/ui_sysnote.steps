@@ -1,0 +1,38 @@
+# システムの知らせ (design 11.28.1), for tools/ui_run.py: a notice given in the kernel
+# (knl_sys_note, as a driver gives one) is shown as a notice of the desktop's, its band
+# 「システム からの通知」; given again under the same key it takes the place of the one
+# shown (one window still), and an SN_ERROR one stays until it is closed.
+logmark
+sysnote 2 ut.sysnote 試験: ディスクに書き込めません
+expectsince shown: 試験: ディスクに書き込めません
+win システム からの通知
+shot sysnote_shown
+sysnote 2 ut.sysnote 試験: ディスクに書き込めません(2回目)
+wait 1000
+nwin システム からの通知
+want ok 1
+# SN_ERROR: still there after the 10 seconds a notice is otherwise shown
+wait 11000
+nwin システム からの通知
+want ok 1
+shot sysnote_replaced
+# 〈閉じる〉: gone
+click 1220 152
+wait 500
+nwin システム からの通知
+want ok 0
+# 〈開く〉 of a notice about a device object: the page of システム環境設定 its applist names (画面)
+logmark
+sysnoteo 01a0d680-3aa9-7d84-936e-21fa0c57b84d 1 ut.disp 試験: 画面を点けられません
+expectsince shown: 試験: 画面を点けられません
+click 1137 152
+waitwin システム環境設定 30
+shot sysnote_open_device
+# 〈開く〉 of a notice about a program object: the program started (ネットワーク設定)
+logmark
+sysnoteo 01a0d8c4-52b5-7a41-8c61-2d7e9f0a1b31 1 ut.net 試験: Wi-Fi のパスワードが違います
+expectsince shown: 試験: Wi-Fi のパスワードが違います
+click 1137 152
+waitwin ネットワーク設定 30
+shot sysnote_open_program
+absent !OACV!

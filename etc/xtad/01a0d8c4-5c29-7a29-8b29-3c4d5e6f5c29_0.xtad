@@ -1,0 +1,65 @@
+<tad version="1.0" encoding="UTF-8" filename="このマシンの情報を見る">
+<document>
+<p>// このマシンの情報を見る</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>システムのデバイスと画面のデバイスを読んで、機種、プロセッサの数、</p>
+<p>//<tab/>メモリの大きさと空き、画面のモード、温度(読めるマシンだけ)を</p>
+<p>//<tab/>パネルで知らせます。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身をダブルクリックします。</p>
+<p>//</p>
+<p>// 必要な権限: device(デバイスの実身を読む)</p>
+<p>//<tab/>デバイスを読む台本は、tessronos.tacl.needs に device を宣言します。</p>
+<p>//<tab/>宣言しない台本のプロセスはデバイスから閉じ出され、読むと DeniedError に</p>
+<p>//<tab/>なります。読むだけなら、動かすときに許可を尋ねるパネルは出ません。</p>
+<p>//<tab/>デバイスに書く台本や、カメラとマイクを使う台本は、初めて使うときに</p>
+<p>//<tab/>デバイスごとに「台本「名前」はデバイス「名前」を書き換えます(使います)」</p>
+<p>//<tab/>と尋ねます。</p>
+<p></p>
+<p>import { system, display } from 'btron:dev';</p>
+<p>import { tell, message } from 'btron:desk';</p>
+<p></p>
+<p>// 「キー&lt;タブ&gt;値」の行の並びを、キーから値を引けるものにする</p>
+<p>function table(text) {</p>
+<p><tab/>const t = {};</p>
+<p><tab/>for (const line of String(text || '').split('\n')) {</p>
+<p><tab/><tab/>const m = /^\s*(\S+)\s+(.*?)\s*$/.exec(line);</p>
+<p><tab/><tab/>if (m) t[m[1]] = m[2];</p>
+<p><tab/>}</p>
+<p><tab/>return t;</p>
+<p>}</p>
+<p></p>
+<p>// 読めないレコードは空にする(マシンによってないものがある)</p>
+<p>function read(dev, rec) {</p>
+<p><tab/>try {</p>
+<p><tab/><tab/>return dev ? table(dev.text(rec)) : {};</p>
+<p><tab/>} catch (e) {</p>
+<p><tab/><tab/>return {};</p>
+<p><tab/>}</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const sys = system;</p>
+<p><tab/>const info = read(sys, 1);</p>
+<p><tab/>const heat = read(sys, 9);</p>
+<p><tab/>const screen = read(display, 1);</p>
+<p></p>
+<p><tab/>const model = info.BOARD || info.CPU || '不明な機種';</p>
+<p><tab/>const cpus = info.CPUS || info.CPU_CORES || '?';</p>
+<p><tab/>const mem = info.MEMORY_MB ? `メモリ ${info.MEMORY_MB} MB` + (info.FREE_MB ? `(空き ${info.FREE_MB} MB)` : '') : '';</p>
+<p><tab/>const mode = screen.MODE || screen.WIDTH &amp;&amp; `${screen.WIDTH}x${screen.HEIGHT}` || '';</p>
+<p><tab/>// 温度を読めないマシン(仮想マシンなど)では数でない値が入る</p>
+<p><tab/>const num = (v) =&gt; (/^-?\d+(\.\d+)?$/.test(String(v)) ? Number(v) : NaN);</p>
+<p><tab/>const temp = !isNaN(num(heat.TEMPERATURE_MC)) ? `${(num(heat.TEMPERATURE_MC) / 1000).toFixed(1)}℃`</p>
+<p><tab/><tab/>: !isNaN(num(heat.TEMPERATURE)) ? `${num(heat.TEMPERATURE)}℃` : '';</p>
+<p></p>
+<p><tab/>message(`${model}: プロセッサ ${cpus}`);</p>
+<p><tab/>await tell(String(model).slice(0, 40),</p>
+<p><tab/><tab/>   [`プロセッサ ${cpus}`, mem].filter(Boolean).join('、'),</p>
+<p><tab/><tab/>   [mode &amp;&amp; `画面 ${mode}`, temp &amp;&amp; `温度 ${temp}`].filter(Boolean).join('、') || '画面と温度の情報はありません');</p>
+<p><tab/>return { model, cpus, memory: info.MEMORY_MB || null, free: info.FREE_MB || null, mode, temp };</p>
+<p>}</p>
+</document>
+</tad>

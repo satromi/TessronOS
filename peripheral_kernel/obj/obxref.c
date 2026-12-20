@@ -52,6 +52,7 @@
 #include <ts/tsfsck.h>
 #include <ts/uuid.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 #define XR_VOLS		64		/* native volumes matched at once */
 #define XR_TAKE		64		/* queued changes taken at once */
@@ -422,7 +423,7 @@ EXPORT ER knl_obxref_move( CONST TS_UUID *hvol, CONST TS_UUID *host, CONST TS_UU
 	tk_unl_mtx(xr_mtx);
 	xr_free(x);
 	if ( er < E_OK && er != E_PAR ) {
-		tm_printf((UB *)"ob: link from another volume not recorded (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: link from another volume not recorded (%d)\n", (INT)er);
 	}
 	return er;
 }
@@ -570,14 +571,14 @@ LOCAL ER sync_pair( ID hv, CONST TS_UUID *hu, ID tv )
 		}
 		if ( er >= E_OK ) er = links_of(hv, hu, tv, want);
 		if ( er == E_LIMIT ) {
-			tm_printf((UB *)"ob: more links from another volume than one record says\n");
+			DLOG(OB, (UB *)"ob: more links from another volume than one record says\n");
 			er = E_OK;
 		}
 	}
 	if ( er >= E_OK && !same_tab(now, want) ) {
 		if ( is_zero(&obj) ) er = rec_obj(tv, TRUE, &obj);
 		if ( er >= E_OK ) er = rec_store(tv, &obj, want);
-		tm_printf((UB *)"ob: links from another volume put right (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: links from another volume put right (%d)\n", (INT)er);
 	}
 	xr_free(now);
 	xr_free(want);

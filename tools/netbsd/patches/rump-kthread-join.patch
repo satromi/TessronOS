@@ -18,7 +18,7 @@ thread woken in a wait takes its mutex again before its virtual
 processor, and one waiting for a spin mutex keeps its processor.
 
 Applied by tools/netbsd/build.sh to a copy of the file
-(docs/tessronos/09-network.md 9.1); NetBSD's tree is not changed.
+(docs/design/09-network.md 9.1); NetBSD's tree is not changed.
 
 --- a/sys/rump/librump/rumpkern/threads.c
 +++ b/sys/rump/librump/rumpkern/threads.c

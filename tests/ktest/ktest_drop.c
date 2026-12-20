@@ -803,6 +803,8 @@ LOCAL void test_backup( void )
 	pid = start(SYSDEF_PROG_BACKUP, "backup: ready", "バックアップ", &win, &wid);
 	KT_ASSERT(pid > 0 && wid > 0);
 	if ( pid <= 0 || wid <= 0 ) return;
+	/* the volume is a file on /boot, the administrators' (design 7.2): the rights, as when the password was typed */
+	KT_ASSERT_ER(knl_ob_adm_give(pid, 0), E_OK);
 
 	pos = log_now();
 	link_at(L1_LEFT, L1_TOP, &x0, &y0);
@@ -830,7 +832,7 @@ LOCAL void test_backup( void )
 	 */
 	{
 		static T_BKARG	a;
-		TS_UUID		pu, got[8];
+		TS_UUID		got[8];
 		UB		*x = NULL;
 		SZ		size = 0;
 		T_PSTS		psts;
@@ -843,17 +845,16 @@ LOCAL void test_backup( void )
 		a.obj = cab0;
 		knl_strcpy((char *)a.path, BKP_FILE);
 		{
-			T_OBCRE	c;
+			/* started as a program of the system's, which reaches /boot */
+			T_CPRC	cp;
 
-			knl_memset(&c, 0, sizeof(c));
-			c.type = OB_T_PROCESS;
-			c.prog = prog;
-			c.arg = &a;
-			c.argsz = sizeof(a);
+			knl_memset(&cp, 0, sizeof(cp));
+			cp.prcatr = TS_PRC_SYSTEM;
+			cp.arg = &a;
+			cp.argsz = sizeof(a);
 			pos = log_now();
-			KT_ASSERT_ER(ob_cre_obj(&c, &pu), E_OK);
+			p2 = ts_cre_prc_obj(knl_obfile_vol_of(&prog), &prog, &cp);
 		}
-		p2 = knl_prc_of_uuid(&pu);
 		psts.exitcd = -1;
 		KT_ASSERT(p2 > 0 && ts_wai_prc(p2, &psts, 60000) >= E_OK);
 		KT_ASSERT_EQ(psts.exitcd, 0);
@@ -1510,6 +1511,7 @@ LOCAL void fig_close( CONST char *name )
 #define DOC_PROG	"01a0d6d1-08d1-781f-8f58-35c45aeacef9"	/* 基本文章編集 */
 
 LOCAL void unpack_fat( BOOL doc );
+LOCAL INT fig_open( CONST TS_UUID *fig, CONST char *name );
 
 LOCAL void test_unpack_fat( void )
 {
@@ -1585,11 +1587,8 @@ LOCAL void unpack_fat( BOOL doc )
 			tk_dly_tsk(200);
 		}
 	} else {
-		KT_ASSERT_ER(ask_open(&fig), E_OK);
-		for ( i = 0; i < 30 && fwid <= 0; i++ ) {
-			fwid = window_showing(&fig);
-			if ( fwid <= 0 ) tk_dly_tsk(100);
-		}
+		/* opened to the end, its tool panel up: a panel coming up later is taken for the question */
+		fwid = fig_open(&fig, "KT解凍先");
 	}
 	KT_ASSERT(fwid > 0);
 	pid = start_on(SYSDEF_PROG_ARCHIVE, &arc, "archive: ready book", UNP_TITLE, &win, &wid);

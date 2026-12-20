@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the host side TSFS tools on volumes of version 5 (design 7.3),
-and of the conversion from version 4.
+and of the conversion from version 4 (to the newest version, 6).
 
     python3 tools/tests/test_tsfs_v5.py [-v] [TestCase ...]
 
@@ -30,8 +30,8 @@ from tsfs_py import obj as objmod                                # noqa: E402
 from tsfs_py import repair, transfer                             # noqa: E402
 from tsfs_py.check import Checker                                # noqa: E402
 from tsfs_py.journal import Journal                              # noqa: E402
-from tsfs_py.layout import (COMPAT_CONVREQ, INCOMPAT_FMT5, VERSION5,  # noqa: E402
-                            V4_META_MAX)
+from tsfs_py.layout import (COMPAT_CONVREQ, INCOMPAT_FMT5, INCOMPAT_FMT6,  # noqa: E402
+                            VERSION6, V4_META_MAX)
 from tsfs_py.obj import (F_ORPHAN, F_SPARE, FORM_RUN, FORM_TREE,  # noqa: E402
                          FORM_TREEN, FORM_TRIM, OB_META, OB_NPLACE, OB_NRES,
                          OB_PLACE, OB_RES, ObjectBlock, Place)
@@ -188,8 +188,9 @@ class TestMake(Base):
     def test_default_versions(self):
         src = self.p("src")
         make_set(src)
-        other = 9 - MAKE_FORMAT
-        for fmt, env, want in ((None, None, 5), (4, None, 4), (5, None, 5),
+        other = 4 if MAKE_FORMAT != 4 else 5
+        for fmt, env, want in ((None, None, 6), (4, None, 4), (5, None, 5),
+                               (6, None, 6),
                                (None, {"MAKELEVEL": "1"}, MAKE_FORMAT),
                                (None, {"MAKELEVEL": "1", "TSFS_FORMAT": str(other)}, other),
                                (None, {"TSFS_FORMAT": "4"}, 4)):
@@ -198,7 +199,8 @@ class TestMake(Base):
             self.assertEqual(code, 0, text)
             with Volume.open(BlockImage(img)) as vol:
                 self.assertEqual(vol.sb.version, want, (fmt, env))
-                self.assertEqual(bool(vol.sb.incompat & INCOMPAT_FMT5), want == 5)
+                self.assertEqual(bool(vol.sb.incompat & INCOMPAT_FMT5), want >= 5)
+                self.assertEqual(bool(vol.sb.incompat & INCOMPAT_FMT6), want == 6)
             self.assertClean(img)
             os.remove(img)
 
@@ -540,8 +542,9 @@ class TestConvert(Base):
         rep = self.assertClean(img)
         self.assertEqual(rep["warnings"], [])
         with Volume.open(BlockImage(img)) as vol:
-            self.assertEqual(vol.sb.version, VERSION5)
+            self.assertEqual(vol.sb.version, VERSION6)
             self.assertTrue(vol.sb.incompat & INCOMPAT_FMT5)
+            self.assertTrue(vol.sb.incompat & INCOMPAT_FMT6)
             self.assertFalse(vol.sb.compat & COMPAT_CONVREQ)
             self.assertEqual(vol.journal.head_version, 5)
         after = export_files(img, self.p("after"))
@@ -562,7 +565,7 @@ class TestConvert(Base):
         self.converted(img, before)
         code, text = run("tsfs-convert", img)
         self.assertEqual(code, 0, text)
-        self.assertIn("version 5 already", text)
+        self.assertIn("version 6 already", text)
 
     def test_steps(self):
         for step, v5 in (("2", False), ("3", False), ("4", False), ("5a", True),

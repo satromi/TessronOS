@@ -13,7 +13,7 @@
  *	BCD or binary, the hour in 12 or 24 hour form, as register B says;
  *	the century is in the register the FADT names, or taken as 20 when
  *	there is none. A read is taken twice to the same value, outside an
- *	update.
+ *	update, under cmos_lock.
  *
  *	What the registers say is a wall clock: the local time on a PC that
  *	Windows keeps, or UTC. knl_rtc_read and knl_rtc_write deal in UTC
@@ -34,6 +34,18 @@
 
 #define CMOS_ADDR	0x70
 #define CMOS_DATA	0x71
+
+/*
+ * The CMOS is an index written to 70h and the register then read or
+ * written at 71h: two processors, or an interrupt between the two, would
+ * take each other's register. Every pair, and a whole reading or writing
+ * of the clock, is made under cmos_lock with the interrupts off (the
+ * callers: the system time set, the calendar, the sleep). The index is
+ * written with bit 7 clear, which leaves the NMI enabled; no NMI handler
+ * touches the CMOS (it could not take the lock), so the index an NMI
+ * finds stays the one written here.
+ */
+LOCAL T_SPLOCK	cmos_lock;
 
 LOCAL UB cmos_rd( UB reg )
 {
@@ -95,9 +107,6 @@ LOCAL void read_raw( T_CMOSTM *t )
 {
 	UB	c = knl_acpi.century;
 
-	while ( ( cmos_rd(0x0a) & 0x80 ) != 0 ) {
-		;			/* an update is under way */
-	}
 	t->sec = cmos_rd(0x00);
 	t->min = cmos_rd(0x02);
 	t->hour = cmos_rd(0x04);
@@ -113,19 +122,34 @@ EXPORT ER knl_rtc_read_wall( D *p_wall )
 	T_CMOSTM	a, b;
 	UB		regb;
 	INT		i, pm, year;
+	UINT		s;
 
-	for ( i = 0; i < 10; i++ ) {
+	/*
+	 * Update in progress (register A bit 7) is set 244us before an update
+	 * and stays up to 2ms: while it is set the lock is let go and the
+	 * reading tried again 1ms later. Clear, the registers stay as they are
+	 * for longer than the two readings take, which are compared all the
+	 * same.
+	 */
+	for ( i = 0; i < 20; i++ ) {
+		ISpinLock(&cmos_lock, &s);
+		if ( ( cmos_rd(0x0a) & 0x80 ) != 0 ) {
+			ISpinUnlock(&cmos_lock, &s);
+			WaitUsec(1000);
+			continue;
+		}
 		read_raw(&a);
 		read_raw(&b);
+		regb = cmos_rd(0x0b);
+		ISpinUnlock(&cmos_lock, &s);
 		if ( a.sec == b.sec && a.min == b.min && a.hour == b.hour && a.day == b.day
 		  && a.mon == b.mon && a.year == b.year && a.cent == b.cent ) {
 			break;
 		}
 	}
-	if ( i == 10 ) {
+	if ( i == 20 ) {
 		return E_IO;
 	}
-	regb = cmos_rd(0x0b);
 	pm = ( a.hour & 0x80 ) != 0;
 	a.hour &= 0x7f;
 	if ( ( regb & 0x04 ) == 0 ) {		/* BCD */
@@ -155,8 +179,9 @@ EXPORT ER knl_rtc_write_wall( D wall )
 {
 	UD	sec = ( wall > 0 ) ? (UD)wall : 0;
 	INT	y, m, d, s = (INT)( sec % 86400 );
-	UB	regb = cmos_rd(0x0b);
+	UB	regb;
 	INT	v[7], i;
+	UINT	imask;
 	static const UB	reg[6] = { 0x00, 0x02, 0x04, 0x07, 0x08, 0x09 };
 
 	civil_from_days((D)( sec / 86400 ), &y, &m, &d);
@@ -167,6 +192,8 @@ EXPORT ER knl_rtc_write_wall( D wall )
 	v[4] = m;
 	v[5] = y % 100;
 	v[6] = y / 100;
+	ISpinLock(&cmos_lock, &imask);
+	regb = cmos_rd(0x0b);
 	cmos_wr(0x0b, regb | 0x80);		/* updates held off while it is written */
 	for ( i = 0; i < 6; i++ ) {
 		INT	x = v[i];
@@ -184,6 +211,7 @@ EXPORT ER knl_rtc_write_wall( D wall )
 		cmos_wr(knl_acpi.century, (UB)( ( ( regb & 0x04 ) == 0 ) ? tobcd(v[6]) : v[6] ));
 	}
 	cmos_wr(0x0b, regb & ~0x80);
+	ISpinUnlock(&cmos_lock, &imask);
 	return E_OK;
 }
 
@@ -234,41 +262,6 @@ EXPORT void knl_rtc_shift( D sec )
 	knl_real_time_ofs += sec * (D)NS_PER_SEC;
 	KLK_UNMISC();
 	END_CRITICAL_SECTION;
-}
-
-/*
- * The alarm, in sec seconds from the clock now (under a day): written in
- * the form register B says, with the alarm's interrupt enabled. The ACPI
- * RTC event (PM1's RTC_STS and RTC_EN) takes it from there.
- */
-EXPORT ER knl_rtc_alarm_in( UINT sec )
-{
-	D	wall;
-	ER	er = knl_rtc_read_wall(&wall);
-	UB	regb;
-	INT	s, m, h, t;
-
-	if ( er < E_OK ) return er;
-	t = (INT)( ( wall + (D)sec ) % 86400 );
-	s = t % 60;
-	m = t / 60 % 60;
-	h = t / 3600;
-	regb = cmos_rd(0x0b);
-	if ( ( regb & 0x02 ) == 0 ) {
-		return E_NOSPT;			/* a 12 hour clock: nothing here keeps one */
-	}
-	if ( ( regb & 0x04 ) == 0 ) {		/* BCD */
-		s = ( s / 10 ) << 4 | ( s % 10 );
-		m = ( m / 10 ) << 4 | ( m % 10 );
-		h = ( h / 10 ) << 4 | ( h % 10 );
-	}
-	cmos_wr(0x0b, regb & (UB)~0x20);
-	cmos_wr(0x01, (UB)s);
-	cmos_wr(0x03, (UB)m);
-	cmos_wr(0x05, (UB)h);
-	(void)cmos_rd(0x0c);			/* the alarm's flag cleared */
-	cmos_wr(0x0b, regb | 0x20);
-	return E_OK;
 }
 
 #endif /* X64 */

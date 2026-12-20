@@ -9,7 +9,7 @@
 
 /*
  *	pm.c (x64 PC)
- *	The machine asleep (docs/tessronos/03-platform.md 3.10.11).
+ *	The machine asleep (docs/design/03-platform.md 3.10.11).
  *
  *	One task, on the boot processor, runs a sleep from start to end, so
  *	that it is the same task that takes a driver's locks and lets them
@@ -40,6 +40,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -50,6 +51,8 @@
 #include <ts/pcie.h>
 #include <ts/fs.h>
 #include <ts/pm.h>
+#include <ts/sysnote.h>
+#include "tstdlib.h"
 #include "sysdepend.h"
 #include "../acpi/acpi.h"
 #include "../cpu/core/x86_64/cpu_task.h"
@@ -62,7 +65,6 @@ IMPORT UW	knl_xsave_size;
 IMPORT BOOL	knl_xsave_on;
 IMPORT void	knl_bootlog_final( CONST char *why );
 IMPORT ER	knl_rtc_read( UD *p_sec );
-IMPORT ER	knl_rtc_alarm_in( UINT sec );		/* rtc.c */
 IMPORT void	knl_vtd_again( void );			/* vtd.c */
 IMPORT INT	knl_acpica_sleep_caps( void );		/* acpica_sleep.c */
 IMPORT void	knl_acpica_lps0_constraints( void );
@@ -72,7 +74,6 @@ IMPORT INT	knl_acpica_s3_prep( unsigned long long vector );
 IMPORT INT	knl_acpica_s3_enter( void );
 IMPORT void	knl_acpica_s3_leave_prep( void );
 IMPORT void	knl_acpica_s3_leave( void );
-IMPORT void	knl_acpica_rtc_event( void (*fn)( void ) );
 IMPORT INT	knl_acpica_tts( INT state );
 IMPORT void	knl_apic_sleep_quiet( void );		/* apic.c */
 IMPORT void	knl_apic_wake_init( void );
@@ -106,19 +107,39 @@ LOCAL BOOL	pm_set_by_user = FALSE;		/* the machine's settings were read */
 
 /* ---------------------------------------------------------------- the drivers */
 
-#define PM_DEV_MAX	32
-
-LOCAL CONST T_PMDEV	*pm_dev[PM_DEV_MAX];
-LOCAL INT		pm_ndev = 0;
-LOCAL BOOL		pm_dev_ok[PM_DEV_MAX];
+/*
+ * The drivers told of a sleep, as many as register, in their order: the
+ * tables double when they are full. A driver registers as it starts, and
+ * a sleep reads them only after every driver has started.
+ */
+LOCAL CONST T_PMDEV	**pm_dev = NULL;
+LOCAL INT		pm_ndev = 0, pm_cap = 0;
+LOCAL BOOL		*pm_dev_ok = NULL;
 
 EXPORT ER ts_pm_register( CONST T_PMDEV *ops )
 {
 	INT	i, at;
 
-	if ( pm_ndev >= PM_DEV_MAX ) {
-		tm_printf((UB *)"pm: no room for the driver %s: it will not be told of a sleep\n", ops->name);
-		return E_LIMIT;
+	if ( pm_ndev >= pm_cap ) {
+		INT		cap = ( pm_cap > 0 ) ? pm_cap * 2 : 32;
+		CONST T_PMDEV	**nd = (CONST T_PMDEV **)Kmalloc(sizeof(T_PMDEV *) * (SZ)cap);
+		BOOL		*nok = (BOOL *)Kcalloc((SZ)cap, sizeof(BOOL));
+
+		if ( nd == NULL || nok == NULL ) {
+			if ( nd != NULL ) Kfree((void *)nd);
+			if ( nok != NULL ) Kfree(nok);
+			DLOG(SYS, (UB *)"pm: no memory for the driver %s: it will not be told of a sleep\n", ops->name);
+			return E_NOMEM;
+		}
+		for ( i = 0; i < pm_ndev; i++ ) {
+			nd[i] = pm_dev[i];
+			nok[i] = pm_dev_ok[i];
+		}
+		if ( pm_dev != NULL ) Kfree((void *)pm_dev);
+		if ( pm_dev_ok != NULL ) Kfree(pm_dev_ok);
+		pm_dev = nd;
+		pm_dev_ok = nok;
+		pm_cap = cap;
 	}
 	for ( at = 0; at < pm_ndev && pm_dev[at]->order <= ops->order; at++ ) ;
 	for ( i = pm_ndev; i > at; i-- ) pm_dev[i] = pm_dev[i - 1];
@@ -134,7 +155,13 @@ EXPORT ER ts_pm_register( CONST T_PMDEV *ops )
 #define PCI_CAP_PCIE	0x10
 #define PCI_CAP_MSIX	0x11
 
-#define MSIX_ENTRIES_MAX 64
+/*
+ * The MSI-X table's size is the 11 bits of its control (PCIe 3.0 7.7):
+ * 2048 entries at most, each saved whole. A function's copy is made as
+ * large as its table, and the copies of the functions as many as there
+ * are now (a function added since the last sleep gets its place).
+ */
+#define MSIX_TABLE_ENTRY	16		/* bytes of an entry */
 
 typedef struct {
 	T_PCIDEV	d;
@@ -143,13 +170,13 @@ typedef struct {
 	UW		exp[13];
 	UW		msix_ctl;
 	UW		*msix_tab;	/* the table's words, when in use */
-	INT		msix_n;
+	INT		msix_n, msix_room;
 	UB		pm, msi_cap, exp_cap, msix_cap;
 	BOOL		d3;
 } PCISAVE;
 
 LOCAL PCISAVE	*pci_save = NULL;
-LOCAL INT	pci_nsave = 0;
+LOCAL INT	pci_nsave = 0, pci_room = 0;
 
 #define CFG_RD(s, off, w)	ts_pcie_cfg_read((s)->d.bus, (s)->d.dev, (s)->d.fn, (off), (w))
 #define CFG_WR(s, off, v, w)	ts_pcie_cfg_write((s)->d.bus, (s)->d.dev, (s)->d.fn, (off), (v), (w))
@@ -167,10 +194,22 @@ LOCAL void pci_save_all( void )
 {
 	INT	i, k, n = ts_pcie_count();
 
-	if ( pci_save == NULL ) {
-		pci_save = (PCISAVE *)Kmalloc(sizeof(PCISAVE) * (SZ)( n + 1 ));
-		if ( pci_save == NULL ) return;
-		knl_memset(pci_save, 0, sizeof(PCISAVE) * (SZ)( n + 1 ));
+	if ( pci_save == NULL || n + 1 > pci_room ) {
+		PCISAVE	*ns = (PCISAVE *)Kcalloc((SZ)( n + 1 ), sizeof(PCISAVE));
+
+		if ( ns == NULL ) {
+			DLOG(SYS, (UB *)"pm: no memory to save %d PCI functions: what was saved before is used\n", n);
+			if ( pci_save == NULL ) return;
+			n = pci_room - 1;
+		} else {
+			/* the copies of the MSI-X tables go along with the places they were made for */
+			if ( pci_save != NULL ) {
+				knl_memcpy(ns, pci_save, sizeof(PCISAVE) * (SZ)pci_room);
+				Kfree(pci_save);
+			}
+			pci_save = ns;
+			pci_room = n + 1;
+		}
 	}
 	pci_nsave = 0;
 	for ( i = 0; i < n; i++ ) {
@@ -195,9 +234,14 @@ LOCAL void pci_save_all( void )
 				volatile UW	*t = msix_table(s);
 
 				s->msix_n = (INT)( s->msix_ctl & 0x7ff ) + 1;
-				if ( s->msix_n > MSIX_ENTRIES_MAX ) s->msix_n = MSIX_ENTRIES_MAX;
-				if ( s->msix_tab == NULL ) {
-					s->msix_tab = (UW *)Kmalloc((SZ)MSIX_ENTRIES_MAX * 16);
+				if ( s->msix_tab == NULL || s->msix_n > s->msix_room ) {
+					if ( s->msix_tab != NULL ) Kfree(s->msix_tab);
+					s->msix_tab = (UW *)Kmalloc((SZ)s->msix_n * MSIX_TABLE_ENTRY);
+					s->msix_room = ( s->msix_tab != NULL ) ? s->msix_n : 0;
+					if ( s->msix_tab == NULL ) {
+						DLOG(SYS, (UB *)"pm: no memory to save the %d MSI-X entries of %02x:%02x.%x\n",
+							  s->msix_n, s->d.bus, s->d.dev, s->d.fn);
+					}
 				}
 				if ( t != NULL && s->msix_tab != NULL ) {
 					for ( k = 0; k < s->msix_n * 4; k++ ) s->msix_tab[k] = t[k];
@@ -210,7 +254,7 @@ LOCAL void pci_save_all( void )
 		}
 		pci_nsave++;
 	}
-	tm_printf((UB *)"pm: the configuration of %d PCI functions saved\n", pci_nsave);
+	DLOG(SYS, (UB *)"pm: the configuration of %d PCI functions saved\n", pci_nsave);
 }
 
 /*
@@ -256,7 +300,7 @@ LOCAL void pci_d3_all( void )
 		PCISAVE	*s = &pci_save[i];
 
 		if ( s->d3 ) {
-			tm_printf((UB *)"pm: %02x:%02x.%x %04x:%04x: PMCSR %04x\n", s->d.bus, s->d.dev, s->d.fn,
+			DLOG(SYS, (UB *)"pm: %02x:%02x.%x %04x:%04x: PMCSR %04x\n", s->d.bus, s->d.dev, s->d.fn,
 				  s->d.vendor, s->d.device, CFG_RD(s, s->pm + 4, 2));
 		}
 	}
@@ -288,7 +332,7 @@ LOCAL void pci_restore_all( void )
 		UW	id = CFG_RD(s, 0, 4);
 
 		if ( id == 0xffffffffU ) {
-			tm_printf((UB *)"pm: %02x:%02x.%x did not come back\n", s->d.bus, s->d.dev, s->d.fn);
+			DLOG(SYS, (UB *)"pm: %02x:%02x.%x did not come back\n", s->d.bus, s->d.dev, s->d.fn);
 			continue;
 		}
 		for ( k = 15; k >= 2; k-- ) {
@@ -323,7 +367,7 @@ LOCAL void pci_restore_all( void )
 			CFG_WR(s, s->msix_cap + 2, s->msix_ctl, 2);
 		}
 	}
-	tm_printf((UB *)"pm: the configuration of %d PCI functions restored\n", pci_nsave);
+	DLOG(SYS, (UB *)"pm: the configuration of %d PCI functions restored\n", pci_nsave);
 }
 
 /* ---------------------------------------------------------------- the processors */
@@ -332,8 +376,20 @@ typedef struct {
 	UD	ctx[8];		/* pm_ctx.S */
 	UD	cr3, fs, kgs;
 	BOOL	fpu;		/* the running task's x87/SSE/AVX registers were saved in its area */
+	volatile UW	parked;	/* how it waits while parked (PARK_*), 0 when it is not */
+	BOOL	kicked;		/* sent an NMI in this letting go (unpark_others) */
 	UB	stack[16 * 1024] __attribute__((aligned(16)));	/* where it comes in from the trampoline */
 } PMCPU;
+
+/*
+ * How a parked processor waits, so that the one that lets it go knows
+ * what reaches it. PARK_STORE wakes by the store to pm_release (MWAIT on
+ * its line, or a loop that reads it). PARK_HLT is the HLT with the
+ * interrupts off before S3 on a processor without MWAIT: only an NMI
+ * (or INIT, SMI) ends it, so it is sent one.
+ */
+#define PARK_STORE	1
+#define PARK_HLT	2
 
 LOCAL PMCPU		*pm_cpu = NULL;
 LOCAL volatile INT	pm_how = HOW_NONE;	/* set while the others are to stay parked */
@@ -345,6 +401,8 @@ LOCAL UD		pm_tsc_off = 0;		/* to add to the counter after S3 */
 LOCAL BOOL		pm_tsc_adjust = FALSE;
 LOCAL BOOL		pm_mwait = FALSE;	/* MWAIT with break on interrupt, on real hardware */
 LOCAL UW		pm_mwait_hint = 0;
+LOCAL UW		pm_unpark_nmi = 0;	/* parked processors let go by an NMI, counted */
+LOCAL UW		pm_unpark_lost = 0;	/* ones that did not go on even then, counted */
 
 #define MSR_TSC			0x10
 #define MSR_FS_BASE_PM		0xc0000100
@@ -450,12 +508,26 @@ LOCAL void wake_entry( INT i )
 	knl_pm_ctx_load(c->ctx);
 }
 
-/* Parked processors wait: the deepest wait the machine gives while the system stays powered */
+/*
+ * Parked processors wait: the deepest wait the machine gives while the
+ * system stays powered. Before S3 the caches are written back first,
+ * since the power of the processor goes with the sleep; with MWAIT the
+ * wait is on pm_release's line with no break on interrupt (the
+ * interrupts are off and stay pending), else a HLT that the NMI of
+ * unpark_others ends.
+ */
 LOCAL void park_wait( void )
 {
+	if ( pm_how == PM_S3 ) {
+		Asm("wbinvd" ::: "memory");
+	}
 	while ( __atomic_load_n(&pm_release, __ATOMIC_ACQUIRE) == 0 ) {
-		if ( pm_how == PM_S3 ) {
-			Asm("wbinvd; hlt" ::: "memory");
+		if ( pm_how == PM_S3 && pm_mwait ) {
+			Asm("monitor" :: "a"(&pm_release), "c"(0), "d"(0));
+			if ( pm_release != 0 ) break;
+			Asm("mwait" :: "a"(pm_mwait_hint), "c"(0));
+		} else if ( pm_how == PM_S3 ) {
+			Asm("hlt" ::: "memory");
 		} else if ( pm_mwait ) {
 			Asm("monitor" :: "a"(&pm_release), "c"(0), "d"(0));
 			if ( pm_release != 0 ) break;
@@ -478,15 +550,35 @@ EXPORT void knl_pm_park_here( void )
 	cpu_state_save(c);
 	if ( knl_pm_ctx_save(c->ctx) == 0 ) {
 		knl_apic_sleep_quiet();
-		__atomic_add_fetch(&pm_parked, 1, __ATOMIC_ACQ_REL);
+		/*
+		 * How it waits, marked before it is counted and with a full
+		 * barrier before pm_release is read: unpark_others stores
+		 * pm_release, then reads the marks, so one of the two sees
+		 * the other's write
+		 */
+		__atomic_store_n(&c->parked, ( pm_how == PM_S3 && !pm_mwait ) ? PARK_HLT : PARK_STORE,
+				 __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&pm_parked, 1, __ATOMIC_SEQ_CST);
 		park_wait();
 		knl_lockup_cpu_init();
 	} else {
+		__atomic_store_n(&c->parked, PARK_STORE, __ATOMIC_SEQ_CST);
 		__atomic_add_fetch(&pm_back, 1, __ATOMIC_ACQ_REL);
 		while ( __atomic_load_n(&pm_release, __ATOMIC_ACQUIRE) == 0 ) CpuRelax();
 		knl_lockup_cpu_init();
 	}
+	__atomic_store_n(&c->parked, 0, __ATOMIC_RELEASE);
 	__atomic_sub_fetch(&pm_parked, 1, __ATOMIC_ACQ_REL);
+}
+
+/* NMI (exc_hdl.c): one sent by unpark_others to a parked processor; it goes on from its wait */
+EXPORT BOOL knl_pm_nmi( void )
+{
+	INT	me = knl_pcpu()->prcid - 1;
+
+	return pm_cpu != NULL && me >= 0 && me < knl_num_prc
+	    && __atomic_load_n(&pm_cpu[me].parked, __ATOMIC_ACQUIRE) != 0
+	    && __atomic_load_n(&pm_release, __ATOMIC_ACQUIRE) != 0;
 }
 
 /* The other processors parked, this one with its interrupts off. FALSE when one did not come */
@@ -502,7 +594,7 @@ LOCAL BOOL park_others( void )
 	t0 = knl_get_mono_ns();
 	while ( __atomic_load_n(&pm_parked, __ATOMIC_ACQUIRE) < want ) {
 		if ( knl_get_mono_ns() - t0 > 2000000000ULL ) {
-			tm_printf((UB *)"pm: only %u of %u processors parked\n", pm_parked, want);
+			DLOG(SYS, (UB *)"pm: only %u of %u processors parked\n", pm_parked, want);
 			return FALSE;
 		}
 		CpuRelax();
@@ -510,16 +602,102 @@ LOCAL BOOL park_others( void )
 	return TRUE;
 }
 
+/*
+ * An NMI to each processor still parked whose wait is one of 'how' (a
+ * bit per PARK_*); how many of them had none before in this letting go
+ */
+LOCAL UW parked_nmi( UW how )
+{
+	INT	me = knl_pcpu()->prcid - 1, i;
+	UW	n = 0;
+
+	for ( i = 0; i < knl_num_prc; i++ ) {
+		PMCPU	*c = &pm_cpu[i];
+		UW	w = __atomic_load_n(&c->parked, __ATOMIC_SEQ_CST);
+
+		if ( i == me || w == 0 || ( how & ( 1U << w ) ) == 0 || knl_pcpu_p[i] == NULL ) continue;
+		knl_apic_send(knl_pcpu_p[i]->apic_id, 0, APIC_DM_NMI);
+		if ( !c->kicked ) n++;
+		c->kicked = TRUE;
+	}
+	return n;
+}
+
+#define UNPARK_KICK_MS	10	/* between the NMIs */
+#define UNPARK_NMI_MS	1000	/* how long they are given in all */
+
+/*
+ * The parked processors go on, also when the sleep did not happen (S3
+ * refused, a processor that did not park). The store to pm_release ends
+ * the waits on its line. A processor in the HLT before S3 is sent an
+ * NMI at once; since an NMI taken between its look at pm_release and
+ * its HLT is lost on that HLT, every processor still parked is sent one
+ * again each UNPARK_KICK_MS (an MWAIT the store did not end as well).
+ * They are counted back; one that has not gone on after UNPARK_NMI_MS is
+ * recorded (pm_unpark_lost) and left: the system goes on without it.
+ */
 LOCAL void unpark_others( void )
 {
-	UD	t0;
+	UD	t0, kick;
+	UW	n;
+	INT	i;
 
-	__atomic_store_n(&pm_release, 1, __ATOMIC_RELEASE);
-	t0 = knl_get_mono_ns();
-	while ( __atomic_load_n(&pm_parked, __ATOMIC_ACQUIRE) != 0 && knl_get_mono_ns() - t0 < 1000000000ULL ) {
+	__atomic_store_n(&pm_release, 1, __ATOMIC_SEQ_CST);
+	if ( pm_cpu == NULL || __atomic_load_n(&pm_parked, __ATOMIC_SEQ_CST) == 0 ) return;
+	for ( i = 0; i < knl_num_prc; i++ ) pm_cpu[i].kicked = FALSE;
+	n = parked_nmi(1U << PARK_HLT);
+	t0 = kick = knl_get_mono_ns();
+	while ( __atomic_load_n(&pm_parked, __ATOMIC_SEQ_CST) != 0 ) {
+		UD	now = knl_get_mono_ns();
+
+		if ( now - t0 > UNPARK_NMI_MS * 1000000ULL ) {
+			pm_unpark_lost += __atomic_load_n(&pm_parked, __ATOMIC_ACQUIRE);
+			DLOG(SYS, (UB *)"pm: %u parked processors did not go on, NMIs sent\n", pm_parked);
+			break;
+		}
+		if ( now - kick > UNPARK_KICK_MS * 1000000ULL ) {
+			n += parked_nmi(( 1U << PARK_STORE ) | ( 1U << PARK_HLT ));
+			kick = now;
+		}
 		CpuRelax();
 	}
+	pm_unpark_nmi += n;
+	if ( n > 0 ) {
+		DLOG(SYS, (UB *)"pm: %u parked processors let go by an NMI\n", n);
+	}
 }
+
+#if USE_KTEST
+/*
+ * For the tests: the other processors parked as for S3 and let go as
+ * when S3 is refused, nothing else of a sleep done. E_NOSPT when the
+ * machine does not sleep; else how many were let go by an NMI, *p_lost
+ * how many did not go on (-1 when not all of them parked), *p_hlt
+ * whether they waited in the HLT (no MWAIT).
+ */
+EXPORT INT knl_pm_park_test( INT *p_lost, BOOL *p_hlt )
+{
+	UINT	s;
+	UW	nmi0 = pm_unpark_nmi, lost0 = pm_unpark_lost;
+	BOOL	all;
+
+	if ( pm_cpu == NULL ) return E_NOSPT;
+	knl_lockup_stop();
+	(void)tk_dis_dsp();
+	DI(s);
+	pm_how = PM_S3;
+	all = park_others();
+	WaitUsec(20000);		/* as long as the firmware's steps take at least: each in its wait */
+	pm_how = HOW_NONE;
+	unpark_others();
+	EI(s);
+	(void)tk_ena_dsp();
+	knl_lockup_arm();
+	*p_lost = all ? (INT)( pm_unpark_lost - lost0 ) : -1;
+	*p_hlt = !pm_mwait;
+	return (INT)( pm_unpark_nmi - nmi0 );
+}
+#endif
 
 /* Whether MWAIT with break on interrupt can be used, and the deepest state CPUID 5 lists */
 LOCAL void mwait_find( void )
@@ -542,7 +720,7 @@ LOCAL void mwait_find( void )
 			break;
 		}
 	}
-	tm_printf((UB *)"pm: MWAIT %s, the sub-states of CPUID 5 %08x, the deepest hint %02x\n",
+	DLOG(SYS, (UB *)"pm: MWAIT %s, the sub-states of CPUID 5 %08x, the deepest hint %02x\n",
 		  pm_mwait ? "with break on interrupt" : "not usable", d, pm_mwait_hint);
 }
 
@@ -588,6 +766,14 @@ LOCAL volatile CONST char	*pm_wake_why = NULL;	/* a reason to wake, while asleep
 LOCAL volatile BOOL		pm_sleeping = FALSE;
 LOCAL UD			pm_woke_at = 0;		/* ms of the monotonic clock */
 LOCAL UD			pm_sleeps = 0;
+/*
+ * Why the last sleep did not happen, found with the interrupts off or
+ * with devices stopped and told to the person by the sleeping task once
+ * everything runs again: S3 refused by the firmware, or the name of the
+ * device that did not stop
+ */
+LOCAL BOOL			pm_s3_refused = FALSE;
+LOCAL CONST char		*pm_stuck_dev = NULL;
 
 #define WINDOW_MS	400	/* how long the system runs after an interrupt that may be a reason to wake */
 #define AFTER_WAKE_MS	2000	/* a button's press this soon after waking was the one that woke it */
@@ -604,7 +790,7 @@ LOCAL void wall_ahead( UD rtc0 )
 	if ( knl_rtc_read(&rtc1) >= E_OK && rtc1 > rtc0 ) {
 		knl_real_time_ofs += (D)( rtc1 - rtc0 ) * 1000000000LL;
 	}
-	tm_printf((UB *)"pm: asleep %ld s by the RTC; the clock put ahead\n", (D)( rtc1 - rtc0 ));
+	DLOG(SYS, (UB *)"pm: asleep %ld s by the RTC; the clock put ahead\n", (D)( rtc1 - rtc0 ));
 }
 
 /* The queue's next expiry looked at again */
@@ -631,7 +817,8 @@ LOCAL void s3_sleep( UD vector )
 	if ( knl_pm_ctx_save(c->ctx) == 0 ) {
 		knl_apic_sleep_quiet();
 		(void)knl_acpica_s3_enter();
-		tm_printf((UB *)"pm: S3 refused: the system goes on\n");
+		DLOG(SYS, (UB *)"pm: S3 refused: the system goes on\n");
+		pm_s3_refused = TRUE;
 		knl_apic_wake_init();
 		knl_ioapic_restore(ioa_save);
 		knl_acpica_s3_leave_prep();
@@ -641,20 +828,20 @@ LOCAL void s3_sleep( UD vector )
 		return;
 	}
 	/* back from the trampoline (wake_entry), the counter and this processor's tables in place */
-	tm_printf((UB *)"pm: S3: back at the trampoline, the counter %ld\n", (D)ReadSysCounterSync());
+	DLOG(SYS, (UB *)"pm: S3: back at the trampoline, the counter %ld\n", (D)ReadSysCounterSync());
 	knl_ioapic_restore(ioa_save);
 	knl_acpica_s3_leave_prep();
 	knl_vtd_again();
 	knl_acpi_os_alone = FALSE;
 	knl_lockup_cpu_init();
 	timer_again();
-	tm_printf((UB *)"pm: S3: the firmware's steps done, the other processors next\n");
+	DLOG(SYS, (UB *)"pm: S3: the firmware's steps done, the other processors next\n");
 	knl_smp_wake_others();
 	while ( __atomic_load_n(&pm_back, __ATOMIC_ACQUIRE) + 1 < (UW)knl_num_prc ) {
 		CpuRelax();
 	}
 	pm_back = 0;
-	tm_printf((UB *)"pm: S3: %d processors back\n", knl_num_prc);
+	DLOG(SYS, (UB *)"pm: S3: %d processors back\n", knl_num_prc);
 }
 
 /*
@@ -703,7 +890,43 @@ LOCAL void s0_wait( void )
 		(void)tk_dis_dsp();
 		if ( pm_wake_why != NULL ) break;
 	}
-	tm_printf((UB *)"pm: %ld interrupts while asleep\n", (D)wakes);
+	DLOG(SYS, (UB *)"pm: %ld interrupts while asleep\n", (D)wakes);
+}
+
+/*
+ * Who locks the screen before the machine sleeps and when the lid closes
+ * (the desktop, design 8.7.8): called with wait TRUE in the sleeping
+ * task before anything is put to sleep, to come back once the screen of
+ * the lock is up, so that what was on the screen is not seen on waking;
+ * with FALSE where the lid's closing is told, only asking for the lock
+ */
+LOCAL void	(*pm_lock_fn)( BOOL wait ) = NULL;
+
+EXPORT void knl_pm_lock_hook( void (*fn)( BOOL wait ) )
+{
+	pm_lock_fn = fn;
+}
+
+/* The person told why the machine did not sleep; in the sleeping task, everything running again */
+LOCAL void pm_note_unslept( void )
+{
+	char	text[512];
+
+	if ( pm_stuck_dev != NULL ) {
+		knl_strcpy(text, "デバイス「");
+		if ( knl_strlen(pm_stuck_dev) < 64 ) knl_strcat(text, pm_stuck_dev);
+		knl_strcat(text, "」を止められなかったため、スリープしませんでした。\n"
+				 "コンピュータは動いたままです。\n"
+				 "デバイスを使っているアプリを終了してから、もう一度スリープしてください。");
+		knl_sys_note(SN_WARN, "pm.nosleep", NULL, NULL, "スリープできませんでした", text);
+	} else if ( pm_s3_refused ) {
+		knl_sys_note(SN_WARN, "pm.nosleep", NULL, NULL, "スリープできませんでした",
+			     "ファームウェアがスリープを受け付けなかったため、スリープしませんでした。\n"
+			     "コンピュータは動いたままです。\n"
+			     "ファームウェアの設定でスリープの方式を確認してください。");
+	}
+	pm_stuck_dev = NULL;
+	pm_s3_refused = FALSE;
 }
 
 LOCAL ER sleep_once( void )
@@ -713,8 +936,10 @@ LOCAL ER sleep_once( void )
 	UINT	s;
 	ER	er;
 
+	if ( pm_lock_fn != NULL ) pm_lock_fn(TRUE);
 	t0 = mono_ms();
-	tm_printf((UB *)"pm: sleep %ld begins, by %s\n", (D)++pm_sleeps,
+	pm_sleeps++;
+	DLOG(SYS, (UB *)"pm: sleep %ld begins, by %s\n", (D)pm_sleeps,
 		  ( how == PM_S3 ) ? "S3" : "low power S0 idle");
 	(void)fs_sync();
 	knl_bootlog_final("goes to sleep");
@@ -725,9 +950,10 @@ LOCAL ER sleep_once( void )
 
 		pm_dev_ok[i] = FALSE;
 		er = (*pm_dev[i]->suspend)(pm_dev[i]->arg, how);
-		tm_printf((UB *)"pm: %s suspended in %ld ms: %d\n", pm_dev[i]->name, (D)( mono_ms() - d0 ), er);
+		DLOG(SYS, (UB *)"pm: %s suspended in %ld ms: %d\n", pm_dev[i]->name, (D)( mono_ms() - d0 ), er);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"pm: %s did not stop: the machine stays awake\n", pm_dev[i]->name);
+			DLOG(SYS, (UB *)"pm: %s did not stop: the machine stays awake\n", pm_dev[i]->name);
+			pm_stuck_dev = pm_dev[i]->name;
 			goto resume;
 		}
 		pm_dev_ok[i] = TRUE;
@@ -741,14 +967,14 @@ LOCAL ER sleep_once( void )
 	if ( how == PM_S3 ) {
 		vector = knl_smp_wake_vector(wake_entry);
 		if ( vector == 0 ) {
-			tm_printf((UB *)"pm: no page below 1MB for the waking vector\n");
+			DLOG(SYS, (UB *)"pm: no page below 1MB for the waking vector\n");
 			goto restore;
 		}
 	}
 	(void)knl_rtc_read(&rtc0);
 	lp0[0] = lpit_read(0);
 	lp0[1] = lpit_read(1);
-	tm_printf((UB *)"pm: everything stopped in %ld ms; the last step\n", (D)( mono_ms() - t0 ));
+	DLOG(SYS, (UB *)"pm: everything stopped in %ld ms; the last step\n", (D)( mono_ms() - t0 ));
 
 	if ( how == PM_S0IDLE ) {
 		knl_acpica_lps0(LPS0_SCREEN_OFF);
@@ -773,7 +999,7 @@ LOCAL ER sleep_once( void )
 		pm_how = HOW_NONE;
 	}
 	pm_sleeping = FALSE;
-	tm_printf((UB *)"pm: the others go on\n");
+	DLOG(SYS, (UB *)"pm: the others go on\n");
 	(void)tk_ena_dsp();
 	knl_lockup_arm();
 	if ( how == PM_S3 ) {
@@ -783,7 +1009,7 @@ LOCAL ER sleep_once( void )
 		knl_acpica_lps0(LPS0_SCREEN_ON);
 	}
 	wall_ahead(rtc0);
-	tm_printf((UB *)"pm: awake: why %s; the low power state's counters went up %ld and %ld\n",
+	DLOG(SYS, (UB *)"pm: awake: why %s; the low power state's counters went up %ld and %ld\n",
 		  ( pm_wake_why != NULL ) ? pm_wake_why : "(a waking from S3)",
 		  (D)( lpit_read(0) - lp0[0] ), (D)( lpit_read(1) - lp0[1] ));
 	knl_acpica_wake_devices(0, ( how == PM_S3 ) ? 3 : 0);
@@ -795,26 +1021,21 @@ resume:
 
 		if ( !pm_dev_ok[i] ) continue;
 		(*pm_dev[i]->resume)(pm_dev[i]->arg, how);
-		tm_printf((UB *)"pm: %s resumed in %ld ms\n", pm_dev[i]->name, (D)( mono_ms() - d0 ));
+		DLOG(SYS, (UB *)"pm: %s resumed in %ld ms\n", pm_dev[i]->name, (D)( mono_ms() - d0 ));
 	}
 	(void)knl_acpica_tts(0);
 	pm_woke_at = mono_ms() | 1;
-	tm_printf((UB *)"pm: sleep %ld ended\n", (D)pm_sleeps);
+	DLOG(SYS, (UB *)"pm: sleep %ld ended\n", (D)pm_sleeps);
 	knl_bootlog_final("woke");
+	pm_note_unslept();
 	return E_OK;
 }
 
 /* ---------------------------------------------------------------- the task and what asks it */
 
 LOCAL ID	pm_flg = 0;
-LOCAL UINT	pm_test_n = 0, pm_test_after = 60, pm_test_for = 20;
 
 #define F_SLEEP		1
-
-LOCAL void rtc_woke( void )
-{
-	pm_wake_why = "the RTC's alarm";
-}
 
 /* What wakes the machine, from where the firmware's events are told */
 EXPORT void knl_pm_wake_event( CONST char *why )
@@ -826,21 +1047,7 @@ LOCAL void pm_task( INT stacd, void *exinf )
 {
 	UINT	f;
 
-	if ( pm_test_n > 0 ) {
-		tk_dly_tsk((TMO)pm_test_after * 1000);
-	}
 	for ( ;; ) {
-		if ( pm_test_n > 0 ) {
-			tm_printf((UB *)"pm: test: %u sleeps left, each of %u s by the RTC's alarm\n", pm_test_n, pm_test_for);
-			if ( knl_rtc_alarm_in(pm_test_for) >= E_OK ) {
-				knl_acpica_rtc_event(rtc_woke);
-			}
-			(void)sleep_once();
-			knl_acpica_rtc_event(NULL);
-			pm_test_n--;
-			tk_dly_tsk(pm_test_after > 20 ? 20000 : (TMO)pm_test_after * 1000);
-			continue;
-		}
 		if ( tk_wai_flg(pm_flg, F_SLEEP, TWF_ORW | TWF_BITCLR, &f, TMO_FEVR) >= E_OK ) {
 			(void)sleep_once();
 		}
@@ -851,7 +1058,7 @@ LOCAL void pm_task( INT stacd, void *exinf )
 EXPORT ER knl_pm_sleep( CONST char *why )
 {
 	if ( pm_way == HOW_NONE || pm_flg <= 0 ) return E_NOSPT;
-	tm_printf((UB *)"pm: asked to sleep: %s\n", why);
+	DLOG(SYS, (UB *)"pm: asked to sleep: %s\n", why);
 	return tk_set_flg(pm_flg, F_SLEEP);
 }
 
@@ -872,7 +1079,7 @@ EXPORT BOOL knl_pm_button( void )
 		return TRUE;
 	}
 	if ( pm_woke_at != 0 && mono_ms() - pm_woke_at < AFTER_WAKE_MS ) {
-		tm_printf((UB *)"pm: the power button's press that woke the machine: nothing more to do\n");
+		DLOG(SYS, (UB *)"pm: the power button's press that woke the machine: nothing more to do\n");
 		return TRUE;
 	}
 	if ( pm_btn_sleep && knl_pm_sleep("the power button") >= E_OK ) return TRUE;
@@ -886,6 +1093,7 @@ EXPORT void knl_pm_lid( BOOL open )
 		if ( pm_sleeping ) pm_wake_why = "the lid opened";
 		return;
 	}
+	if ( pm_lock_fn != NULL && !pm_sleeping ) pm_lock_fn(FALSE);
 	if ( pm_lid_sleep && !pm_sleeping ) (void)knl_pm_sleep("the lid closed");
 }
 
@@ -899,7 +1107,7 @@ EXPORT void knl_pm_policy( INT button_sleep, INT lid_sleep )
 	if ( button_sleep >= 0 ) pm_btn_sleep = button_sleep;
 	if ( lid_sleep >= 0 ) pm_lid_sleep = lid_sleep;
 	pm_set_by_user = TRUE;
-	tm_printf((UB *)"pm: the power button %s, the lid %s\n", pm_btn_sleep ? "sleeps" : "turns off",
+	DLOG(SYS, (UB *)"pm: the power button %s, the lid %s\n", pm_btn_sleep ? "sleeps" : "turns off",
 		  pm_lid_sleep ? "sleeps" : "does nothing");
 }
 
@@ -933,14 +1141,32 @@ LOCAL BOOL val_is( CONST char *v, CONST char *w )
 	return w[k] == '\0' && ( v[k] == '\0' || v[k] == ' ' );
 }
 
-LOCAL UINT val_num( CONST char *v, UINT dflt )
+#if USE_KTEST
+/*
+ * For the tests: the configuration saved as a sleep saves it, nothing
+ * else of a sleep done. How many functions were saved; *p_most the
+ * largest MSI-X table among them, *p_short how many had a table saved
+ * shorter than the function has it.
+ */
+EXPORT INT knl_pm_save_test( INT *p_most, INT *p_short )
 {
-	UINT	n = 0;
+	INT	i, most = 0, shortn = 0;
 
-	if ( v == NULL || *v < '0' || *v > '9' ) return dflt;
-	for ( ; *v >= '0' && *v <= '9'; v++ ) n = n * 10 + (UINT)( *v - '0' );
-	return n;
+	pci_save_all();
+	for ( i = 0; i < pci_nsave; i++ ) {
+		PCISAVE	*s = &pci_save[i];
+		INT	want;
+
+		if ( s->msix_cap == 0 || ( s->msix_ctl & 0x8000 ) == 0 ) continue;
+		want = (INT)( s->msix_ctl & 0x7ff ) + 1;
+		if ( want > most ) most = want;
+		if ( s->msix_n < want ) shortn++;
+	}
+	*p_most = most;
+	*p_short = shortn;
+	return pci_nsave;
 }
+#endif
 
 /* Called once the interpreter runs (devinit.c): the way decided and the task started */
 EXPORT void knl_pm_init( void )
@@ -961,7 +1187,7 @@ EXPORT void knl_pm_init( void )
 	if ( val_is(v, "off") ) pm_way = HOW_NONE;
 	if ( val_is(v, "s3") && ( caps & PMC_S3 ) != 0 ) pm_way = PM_S3;
 	if ( val_is(v, "s0") ) pm_way = PM_S0IDLE;
-	tm_printf((UB *)"pm: the machine sleeps by %s%s\n", ( pm_way == PM_S3 ) ? "S3"
+	DLOG(SYS, (UB *)"pm: the machine sleeps by %s%s\n", ( pm_way == PM_S3 ) ? "S3"
 		  : ( pm_way == PM_S0IDLE ) ? "low power S0 idle" : "nothing: it does not sleep",
 		  ( v != NULL ) ? " (the start-up setting sleep=)" : "");
 	if ( pm_way == HOW_NONE ) return;
@@ -974,14 +1200,12 @@ EXPORT void knl_pm_init( void )
 		pm_way = HOW_NONE;
 		return;
 	}
+	knl_memset(pm_cpu, 0, sizeof(PMCPU) * (SZ)knl_num_prc);
 	if ( knl_acpica_device("PNP0C0D", 0) != NULL ) pm_lid_sleep = 1;
 	if ( val_is(setting("pwrbtn"), "sleep") ) pm_btn_sleep = 1;
 	if ( val_is(setting("pwrbtn"), "off") ) pm_btn_sleep = 0;
 	if ( val_is(setting("lid"), "sleep") ) pm_lid_sleep = 1;
 	if ( val_is(setting("lid"), "ignore") ) pm_lid_sleep = 0;
-	pm_test_n = val_num(setting("sleeptest"), 0);
-	pm_test_after = val_num(setting("sleeptest_after"), pm_test_after);
-	pm_test_for = val_num(setting("sleeptest_for"), pm_test_for);
 
 	knl_memset(&cf, 0, sizeof(cf));
 	cf.flgatr = TA_TFIFO | TA_WMUL;

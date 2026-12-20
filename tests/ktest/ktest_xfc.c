@@ -411,6 +411,8 @@ LOCAL void drop_box( CONST TS_UUID *box )
 	TS_UUID	home;
 
 	if ( ts_str_to_uuid(SYSDEF_CABINET, &home) >= E_OK ) (void)om_obj_link_del(&home, box);
+	/* the accessory puts a box of its own in the person's cabinet (USRES_K_CABINET) */
+	if ( knl_usres_find(kt_person(), USRES_K_CABINET, OB_USR_FIND, &home) >= E_OK ) (void)om_obj_link_del(&home, box);
 	drop(box, 4);
 }
 
@@ -819,7 +821,11 @@ LOCAL void test_arg( void )
 
 /* ---------------------------------------------------------------- the connections' settings */
 
-/* A person's settings object of ファイル変換's connections among the box's links, FALSE none */
+/*
+ * A person's settings object of ファイル変換's connections, FALSE none:
+ * the one the person's own object in USERS links to (USRES_K_XFCONV),
+ * where the accessory keeps it, else one of before among the box's links
+ */
 LOCAL BOOL conf_obj( TS_UUID *p_u )
 {
 	TS_UUID	home, ids[64];
@@ -828,6 +834,7 @@ LOCAL BOOL conf_obj( TS_UUID *p_u )
 	INT	n = 0, i;
 	BOOL	hit = FALSE;
 
+	if ( knl_usres_find(kt_person(), USRES_K_XFCONV, OB_USR_FIND, p_u) >= E_OK ) return TRUE;
 	if ( ts_str_to_uuid(SYSDEF_XFCONV_BOX, &home) < E_OK
 	  || ob_lst_lnk(&home, NULL, ids, 64, &n) < E_OK ) return FALSE;
 	for ( i = 0; i < n && i < 64 && !hit; i++ ) {
@@ -841,15 +848,19 @@ LOCAL BOOL conf_obj( TS_UUID *p_u )
 	return hit;
 }
 
-/* Every such object taken out of the box and thrown away */
+/* Every such object taken out of the box or the person's own object and thrown away */
 LOCAL void conf_drop( void )
 {
-	TS_UUID	home, u;
+	TS_UUID	home, own, u;
+	BOOL	has_own;
 	INT	i;
 
 	if ( ts_str_to_uuid(SYSDEF_XFCONV_BOX, &home) < E_OK ) return;
+	/* the link of the person's own object counts as the box's does: taken out before it is thrown away */
+	has_own = (BOOL)( knl_usres_find(kt_person(), NULL, OB_USR_FIND, &own) >= E_OK );
 	for ( i = 0; i < 8 && conf_obj(&u); i++ ) {
 		(void)om_obj_link_del(&home, &u);
+		if ( has_own ) (void)om_obj_link_del(&own, &u);
 		drop(&u, 0);
 	}
 }
@@ -998,7 +1009,7 @@ LOCAL void test_sftp( void )
 	press(dwid, K_BS, 0);
 	type(dwid, STR(KT_SSH_PORT));
 	tap(dwid, 300, 65, 0);			/* SSH を使う */
-	press(dwid, K_TAB, 0);
+	tap(dwid, 300, 101, 0);			/* ユーザ名: Tab from the port stops at the switch first */
 	type(dwid, "kts");
 	press(dwid, K_TAB, 0);
 	type(dwid, "wrongpass");
@@ -1149,7 +1160,11 @@ LOCAL void test_ftp( void )
 	KT_ASSERT(dwid > 0);
 	if ( dwid > 0 ) {
 		tap(dwid, 200, 202, 0);			/* パッシブ off */
-		for ( i = 0; i < 3; i++ ) press(dwid, K_TAB, 0);	/* the port, the user, the password, the active port */
+		/*
+		 * the box of 能動のポート pressed on: Tab also stops at the
+		 * switches between it and the port (design 11.34.2)
+		 */
+		tap(dwid, 432, 202, 0);
 		type(dwid, STR(KT_FTP_ACT_PORT));
 		press(dwid, K_ENTER, 0);
 		{

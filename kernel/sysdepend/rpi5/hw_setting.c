@@ -13,6 +13,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI5
 
@@ -56,7 +57,7 @@ EXPORT void knl_startup_hw( void )
 EXPORT void knl_shutdown_hw( void )
 {
 	disint();
-	tm_putstring((UB*)"\n<< TessronOS: system off >>\n");
+	DLOG(SYS, (UB*)"\n<< TessronOS: system off >>\n");
 	knl_psci_call(PSCI_SYSTEM_OFF, 0, 0, 0);
 	while (1) {
 		Asm("wfi");

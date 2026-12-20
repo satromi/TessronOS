@@ -109,6 +109,17 @@ IMPORT ER	knl_pt_unmap( UD l0_pa, UBINT va, UD size );
 IMPORT UD	knl_pt_lookup( UD l0_pa, UBINT va );	/* PA of a page mapping, ~0 if none */
 IMPORT UD	knl_pt_entry( UD l0_pa, UBINT va );	/* the page's entry, 0 if none */
 IMPORT UBINT	knl_pt_next( UD l0_pa, UBINT va, UBINT end );	/* first mapped page in [va, end), or end */
+
+/*
+ * Copy on write (space.c, design 5.10.6): bits of a page's entry the
+ * MMU ignores (52-58 without protection keys). PTE_SW_COW: the page is
+ * mapped by another space as well since fork and is copied before it
+ * is written; PTE_SW_COWW: it was writable, and is again once copied.
+ */
+#define PTE_SW_COW		U64(0x0100000000000000)	/* bit 56 */
+#define PTE_SW_COWW		U64(0x0200000000000000)	/* bit 57 */
+#define PTE_SET_RO(e)		( (e) & ~PTE_RW )
+#define PTE_SET_RW(e)		( (e) | PTE_RW )
 IMPORT void	knl_tlb_flush_va( UBINT va );
 IMPORT void	knl_pt_prune( UD l0_pa, UBINT va, UD size );	/* tables left empty under it taken out (user half) */
 IMPORT BOOL	knl_pt_reclaim( void );			/* those taken out given back once safe; TRUE: some wait */
@@ -193,6 +204,12 @@ typedef struct {
 	void	*ustk;		/* user stack area base (NULL: none) */
 	UD	ustk_npages;
 	UD	fsbase;		/* TLS pointer (FS base) while not running */
+	UD	uframe;		/* knl_tsk_set_uframe set its frame: tk_sta_tsk keeps it */
+	/*
+	 * lx: bit 0 a Linux program's task, bit 2 a signal for it to look
+	 * at before it goes back to user mode (knl_lx_uret, vector.S)
+	 */
+	UD	lx;
 } CTXB;
 
 /*
@@ -431,6 +448,10 @@ IMPORT ER	knl_tcb_sysdep_del( TCB *tcb );
 IMPORT UD	knl_ustack_size;
 IMPORT void	knl_set_ustack_size( UD size );
 IMPORT ER	knl_tsk_set_space( ID tskid, UD ttbr0 );
+IMPORT UD	knl_tsk_ustack_top( ID tskid );
+IMPORT ER	knl_tsk_set_lx( ID tskid, BOOL on );
+IMPORT void	knl_tsk_exec_space( UD ttbr0, void *ustk, UD npages, void *usp );
+IMPORT ER	knl_tsk_set_ustart( ID tskid, UD sp );
 
 /* The x87/SSE/AVX state (cpu_cntl.c): XSAVE when there is, else FXSAVE */
 IMPORT UW	knl_xsave_size;			/* bytes of a task's area, 64 aligned */

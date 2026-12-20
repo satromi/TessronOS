@@ -399,15 +399,25 @@ EXPORT void knl_pf_check_tell( void )
 #endif
 }
 
+IMPORT BOOL knl_Ishrink( SZ want );	/* kernel/tkernel/memory.c */
+
+/*
+ * Pages of order from the zone. When there are none, the shrinkers of the
+ * heap are asked for them, they keeping pages as well (the pages of the
+ * images of Linux programs no process holds), and the zone is looked at
+ * once more; not when the caller may not wait (knl_Ishrink says so).
+ */
 EXPORT PFRAME *knl_alloc_pages( UINT order, UINT zone, UINT flags )
 {
 	PFRAME	*pf = NULL;
 	UINT	imask;
 	INT	zi;
+	BOOL	again = TRUE;
 
 	if ( order > PF_MAX_ORDER ) return NULL;
 	if ( (flags & KAF_DMA32) != 0 ) zone = ZONE_DMA32;
 
+    retry:
 	ISpinLock(&pf_lock, &imask);
 	if ( zone == ZONE_NORMAL ) {
 		pf = alloc_block(&zones[ZONE_NORMAL], order);
@@ -424,6 +434,10 @@ EXPORT PFRAME *knl_alloc_pages( UINT order, UINT zone, UINT flags )
 		pf->owner = 0;
 	}
 	ISpinUnlock(&pf_lock, &imask);
+	if ( pf == NULL && again ) {
+		again = FALSE;
+		if ( knl_Ishrink((SZ)( PAGE_SIZE << order )) ) goto retry;
+	}
 
 #ifdef PF_FREE_CHECK
 	if ( pf != NULL ) pfc_check(pf, order, (UD)(UBINT)__builtin_return_address(0));
@@ -460,6 +474,21 @@ EXPORT UD knl_pf_free_count( INT zone )
 {
 	if ( zone >= 0 ) return zones[zone].nfree;
 	return zones[ZONE_DMA32].nfree + zones[ZONE_NORMAL].nfree;
+}
+
+/*
+ * The free pages, the shrinkers asked first for what is short of want
+ * when there are fewer: for one who looks at how many are free before
+ * taking them, so that pages kept by a cache are counted as there.
+ */
+EXPORT UD knl_pf_free_want( UD want )
+{
+	UD	f = knl_pf_free_count(-1);
+
+	if ( f < want && knl_Ishrink((SZ)( ( want - f ) << PAGE_SHIFT )) ) {
+		f = knl_pf_free_count(-1);
+	}
+	return f;
 }
 
 EXPORT UD knl_pf_total_count( INT zone )
@@ -580,6 +609,12 @@ EXPORT void knl_pfalloc_init( UBINT *p_kernel_end_pa, UD extra_reserve )
 	if ( knl_dtb_addr != 0 ) reserve_range(knl_dtb_addr, knl_dtb_size);
 	/* a screen the firmware left running: its pixels are scanned out from there */
 	if ( knl_dtb_fb.size != 0 ) reserve_range(knl_dtb_fb.pa, knl_dtb_fb.size);
+#ifdef KNL_DTBFB_MORE
+	/* and the buffers it keeps for its further displays (disp_rpi5.c) */
+	for ( i = 0; i < (UD)knl_dtb_fb_more_n; i++ ) {
+		reserve_range(knl_dtb_fb_more[i].pa, knl_dtb_fb_more[i].size);
+	}
+#endif
 #if defined(RPI5) && CNF_DISP_FLIP
 	/*
 	 * A second page for the screen, which the display's scaler is pointed
@@ -592,7 +627,17 @@ EXPORT void knl_pfalloc_init( UBINT *p_kernel_end_pa, UD extra_reserve )
 
 		for ( i = 0; i < (UD)knl_mem_range_n; i++ ) {
 			UD	s = ( knl_mem_range[i].start + PAGE_SIZE - 1 ) & PAGE_MASK;
+			INT	k;
 
+			/* past the further displays' buffers that lie where it would start */
+			for ( k = 0; k < knl_dtb_fb_more_n; k++ ) {
+				CONST T_DTBFB	*f = &knl_dtb_fb_more[k];
+
+				if ( s < f->pa + f->size && f->pa < s + knl_dtb_fb.size ) {
+					s = ( f->pa + f->size + PAGE_SIZE - 1 ) & PAGE_MASK;
+					k = -1;		/* and the others looked at again from there */
+				}
+			}
 			if ( s >= knl_dtb_fb.pa + knl_dtb_fb.size && s + knl_dtb_fb.size <= 0x100000000ULL
 			  && knl_mem_range[i].start + knl_mem_range[i].size >= s + knl_dtb_fb.size
 			  && ( best == 0 || s < best ) ) {
@@ -769,6 +814,28 @@ EXPORT BOOL knl_sstk_waiting( CONST void *stack )
 	}
 	ISpinUnlock(&sstk_lock, &imask);
 	return found;
+}
+
+/*
+ * For the tests: the pages the stacks given back hold while they wait
+ * on the list. They belong to no task; the next task of the same size
+ * takes one, those over SSTK_KEEP are unmapped and given back, and all
+ * of them are when a stack cannot be had. A test that counts free pages
+ * around something that makes and ends a kernel task counts these with
+ * the free ones.
+ */
+EXPORT UD knl_sstk_kept_pages( void )
+{
+	SSTK_DEAD	*d;
+	UD		n = 0;
+	UINT		imask;
+
+	ISpinLock(&sstk_lock, &imask);
+	for ( d = sstk_dead_list; d != NULL; d = d->next ) {
+		n += d->npages;
+	}
+	ISpinUnlock(&sstk_lock, &imask);
+	return n;
 }
 #endif
 

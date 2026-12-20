@@ -57,8 +57,11 @@ extern void	obsd_hc_free( void *p );
 /* Random bytes */
 extern void	obsd_hc_random( void *buf, unsigned long len );
 
-/* A line, or part of one, to the console */
+/* A line of the layer's, investigation output: on the console only in a build with DLOG for wifi */
 extern void	obsd_hc_puts( const char *s );
+
+/* A line of the layer's panic: on the console in every build */
+extern void	obsd_hc_alert( const char *s );
 
 /* Where the card is: 0 with its bus, device, function, vendor and device ID, or -1 (a PCI card's) */
 extern int	obsd_hc_card( int *bus, int *dev, int *fn, unsigned int *id );

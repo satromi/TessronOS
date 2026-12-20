@@ -5,7 +5,7 @@
 # 範囲指定, PrntScrnキーで実行. While the rectangle is picked the loupe
 # shows the pixels round the pointer six times as large, below and right
 # of it, above and left of it near the screen's corner; it goes once the
-# rectangle is let go. The picture pasted into the text TADjsについて is
+# rectangle is let go. The picture pasted into the text 操作説明 is
 # written beside the text's record and stands in it as a figure.
 open 01a0d8c4-53d0-7a21-8b32-4c5d6e7f53d0
 expect scrprint: panel 1
@@ -44,7 +44,7 @@ wait 600
 # the tray's picture pasted into a text: beside its record, a figure in it
 open 019a6c96-e262-7dfd-a3bc-1e85d495d60d
 wait 2000
-win TADjsについて
+win 操作説明
 shot loupe_doc
 key 19 01
 expect tray: picture

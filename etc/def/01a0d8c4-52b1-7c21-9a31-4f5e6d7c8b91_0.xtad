@@ -2,5 +2,6 @@
 <document>
 <p>ファイル変換</p>
 <p>SDカード・USBメモリ・別の区画のFATのファイルやFTPサーバのファイルを実身に取り込み、実身をファイルに書き出す小物。フォルダは仮身を並べたキャビネットになり、キャビネットはフォルダになる。取り込んだ箱はファイル変換の箱に入る。プロセスとして動き、実行形式はレコード1。</p>
+<p>操作説明：<link id="019ab4b0-5083-7496-af93-7b89a5b7f8ee_0.xtad" vobjid="01a0d8c4-52b1-7b64-bb95-607d5ed42812" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

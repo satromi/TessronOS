@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # tools/mesa/translate.py — compile Mesa's sources for a TessronOS process
-# (docs/tessronos/13-gpu.md 13.6)
+# (docs/design/13-gpu.md 13.6)
 #
 # Copyright (C) 2026 satromi
 # This software is distributed under the T-License 2.2.

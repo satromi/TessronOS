@@ -58,6 +58,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
@@ -337,7 +338,7 @@ LOCAL void w4_hog( CONST char *path )
 	if ( v == NULL || len < 8 ) return;
 	high = ( knl_dtb_prop(path, "output-high", &hlen) != NULL ) ? 1 : 0;
 	er = w4_line(w5_be32(v), (UW)high);
-	tm_printf((UB *)"wifi: %s: line %d of the firmware's GPIO set to %d (%d)\n",
+	DLOG(WIFI, (UB *)"wifi: %s: line %d of the firmware's GPIO set to %d (%d)\n",
 		  path, (INT)w5_be32(v), high, (INT)er);
 }
 
@@ -350,14 +351,14 @@ LOCAL BOOL w5_pins( void )
 	INT		was;
 
 	if ( knl_dtb_u32(W5_HOST_PATH, "pinctrl-0", 0) != knl_dtb_u32(W4_PINS_PATH, "phandle", 1) ) {
-		tm_printf((UB *)"wifi: the host's pins are not %s\n", W4_PINS_PATH);
+		DLOG(WIFI, (UB *)"wifi: the host's pins are not %s\n", W4_PINS_PATH);
 		return FALSE;
 	}
 	pins = knl_dtb_prop(W4_PINS_PATH, "brcm,pins", &np);
 	fn = knl_dtb_prop(W4_PINS_PATH, "brcm,function", &nf);
 	pull = knl_dtb_prop(W4_PINS_PATH, "brcm,pull", &nu);
 	if ( pins == NULL || fn == NULL || nf < 4 || pull == NULL || nu != np ) {
-		tm_printf((UB *)"wifi: %s is not as this knows it\n", W4_PINS_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s is not as this knows it\n", W4_PINS_PATH);
 		return FALSE;
 	}
 	f = w5_be32(fn);
@@ -368,7 +369,7 @@ LOCAL BOOL w5_pins( void )
 		knl_gpio_func(pin, f);
 		(void)gpio_set_pull(0, pin, ( u == W4_DT_PULL_UP ) ? GPIO_PULL_UP
 				    : ( u == W4_DT_PULL_DOWN ) ? GPIO_PULL_DOWN : GPIO_PULL_NONE);
-		tm_printf((UB *)"wifi: pin %d: was %d, now %d, pull %d\n",
+		DLOG(WIFI, (UB *)"wifi: pin %d: was %d, now %d, pull %d\n",
 			  (INT)pin, was, gpio_get_dir(0, pin), gpio_get_pull(0, pin));
 	}
 	return TRUE;
@@ -388,15 +389,15 @@ LOCAL BOOL w5_power( void )
 	w4_hog(W4_FWGPIO_PATH "/ant2");
 	line = w4_line_of("WL_ON");
 	if ( line < 0 ) {
-		tm_printf((UB *)"wifi: %s names no line WL_ON: the chip's power left as it is\n", W4_FWGPIO_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s names no line WL_ON: the chip's power left as it is\n", W4_FWGPIO_PATH);
 		return TRUE;
 	}
 	er = w4_line((UW)line, 0);
-	tm_printf((UB *)"wifi: the chip's power (line %d of the firmware's GPIO) off: %d\n", line, (INT)er);
+	DLOG(WIFI, (UB *)"wifi: the chip's power (line %d of the firmware's GPIO) off: %d\n", line, (INT)er);
 	tk_dly_tsk(W4_POWER_OFF_MS);
 	er = w4_line((UW)line, 1);
 	tk_dly_tsk(W4_POWER_ON_MS);
-	tm_printf((UB *)"wifi: the chip's power on: %d, %d ms waited\n", (INT)er, W4_POWER_ON_MS);
+	DLOG(WIFI, (UB *)"wifi: the chip's power on: %d, %d ms waited\n", (INT)er, W4_POWER_ON_MS);
 	return TRUE;
 }
 
@@ -424,13 +425,13 @@ LOCAL BOOL w5_probe( void )
 	ER		er;
 
 	if ( !w5_host_node() ) {
-		tm_printf((UB *)"wifi: no Wi-Fi host (%s) in the device tree, or the boot card has it\n", W5_HOST_PATH);
+		DLOG(WIFI, (UB *)"wifi: no Wi-Fi host (%s) in the device tree, or the boot card has it\n", W5_HOST_PATH);
 		return FALSE;
 	}
 	w5.host_pa = w5_soc_pa(W5_HOST_PATH);
 	v = knl_dtb_prop(W5_HOST_PATH, "reg", &len);
 	if ( w5.host_pa == 0 || v == NULL || len < 8 ) {
-		tm_printf((UB *)"wifi: %s has no registers\n", W5_HOST_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s has no registers\n", W5_HOST_PATH);
 		return FALSE;
 	}
 	w5.host_size = w5_be32(v + 4);
@@ -441,7 +442,7 @@ LOCAL BOOL w5_probe( void )
 	 */
 	v = knl_dtb_prop(W5_HOST_PATH, "interrupts", &len);
 	if ( v == NULL || len < 12 || w5_be32(v) != 0 ) {
-		tm_printf((UB *)"wifi: %s has no shared peripheral interrupt\n", W5_HOST_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s has no shared peripheral interrupt\n", W5_HOST_PATH);
 		return FALSE;
 	}
 	w5.intno = 32 + w5_be32(v + 4);
@@ -449,19 +450,19 @@ LOCAL BOOL w5_probe( void )
 	st[0] = FW_CLOCK_EMMC;
 	st[1] = 0;
 	er = w4_fw(W4_TAG_GET_CLOCK_STATE, st, 2);
-	tm_printf((UB *)"wifi: the host's clock was %s (%d)\n", ( st[1] & 1 ) ? "on" : "off", (INT)er);
+	DLOG(WIFI, (UB *)"wifi: the host's clock was %s (%d)\n", ( st[1] & 1 ) ? "on" : "off", (INT)er);
 	if ( er >= E_OK && ( st[1] & 1 ) == 0 ) {
 		st[0] = FW_CLOCK_EMMC;
 		st[1] = 1;
 		er = w4_fw(W4_TAG_SET_CLOCK_STATE, st, 2);
-		tm_printf((UB *)"wifi: the host's clock turned on: state %x (%d)\n", st[1], (INT)er);
+		DLOG(WIFI, (UB *)"wifi: the host's clock turned on: state %x (%d)\n", st[1], (INT)er);
 	}
 	if ( knl_fw_value(TAG_GET_CLOCK_RATE, FW_CLOCK_EMMC, &hz) < E_OK || hz < 1000000 ) {
-		tm_printf((UB *)"wifi: the firmware does not tell the host's clock (%d Hz)\n", (INT)hz);
+		DLOG(WIFI, (UB *)"wifi: the firmware does not tell the host's clock (%d Hz)\n", (INT)hz);
 		return FALSE;
 	}
 	w5.clk_khz = hz / 1000;
-	tm_printf((UB *)"wifi: SDIO host at %08x+%x, interrupt %d, clock %d kHz\n",
+	DLOG(WIFI, (UB *)"wifi: SDIO host at %08x+%x, interrupt %d, clock %d kHz\n",
 		  (UW)w5.host_pa, (UW)w5.host_size, (INT)w5.intno, (INT)w5.clk_khz);
 	return w5_pins() && w5_power();
 }
@@ -489,12 +490,12 @@ LOCAL BOOL w5_pins( void )
 		t = w5_pins_d0;
 		step = "d0";
 	} else {
-		tm_printf((UB *)"wifi: the pin control %s is not one of the BCM2712's this knows\n", W5_PINCTRL_PATH);
+		DLOG(WIFI, (UB *)"wifi: the pin control %s is not one of the BCM2712's this knows\n", W5_PINCTRL_PATH);
 		return FALSE;
 	}
 	pa = w5_soc_pa(W5_PINCTRL_PATH);
 	if ( pa == 0 ) {
-		tm_printf((UB *)"wifi: no address for the pin control\n");
+		DLOG(WIFI, (UB *)"wifi: no address for the pin control\n");
 		return FALSE;
 	}
 	for ( i = 0; i < (INT)W5_NPINS; i++ ) {
@@ -508,7 +509,7 @@ LOCAL BOOL w5_pins( void )
 		w = ( v & ~( (UW)0x3 << ( t[i].pad_b * 2 ) ) ) | ( (UW)t[i].pull << ( t[i].pad_b * 2 ) );
 		out_w(p, w);
 	}
-	tm_printf((UB *)"wifi: pins 28 and 30-35 set (pin control %s at %08x%08x): functions %08x %08x, pulls %08x %08x\n",
+	DLOG(WIFI, (UB *)"wifi: pins 28 and 30-35 set (pin control %s at %08x%08x): functions %08x %08x, pulls %08x %08x\n",
 		  step, (UW)( pa >> 32 ), (UW)pa,
 		  in_w(DEV_BASE(pa) + t[1].mux_w * 4), in_w(DEV_BASE(pa) + t[3].mux_w * 4),
 		  in_w(DEV_BASE(pa) + t[1].pad_w * 4), in_w(DEV_BASE(pa) + t[4].pad_w * 4));
@@ -526,22 +527,22 @@ LOCAL BOOL w5_power( void )
 
 	v = knl_dtb_prop(W5_WLON_PATH, "gpio", &len);
 	if ( v == NULL || len < 12 || knl_dtb_prop(W5_WLON_PATH, "enable-active-high", &len) == NULL ) {
-		tm_printf((UB *)"wifi: %s is not as this knows it\n", W5_WLON_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s is not as this knows it\n", W5_WLON_PATH);
 		return FALSE;
 	}
 	pin = w5_be32(v + 4);
 	if ( w5_be32(v) != knl_dtb_u32(W5_GPIO_PATH, "phandle", 0) || pin >= 32 ) {
-		tm_printf((UB *)"wifi: the chip's power is not a pin of the first bank of %s\n", W5_GPIO_PATH);
+		DLOG(WIFI, (UB *)"wifi: the chip's power is not a pin of the first bank of %s\n", W5_GPIO_PATH);
 		return FALSE;
 	}
 	pa = w5_soc_pa(W5_GPIO_PATH);
 	if ( pa == 0 ) {
-		tm_printf((UB *)"wifi: no address for %s\n", W5_GPIO_PATH);
+		DLOG(WIFI, (UB *)"wifi: no address for %s\n", W5_GPIO_PATH);
 		return FALSE;
 	}
 	g = DEV_BASE(pa);
 	ms = ( knl_dtb_u32(W5_WLON_PATH, "startup-delay-us", 150000) + 999 ) / 1000;
-	tm_printf((UB *)"wifi: the chip's power (GPIO %d) was %s, as %s\n", (INT)pin,
+	DLOG(WIFI, (UB *)"wifi: the chip's power (GPIO %d) was %s, as %s\n", (INT)pin,
 		  ( in_w(g + GIO_DATA(0)) & ( 1U << pin ) ) ? "on" : "off",
 		  ( in_w(g + GIO_IODIR(0)) & ( 1U << pin ) ) ? "an input" : "an output");
 	out_w(g + GIO_DATA(0), in_w(g + GIO_DATA(0)) & ~( 1U << pin ));
@@ -549,7 +550,7 @@ LOCAL BOOL w5_power( void )
 	tk_dly_tsk(20);
 	out_w(g + GIO_DATA(0), in_w(g + GIO_DATA(0)) | ( 1U << pin ));
 	tk_dly_tsk((TMO)ms);
-	tm_printf((UB *)"wifi: the chip's power on, %d ms waited\n", (INT)ms);
+	DLOG(WIFI, (UB *)"wifi: the chip's power on, %d ms waited\n", (INT)ms);
 	return TRUE;
 }
 
@@ -562,13 +563,13 @@ LOCAL BOOL w5_probe( void )
 	UBINT		cfg;
 
 	if ( !w5_host_node() ) {
-		tm_printf((UB *)"wifi: no Wi-Fi host (%s) in the device tree\n", W5_HOST_PATH);
+		DLOG(WIFI, (UB *)"wifi: no Wi-Fi host (%s) in the device tree\n", W5_HOST_PATH);
 		return FALSE;
 	}
 	/* reg: the host's and the cfg's, two cells of address and two of size each */
 	v = knl_dtb_prop(W5_HOST_PATH, "reg", &len);
 	if ( v == NULL || len < 32 ) {
-		tm_printf((UB *)"wifi: %s has no registers\n", W5_HOST_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s has no registers\n", W5_HOST_PATH);
 		return FALSE;
 	}
 	w5.host_pa = ( (UD)w5_be32(v) << 32 ) | w5_be32(v + 4);
@@ -577,7 +578,7 @@ LOCAL BOOL w5_probe( void )
 	/* interrupts: <0 (SPI) n 4 (level, high)> */
 	v = knl_dtb_prop(W5_HOST_PATH, "interrupts", &len);
 	if ( v == NULL || len < 12 || w5_be32(v) != 0 ) {
-		tm_printf((UB *)"wifi: %s has no shared peripheral interrupt\n", W5_HOST_PATH);
+		DLOG(WIFI, (UB *)"wifi: %s has no shared peripheral interrupt\n", W5_HOST_PATH);
 		return FALSE;
 	}
 	w5.intno = 32 + w5_be32(v + 4);
@@ -585,11 +586,11 @@ LOCAL BOOL w5_probe( void )
 	ph = knl_dtb_u32(W5_HOST_PATH, "clocks", 0);
 	hz = knl_dtb_u32(W5_CLOCK_PATH, "clock-frequency", 0);
 	if ( ph == 0 || ph != knl_dtb_u32(W5_CLOCK_PATH, "phandle", 0) || hz < 1000000 ) {
-		tm_printf((UB *)"wifi: the host's clock is not %s\n", W5_CLOCK_PATH);
+		DLOG(WIFI, (UB *)"wifi: the host's clock is not %s\n", W5_CLOCK_PATH);
 		return FALSE;
 	}
 	w5.clk_khz = hz / 1000;
-	tm_printf((UB *)"wifi: SDIO host at %08x%08x+%x, cfg at %08x%08x, interrupt %d, clock %d kHz\n",
+	DLOG(WIFI, (UB *)"wifi: SDIO host at %08x%08x+%x, cfg at %08x%08x, interrupt %d, clock %d kHz\n",
 		  (UW)( w5.host_pa >> 32 ), (UW)w5.host_pa, (UW)w5.host_size,
 		  (UW)( w5.cfg_pa >> 32 ), (UW)w5.cfg_pa, (INT)w5.intno, (INT)w5.clk_khz);
 
@@ -600,12 +601,12 @@ LOCAL BOOL w5_probe( void )
 	/* the card is always there; the SD timing; the timer's clock */
 	cfg = DEV_BASE(w5.cfg_pa);
 	mhz = hz / 1000000;
-	tm_printf((UB *)"wifi: cfg was ctrl %08x, pin select %08x, CQ capability %08x\n",
+	DLOG(WIFI, (UB *)"wifi: cfg was ctrl %08x, pin select %08x, CQ capability %08x\n",
 		  in_w(cfg + CFG_CTRL), in_w(cfg + CFG_SD_PIN_SEL), in_w(cfg + CFG_CQ_CAPABILITY));
 	out_w(cfg + CFG_CTRL, ( in_w(cfg + CFG_CTRL) & ~(UW)CFG_CTRL_SDCD_TEST_LEV ) | CFG_CTRL_SDCD_TEST_EN);
 	out_w(cfg + CFG_SD_PIN_SEL, ( in_w(cfg + CFG_SD_PIN_SEL) & ~(UW)CFG_SD_PIN_SEL_MASK ) | CFG_SD_PIN_SEL_SD);
 	out_w(cfg + CFG_CQ_CAPABILITY, ( 3U << CFG_CQ_FMUL_SHIFT ) | mhz);
-	tm_printf((UB *)"wifi: cfg now ctrl %08x, pin select %08x, CQ capability %08x\n",
+	DLOG(WIFI, (UB *)"wifi: cfg now ctrl %08x, pin select %08x, CQ capability %08x\n",
 		  in_w(cfg + CFG_CTRL), in_w(cfg + CFG_SD_PIN_SEL), in_w(cfg + CFG_CQ_CAPABILITY));
 	return TRUE;
 }
@@ -632,7 +633,7 @@ LOCAL BOOL w5_intr( void )
 	csem.maxsem  = 1;
 	w5.semid = tk_cre_sem(&csem);
 	if ( w5.semid <= 0 ) {
-		tm_printf((UB *)"wifi: no semaphore for the host's interrupt (%d)\n", (INT)w5.semid);
+		DLOG(WIFI, (UB *)"wifi: no semaphore for the host's interrupt (%d)\n", (INT)w5.semid);
 		return FALSE;
 	}
 	knl_define_inthdr(w5.intno, TA_HLNG, (FP)w5_inthdr);
@@ -872,7 +873,7 @@ LOCAL void w5_nv_mac( UB *nv, INT len )
 
 	m = (CONST UB *)knl_dtb_prop(W5_HOST_PATH "/wifi@1", "local-mac-address", &n);
 	if ( m == NULL || n < 6 || ( m[0] | m[1] | m[2] | m[3] | m[4] | m[5] ) == 0 ) {
-		tm_printf((UB *)"wifi: no address of the board's own in the device tree: the settings' is used\n");
+		DLOG(WIFI, (UB *)"wifi: no address of the board's own in the device tree: the settings' is used\n");
 		return;
 	}
 	for ( i = 0; i + 25 <= len; i++ ) {
@@ -883,7 +884,7 @@ LOCAL void w5_nv_mac( UB *nv, INT len )
 			nv[i + 8 + k * 3] = (UB)hex[m[k] >> 4];
 			nv[i + 9 + k * 3] = (UB)hex[m[k] & 15];
 		}
-		tm_printf((UB *)"wifi: the board's own address from the device tree: %02x:%02x:%02x:%02x:%02x:%02x\n",
+		DLOG(WIFI, (UB *)"wifi: the board's own address from the device tree: %02x:%02x:%02x:%02x:%02x:%02x\n",
 			  m[0], m[1], m[2], m[3], m[4], m[5]);
 		return;
 	}
@@ -902,11 +903,11 @@ EXPORT int rumpcomp_tswifi_fw_open( CONST char *name, void **data, UD *size )
 	if ( k == (INT)( sizeof(w5_fw) / sizeof(w5_fw[0]) ) ) {
 #ifdef RPI4
 		if ( !w5.no_fw ) {
-			tm_printf((UB *)"wifi: the system does not include the firmware of this machine's chip (%s): no Wi-Fi on this machine\n", name);
+			DLOG(WIFI, (UB *)"wifi: the system does not include the firmware of this machine's chip (%s): no Wi-Fi on this machine\n", name);
 		}
 		w5.no_fw = TRUE;
 #else
-		tm_printf((UB *)"wifi: file %s: not one the system has\n", name);
+		DLOG(WIFI, (UB *)"wifi: file %s: not one the system has\n", name);
 #endif
 		return NB_ENOENT;
 	}
@@ -914,7 +915,7 @@ EXPORT int rumpcomp_tswifi_fw_open( CONST char *name, void **data, UD *size )
 	er = w5_read(w5_fw[k].uuid, ( w5_fw[k].kind == W5_FW_NVRAM ) ? 0 : 1, &buf, &sz);
 	W_SCHED(n);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"wifi: file %s: the object %s could not be read (%d)\n", name, w5_fw[k].uuid, (INT)er);
+		DLOG(WIFI, (UB *)"wifi: file %s: the object %s could not be read (%d)\n", name, w5_fw[k].uuid, (INT)er);
 		return ( er == E_NOMEM ) ? NB_ENOMEM : NB_ENOENT;
 	}
 	if ( w5_fw[k].kind == W5_FW_NVRAM ) {
@@ -923,18 +924,18 @@ EXPORT int rumpcomp_tswifi_fw_open( CONST char *name, void **data, UD *size )
 		Kfree(buf);
 		if ( len < 0 ) {
 			if ( nv != NULL ) Kfree(nv);
-			tm_printf((UB *)"wifi: file %s: the settings could not be read out of the document %s (%d)\n",
+			DLOG(WIFI, (UB *)"wifi: file %s: the settings could not be read out of the document %s (%d)\n",
 				  name, w5_fw[k].uuid, len);
 			return NB_EINVAL;
 		}
-		tm_printf((UB *)"wifi: file %s: %d bytes of settings out of the document %s (%d bytes), %d lines left out\n",
+		DLOG(WIFI, (UB *)"wifi: file %s: %d bytes of settings out of the document %s (%d bytes), %d lines left out\n",
 			  name, len, w5_fw[k].uuid, (INT)sz, drop);
 		w5_nv_mac(nv, len);
 		knl_memset(nv + len, '\n', W5_NV_ROOM);
 		buf = nv;
 		sz = (UD)len + W5_NV_ROOM;
 	} else {
-		tm_printf((UB *)"wifi: file %s: %d bytes from the object %s\n", name, (INT)sz, w5_fw[k].uuid);
+		DLOG(WIFI, (UB *)"wifi: file %s: %d bytes from the object %s\n", name, (INT)sz, w5_fw[k].uuid);
 	}
 	*data = buf;
 	*size = sz;
@@ -957,7 +958,7 @@ EXPORT void rumpcomp_tswifi_input( CONST void *frame, UD len )
 
 EXPORT void rumpcomp_tswifi_say( CONST char *s )
 {
-	tm_putstring((CONST UB *)s);
+	DLOG(WIFI, (UB *)"%s", s);
 }
 
 #endif /* USE_WIFI && !X64 */

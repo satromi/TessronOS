@@ -369,11 +369,27 @@ BOOL ed_key( UINT key, UINT mods, UINT mode )
 	return TRUE;
 }
 
+/* The list's bar worked (OB_CAND_PREV and above): the converter's list turned that many pages with the page keys */
+static BOOL page_turn( UINT code )
+{
+	INT	r = -1, steps;
+
+	for ( steps = ob_cand_pages(code, first, total); steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
+		r = kc_hid_key(kid, ( steps > 0 ) ? OB_CAND_PGDN : OB_CAND_PGUP, 0, kmode, &out);
+		if ( r < 0 || r == KC_NOTMINE ) break;
+	}
+	if ( r >= 0 && r != KC_NOTMINE ) take(r);
+	return (BOOL)( r >= 0 && r != KC_NOTMINE );
+}
+
+/* A press on the system's list: a name taken, or its pages turned */
 void ed_pick( INT row )
 {
 	INT	r;
 
-	if ( on && list && kid > 0 && row >= 0 && row < ncand ) {
+	if ( on && list && kid > 0 && row >= 0 && (UINT)row >= OB_CAND_PREV ) {
+		if ( page_turn((UINT)row) ) g_dirty = TRUE;
+	} else if ( on && list && kid > 0 && row >= 0 && row < ncand ) {
 		r = kc_choose(kid, first + row, &out);
 		if ( r >= 0 && r != KC_NOTMINE ) take(r);
 		g_dirty = TRUE;

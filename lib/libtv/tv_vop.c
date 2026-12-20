@@ -280,89 +280,6 @@ BOOL tv_vop_kept( CONST T_TVLINK *l )
 	return kept;
 }
 
-static BOOL space( UB c )
-{
-	return (BOOL)( c == ' ' || c == '\t' || c == '\r' || c == '\n' );
-}
-
-/* n bytes of s put at out[*at], and a terminator after them */
-static void put_bytes( UB *out, INT *at, CONST UB *s, INT n )
-{
-	memcpy(out + *at, s, (size_t)n);
-	*at += n;
-	out[*at] = 0;
-}
-
-/*
- * The applist json with "defaultOpenLock" as keep says on its default
- * entry, in memory of its own (*p_out, to be freed): the length,
- * E_NOEXS when it has no default entry, E_NOMEM.
- */
-static INT app_lock( CONST UB *json, INT n, BOOL keep, UB **p_out )
-{
-	T_JSON		e, old;
-	CONST UB	*word = (CONST UB *)( keep ? "true" : "false" );
-	INT		at, end, k = 0, wn = (INT)strlen((CONST char *)word);
-	UB		*out;
-
-	*p_out = NULL;
-	if ( !app_default(json, n, &e) ) return E_NOEXS;
-	out = (UB *)malloc((size_t)n + 32);	/* the json, its key and the word added */
-	if ( out == NULL ) return E_NOMEM;
-	if ( js_get(&e, "defaultOpenLock", &old) >= E_OK ) {
-		at = (INT)( old.s - json );
-		end = at + old.len;
-		put_bytes(out, &k, json, at);
-		put_bytes(out, &k, word, wn);
-		put_bytes(out, &k, json + end, n - end);
-	} else {
-		/* before the entry's closing brace, after what it has */
-		end = (INT)( e.s - json ) + e.len - 1;
-		for ( at = end; at > 0 && space(json[at - 1]); at-- ) ;
-		put_bytes(out, &k, json, at);
-		put_bytes(out, &k, (CONST UB *)( ( json[at - 1] == '{' ) ? "\"defaultOpenLock\":" : ",\"defaultOpenLock\":" ),
-			  ( json[at - 1] == '{' ) ? 18 : 19);
-		put_bytes(out, &k, word, wn);
-		put_bytes(out, &k, json + end, n - end);
-	}
-	*p_out = out;
-	return k;
-}
-
-/* 起動アプリの固定 turned over: the link given the applist with its default entry fixed or let go */
-static void app_keep( CONST T_TVVOP *h, T_TVLINK *l )
-{
-	UB	*j = NULL, *out = NULL;
-	INT	n = app_json(l, &j), k = -1;
-	BOOL	keep = FALSE;
-	T_TVPUT	p;
-
-	if ( n > 0 ) {
-		keep = (BOOL)!app_locked(j, n);
-		k = app_lock(j, n, keep, &out);
-	}
-	free(j);
-	if ( k == E_NOMEM ) {
-		say(h, "メモリが足りないため、この操作をできませんでした");
-		return;
-	}
-	if ( k < 0 ) {
-		say(h, "起動アプリを持たない実身です");
-		return;
-	}
-	memset(&p, 0, sizeof(p));
-	p.text = out;
-	p.len = k;
-	if ( h->put(l, TV_VOP_W_APPLIST, &p) ) {
-		changed(h);
-		note(h, keep ? "kept" : "let go");
-		say(h, keep ? "起動アプリを固定しました" : "起動アプリを最新にしました");
-	} else {
-		say(h, "メモリが足りないため、この操作をできませんでした");
-	}
-	free(out);
-}
-
 /* ---------------------------------------------------------------- 実行 */
 
 typedef struct {
@@ -420,11 +337,12 @@ static BOOL app_add( CONST UB *t, SZ tl, BOOL kind )
 /* 実行's list: the one the desktop's own links show (DT_RQ_APPS), asked entry by entry */
 static void exec_list( CONST T_TVVOP *h, ID mid, CONST T_TVLINK *l )
 {
-	UB	(*rows)[WM_LABEL_MAX];
+	UB	*rows, *w;
+	size_t	total = 1;
 	TS_UUID	ed;
 	T_DTREQ	rq;
 	T_DTANS	an;
-	INT	n = 1, k;
+	INT	n = 1, k, dflt = -1;
 
 	apps_free();
 	for ( k = 0; k < n; k++ ) {
@@ -441,12 +359,30 @@ static void exec_list( CONST T_TVVOP *h, ID mid, CONST T_TVLINK *l )
 			note(h, "exec: no memory for the programs");
 			break;
 		}
+		if ( ( an.flags & DT_F_DEFAULT ) != 0 ) dflt = g_napp - 1;	/* the one a double click opens it with */
 	}
-	rows = malloc(WM_LABEL_MAX * (size_t)( g_napp + 1 ));
-	if ( rows == NULL ) apps_free();
-	for ( k = 0; k < g_napp; k++ ) snprintf((char *)rows[k], WM_LABEL_MAX, "%s", (char *)g_app[k].name);
+	/* the names one after another, each whole and ending in 0 (stride 0) */
+	for ( k = 0; k < g_napp; k++ ) total += strlen((char *)g_app[k].name) + 1;
+	rows = malloc(total);
+	if ( rows == NULL ) {
+		note(h, "exec: no memory for the programs");
+		apps_free();
+	}
+	for ( w = rows, k = 0; rows != NULL && k < g_napp; k++ ) {
+		size_t	l = strlen((char *)g_app[k].name) + 1;
+
+		memcpy(w, g_app[k].name, l);
+		w += l;
+	}
 	if ( rows != NULL && ui_uuid(SYSDEF_MENU_EXEC, &ed) >= E_OK ) {
-		(void)mn_set_lst(mid, &ed, "exec.app", (CONST UB *)rows, WM_LABEL_MAX, g_napp);
+		(void)mn_set_lst(mid, &ed, "exec.app", rows, 0, g_napp);
+		if ( dflt >= 0 && dflt < g_napp ) {
+			char	s[48];
+
+			(void)mn_chg_idx(mid, &ed, "exec.app", dflt, MN_NOW);
+			snprintf(s, sizeof(s), "exec now %d", dflt);
+			note(h, s);
+		}
 	}
 	free(rows);
 }
@@ -456,7 +392,7 @@ static void exec_list( CONST T_TVVOP *h, ID mid, CONST T_TVLINK *l )
 INT tv_vop_menu( CONST T_TVVOP *h, ID mid, T_TVLINK *l )
 {
 	T_OBREF	ref;
-	BOOL	cut, kept, open = FALSE, lockable = TRUE;
+	BOOL	cut, open = FALSE;
 
 	if ( l == NULL ) {
 		apps_free();
@@ -468,18 +404,16 @@ INT tv_vop_menu( CONST T_TVVOP *h, ID mid, T_TVLINK *l )
 		return 0;
 	}
 	cut = (BOOL)( no_uuid(&l->target) || ob_ref_obj(&l->target, &ref) < E_OK );
-	kept = tv_vop_kept(l);
 	if ( ( h->flags & TV_VOP_F_STATE ) != 0 ) {
 		T_DTREQ	rq;
 		T_DTANS	an;
 		BOOL	detach = FALSE, grow = FALSE;
 
-		/* whether the object is open, and has a program to be fixed to, as the desktop sees it */
+		/* whether the object is open, as the desktop sees it */
 		tv_vop_req(h, l, DT_RQ_LINK_STATE, &rq);
 		memset(&an, 0, sizeof(an));
 		if ( ask(h, &rq, &an, 3000) >= E_OK ) {
 			open = (BOOL)( ( an.flags & DT_F_OPEN ) != 0 );
-			lockable = (BOOL)( ( an.flags & DT_F_LOCKABLE ) != 0 );
 			detach = (BOOL)( ( an.flags & DT_F_DETACHABLE ) != 0 );
 			grow = (BOOL)( ( an.flags & DT_F_GROWABLE ) != 0 );
 		}
@@ -491,8 +425,6 @@ INT tv_vop_menu( CONST T_TVVOP *h, ID mid, T_TVLINK *l )
 		}
 	}
 	(void)mn_chg_atr(mid, NULL, "vobj.reconnect", cut ? 0 : MN_HIDE);
-	(void)mn_chg_atr(mid, NULL, "real.lock", kept ? MN_HIDE : ( cut || !lockable ) ? MN_GREY : 0);
-	(void)mn_chg_atr(mid, NULL, "real.unlock", !kept ? MN_HIDE : cut ? MN_GREY : 0);
 	(void)mn_chg_atr(mid, NULL, "real.rename", cut ? MN_GREY : 0);
 	(void)mn_chg_atr(mid, NULL, "real.duplicate", cut ? MN_GREY : 0);
 	(void)mn_chg_atr(mid, NULL, "real.newversion", cut ? MN_GREY : 0);
@@ -602,10 +534,10 @@ BOOL tv_vop_command( CONST T_TVVOP *h, T_TVLINK *l, CONST char *code, INT index 
 			note(h, s);
 			say(h, dup ? "実身を複製しました" : "新版を作成しました");
 		}
-	} else if ( strcmp(code, "real.lock") == 0 || strcmp(code, "real.unlock") == 0 ) {
-		app_keep(h, l);
 	} else if ( strcmp(code, "real.info") == 0 ) {
+		/* the link named, for 起動固定 set in 管理情報 to be told back (DT_HOW_LINK_KEEP) */
 		tv_vop_req(h, l, DT_RQ_INFO, &rq);
+		(void)link_named(h, l, &rq);
 		(void)ask(h, &rq, &an, 5000);
 	} else if ( strcmp(code, "real.network") == 0 ) {
 		tv_vop_req(h, l, DT_RQ_NETWORK, &rq);
@@ -618,6 +550,8 @@ BOOL tv_vop_command( CONST T_TVVOP *h, T_TVLINK *l, CONST char *code, INT index 
 
 		tv_vop_req(h, l, DT_RQ_EXEC, &rq);
 		part(h, DT_TAIL_NAME, g_app[index].id, -1);
+		/* the link named, for a TACL script run from it to keep its leave in the link's 付箋 */
+		(void)link_named(h, l, &rq);
 		if ( kept ) rq.flags |= DT_F_KEEP;
 		if ( g_app[index].kind ) rq.flags |= DT_F_KIND;
 		er = ask(h, &rq, &an, 5000);
@@ -652,6 +586,8 @@ ER tv_vop_carry_out( CONST T_TVVOP *h, T_TVLINK *l, INT n, CONST T_DPRECT *out,
 	for ( i = 0; i < n; i++ ) nm[i] = name_of(&l[i].target);
 	if ( n == 1 ) {
 		tv_vop_req(h, &l[0], DT_RQ_CARRY, &rq);
+		/* the link named: stuck on a band, a TACL script keeps its leave in the link's 付箋 */
+		(void)link_named(h, &l[0], &rq);
 	} else {
 		memset(&rq, 0, sizeof(rq));
 		rq.req = DT_RQ_CARRY;

@@ -82,7 +82,7 @@
 #define VC_MAILBOX_INTNO	(32 + 33)
 
 /*
- * The V3D (GPU, docs/tessronos/13-gpu.md): hub, core 0 and the power
+ * The V3D (GPU, docs/design/13-gpu.md): hub, core 0 and the power
  * state manager, and the interrupts of the hub and of core 0 (level).
  */
 #define V3D_HUB_PA		0x1002000000		/* 16KB */

@@ -5,7 +5,7 @@
 # Copyright (C) 2026 satromi
 # This software is distributed under the T-License 2.2.
 #
-# The Wi-Fi of docs/tessronos/09-network.md 9.6.9 (make WIFI_NET80211=obsd,
+# The Wi-Fi of docs/design/09-network.md 9.6.9 (make WIFI_NET80211=obsd,
 # build_make/x64.mk): OpenBSD's net80211 (802.11n and ac, protected
 # management frames, background scans and roaming) and its iwm(4) (Intel's
 # 7260 to 8265) and iwx(4) (the Wi-Fi 6 AX200 and later; the layer chooses
@@ -120,7 +120,7 @@ if [ "$ARCH" = aarch64 ]; then
 	 dev/sdmmc/sdmmc_mem.c dev/sdmmc/if_bwfm_sdio.c dev/ic/bwfm.c"
 	COMP_SRCS="obsd_kern.c obsd_net.c obsd_bus_arm.c tswifi_obsd.c tsw_bwfm.c obsd_test.c"
 fi
-# WIFI_SIM=1: the Wi-Fi simulator's two radios (device/net/wifi/sim/obsd_sim.c, docs/tessronos/
+# WIFI_SIM=1: the Wi-Fi simulator's two radios (device/net/wifi/sim/obsd_sim.c, docs/design/
 # 09-network.md 9.6.12) in the place of the drivers and their PCI bus, into another place (OUT)
 WIFI_SIM=${WIFI_SIM:-0}
 if [ "$WIFI_SIM" = 1 ]; then

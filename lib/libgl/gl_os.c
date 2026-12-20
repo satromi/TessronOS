@@ -10,7 +10,7 @@
 /*
  *	gl_os.c
  *	The calls of the C library beyond newlib and lib/libcxxrt that Mesa
- *	makes, answered for a TessronOS process (docs/tessronos/13-gpu.md
+ *	makes, answered for a TessronOS process (docs/design/13-gpu.md
  *	13.6.2):
  *
  *	- Shared objects are not loaded at run time: OpenGL ES and its
@@ -37,6 +37,8 @@
 #include "dlfcn.h"
 #include "syslog.h"
 #include "zlib.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define WEAK	__attribute__((weak))
 
@@ -108,7 +110,7 @@ WEAK void syslog( int priority, const char *fmt, ... )
 		buf[n] = '\n';
 		buf[n + 1] = '\0';
 	}
-	(void)tm_putstring((CONST UB *)buf);
+	DLOG(APP, (CONST UB *)buf);
 }
 
 WEAK void closelog( void )

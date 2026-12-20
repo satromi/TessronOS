@@ -1,0 +1,9 @@
+<tad version="1.0" encoding="UTF-8" filename="ログインの画面のメニュー">
+<document>
+<p>ログインの画面のメニュー</p>
+<p>ログインの画面、ロックの画面、最初の利用者を作る画面で右ボタンを押すと出るメニュー。小物はソフトウェアキーボードだけを出す。メニューの定義。</p>
+</document>
+<menu>
+<item code="login.softkb">ソフトウェアキーボード</item>
+</menu>
+</tad>

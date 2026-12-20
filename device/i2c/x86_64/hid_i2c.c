@@ -54,9 +54,15 @@
  *	with nothing to read (an input whose length is 0xFFFF, dropped
  *	anyway); a few raise no interrupt after the reset, and are waited
  *	for 100 ms instead.
+ *
+ *	As many devices as the namespace names: each is made as it is found
+ *	and put at the end of a list that the interrupt handler walks
+ *	without a lock, so an entry is never taken off it nor freed; one
+ *	that failed to start, with no semaphore made, is used again.
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -69,13 +75,10 @@
 
 IMPORT INT	knl_hid_ext_attach_dg( CONST UB *rd, INT rdlen, CONST UB *name, UB *mode, INT *p_mlen, INT *p_mrid );
 IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
-IMPORT void	knl_usb_lock( void );
-IMPORT void	knl_usb_unlock( void );
 IMPORT UW	knl_usb_ms( void );
 IMPORT void	knl_obinput_sync( void );	/* obinput.c: the keyboards and pointers as objects */
 IMPORT UW	knl_hid_read_late( void );	/* hid.c: the longest an event waited for its reader, ms */
 
-#define HI_MAX		4
 #define HI_RD_MAX	4096
 #define HI_IN_MAX	256
 #define HI_FT_MAX	64		/* the longest feature report sent */
@@ -110,7 +113,8 @@ LOCAL CONST struct {
 	{ 0x2386, 0x3118, Q_NO_IRQ_AFTER_RESET },			/* Raydium 3118 */
 };
 
-typedef struct {
+typedef struct hidi2c {
+	struct hidi2c	*volatile next;	/* the next on the list; kept when the entry is used again */
 	BOOL		used;
 	T_I2CBUS	*bus;
 	UH		addr;
@@ -131,14 +135,15 @@ typedef struct {
 	UB		name[16];
 	/*
 	 * Where the time of a report goes, since it was last said: the bus,
-	 * the wait for the USB manager's lock, the gap between reports of a
+	 * the handing to the input layer (its lock's wait included), the gap between reports of a
 	 * touch (near the device's own period unless something held them back)
 	 */
 	UW		n_said, bus_ms, bus_max, lock_ms, lock_max, gap_max;
 	UW		last_at, said_at;
 } HIDI2C;
 
-LOCAL HIDI2C	hi[HI_MAX];
+LOCAL HIDI2C	*volatile hi_first = NULL;
+LOCAL HIDI2C	*hi_last = NULL;		/* the attach is called from one task at a time */
 
 /* Bytes of the device from a register of 16 bits */
 LOCAL ER reg_read( HIDI2C *h, UH reg, UB *buf, INT n )
@@ -232,14 +237,14 @@ LOCAL INT read_input( HIDI2C *h, UB *in )
 /* The interrupt: masked until the report it tells of is read, the reader woken */
 LOCAL void hi_inthdr( UINT intno )
 {
-	INT	i;
+	HIDI2C	*h;
 	BOOL	edge = FALSE;
 
-	for ( i = 0; i < HI_MAX; i++ ) {
-		if ( hi[i].intno == intno && hi[i].sem > 0 ) {
-			edge = hi[i].edge;
-			hi[i].ints++;
-			tk_sig_sem(hi[i].sem, 1);
+	for ( h = hi_first; h != NULL; h = h->next ) {
+		if ( h->intno == intno && h->sem > 0 ) {
+			edge = h->edge;
+			h->ints++;
+			tk_sig_sem(h->sem, 1);
 		}
 	}
 	if ( !edge ) DisableInt(intno);
@@ -268,7 +273,7 @@ LOCAL void pad_giveup( HIDI2C *h, CONST char *why )
 	h->pad = NULL;
 	h->trial = FALSE;
 	h->polled = TRUE;
-	tm_printf((UB *)"hidi2c: %s: GPIO interrupt given up, %s (%d interrupts, %d reports): read every %d ms\n",
+	DLOG(SYS, (UB *)"hidi2c: %s: GPIO interrupt given up, %s (%d interrupts, %d reports): read every %d ms\n",
 		  h->name, why, (INT)h->ints, (INT)h->reports, h->period);
 }
 
@@ -288,7 +293,7 @@ LOCAL void pad_trial( HIDI2C *h, BOOL got )
 	if ( h->tr_good >= HI_TRIAL ) {
 		h->trial = FALSE;
 		h->polled = FALSE;
-		tm_printf((UB *)"hidi2c: %s: GPIO interrupt confirmed (%d with a report, %d without, %d reports with none): "
+		DLOG(SYS, (UB *)"hidi2c: %s: GPIO interrupt confirmed (%d with a report, %d without, %d reports with none): "
 			  "read on the interrupt\n", h->name, h->tr_good, h->tr_bogus, h->tr_none);
 	} else if ( h->tr_bogus >= HI_TRIAL_BOGUS ) {
 		pad_giveup(h, "interrupts with nothing to read");
@@ -304,8 +309,8 @@ LOCAL void pad_trial( HIDI2C *h, BOOL got )
 LOCAL void hi_times( HIDI2C *h, UW at )
 {
 	if ( at - h->said_at < HI_SAY_MS || h->n_said == 0 ) return;
-	tm_printf((UB *)"hidi2c: %s: %d reports in %d ms: longest gap in a touch %d ms; bus %d ms, longest %d; "
-		  "USB lock %d ms, longest %d; to the reader longest %d ms\n",
+	DLOG(SYS, (UB *)"hidi2c: %s: %d reports in %d ms: longest gap in a touch %d ms; bus %d ms, longest %d; "
+		  "input layer %d ms, longest %d; to the reader longest %d ms\n",
 		  h->name, (INT)h->n_said, (INT)( at - h->said_at ), (INT)h->gap_max, (INT)h->bus_ms, (INT)h->bus_max,
 		  (INT)h->lock_ms, (INT)h->lock_max, (INT)knl_hid_read_late());
 	h->n_said = h->bus_ms = h->bus_max = h->lock_ms = h->lock_max = h->gap_max = 0;
@@ -337,10 +342,8 @@ LOCAL void hi_task( INT stacd, void *exinf )
 				t1 = knl_usb_ms();
 				got = TRUE;
 				h->reports++;
-				knl_usb_lock();
+				knl_hid_ext_report(h->hd, in + 2, len - 2);	/* under the input layer's own lock */
 				t2 = knl_usb_ms();
-				knl_hid_ext_report(h->hd, in + 2, len - 2);
-				knl_usb_unlock();
 				h->n_said++;
 				h->bus_ms += t1 - t0;
 				if ( t1 - t0 > h->bus_max ) h->bus_max = t1 - t0;
@@ -371,7 +374,7 @@ LOCAL void hi_task( INT stacd, void *exinf )
 			}
 			if ( h->missed >= HI_MISSED ) {
 				h->polled = TRUE;
-				tm_printf((UB *)"hidi2c: %s: reports wait with no interrupt %d coming (%d so far): read every %d ms\n",
+				DLOG(SYS, (UB *)"hidi2c: %s: reports wait with no interrupt %d coming (%d so far): read every %d ms\n",
 					  h->name, h->intno, (INT)h->ints, h->period);
 			} else {
 				unmask(h);
@@ -384,7 +387,7 @@ LOCAL void hi_task( INT stacd, void *exinf )
 LOCAL BOOL take_int( HIDI2C *h, INT irq, INT mode )
 {
 	T_CSEM	cs;
-	INT	i;
+	HIDI2C	*o;
 	BOOL	shared = FALSE;
 
 	if ( irq < 0 || irq >= INTVEC_GSI_NUM ) return FALSE;
@@ -398,8 +401,8 @@ LOCAL BOOL take_int( HIDI2C *h, INT irq, INT mode )
 	}
 	h->intno = INTVEC_GSI(irq);
 	h->edge = (BOOL)( ( mode & IM_EDGE ) != 0 );
-	for ( i = 0; i < HI_MAX; i++ ) {
-		if ( &hi[i] != h && hi[i].used && hi[i].intno == h->intno ) shared = TRUE;
+	for ( o = hi_first; o != NULL; o = o->next ) {
+		if ( o != h && o->used && o->intno == h->intno ) shared = TRUE;
 	}
 	if ( !shared ) {
 		knl_define_inthdr((INT)h->intno, TA_HLNG, (FP)hi_inthdr);
@@ -457,24 +460,37 @@ LOCAL INT attach( T_I2CBUS *bus, UH addr, UH desc, CONST UB *name, INT period, I
 	BOOL	kbd = FALSE;
 	ER	er;
 
-	for ( i = 0; i < HI_MAX; i++ ) {
-		if ( !hi[i].used && hi[i].sem == 0 ) {
-			h = &hi[i];
-			break;
-		}
+	if ( bus == NULL ) return E_PAR;
+	for ( h = hi_first; h != NULL; h = h->next ) {
+		if ( !h->used && h->sem == 0 ) break;
 	}
-	if ( h == NULL || bus == NULL ) return E_LIMIT;
-	knl_memset(h, 0, sizeof(*h));
+	if ( h == NULL ) {
+		h = (HIDI2C *)Kcalloc(1, sizeof(HIDI2C));
+		if ( h == NULL ) return E_NOMEM;
+		/* the entry whole before the list shows it to the interrupt handler */
+		__sync_synchronize();
+		if ( hi_last == NULL ) {
+			hi_first = h;
+		} else {
+			hi_last->next = h;
+		}
+		hi_last = h;
+	} else {
+		HIDI2C	*next = h->next;
+
+		knl_memset(h, 0, sizeof(*h));
+		h->next = next;
+	}
 	h->bus = bus;
 	h->addr = addr;
 	h->period = ( period > 0 ) ? period : 8;
 	for ( i = 0; i < 15 && name[i] != 0; i++ ) h->name[i] = name[i];
 	if ( reg_read(h, desc, d, 30) < E_OK ) {
-		tm_printf((UB *)"hidi2c: %s %02x: no answer at register %x\n", bus->name, addr, desc);
+		DLOG(SYS, (UB *)"hidi2c: %s %02x: no answer at register %x\n", bus->name, addr, desc);
 		return E_IO;
 	}
 	if ( ( d[0] | ( d[1] << 8 ) ) != 30 || ( d[2] | ( d[3] << 8 ) ) != 0x0100 ) {
-		tm_printf((UB *)"hidi2c: %s %02x: not a HID descriptor (%02x%02x %02x%02x)\n", bus->name, addr,
+		DLOG(SYS, (UB *)"hidi2c: %s %02x: not a HID descriptor (%02x%02x %02x%02x)\n", bus->name, addr,
 			  d[1], d[0], d[3], d[2]);
 		return E_OBJ;
 	}
@@ -509,7 +525,7 @@ LOCAL INT attach( T_I2CBUS *bus, UH addr, UH desc, CONST UB *name, INT period, I
 		len = wait_input(h, in, HI_RESET_MS);
 	}
 	if ( len != 0 ) {
-		tm_printf((UB *)"hidi2c: %s %02x: the reset not told (%d)\n", bus->name, addr, len);
+		DLOG(SYS, (UB *)"hidi2c: %s %02x: the reset not told (%d)\n", bus->name, addr, len);
 	}
 	if ( !( h->quirks & Q_NO_WAKEUP_AFTER_RESET ) ) {
 		(void)command(h, OP_SET_POWER, PWR_ON);
@@ -528,7 +544,7 @@ LOCAL INT attach( T_I2CBUS *bus, UH addr, UH desc, CONST UB *name, INT period, I
 	h->hd = kbd ? E_NOSPT : knl_hid_ext_attach_dg(rd, h->rdesc_len, name, mode, &mlen, &mrid);
 	Kfree(rd);
 	if ( h->hd <= 0 ) {
-		tm_printf((UB *)"hidi2c: %s %02x %04x:%04x not taken (%d)\n", bus->name, addr, h->vid, h->pid, h->hd);
+		DLOG(SYS, (UB *)"hidi2c: %s %02x %04x:%04x not taken (%d)\n", bus->name, addr, h->vid, h->pid, h->hd);
 		return h->hd;
 	}
 
@@ -544,7 +560,7 @@ LOCAL INT attach( T_I2CBUS *bus, UH addr, UH desc, CONST UB *name, INT period, I
 		for ( k = 2, m = 0; got > 0 && k < got && k < 2 + 16; k++ ) {
 			m += tm_sprintf((UB *)line + m, (UB *)" %02x", (INT)back[k]);
 		}
-		tm_printf((UB *)"hidi2c: %s: input mode: feature report %d (%d bytes) set (%d); read back (%d):%s\n",
+		DLOG(SYS, (UB *)"hidi2c: %s: input mode: feature report %d (%d bytes) set (%d); read back (%d):%s\n",
 			  name, mrid, mlen, (INT)er, got, line);
 	}
 
@@ -560,7 +576,7 @@ LOCAL INT attach( T_I2CBUS *bus, UH addr, UH desc, CONST UB *name, INT period, I
 	if ( h->intno != 0 ) unmask(h);
 	if ( h->polled && pin >= 0 && pin_mode >= 0 && gctrl != NULL ) pad_arm(h, gctrl, pin, pin_mode);
 	knl_obinput_sync();			/* its object, when the object layer is up already */
-	tm_printf((UB *)"TessronOS: %s: HID over I2C %04x:%04x on %s at %02x, report descriptor %d bytes, input %d, "
+	DLOG(SYS, (UB *)"TessronOS: %s: HID over I2C %04x:%04x on %s at %02x, report descriptor %d bytes, input %d, "
 		  "quirks %x, %s %d%s\n",
 		  name, h->vid, h->pid, bus->name, addr, h->rdesc_len, h->in_max, h->quirks,
 		  h->polled ? "read every" : "interrupt", h->polled ? h->period : (INT)h->intno, h->polled ? " ms" : "");
@@ -584,7 +600,7 @@ EXPORT INT knl_hidi2c_init( void )
 
 	if ( !knl_acpica_ready() ) return 0;
 	for ( k = 0; k < 2; k++ ) {
-		for ( i = 0; i < 4 && ( dev = knl_acpica_device(( k == 0 ) ? "PNP0C50" : "ACPI0C50", i) ) != NULL; i++ ) {
+		for ( i = 0; ( dev = knl_acpica_device(( k == 0 ) ? "PNP0C50" : "ACPI0C50", i) ) != NULL; i++ ) {
 			char			path[64], ctrl[64], gctrl[64];
 			unsigned int		addr = 0, hz = 0;
 			int			pin = -1, pin_mode = -1, irq = -1, irq_mode = 0, ps0;
@@ -596,15 +612,15 @@ EXPORT INT knl_hidi2c_init( void )
 			if ( knl_acpica_i2c(dev, &addr, &hz, ctrl, sizeof(ctrl), &pin, gctrl, sizeof(gctrl), &irq,
 					    &irq_mode) != 0
 			  || knl_acpica_dsm_int(dev, dsm_uuid, 1, 1, &reg) != 0 ) {
-				tm_printf((UB *)"hidi2c: %s: no I2C connection or no descriptor register\n", path);
+				DLOG(SYS, (UB *)"hidi2c: %s: no I2C connection or no descriptor register\n", path);
 				continue;
 			}
 			if ( knl_acpica_int(knl_acpica_handle(ctrl), "_ADR", &adr) != 0 ) {
-				tm_printf((UB *)"hidi2c: %s: its bus %s has no _ADR\n", path, ctrl);
+				DLOG(SYS, (UB *)"hidi2c: %s: its bus %s has no _ADR\n", path, ctrl);
 				continue;
 			}
 			ps0 = knl_acpica_call(dev, "_PS0");
-			tm_printf((UB *)"hidi2c: %s at %02x on %s (%x), %d Hz, descriptor at %x, interrupt %d (%s, active %s), "
+			DLOG(SYS, (UB *)"hidi2c: %s at %02x on %s (%x), %d Hz, descriptor at %x, interrupt %d (%s, active %s), "
 				  "GPIO %d of %s, _PS0 %s\n",
 				  path, addr, ctrl, (UW)adr, hz, (UW)reg, irq, ( irq_mode & IM_EDGE ) ? "edge" : "level",
 				  ( irq_mode & IM_LOW ) ? "low" : "high", pin, gctrl,

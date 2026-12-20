@@ -54,9 +54,10 @@
 #include <ts/sysdef.h>
 #include <tm/tmonitor.h>
 #include "obj/obj.h"
+#include <ts/dlog.h>
 
 #define TONE_RATE	48000
-#define SOUND_MAX	( 512 * 1024 )		/* bytes of a sound played */
+#define SOUND_ROOM0	( 64 * 1024 )		/* bytes the buffer of a sound starts with: it grows to the sound */
 #define TONE_AMP	6000
 #define BEEP_TICK_MS	100			/* WM_BEEP_TICK: the buzzer's tone, short */
 #define BEEP_LONG_MS	600			/* WM_BEEP_LONG: and long */
@@ -71,10 +72,41 @@ LOCAL ID	beep_tsk = 0;
 LOCAL ID	beep_flg = 0;
 LOCAL volatile UINT beep_what;
 LOCAL UB	*beep_buf = NULL;
-LOCAL ID	try_sem = 0;			/* one wm_beep_try at a time */
-LOCAL ID	try_flg = 0;			/* its answer */
-LOCAL volatile UINT try_what;
-LOCAL volatile ER try_er;
+LOCAL SZ	beep_room = 0;
+
+/* The buffer of the sound given room for need bytes: FALSE when there is not the memory (it stays as it was) */
+LOCAL BOOL buf_room( SZ need )
+{
+	UB	*b;
+	SZ	cap;
+
+	if ( need <= beep_room ) {
+		return TRUE;
+	}
+	for ( cap = ( beep_room > 0 ) ? beep_room : SOUND_ROOM0; cap < need; cap *= 2 ) ;
+	b = (UB *)Kmalloc(cap);
+	if ( b == NULL ) {
+		DLOG(WM, (UB *)"beep: no memory for a sound of %ld bytes\n", (long)need);
+		return FALSE;
+	}
+	if ( beep_buf != NULL ) Kfree(beep_buf);
+	beep_buf = b;
+	beep_room = cap;
+	return TRUE;
+}
+/*
+ * wm_beep_try's request and answer, each with the request's number, so
+ * that an answer given after its asker stopped waiting is not taken by
+ * the next asker as its own
+ */
+LOCAL ID	try_sem = 0;			/* one wm_beep_try at a time: a mutex (TA_INHERIT) */
+LOCAL ID	try_flg = 0;			/* an answer given */
+LOCAL ID	try_mtx = 0;			/* the request and the answer below */
+LOCAL UINT	try_what;			/* the sound asked */
+LOCAL UINT	try_seq = 0;			/* its number (never 0) */
+LOCAL BOOL	try_pend = FALSE;		/* asked, not yet taken by the task */
+LOCAL UINT	try_fin = 0;			/* the number of the request last answered */
+LOCAL ER	try_er;				/* and its answer */
 
 LOCAL CONST char *CONST beep_obj[3] = { SYSDEF_SND_BUZZER, SYSDEF_SND_PRESS, SYSDEF_SND_RELEASE };
 
@@ -150,13 +182,13 @@ LOCAL BOOL wav_parse( CONST UB *buf, INT len, INT *p_off, INT *p_n, SDPcmMode *m
  * The tone an object's metadata says: a square wave of hz for ms, into
  * buf; for len_ms above nought, that long instead
  */
-LOCAL INT tone_make( ID key, UB *buf, SDPcmMode *m, INT len_ms, INT test_hz )
+LOCAL INT tone_make( ID key, SDPcmMode *m, INT len_ms, INT test_hz )
 {
 	UB	*j = NULL;
 	SZ	asz = 0;
 	D	hz = 2000, ms = 100;
 	INT	p, n, i, half, k, len;
-	H	*pcm = (H *)buf;
+	H	*pcm;
 
 	len = ( key > 0 ) ? knl_ob_atr_all(key, 0, &j, NULL) : E_NOEXS;
 	asz = ( len > 0 ) ? (SZ)len : 0;
@@ -178,7 +210,11 @@ LOCAL INT tone_make( ID key, UB *buf, SDPcmMode *m, INT len_ms, INT test_hz )
 	if ( hz > 12000 ) hz = 12000;
 	if ( ms < 5 ) ms = 5;
 	n = (INT)( TONE_RATE / 1000 * ms );
-	if ( n * 2 > SOUND_MAX ) n = SOUND_MAX / 2;
+	/* as long as it is asked to sound: the buffer grows to it */
+	if ( !buf_room((SZ)n * 2) ) {
+		return 0;
+	}
+	pcm = (H *)beep_buf;
 	half = (INT)( TONE_RATE / hz / 2 );
 	if ( half < 1 ) half = 1;
 	for ( i = 0; i < n; i++ ) {
@@ -195,11 +231,14 @@ LOCAL INT tone_make( ID key, UB *buf, SDPcmMode *m, INT len_ms, INT test_hz )
 	return n * 2;
 }
 
-/* The start's answer, to the one that waits in wm_beep_try */
-LOCAL void answer( BOOL tell, ER er )
+/* The start's answer to request ans of wm_beep_try (0: none waits for one) */
+LOCAL void answer( UINT ans, ER er )
 {
-	if ( tell ) {
+	if ( ans != 0 ) {
+		tk_loc_mtx(try_mtx, TMO_FEVR);
 		try_er = er;
+		try_fin = ans;
+		tk_unl_mtx(try_mtx);
 		tk_set_flg(try_flg, 1);
 	}
 }
@@ -208,9 +247,10 @@ LOCAL void answer( BOOL tell, ER er )
  * A sound played through the sound device's object, to its end: the
  * object uuid's WAV file, or its tone (tone set, or no WAV there); for
  * len_ms above nought, its tone that long whatever it holds; with uuid
- * NULL, the test tone. tell: the start's answer is waited for.
+ * NULL, the test tone. ans: the number of the wm_beep_try that waits for
+ * the start's answer, 0 none.
  */
-LOCAL void play( CONST char *uuid, INT len_ms, BOOL tone, BOOL tell )
+LOCAL void play( CONST char *uuid, INT len_ms, BOOL tone, UINT ans )
 {
 	TS_UUID		u, dev;
 	SDPcmMode	m;
@@ -221,31 +261,33 @@ LOCAL void play( CONST char *uuid, INT len_ms, BOOL tone, BOOL tell )
 	ER		er;
 
 	if ( knl_obdev_uuid((CONST UB *)SND_DEVNM, &dev) < E_OK ) {
-		answer(tell, E_NOEXS);
+		answer(ans, E_NOEXS);
 		return;
 	}
 	if ( uuid == NULL ) {
-		n = tone_make(0, beep_buf, &m, TEST_MS, TEST_HZ);
+		n = tone_make(0, &m, TEST_MS, TEST_HZ);
 	} else {
 		if ( ts_str_to_uuid(uuid, &u) < E_OK || ( key = ob_opn_obj(&u, OB_OP_R) ) < E_OK ) {
-			answer(tell, E_NOEXS);
+			answer(ans, E_NOEXS);
 			return;
 		}
-		if ( len_ms > 0 || tone || ob_rea_rec(key, 1, 0, beep_buf, SOUND_MAX, &asz) < E_OK || asz <= 0
-		  || !wav_parse(beep_buf, (INT)( asz > SOUND_MAX ? SOUND_MAX : asz ), &off, &n, &m) ) {
+		/* the WAV file whole: asked how large it is, then read into room for it */
+		if ( len_ms > 0 || tone || ob_rea_rec(key, 1, 0, NULL, 0, &asz) < E_OK || asz <= 0 || asz > 0x7FFFFFFF
+		  || !buf_room(asz) || ob_rea_rec(key, 1, 0, beep_buf, asz, &asz) < E_OK
+		  || !wav_parse(beep_buf, (INT)asz, &off, &n, &m) ) {
 			off = 0;
-			n = tone_make(key, beep_buf, &m, len_ms, 0);
+			n = tone_make(key, &m, len_ms, 0);
 		}
 		ob_cls_obj(key);
 	}
 	if ( n <= 0 ) {
-		answer(tell, E_NOMEM);
+		answer(ans, E_NOMEM);
 		return;
 	}
 
 	dk = ob_opn_obj(&dev, OB_OP_R | OB_OP_WRITE);
 	if ( dk < E_OK ) {
-		answer(tell, (ER)dk);
+		answer(ans, (ER)dk);
 		return;
 	}
 	v = PCM_STOP;
@@ -259,9 +301,9 @@ LOCAL void play( CONST char *uuid, INT len_ms, BOOL tone, BOOL tell )
 		v = PCM_PLAY;
 		er = ob_wri_rec(dk, OB_SND_CTL, 0, &v, sizeof(v), &asz);
 	}
-	answer(tell, er);
+	answer(ans, er);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"wm: beep: not played (%d)\n", (INT)er);
+		DLOG(WM, (UB *)"wm: beep: not played (%d)\n", (INT)er);
 	} else {
 		/* until it has played, and no longer than the longest may take */
 		for ( i = 0; i < 400; i++ ) {
@@ -275,21 +317,21 @@ LOCAL void play( CONST char *uuid, INT len_ms, BOOL tone, BOOL tell )
 }
 
 /* One sound asked for: a WM_BEEP_* with its WM_BEEP_TONE */
-LOCAL void play_what( UINT what, BOOL tell )
+LOCAL void play_what( UINT what, UINT ans )
 {
 	UINT	w = what & ~WM_BEEP_TONE;
 	BOOL	tone = ( ( what & WM_BEEP_TONE ) != 0 );
 
 	if ( w <= WM_BEEP_RELEASE ) {
-		play(beep_obj[w], 0, tone, tell);
+		play(beep_obj[w], 0, tone, ans);
 	} else if ( w == WM_BEEP_TICK ) {
-		play(beep_obj[WM_BEEP_BUZZER], BEEP_TICK_MS, TRUE, tell);
+		play(beep_obj[WM_BEEP_BUZZER], BEEP_TICK_MS, TRUE, ans);
 	} else if ( w == WM_BEEP_LONG ) {
-		play(beep_obj[WM_BEEP_BUZZER], BEEP_LONG_MS, TRUE, tell);
+		play(beep_obj[WM_BEEP_BUZZER], BEEP_LONG_MS, TRUE, ans);
 	} else if ( w == WM_BEEP_TEST ) {
-		play(NULL, 0, TRUE, tell);
+		play(NULL, 0, TRUE, ans);
 	} else {
-		answer(tell, E_PAR);
+		answer(ans, E_PAR);
 	}
 }
 
@@ -304,10 +346,19 @@ LOCAL void beep_task( INT stacd, void *exinf )
 		}
 		/* the one that waits for its answer first, whatever the speaker */
 		if ( ( ptn & FLG_TRY ) != 0 ) {
-			play_what(try_what, TRUE);
+			UINT	what = 0, seq = 0;
+
+			tk_loc_mtx(try_mtx, TMO_FEVR);
+			if ( try_pend ) {
+				try_pend = FALSE;
+				what = try_what;
+				seq = try_seq;
+			}
+			tk_unl_mtx(try_mtx);
+			if ( seq != 0 ) play_what(what, seq);
 		}
 		if ( ( ptn & FLG_ASK ) != 0 && wm_num(LK_SPEAKER, 1) != 0 ) {
-			play_what(beep_what, FALSE);
+			play_what(beep_what, 0);
 		}
 	}
 }
@@ -320,8 +371,7 @@ LOCAL ER beep_start( void )
 	if ( beep_tsk > 0 ) {
 		return E_OK;
 	}
-	beep_buf = (UB *)Kmalloc(SOUND_MAX);
-	if ( beep_buf == NULL ) {
+	if ( !buf_room(SOUND_ROOM0) ) {
 		return E_NOMEM;
 	}
 	knl_memset(&cf, 0, sizeof(cf));
@@ -335,15 +385,23 @@ LOCAL ER beep_start( void )
 		return (ER)try_flg;
 	}
 	{
-		T_CSEM	cs;
+		T_CMTX	cs;
 
 		knl_memset(&cs, 0, sizeof(cs));
-		cs.sematr = TA_TFIFO | TA_FIRST;
-		cs.isemcnt = 1;
-		cs.maxsem = 1;
-		try_sem = tk_cre_sem(&cs);
+		cs.mtxatr = TA_INHERIT;
+		try_sem = tk_cre_mtx(&cs);
 		if ( try_sem <= 0 ) {
 			return (ER)try_sem;
+		}
+	}
+	{
+		T_CMTX	cm;
+
+		knl_memset(&cm, 0, sizeof(cm));
+		cm.mtxatr = TA_INHERIT;
+		try_mtx = tk_cre_mtx(&cm);
+		if ( try_mtx <= 0 ) {
+			return (ER)try_mtx;
 		}
 	}
 	knl_memset(&ct, 0, sizeof(ct));
@@ -378,7 +436,7 @@ EXPORT ER wm_beep( UINT what )
 
 EXPORT ER wm_beep_try( UINT what )
 {
-	UINT	ptn;
+	UINT	ptn, seq;
 	ER	er;
 
 	if ( ( what & ~WM_BEEP_TONE ) > WM_BEEP_TEST ) {
@@ -388,15 +446,36 @@ EXPORT ER wm_beep_try( UINT what )
 	if ( er < E_OK ) {
 		return er;
 	}
-	if ( tk_wai_sem(try_sem, 1, TRY_TMO) < E_OK ) {
+	if ( tk_loc_mtx(try_sem, TRY_TMO) < E_OK ) {
 		return E_TMOUT;
 	}
-	tk_clr_flg(try_flg, 0);
-	try_er = E_TMOUT;
+	tk_loc_mtx(try_mtx, TMO_FEVR);
+	if ( ++try_seq == 0 ) try_seq = 1;
+	seq = try_seq;
 	try_what = what;
+	try_pend = TRUE;
+	tk_unl_mtx(try_mtx);
 	tk_set_flg(beep_flg, FLG_TRY);
-	er = ( tk_wai_flg(try_flg, 1, TWF_ORW | TWF_CLR, &ptn, TRY_TMO) >= E_OK ) ? try_er : E_TMOUT;
-	tk_sig_sem(try_sem, 1);
+	for ( ;; ) {
+		er = tk_wai_flg(try_flg, 1, TWF_ORW | TWF_CLR, &ptn, TRY_TMO);
+		tk_loc_mtx(try_mtx, TMO_FEVR);
+		if ( try_fin == seq ) {
+			er = try_er;
+		} else if ( er >= E_OK ) {
+			/* the answer to an earlier asker who stopped waiting: not this one's */
+			tk_unl_mtx(try_mtx);
+			continue;
+		} else {
+			/*
+			 * not answered in time: withdrawn if the task has not taken it;
+			 * taken, its answer comes later with its number and is passed by
+			 */
+			try_pend = FALSE;
+		}
+		tk_unl_mtx(try_mtx);
+		break;
+	}
+	tk_unl_mtx(try_sem);
 	return er;
 }
 

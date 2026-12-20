@@ -50,6 +50,11 @@ LOCAL BOOL same_name( CONST UB *a, CONST char *b )
 	return (BOOL)( a[i] == (UB)b[i] );
 }
 
+LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
+{
+	return same_bytes((CONST UB *)a, (CONST UB *)b, (INT)sizeof(TS_UUID));
+}
+
 /* A set of one xmlTAD record, named by a number */
 LOCAL ER push_one( INT k )
 {
@@ -193,20 +198,30 @@ LOCAL void test_put( void )
 	KT_ASSERT_ER(tr_rea_rec(TR_PUT, 0, buf, sizeof(buf), &asz), E_NOEXS);
 }
 
-/* the tray is a real object: record 0 lists what it holds */
+/*
+ * the tray is a real object: record 0 lists what it holds. It is the
+ * session's (the test person's): theirs alone, rw-------, of a UUID of
+ * its own and not the system's tray
+ */
 LOCAL void test_object( void )
 {
-	TS_UUID	u;
+	TS_UUID	u, sys;
 	T_OBREF	r;
+	T_OBPRT	p;
 	T_TRSTS	*sts;
 	UB	*rec;
 	SZ	size = 0;
 	INT	i;
 	BOOL	hand = FALSE;
 
-	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_TRAY, &u), E_OK);
+	KT_ASSERT_ER(knl_tray_uuid(knl_ses_of(0), &u), E_OK);
 	KT_ASSERT_ER(ob_ref_obj(&u, &r), E_OK);
 	KT_ASSERT_EQ(r.sub, OB_S_MEMORY);
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_TRAY, &sys), E_OK);
+	KT_ASSERT(!same_uuid(&u, &sys));
+	KT_ASSERT_ER(ob_get_prt(&u, &p, sizeof(p), NULL), E_OK);
+	KT_ASSERT(same_uuid(&p.owner, kt_person()));
+	KT_ASSERT_EQ(p.mode & 0777, 0600);
 	rec = om_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL);
 	for ( i = 0; rec != NULL && i + 3 <= (INT)size && !hand; i++ ) {
@@ -317,7 +332,7 @@ LOCAL void test_process( void )
 	knl_memset(arg, 0, sizeof(arg));
 	arg[0] = SP_TRAY;
 	cprc.pri    = KT_PRI_HIGH;
-	cprc.prcatr = 0;
+	cprc.prcatr = TS_PRC_USER;	/* in the test person's session, whose tray this task reads */
 	cprc.stksz  = 0;
 	cprc.arg    = arg;
 	cprc.argsz  = sizeof(arg);
@@ -332,17 +347,230 @@ LOCAL void test_process( void )
 	KT_ASSERT(sts != NULL);
 	if ( sts == NULL ) return;
 	KT_ASSERT_ER(tr_get_sts(sts), E_OK);
-	KT_ASSERT_EQ(sts->nlevel, 1);
+	/* its last set, of 40 records, on top; the one it added a picture to under it */
+	KT_ASSERT_EQ(sts->nlevel, 2);
 	KT_ASSERT_EQ(sts->hand, 1);
-	KT_ASSERT_EQ(sts->set[1].nrec, 2);
-	KT_ASSERT(same_name(sts->set[1].name, "プロセスの組"));
+	KT_ASSERT_EQ(sts->set[1].nrec, 40);
+	KT_ASSERT_EQ(sts->set[2].nrec, 2);
+	KT_ASSERT(same_name(sts->set[2].name, "プロセスの組"));
 	Kfree(sts);
-	KT_ASSERT_ER(tr_ref_rec(TR_HAND, 1, &inf), E_OK);
+	KT_ASSERT_ER(tr_ref_rec(2, 1, &inf), E_OK);
 	KT_ASSERT_EQ(inf.kind, TR_PNG);
-	KT_ASSERT_ER(tr_rea_rec(TR_HAND, 0, buf, sizeof(buf), &asz), E_OK);
+	KT_ASSERT_ER(tr_rea_rec(2, 0, buf, sizeof(buf), &asz), E_OK);
 	KT_ASSERT_EQ(asz, sizeof(frag) - 1);
 	KT_ASSERT(same_bytes(buf, (CONST UB *)frag, (INT)sizeof(frag) - 1));
 	KT_ASSERT_ER(tr_clr_tra(), E_OK);
+}
+
+IMPORT void	knl_tray_levels( INT n );	/* tray.c: the levels kept, the user's TRAY_LEVELS */
+
+/* The tray whole, Kmalloc'd */
+LOCAL T_TRSTSV *stsv( void )
+{
+	T_TRSTSV	*v;
+	ER		n = tr_get_stsv(NULL, 0), got;
+
+	while ( n > 0 ) {
+		v = (T_TRSTSV *)Kmalloc((SZ)n);
+		if ( v == NULL ) return NULL;
+		got = tr_get_stsv(v, (SZ)n);
+		if ( got >= E_OK && got <= n ) return v;
+		Kfree(v);
+		n = got;
+	}
+	return NULL;
+}
+
+/*
+ * More than the first forms held: a set of 60 records, a name of 400
+ * bytes, and 30 levels kept (the tray's object then has 33 records):
+ * every level and name shown whole by tr_get_stsv, the first ten and the
+ * names cut by tr_get_sts; fewer levels kept lets the oldest go at once
+ */
+LOCAL void test_many( void )
+{
+	T_TRREC		*r = (T_TRREC *)Kmalloc(sizeof(T_TRREC) * 60);
+	UB		*name = (UB *)Kmalloc(401);
+	T_TRSTS		*sts = (T_TRSTS *)Kmalloc(sizeof(T_TRSTS));
+	T_TRSTSV	*v, head;
+	T_TRINF		inf;
+	UB		buf[sizeof(tad)];
+	SZ		asz = 0;
+	INT		i, k;
+	ER		need;
+
+	KT_ASSERT(r != NULL && name != NULL && sts != NULL);
+	if ( r == NULL || name == NULL || sts == NULL ) goto out;
+	KT_ASSERT_ER(tr_clr_tra(), E_OK);
+	for ( i = 0; i < 399; i += 3 ) {			/* "あ" is 3 bytes of UTF-8 */
+		name[i] = 0xE3;  name[i + 1] = 0x81;  name[i + 2] = 0x82;
+	}
+	name[399] = 0;						/* 133 characters, 399 bytes */
+	for ( i = 0; i < 60; i++ ) {
+		r[i].kind = ( i % 2 == 0 ) ? TR_TAD : TR_PNG;
+		r[i].rt = r[i].sub = 0;
+		r[i].data = ( i % 2 == 0 ) ? (CONST void *)tad : (CONST void *)png;
+		r[i].size = ( i % 2 == 0 ) ? (SZ)sizeof(tad) - 1 : (SZ)sizeof(png);
+	}
+	KT_ASSERT_EQ(tr_psh_dat(r, 60, name), 60);
+	KT_ASSERT_ER(tr_ref_rec(TR_HAND, 58, &inf), E_OK);
+	KT_ASSERT_EQ(inf.kind, TR_TAD);
+	KT_ASSERT_ER(tr_rea_rec(TR_HAND, 58, buf, sizeof(buf), &asz), E_OK);
+	KT_ASSERT(asz == (SZ)sizeof(tad) - 1 && same_bytes(buf, (CONST UB *)tad, (INT)asz));
+	KT_ASSERT_ER(tr_ref_rec(TR_HAND, 60, &inf), E_NOEXS);
+	KT_ASSERT_EQ(tr_add_dat(r, 30), 30);			/* 90 in the set now */
+	KT_ASSERT_ER(tr_ref_rec(TR_HAND, 89, &inf), E_OK);
+
+	/* the head alone with room for it alone, and the whole */
+	need = tr_get_stsv(NULL, 0);
+	KT_ASSERT(need > (ER)TR_STSV_HEAD);
+	knl_memset(&head, 0, sizeof(head));
+	KT_ASSERT_EQ(tr_get_stsv(&head, TR_STSV_HEAD), need);
+	KT_ASSERT(head.nlevel == 1 && head.hand == 1 && head.levels == TR_LEVELS_DEFAULT && head.size == need);
+	v = stsv();
+	KT_ASSERT(v != NULL);
+	if ( v != NULL ) {
+		KT_ASSERT_EQ(v->set[1].nrec, 90);
+		KT_ASSERT_EQ(v->set[1].namelen, 399);
+		KT_ASSERT(same_name(TR_STSV_NAME(v, 1), (CONST char *)name));
+		KT_ASSERT_EQ(v->set[1].kinds, ( 1U << TR_TAD ) | ( 1U << TR_PNG ));
+		Kfree(v);
+	}
+	/* the first form: the name cut where a character ends, 63 bytes leaving 21 characters */
+	KT_ASSERT_ER(tr_get_sts(sts), E_OK);
+	for ( k = 0; sts->set[1].name[k] != 0; k++ ) ;
+	KT_ASSERT_EQ(k, 63);
+	KT_ASSERT(same_bytes(sts->set[1].name, name, 63));
+
+	/* 30 levels kept, 35 sets put in: the first five fell off */
+	knl_tray_levels(30);
+	for ( k = 1; k <= 35; k++ ) {
+		KT_ASSERT_EQ(push_one(k), 1);
+	}
+	v = stsv();
+	KT_ASSERT(v != NULL);
+	if ( v != NULL ) {
+		KT_ASSERT_EQ(v->nlevel, 30);
+		KT_ASSERT_EQ(v->levels, 30);
+		KT_ASSERT(same_name(TR_STSV_NAME(v, 1), "35"));
+		KT_ASSERT(same_name(TR_STSV_NAME(v, 30), "06"));
+		Kfree(v);
+	}
+	KT_ASSERT_ER(tr_sel_dat(28), E_OK);
+	KT_ASSERT_EQ(tr_add_dat(r, 1), 1);
+	KT_ASSERT_ER(tr_ref_rec(28, 1, &inf), E_OK);
+	KT_ASSERT_ER(tr_get_sts(sts), E_OK);
+	KT_ASSERT_EQ(sts->nlevel, TR_LEVELS);			/* the first form shows the first ten */
+	KT_ASSERT_EQ(sts->hand, 28);
+	KT_ASSERT(same_name(sts->set[TR_LEVELS].name, "26"));
+
+	/* back to ten: the oldest twenty go at once, the hand on the last kept */
+	knl_tray_levels(TR_LEVELS_DEFAULT);
+	v = stsv();
+	KT_ASSERT(v != NULL);
+	if ( v != NULL ) {
+		KT_ASSERT_EQ(v->nlevel, TR_LEVELS_DEFAULT);
+		KT_ASSERT_EQ(v->hand, TR_LEVELS_DEFAULT);
+		KT_ASSERT(same_name(TR_STSV_NAME(v, TR_LEVELS_DEFAULT), "26"));
+		Kfree(v);
+	}
+	KT_ASSERT_ER(tr_sel_dat(TR_LEVELS_DEFAULT + 1), E_PAR);
+	KT_ASSERT_ER(tr_clr_tra(), E_OK);
+    out:
+	if ( r != NULL ) Kfree(r);
+	if ( name != NULL ) Kfree(name);
+	if ( sts != NULL ) Kfree(sts);
+}
+
+/* The number of levels in the tray of the session this task works for, -1 when it cannot be read */
+LOCAL INT levels_now( UB *top, INT max )
+{
+	T_TRSTS	*sts = (T_TRSTS *)Kmalloc(sizeof(T_TRSTS));
+	INT	n = -1, i;
+
+	if ( sts == NULL ) return -1;
+	if ( tr_get_sts(sts) >= E_OK ) {
+		n = sts->nlevel;
+		for ( i = 0; top != NULL && i < max - 1 && sts->set[1].name[i] != 0; i++ ) top[i] = sts->set[1].name[i];
+		if ( top != NULL ) top[i] = 0;
+	}
+	Kfree(sts);
+	return n;
+}
+
+/*
+ * Two sessions, two trays (design 8.7.8): what is put in while working
+ * for another person's session is in that session's tray alone, of a
+ * UUID of its own owned by that person; the test person's tray is as it
+ * was. The other session gone, its tray goes too; a session made again
+ * under the same number starts with an empty tray.
+ */
+LOCAL void test_sessions( void )
+{
+	T_OBCRD	*crd = (T_OBCRD *)Kmalloc(sizeof(T_OBCRD));
+	TS_UUID	mine, other, again;
+	T_OBREF	r;
+	T_OBPRT	p;
+	UB	top[TR_NAME_MAX];
+	ID	me = knl_ses_of(0), sid, sid2, was;
+
+	KT_ASSERT(crd != NULL);
+	if ( crd == NULL ) return;
+	KT_ASSERT_ER(tr_clr_tra(), E_OK);
+	KT_ASSERT_EQ(push_one(1), 1);
+	KT_ASSERT_ER(knl_tray_uuid(me, &mine), E_OK);
+
+	/* another person, logged in but not on the screen */
+	knl_memset(crd, 0, sizeof(*crd));
+	KT_ASSERT_ER(ts_gen_uuid(&crd->user), E_OK);
+	crd->ngrp = 1;
+	crd->grp[0] = ob_group_users;
+	sid = knl_ses_create(crd);
+	KT_ASSERT(sid > 0 && sid != me);
+	if ( sid <= 0 || sid == me ) goto out;
+	KT_ASSERT_ER(knl_tray_ses_made(sid), E_OK);
+	KT_ASSERT_ER(knl_tray_uuid(sid, &other), E_OK);
+	KT_ASSERT(!same_uuid(&mine, &other));
+	KT_ASSERT_ER(ob_get_prt(&other, &p, sizeof(p), NULL), E_OK);
+	KT_ASSERT(same_uuid(&p.owner, &crd->user));
+	KT_ASSERT_EQ(p.mode & 0777, 0600);
+
+	/* working for it: its tray, empty, and what goes in stays there */
+	was = knl_ses_work(sid);
+	KT_ASSERT_EQ(levels_now(NULL, 0), 0);
+	KT_ASSERT_EQ(push_one(2), 1);
+	KT_ASSERT_EQ(push_one(3), 1);
+	KT_ASSERT_EQ(levels_now(top, sizeof(top)), 2);
+	KT_ASSERT(same_name(top, "03"));
+	(void)knl_ses_work(was);
+
+	/* the test person's tray is as it was */
+	KT_ASSERT_EQ(levels_now(top, sizeof(top)), 1);
+	KT_ASSERT(same_name(top, "01"));
+
+	/* the other session gone: its tray deleted with it */
+	KT_ASSERT_ER(knl_ses_end(sid), E_OK);
+	knl_tray_ses_gone(sid);
+	KT_ASSERT_ER(knl_tray_uuid(sid, &again), E_NOEXS);
+	KT_ASSERT_ER(ob_ref_obj(&other, &r), E_NOEXS);
+
+	/* a session of the same number made again: a tray of its own, empty */
+	KT_ASSERT_ER(ts_gen_uuid(&crd->user), E_OK);
+	sid2 = knl_ses_create(crd);
+	KT_ASSERT(sid2 > 0);
+	if ( sid2 <= 0 ) goto out;
+	was = knl_ses_work(sid2);
+	KT_ASSERT_EQ(levels_now(NULL, 0), 0);
+	(void)knl_ses_work(was);
+	KT_ASSERT_ER(knl_tray_uuid(sid2, &again), E_OK);
+	KT_ASSERT(!same_uuid(&again, &other));
+	KT_ASSERT_ER(knl_ses_end(sid2), E_OK);
+	knl_tray_ses_gone(sid2);
+	KT_ASSERT_ER(ob_ref_obj(&again, &r), E_NOEXS);
+	KT_ASSERT_EQ(knl_ses_of(0), me);
+    out:
+	KT_ASSERT_ER(tr_clr_tra(), E_OK);
+	Kfree(crd);
 }
 
 EXPORT void ktest_tray( void )
@@ -352,5 +580,7 @@ EXPORT void ktest_tray( void )
 	KT_RUN(test_put);
 	KT_RUN(test_object);
 	KT_RUN_SCREEN(test_frag);
+	KT_RUN(test_many);
 	KT_RUN(test_process);
+	KT_RUN(test_sessions);
 }

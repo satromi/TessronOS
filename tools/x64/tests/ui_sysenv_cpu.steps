@@ -1,4 +1,4 @@
-# システム環境設定's 〈機器〉〈機器情報〉「プロセッサ」 (docs/tessronos/04-kernel.md 4.5.1, 11-desktop.md), for
+# システム環境設定's 〈機器〉〈機器情報〉「プロセッサ」 (docs/design/04-kernel.md 4.5.1, 11-desktop.md), for
 # tools/x64/ui_run64.py with the image of make TARGET=_X64_ DESKTOP=1 UITEST=1 sdimg, run with 4 processors:
 # the processors and their roles, PRC 2 made one for the chores and back (the machine's settings CPU_CHORE and
 # CPU_RT, which the users may write and the system takes at once), and the disk's interrupts sent to PRC 2

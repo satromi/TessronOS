@@ -3,8 +3,8 @@
 # 100,100; its 道具パネル at the top of the screen (100,0). With the canvas a picture is made
 # from 300,250 to 420,330 and a stroke of the pencil drawn in it, Escape writing it; with the
 # rectangle template a rectangle is drawn from 350,280 to 450,360, over a corner of the
-# picture. The picture alone picked (310,260), the menu opened at 600,600 with 図形操作 under
-# the pointer, and 図形操作 > 焼き付け chosen (720,685): the rectangle is drawn into the
+# picture. The picture alone picked (310,260), the menu opened at 600,600, held to the foot of the screen with 図形操作 20 above
+# the pointer, and 図形操作 > 焼き付け chosen (720,665): the rectangle is drawn into the
 # picture's pixels, through an environment of memory (dp_open_mem), and taken out of the
 # figure. Saved: record 0 (its UUIDs as noughts) and the picture beside it come out the same,
 # byte for byte, and the screens are kept to be compared.
@@ -36,15 +36,15 @@ shot bcmp_p_picked
 logmark
 click 600 600 1
 wait 600
-move 620 606
+move 620 586
 wait 150
-move 680 606
+move 680 586
 wait 500
-move 700 606
+move 700 586
 wait 150
-move 720 685
+move 720 665
 wait 150
-click 720 685
+click 720 665
 expectsince figure: burnt
 wait 600
 shot bcmp_p_burnt

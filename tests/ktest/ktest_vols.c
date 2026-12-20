@@ -1501,7 +1501,7 @@ LOCAL void leak_step( CONST char *what, INT step )
 				if ( key > 0 ) ob_cls_obj(key);
 				break;
 			case 2:	(void)knl_fs_detach_media((CONST char *)fat);
-				(void)knl_fs_attach_media("fatfs", (CONST char *)fat, 0);
+				(void)knl_fs_attach_media("fatfs", (CONST char *)fat, 0, NULL);
 				break;
 			case 3:	(void)knl_obfile_detach((CONST char *)ts);
 				(void)knl_obfile_attach((CONST char *)ts, TSFS_STORE_BLK);

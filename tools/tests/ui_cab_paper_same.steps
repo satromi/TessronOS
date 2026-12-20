@@ -89,15 +89,15 @@ pixel 600 600 00C000
 logmark
 click 200 157 1
 wait 1500
-move 220 197
-wait 300
 move 220 217
-wait 600
-move 320 217
-wait 600
-move 320 277
 wait 300
-click 320 277
+move 220 237
+wait 600
+move 320 237
+wait 600
+move 320 297
+wait 300
+click 320 297
 expectsince cabinet: chosen vobj.attr
 wait 1000
 shot cps_attr
@@ -120,14 +120,14 @@ wait 500
 logmark
 click 500 600 1
 wait 1000
-move 520 541
+move 520 521
 wait 300
-move 530 541
+move 530 521
 wait 600
+move 620 521
 move 620 541
-move 620 561
 wait 300
-click 620 561
+click 620 541
 expectsince cabinet: chosen refresh
 expectsince cabinet: link asked (0): bgcol #0000ff
 wait 1000

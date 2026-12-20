@@ -2,7 +2,7 @@
 # As ui_doc_drop_cmp, but the hand goes out of the window and the button is let go at once,
 # with no wait on the way: the process hears the hand go out (OB_E_LEAVE) and asks the desktop
 # to carry the letters on (DT_RQ_CARRY with DT_F_TEXT) after the button went up, and the desktop
-# lets them go where the button went up, onto the document TADjsについて the desktop opened at
+# lets them go where the button went up, onto the document 操作説明 the desktop opened at
 # the start. Saved, record 0 of the copy is the one the desktop's own text editor, since
 # removed, saved having carried the same letters out.
 # Keys: Ctrl+S 16 01, Ctrl+E 08 01.

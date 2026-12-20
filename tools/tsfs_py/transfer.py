@@ -18,9 +18,14 @@ the superblock names is a hold on its object, and the reference count
 of an object is its holds and the links of the volume that point at it.
 An object nothing refers to is not put on the garbage list.
 
+The three dates of the metadata are read to the part of a second they
+give; on a volume of version 6 a date before 1985 is kept as it is (on
+4 and 5 it is 0), and the time of the change of the attributes is the
+update's.
+
 Writing them out: the metadata as ts_obj_get_meta gives it (the
-structural keys put in first), each record to the file its position
-names, each resource to its own.
+structural keys put in first, the dates to the second), each record to
+the file its position names, each resource to its own.
 "tsfs-volume.json" beside them keeps the label, the volume UUID and the
 roots, so that a volume can be made again from the directory.
 """
@@ -30,9 +35,10 @@ import os
 import uuid
 
 from .error import TsfsError
-from .layout import EXT_API_MAX, NIL_UUID, V4_EXT_MAX, Limits, now_ns
+from .layout import (EXT_API_MAX, NIL_UUID, V4_EXT_MAX, Limits, now_ns,
+                     ts_of_ns)
 from . import meta as metamod
-from .obj import ICON_MAX, META_LIMIT, OB_ICON, is_icon
+from .obj import ICON_MAX, KNOWN_OBJ_INCOMPAT, META_LIMIT, OB_ICON, is_icon
 from .obj import (F_DELETABLE, F_EDITABLE, F_READABLE, ICON_REC, LK_EXTERNAL,
                   OB_META, OB_NLINK,
                   OB_NPLACE, OB_NRES, OB_LINK, OB_PLACE, OB_RES, RID_ICON,
@@ -190,7 +196,7 @@ def prepare(s, lim=None):
     now = now_ns()
     dates = []
     for (k, _f) in metamod.DATE_KEYS:
-        t = metamod.parse_date(d.get(k)) if d is not None else None
+        t = metamod.parse_date(d.get(k), lim.v6) if d is not None else None
         dates.append(now if t is None else t)
     s.dates = tuple(dates)
     flags = 0
@@ -205,10 +211,17 @@ def prepare(s, lim=None):
     for pos, r in enumerate(s.records):
         if r["rt"] != metamod.RT_XTAD:
             continue
-        if not metamod.scan_links(_read(s.recs[pos][1]), r["rid"], links,
-                                  lim.max_link or None):
+        data = _read(s.recs[pos][1])
+        if not (metamod.scan_links(data, r["rid"], links, lim.max_link or None)
+                and metamod.scan_apl_links(data, "xtad", r["rid"], links,
+                                           lim.max_link or None)):
             s.problem = "more than %d links" % lim.max_link
             return
+    # and those the applist of the metadata keeps in its data (design 11.35.3)
+    if not metamod.scan_apl_links(s.stored, "meta", metamod.RID_META, links,
+                                  lim.max_link or None):
+        s.problem = "more than %d links" % lim.max_link
+        return
     s.links = links
 
 
@@ -292,7 +305,9 @@ def write_object(vol, s, here):
     """One object on the volume. Answers its object block."""
     blk = vol.alloc_blk()
     o = ObjectBlock.new(vol, blk, s.uuid, flags=s.flags)
-    o.made, o.updated, o.read = s.dates
+    made, updated, read = (ts_of_ns(t) for t in s.dates)
+    o.made, o.updated, o.read = made, updated, read
+    o.changed = updated
     o.refcnt = s.refcnt
     o.pins = s.pins
     o.nextrid = len(s.records) + 1
@@ -336,6 +351,9 @@ def write_object(vol, s, here):
 def export_object(vol, obj_uuid, blk, outdir, problems):
     """Write one object's files. Answers (records, resources) written."""
     o = ObjectBlock.load(vol, blk, obj_uuid)
+    if o.v6 and o.is6 and o.incompat & ~KNOWN_OBJ_INCOMPAT:
+        raise TsfsError("features of its own 0x%x that this cannot read"
+                        % o.incompat)
     raw = o.meta()
     if not metamod.is_object(raw):
         problems.append("%s: the metadata is not a JSON object; written as it "

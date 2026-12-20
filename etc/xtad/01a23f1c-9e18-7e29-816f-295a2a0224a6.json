@@ -1,0 +1,42 @@
+{
+  "name": "かな漢字変換",
+  "relationship": [],
+  "linktype": false,
+  "makeDate": "2026-12-04T12:38:10.000Z",
+  "updateDate": "2026-12-04T12:38:10.000Z",
+  "accessDate": "2026-12-04T12:38:10.000Z",
+  "periodDate": null,
+  "refCount": 1,
+  "recordCount": 1,
+  "editable": true,
+  "deletable": true,
+  "readable": true,
+  "maker": "TessronOS",
+  "window": {
+    "pos": {
+      "x": 120,
+      "y": 90
+    },
+    "width": 720,
+    "height": 520,
+    "minWidth": 200,
+    "minHeight": 200,
+    "resizable": true,
+    "scrollable": true,
+    "maximize": false,
+    "maximizable": true,
+    "minimizable": true,
+    "closable": true,
+    "alwaysOnTop": false,
+    "skipTaskbar": false,
+    "frame": true,
+    "transparent": false,
+    "backgroundColor": "#ffffff"
+  },
+  "applist": {
+    "basic-text-editor": {
+      "name": "基本文章編集",
+      "defaultOpen": true
+    }
+  }
+}

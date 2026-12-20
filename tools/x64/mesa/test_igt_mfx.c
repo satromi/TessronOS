@@ -15,7 +15,7 @@
  *	gen90.xml): for many made-up pictures, every command is packed again
  *	here from its fields, filled the way Mesa's Vulkan driver fills them
  *	for an H.264 picture, and the two batches must agree in every dword
- *	(docs/tessronos/13-gpu.md 13.12). Built and run by igt_mfx_test.sh.
+ *	(docs/design/13-gpu.md 13.12). Built and run by igt_mfx_test.sh.
  */
 
 #include <stdbool.h>

@@ -9,7 +9,7 @@
 
 /*
  *	gpu.c
- *	The common layer of the GPU (docs/tessronos/13-gpu.md 13.4).
+ *	The common layer of the GPU (docs/design/13-gpu.md 13.4).
  *
  *	Buffer objects. A BO is an array of pages taken one at a time from
  *	the page allocator, so that a large one never needs a large run of
@@ -73,6 +73,7 @@
 #include "sysman/pfalloc.h"
 #include "sysman/space.h"
 #include "gpudev.h"
+#include <ts/dlog.h>
 
 #define GPU_TASK_PRI		9
 #define GPU_TASK_STKSZ		16384
@@ -515,7 +516,7 @@ LOCAL BOOL failed_room( void )
 	cap = failed_cap * 2;
 	t = (FRUN *)Kmalloc(sizeof(FRUN) * (SZ)cap);
 	if ( t == NULL ) {
-		tm_printf((UB *)"gpu: no memory to remember %d failed jobs: a wait may see one as done\n", cap);
+		DLOG(GPU, (UB *)"gpu: no memory to remember %d failed jobs: a wait may see one as done\n", cap);
 		return FALSE;
 	}
 	ISpinLock(&gpu_lock, &imask);
@@ -879,7 +880,7 @@ LOCAL ER run_job( QJOB *q )
 	}
 	er = tk_wai_flg_u(gpu_flg, FLG_END, TWF_ORW | TWF_BITCLR, &ptn, GPU_JOB_TMO_US);
 	if ( er == E_TMOUT ) {
-		tm_printf((UB *)"gpu: job of fence %ld did not end; resetting the GPU\n", q->fence);
+		DLOG(GPU, (UB *)"gpu: job of fence %ld did not end; resetting the GPU\n", q->fence);
 		gpu_ops->reset(gpu_priv);
 		return E_IO;
 	}

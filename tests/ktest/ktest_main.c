@@ -28,6 +28,7 @@
 #include <ts/fn.h>
 #include <ts/sysdef.h>
 #include <ts/blk.h>
+#include "obj/obj.h"
 
 EXPORT KT_STATE	kt;
 
@@ -84,6 +85,22 @@ EXPORT ID kt_cre_tsk_any( FP task, PRI pri, void *exinf )
 	ctsk.stksz   = 4096;
 	ctsk.assprc  = 0;
 	return tk_cre_tsk(&ctsk);
+}
+
+IMPORT BOOL dt_test_settled( void );
+
+EXPORT BOOL kt_desk_settled( void )
+{
+	INT	t;
+
+	for ( t = 0; t < 600 && !dt_test_settled(); t++ ) {
+		tk_dly_tsk(100);
+	}
+	if ( !dt_test_settled() ) {
+		tm_printf((UB *)"  the desktop's start is not over in 60 s\n");
+		return FALSE;
+	}
+	return TRUE;
 }
 
 EXPORT ID kt_cre_on( T_CTSK *c, ID prc )
@@ -888,9 +905,108 @@ LOCAL void kt_clock_floor( void )
 #endif
 }
 
+/* ---------------------------------------------------------------- the person logged in */
+
+LOCAL TS_UUID	kt_me;			/* the test person's account */
+LOCAL T_OBCRD	kt_me_crd;		/* and the credentials its login gave */
+LOCAL ID	kt_me_sid = 0;		/* its session */
+
+EXPORT CONST TS_UUID *kt_person( void )
+{
+	return &kt_me;
+}
+
+/* The test person's session made again when it has ended, and made the active one */
+LOCAL ER kt_home( void )
+{
+	T_SESINFO	si;
+	ER		er;
+
+	if ( kt_me_sid <= 0 || knl_ses_info(kt_me_sid, &si) < E_OK ) {
+		kt_me_sid = 0;
+	} else {
+		if ( si.name != NULL ) Kfree(si.name);
+		if ( si.state == OB_SES_ENDING ) kt_me_sid = 0;
+	}
+	if ( kt_me_sid <= 0 ) {
+		kt_me_sid = knl_ses_create(&kt_me_crd);
+		if ( kt_me_sid < E_OK ) {
+			er = (ER)kt_me_sid;
+			kt_me_sid = 0;
+			return er;
+		}
+	}
+	return knl_ses_switch(kt_me_sid);
+}
+
+EXPORT ER kt_session( CONST T_OBCRD *crd )
+{
+	ID	was = knl_ses_front(), sid;
+	ER	er;
+
+	if ( crd == NULL ) {
+		er = kt_home();
+	} else {
+		sid = knl_ses_create(crd);
+		if ( sid < E_OK ) {
+			return (ER)sid;
+		}
+		er = knl_ses_switch(sid);
+	}
+	if ( er >= E_OK && was != knl_ses_front() && was != kt_me_sid && was != OB_SES_SYSTEM ) {
+		(void)knl_ses_end(was);		/* logged out of: one person's session at a time */
+	}
+	return er;
+}
+
+/*
+ * The test person logged in: the account "ktest" found, or made and
+ * given what was 利用者's; without a store for accounts, credentials of
+ * a person of the users' group alone, so that the person's processes
+ * still have someone to act for
+ */
+LOCAL void kt_login( void )
+{
+	TS_UUID	*users = NULL;
+	INT	n, i;
+	BOOL	found = FALSE;
+	ER	er;
+
+	n = knl_usres_users(&users);
+	for ( i = 0; i < n && !found; i++ ) {
+		if ( kt_name_is(&users[i], "ktest") ) {
+			kt_me = users[i];
+			found = TRUE;
+		}
+	}
+	if ( users != NULL ) Kfree(users);
+	er = found ? E_OK : knl_ob_user_make((CONST UB *)"ktest", (CONST UB *)KT_PW, TRUE, &kt_me);
+	if ( er >= E_OK && !found ) {
+		ER	ad = knl_usres_adopt(&kt_me);
+
+		tm_printf((UB *)"KTEST the test person made, 利用者's taken over (%d)\n", (INT)ad);
+	}
+	if ( er >= E_OK ) {
+		er = knl_ob_login_check(&kt_me, (CONST UB *)KT_PW, &kt_me_crd);
+	}
+	if ( er >= E_OK ) {
+		(void)knl_usres_ready(&kt_me, NULL);
+	} else {
+		tm_printf((UB *)"KTEST no account for the test person (%d): a person of the users' group\n", (INT)er);
+		knl_memset(&kt_me_crd, 0, sizeof(kt_me_crd));
+		(void)ts_gen_uuid(&kt_me_crd.user);
+		kt_me_crd.ngrp = 1;
+		kt_me_crd.grp[0] = ob_group_users;
+		kt_me = kt_me_crd.user;
+	}
+	er = kt_home();
+	tm_printf((UB *)"KTEST logged in as the test person: session %d (%d)\n", (INT)kt_me_sid, (INT)er);
+}
+
 LOCAL void kt_main_task( INT stacd, void *exinf )
 {
 	tm_printf((UB*)"KTEST START\n");
+	kt_login();
 #ifdef X64
 	kt_two_hc = ( ts_usb_hc_count() >= 2 );
 #endif
@@ -918,6 +1034,7 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 	RUN_SUITE_ARM(board, "no device tree");
 	RUN_SUITE(proc);
 	RUN_SUITE(prcobj);
+	RUN_SUITE(sysnote);
 	RUN_SUITE(pan);
 	RUN_SUITE(cred);
 	RUN_SUITE(cxx);
@@ -953,6 +1070,7 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 #endif
 	}
 	RUN_SUITE(blk);
+	RUN_SUITE(discard);
 	RUN_SUITE(ser);
 	RUN_SUITE(fs);
 	RUN_SUITE(fat);
@@ -966,6 +1084,8 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 	RUN_SUITE_SCRATCH(tsfsconv);
 	RUN_SUITE(ob);
 	RUN_SUITE(psx);
+	RUN_SUITE(lx);
+	RUN_SUITE(fsimp);
 	RUN_SUITE_QEMU_USB(vols, "no QEMU monitor to plug disks in through");
 	RUN_SUITE_QEMU_USB(grow, "no QEMU monitor to plug a disk in through");
 #ifdef KT_ONE
@@ -988,6 +1108,7 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 	RUN_SUITE_SCREEN(part);
 	RUN_SUITE_SCREEN(mn);
 	RUN_SUITE_SCREEN(ms);
+	RUN_SUITE(lterm);
 	RUN_SUITE(unp);
 	RUN_SUITE(arc);
 	RUN_SUITE(btbk);
@@ -998,6 +1119,18 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 	RUN_SUITE_SCREEN(xfc);
 	RUN_SUITE_QEMU_USB(btcd, "no QEMU monitor to plug a CD-ROM drive in through");
 	RUN_SUITE_SCREEN(drop);
+	RUN_SUITE_SCREEN(peek);
+	RUN_SUITE_SCREEN(shc);
+	RUN_SUITE_SCREEN(shrq);
+	RUN_SUITE_SCREEN(fncv);
+	RUN_SUITE_SCREEN(func);
+	RUN_SUITE_SCREEN(funcdt);
+	RUN_SUITE_SCREEN(stick);
+	RUN_SUITE_SCREEN(tacl);
+	RUN_SUITE_SCREEN(taclid);
+	RUN_SUITE_SCREEN(taclv8);
+	RUN_SUITE_SCREEN(taclseal);
+	RUN_SUITE_SCREEN(route);
 	RUN_SUITE_SCREEN(dtwin);
 	RUN_SUITE_SCREEN(fault);
 	RUN_SUITE_SCREEN(fq);
@@ -1009,6 +1142,7 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 	RUN_SUITE(cal);
 	RUN_SUITE(calc);
 	RUN_SUITE(kana);
+	RUN_SUITE(applim);
 	RUN_SUITE(udic);
 	RUN_SUITE(bt);
 	RUN_SUITE(btuart);
@@ -1022,6 +1156,7 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 	RUN_SUITE(slide);
 	RUN_SUITE(rt);
 	RUN_SUITE(store);
+	RUN_SUITE(aplink);
 	RUN_SUITE(sysup);
 	/* last: every resource the suites before made is looked for as an object */
 	RUN_SUITE(bt2);
@@ -1029,6 +1164,8 @@ LOCAL void kt_main_task( INT stacd, void *exinf )
 #if KT_NET
 	RUN_SUITE_QEMU(pcie, "no flat PCI Express configuration space");
 	RUN_SUITE(snd);
+	RUN_SUITE(tts);
+	RUN_SUITE(srdr);
 	RUN_SUITE(cam);
 	RUN_SUITE(nicring);
 	RUN_SUITE(usb);

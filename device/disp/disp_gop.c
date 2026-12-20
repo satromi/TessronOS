@@ -44,6 +44,7 @@
 #include "sysdepend/sysdepend.h"
 #include "disp_hw.h"
 #include "x86_64/disp_pc.h"
+#include <ts/dlog.h>
 
 #define HW_GOP		0
 #define HW_IGFX		1
@@ -97,7 +98,7 @@ LOCAL BOOL vbe_probe( UD fb_pa )
 		}
 		vbe_fb = d.bar[0];
 		vbe_fb_size = d.bar_size[0];
-		tm_printf((UB *)"disp: QEMU standard VGA, %ld MB, mode registers %04x: the size can be changed\n",
+		DLOG(DISP, (UB *)"disp: QEMU standard VGA, %ld MB, mode registers %04x: the size can be changed\n",
 			  (D)( vbe_fb_size >> 20 ), (INT)id);
 		return TRUE;
 	}
@@ -175,7 +176,7 @@ LOCAL void gop_pm_resume( void *arg, INT how )
 			vbe_h = knl_bootinfo->fb.height;
 		}
 		vbe_mode(vbe_w, vbe_h);
-		tm_printf((UB *)"disp: QEMU standard VGA: %d x %d again after the sleep\n", vbe_w, vbe_h);
+		DLOG(DISP, (UB *)"disp: QEMU standard VGA: %d x %d again after the sleep\n", vbe_w, vbe_h);
 	}
 	knl_igfx_dark(FALSE);
 	knl_igfx_wm_again();	/* the watermarks the sleep may have lost */
@@ -233,7 +234,7 @@ EXPORT INT knl_disp_hw_init( T_DISPHW *hw )
 	}
 	if ( fb->format == BI_FB_MASK && !( fb->mask_r == 0x00ff0000 && fb->mask_g == 0x0000ff00
 					 && fb->mask_b == 0x000000ff ) ) {
-		tm_printf((UB *)"disp: the screen's pixels are laid out %08x %08x %08x; not taken\n",
+		DLOG(DISP, (UB *)"disp: the screen's pixels are laid out %08x %08x %08x; not taken\n",
 			  fb->mask_r, fb->mask_g, fb->mask_b);
 		return 0;
 	}
@@ -438,7 +439,7 @@ LOCAL ER more_mode( UINT w, UINT h, T_DISPHW *hw )
 	MORE_WR(VBE_Y_OFFSET, 0);
 	MORE_WR(VBE_ENABLE, VBE_ON);
 	if ( MORE_RD(VBE_XRES) != w || MORE_RD(VBE_YRES) != h ) {
-		tm_printf((UB *)"disp: QEMU secondary-vga did not take %d x %d\n", (INT)w, (INT)h);
+		DLOG(DISP, (UB *)"disp: QEMU secondary-vga did not take %d x %d\n", (INT)w, (INT)h);
 		return E_IO;
 	}
 	if ( pages == 2 && MORE_RD(VBE_VIRT_HEIGHT) < h * 2 ) {

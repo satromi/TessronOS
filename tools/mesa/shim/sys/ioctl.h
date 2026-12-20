@@ -12,7 +12,7 @@
  *	Request numbers in the usual encoding (direction, size, type,
  *	number), which the DRM headers build their requests from. There is
  *	no ioctl on TessronOS: the port turns each request into a GPU SVC
- *	(docs/tessronos/13-gpu.md 13.6.2).
+ *	(docs/design/13-gpu.md 13.6.2).
  */
 
 #ifndef TS_PROBE_SYS_IOCTL_H

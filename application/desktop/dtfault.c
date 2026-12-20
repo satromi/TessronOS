@@ -40,6 +40,7 @@
 #include <ts/hid.h>
 #include <ts/proc.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define FT_W		580		/* the panel, inside its frame */
 #define FT_H		316
@@ -318,7 +319,7 @@ LOCAL T_WMPANEL *build( void )
 	CONST T_PRCFLT	*f = &ft->f;
 	BOOL		kpan = (BOOL)( f->kind == TS_FLT_KPAN );
 	BOOL		kcall = (BOOL)( f->kind == TS_FLT_KCALL || kpan );
-	T_WMPANEL	*def = dt_pn_new(FT_W, FT_H);
+	T_WMPANEL	*def = dt_pn_new(DT_PNL_FAULT, FT_W, FT_H);
 	T_WMPART	*pt;
 	UB		b[WM_LABEL_MAX], nm[WM_LABEL_MAX - 24];	/* what fits in the row with "(pid N)" */
 	CONST char	*head;
@@ -520,10 +521,10 @@ EXPORT void dt_fault_poll( void )
 	others += lost;
 	if ( got ) {
 #ifdef CPU_CORE_X86_64
-		tm_printf((UB *)"TessronOS desktop: pid %d ended by an exception (vector %d): told\n",
+		DLOG(APP, (UB *)"TessronOS desktop: pid %d ended by an exception (vector %d): told\n",
 			  f.pid, (INT)( ( f.esr >> 32 ) & 0xff ));
 #else
-		tm_printf((UB *)"TessronOS desktop: pid %d ended by an exception (EC %02x): told\n",
+		DLOG(APP, (UB *)"TessronOS desktop: pid %d ended by an exception (EC %02x): told\n",
 			  f.pid, (INT)( ( f.esr >> 26 ) & 0x3f ));
 #endif
 		show(&f, others);

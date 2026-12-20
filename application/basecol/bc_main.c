@@ -54,7 +54,6 @@ BOOL	fg_cabinet = TRUE;
 #define BC_PAD		8		/* left of the links, and above the first */
 #define BC_GAP		8		/* between one link and the next, across and down */
 #define BC_BAND		( BC_CHSZ + BC_CHSZ / 4 + 2 )	/* a closed link's height (19 at 14), for the window's height */
-#define BC_MAX		256		/* templates listed */
 
 /* where the window opens: right of the 原紙箱's links, as tall as the list (most of the screen at most) */
 #define BC_WIN_X	660
@@ -68,8 +67,8 @@ typedef struct {
 	UB	*name;			/* whole, of its own */
 } BCENT;
 
-static BCENT	g_ent[BC_MAX];
-static INT	g_n = 0;
+static BCENT	*g_ent = NULL;		/* every template the programs name: the table grows to them */
+static INT	g_n = 0, g_cap = 0;
 static INT	g_laid_w = -1;		/* the width the list was last laid out to */
 static BOOL	g_up = FALSE;
 static TS_UUID	g_box;			/* the program box */
@@ -91,7 +90,18 @@ static void put_template( CONST TS_UUID *b )
 	for ( i = 0; i < g_n; i++ ) {
 		if ( memcmp(&g_ent[i].id, b, sizeof(*b)) == 0 ) return;
 	}
-	if ( g_n >= BC_MAX || ( g_ent[g_n].name = tl_name_dup(b) ) == NULL ) return;
+	if ( g_n >= g_cap ) {
+		INT	cap = ( g_cap > 0 ) ? g_cap * 2 : 64;
+		BCENT	*t = (BCENT *)realloc(g_ent, sizeof(BCENT) * (size_t)cap);
+
+		if ( t == NULL ) {
+			note("no memory for the templates past these");
+			return;
+		}
+		g_ent = t;
+		g_cap = cap;
+	}
+	if ( ( g_ent[g_n].name = tl_name_dup(b) ) == NULL ) return;
 	g_ent[g_n].id = *b;
 	g_n++;
 }
@@ -150,17 +160,24 @@ static INT lay_width( void )
 static ER make_list( T_TAD **p_rec )
 {
 	T_TLLAY	lay = { .how = TL_FLOW, .x = BC_PAD, .y = BC_PAD, .gap = BC_GAP, .chsz = BC_CHSZ };
-	TS_UUID	ids[BC_MAX];
-	CONST UB *names[BC_MAX];
+	TS_UUID	*ids = (TS_UUID *)malloc(sizeof(TS_UUID) * (size_t)( g_n + 1 ));
+	CONST UB **names = (CONST UB **)malloc(sizeof(UB *) * (size_t)( g_n + 1 ));
 	INT	i, rows = 0;
 	char	s[64];
 
+	if ( ids == NULL || names == NULL ) {
+		free(ids);
+		free((void *)names);
+		return E_NOMEM;
+	}
 	lay.width = lay_width();
 	for ( i = 0; i < g_n; i++ ) {
 		ids[i] = g_ent[i].id;
 		names[i] = g_ent[i].name;
 	}
 	*p_rec = tl_record("原紙集め", ids, names, NULL, g_n, &lay, &rows);
+	free(ids);
+	free((void *)names);
 	if ( *p_rec == NULL ) return E_NOMEM;
 	g_laid_w = lay.width;
 	snprintf(s, sizeof(s), "%d templates in %d rows %d wide", g_n, rows, lay.width);

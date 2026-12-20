@@ -29,6 +29,7 @@
 #include <ts/pcie.h>
 #include "sysman/pfalloc.h"
 #include "disp_hw.h"
+#include <ts/dlog.h>
 
 #ifdef PCIE_ECAM_PA
 
@@ -131,7 +132,7 @@ EXPORT INT knl_disp_hw_init( T_DISPHW *hw )
 	}
 	id = vbe_read(VBE_ID);
 	if ( (id & 0xfff0) != 0xb0c0 ) {
-		tm_printf((UB *)"disp: the display answers %04x, not a mode setter\n",
+		DLOG(DISP, (UB *)"disp: the display answers %04x, not a mode setter\n",
 			  (INT)id);
 		return 0;
 	}
@@ -151,7 +152,7 @@ EXPORT INT knl_disp_hw_init( T_DISPHW *hw )
 	if ( vbe_read(VBE_XRES) != WANT_WIDTH
 	  || vbe_read(VBE_YRES) != WANT_HEIGHT
 	  || vbe_read(VBE_BPP) != WANT_BPP ) {
-		tm_printf((UB *)"disp: the mode did not take (%d x %d, %d bpp)\n",
+		DLOG(DISP, (UB *)"disp: the mode did not take (%d x %d, %d bpp)\n",
 			  (INT)vbe_read(VBE_XRES), (INT)vbe_read(VBE_YRES),
 			  (INT)vbe_read(VBE_BPP));
 		vbe_write(VBE_ENABLE, VBE_DISABLED);
@@ -320,7 +321,7 @@ LOCAL ER more_mode( UINT w, UINT h, T_DISPHW *hw )
 	MORE_WR(VBE_Y_OFFSET, 0);
 	MORE_WR(VBE_ENABLE, VBE_ENABLED | VBE_LFB_ENABLED | VBE_NOCLEARMEM);
 	if ( MORE_RD(VBE_XRES) != w || MORE_RD(VBE_YRES) != h ) {
-		tm_printf((UB *)"disp: the second bochs-display did not take %d x %d\n", (INT)w, (INT)h);
+		DLOG(DISP, (UB *)"disp: the second bochs-display did not take %d x %d\n", (INT)w, (INT)h);
 		return E_IO;
 	}
 	if ( pages == 2 && MORE_RD(VBE_VIRT_HEIGHT) < h * 2 ) {

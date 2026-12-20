@@ -10,14 +10,13 @@
 /*
  *	psx_user.c
  *	Who the program acts for, and the machine (lib/libposix, design
- *	5.8.1)
+ *	8.7)
  *
- *	A user and a group are objects (design 18.10); the numbers POSIX
+ *	A user and a group are objects (design 8.7); the numbers POSIX
  *	shows for them come from include/ts/psxid.h, as the kernel's stat
- *	gives them. The fixed ones have names a command can print (system,
- *	admin, user, users, wheel); another is named by its object when it
- *	is the one the program acts for, by its number otherwise. Every
- *	user's home is /home and its shell /bin/tsh.
+ *	gives them. Their names, HOMEs and shells are the lines the kernel
+ *	writes into /etc/passwd and /etc/group (design 8.7.10), read here
+ *	as a Linux program's C library reads them.
  */
 
 #include "psx_int.h"
@@ -107,12 +106,21 @@ int issetugid( void )	{ return 0; }
 
 /* ---------------------------------------------------------------- names */
 
+/*
+ * The accounts and the groups as the kernel writes them into /etc/passwd
+ * and /etc/group (peripheral_kernel/obj/obpasswd.c, design 8.7.10): the
+ * same lines a Linux program's C library reads, so that both are given
+ * the same names, HOMEs and shells. The file is read again at each call,
+ * as an account may come or go while the program runs. A system that has
+ * not written them yet answers from the fixed accounts alone, as the
+ * file would name them, with "/" for HOME.
+ */
 static const struct {
 	unsigned int	id;
 	const char	*name;
 	const char	*gecos;
 } users[] = {
-	{ PSX_UID_SYSTEM,	"system",	"システム" },
+	{ PSX_UID_SYSTEM,	"root",		"システム" },
 	{ PSX_UID_ADMIN,	"admin",	"管理者" },
 	{ PSX_UID_PERSON,	"user",		"利用者" },
 }, groups[] = {
@@ -120,13 +128,438 @@ static const struct {
 	{ PSX_GID_USERS,	"users",	"利用者" },
 };
 
-#define NUSERS	( sizeof(users) / sizeof(users[0]) )
+#define NUSERS		( sizeof(users) / sizeof(users[0]) )
 #define NGROUPS_	( sizeof(groups) / sizeof(groups[0]) )
+#define ETC_PASSWD	"/etc/passwd"
+#define ETC_GROUP	"/etc/group"
+
+static struct passwd	pw;
+static char		*pw_line;		/* the line pw points into */
+static struct group	gr;
+static char		*gr_line;
+static char		**gr_mem;
+static size_t		gr_mem_cap;
+
+/* The whole of a file in memory of its own (free it), nought-ended; NULL when it cannot be read */
+static char *etc_read( const char *path )
+{
+	FILE	*f = fopen(path, "r");
+	char	*b = NULL, *t;
+	size_t	cap = 0, n = 0, got;
+
+	if ( f == NULL ) return NULL;
+	for ( ;; ) {
+		if ( n + 512 + 1 > cap ) {
+			cap = ( cap == 0 ) ? 1024 : cap * 2;
+			t = realloc(b, cap);
+			if ( t == NULL ) {
+				free(b);
+				fclose(f);
+				errno = ENOMEM;
+				return NULL;
+			}
+			b = t;
+		}
+		got = fread(b + n, 1, 512, f);
+		n += got;
+		if ( got < 512 ) break;
+	}
+	fclose(f);
+	b[n] = 0;
+	return b;
+}
+
+/* Line s (up to its end or a line end) copied and cut at ':' into f[0..nf): how many fields, -1 for no memory */
+static int etc_split( const char *s, char **p_copy, char **f, int nf )
+{
+	const char	*e = s;
+	char		*c, *p;
+	int		k = 0;
+
+	while ( *e != 0 && *e != '\n' ) e++;
+	c = malloc((size_t)( e - s ) + 1);
+	if ( c == NULL ) {
+		errno = ENOMEM;
+		return -1;
+	}
+	memcpy(c, s, (size_t)( e - s ));
+	c[e - s] = 0;
+	f[k++] = c;
+	for ( p = c; *p != 0; p++ ) {
+		if ( *p == ':' ) {
+			*p = 0;
+			if ( k < nf ) f[k++] = p + 1;
+			else k = nf + 1;		/* too many: not a line of this file */
+		}
+	}
+	*p_copy = c;
+	return k;
+}
+
+/* A field that is a number: whether it is, and its value */
+static int etc_num( const char *s, unsigned int *v )
+{
+	char		*e;
+	unsigned long	n;
+
+	if ( *s < '0' || *s > '9' ) return 0;
+	n = strtoul(s, &e, 10);
+	if ( *e != 0 || n > 0xFFFFFFFFUL ) return 0;
+	*v = (unsigned int)n;
+	return 1;
+}
 
 /*
- * Where a name handed out is kept until the next call: an object's name
- * has no bound, so the room grows to the longest name met (and is used
- * again, never made smaller). NULL with errno ENOMEM when it cannot.
+ * The account of the file that has uid (name NULL), or name, or is the
+ * nth line (nth >= 0) made pw: 1 found, 0 not in the file, -1 the file
+ * not there (or no memory, errno ENOMEM)
+ */
+static int pw_find( uid_t uid, const char *name, int nth )
+{
+	char		*b = etc_read(ETC_PASSWD), *s, *c, *f[7];
+	unsigned int	u, g;
+	int		k, at = 0, found = 0;
+
+	if ( b == NULL ) return -1;
+	for ( s = b; *s != 0 && !found; ) {
+		k = etc_split(s, &c, f, 7);
+		if ( k < 0 ) {
+			free(b);
+			return -1;
+		}
+		if ( k == 7 && etc_num(f[2], &u) && etc_num(f[3], &g) ) {
+			if ( ( nth >= 0 ) ? at++ == nth : ( name != NULL ) ? strcmp(f[0], name) == 0 : u == (unsigned int)uid ) {
+				free(pw_line);
+				pw_line = c;
+				memset(&pw, 0, sizeof(pw));
+				pw.pw_name = f[0];
+				pw.pw_passwd = f[1];
+				pw.pw_uid = (uid_t)u;
+				pw.pw_gid = (gid_t)g;
+				pw.pw_gecos = f[4];
+				pw.pw_dir = f[5];
+				pw.pw_shell = f[6];
+				found = 1;
+				c = NULL;
+			}
+		}
+		free(c);
+		while ( *s != 0 && *s != '\n' ) s++;
+		if ( *s == '\n' ) s++;
+	}
+	free(b);
+	return found;
+}
+
+/* The fixed account i as the file names it, for a system that has no file yet */
+static struct passwd *pw_fixed( size_t i )
+{
+	static char	pass[] = "x", home[] = "/", shell[] = "/bin/sh";
+
+	memset(&pw, 0, sizeof(pw));
+	pw.pw_name = (char *)users[i].name;
+	pw.pw_passwd = pass;
+	pw.pw_uid = users[i].id;
+	pw.pw_gid = ( users[i].id == PSX_UID_PERSON ) ? PSX_GID_USERS : PSX_GID_ADMIN;
+	pw.pw_gecos = (char *)users[i].gecos;
+	pw.pw_dir = home;
+	pw.pw_shell = shell;
+	return &pw;
+}
+
+struct passwd *getpwuid( uid_t uid )
+{
+	size_t	i;
+	int	r = pw_find(uid, NULL, -1);
+
+	if ( r > 0 ) return &pw;
+	if ( r < 0 && errno != ENOMEM ) {
+		for ( i = 0; i < NUSERS; i++ ) {
+			if ( users[i].id == uid ) return pw_fixed(i);
+		}
+	}
+	return NULL;
+}
+
+struct passwd *getpwnam( const char *name )
+{
+	size_t	i;
+	int	r = pw_find(0, name, -1);
+
+	if ( r > 0 ) return &pw;
+	if ( r < 0 && errno != ENOMEM ) {
+		for ( i = 0; i < NUSERS; i++ ) {
+			if ( strcmp(users[i].name, name) == 0 ) return pw_fixed(i);
+		}
+	}
+	return NULL;
+}
+
+/* A struct passwd copied into buf, its strings with it, as the _r forms are to give it */
+static int pw_copy( const struct passwd *r, struct passwd *p, char *buf, size_t len, struct passwd **res )
+{
+	const char	*s[5] = { r->pw_name, r->pw_passwd, r->pw_gecos, r->pw_dir, r->pw_shell };
+	char		**d[5] = { &p->pw_name, &p->pw_passwd, &p->pw_gecos, &p->pw_dir, &p->pw_shell };
+	size_t		at = 0, n;
+	int		i;
+
+	*p = *r;
+	for ( i = 0; i < 5; i++ ) {
+		n = strlen(s[i]) + 1;
+		if ( at + n > len ) {
+			*res = NULL;
+			return ERANGE;
+		}
+		memcpy(buf + at, s[i], n);
+		*d[i] = buf + at;
+		at += n;
+	}
+	*res = p;
+	return 0;
+}
+
+int getpwuid_r( uid_t uid, struct passwd *p, char *buf, size_t len, struct passwd **res )
+{
+	struct passwd *r;
+
+	errno = 0;
+	r = getpwuid(uid);
+	*res = NULL;
+	if ( r == NULL ) return ( errno == ENOMEM ) ? ENOMEM : 0;	/* none of that number, or no room */
+	return pw_copy(r, p, buf, len, res);
+}
+
+int getpwnam_r( const char *name, struct passwd *p, char *buf, size_t len, struct passwd **res )
+{
+	struct passwd *r;
+
+	errno = 0;
+	r = getpwnam(name);
+	*res = NULL;
+	if ( r == NULL ) return ( errno == ENOMEM ) ? ENOMEM : 0;	/* none of that name, or no room */
+	return pw_copy(r, p, buf, len, res);
+}
+
+static int pw_at;
+void setpwent( void )		{ pw_at = 0; }
+void endpwent( void )		{ pw_at = 0; }
+struct passwd *getpwent( void )
+{
+	int	r = pw_find(0, NULL, pw_at);
+
+	if ( r > 0 ) {
+		pw_at++;
+		return &pw;
+	}
+	if ( r < 0 && errno != ENOMEM && pw_at < (int)NUSERS ) return pw_fixed((size_t)pw_at++);
+	return NULL;
+}
+
+/*
+ * The group of the file that has gid (name NULL), or name, or is the nth
+ * line, made gr: as pw_find
+ */
+static int gr_find( gid_t gid, const char *name, int nth )
+{
+	char		*b = etc_read(ETC_GROUP), *s, *c, *f[4], *p, **t;
+	unsigned int	g;
+	size_t		m, need;
+	int		k, at = 0, found = 0;
+
+	if ( b == NULL ) return -1;
+	for ( s = b; *s != 0 && !found; ) {
+		k = etc_split(s, &c, f, 4);
+		if ( k < 0 ) {
+			free(b);
+			return -1;
+		}
+		if ( k == 4 && etc_num(f[2], &g)
+		  && ( ( nth >= 0 ) ? at++ == nth : ( name != NULL ) ? strcmp(f[0], name) == 0 : g == (unsigned int)gid ) ) {
+			for ( need = 2, p = f[3]; *p != 0; p++ ) {
+				if ( *p == ',' ) need++;
+			}
+			if ( need > gr_mem_cap ) {
+				t = realloc(gr_mem, need * sizeof(char *));
+				if ( t == NULL ) {
+					free(c);
+					free(b);
+					errno = ENOMEM;
+					return -1;
+				}
+				gr_mem = t;
+				gr_mem_cap = need;
+			}
+			m = 0;
+			for ( p = f[3]; *p != 0; ) {
+				gr_mem[m++] = p;
+				while ( *p != 0 && *p != ',' ) p++;
+				if ( *p == ',' ) *p++ = 0;
+			}
+			gr_mem[m] = NULL;
+			free(gr_line);
+			gr_line = c;
+			memset(&gr, 0, sizeof(gr));
+			gr.gr_name = f[0];
+			gr.gr_passwd = f[1];
+			gr.gr_gid = (gid_t)g;
+			gr.gr_mem = gr_mem;
+			found = 1;
+			c = NULL;
+		}
+		free(c);
+		while ( *s != 0 && *s != '\n' ) s++;
+		if ( *s == '\n' ) s++;
+	}
+	free(b);
+	return found;
+}
+
+/* The fixed group i as the file names it, for a system that has no file yet */
+static struct group *gr_fixed( size_t i )
+{
+	static char	pass[] = "x";
+	static char	*none[1] = { NULL };
+
+	memset(&gr, 0, sizeof(gr));
+	gr.gr_name = (char *)groups[i].name;
+	gr.gr_passwd = pass;
+	gr.gr_gid = groups[i].id;
+	gr.gr_mem = none;
+	return &gr;
+}
+
+struct group *getgrgid( gid_t gid )
+{
+	size_t	i;
+	int	r = gr_find(gid, NULL, -1);
+
+	if ( r > 0 ) return &gr;
+	if ( r < 0 && errno != ENOMEM ) {
+		for ( i = 0; i < NGROUPS_; i++ ) {
+			if ( groups[i].id == gid ) return gr_fixed(i);
+		}
+	}
+	return NULL;
+}
+
+struct group *getgrnam( const char *name )
+{
+	size_t	i;
+	int	r = gr_find(0, name, -1);
+
+	if ( r > 0 ) return &gr;
+	if ( r < 0 && errno != ENOMEM ) {
+		for ( i = 0; i < NGROUPS_; i++ ) {
+			if ( strcmp(groups[i].name, name) == 0 ) return gr_fixed(i);
+		}
+	}
+	return NULL;
+}
+
+/* A struct group copied into buf, its strings and its members with it */
+static int gr_copy( const struct group *r, struct group *g, char *buf, size_t len, struct group **res )
+{
+	size_t	n, at, i, k = 0, sz;
+	char	**mem;
+
+	*res = NULL;
+	while ( r->gr_mem[k] != NULL ) k++;
+	at = ( ( (uintptr_t)buf + sizeof(char *) - 1 ) & ~( sizeof(char *) - 1 ) ) - (uintptr_t)buf;
+	sz = ( k + 1 ) * sizeof(char *);
+	if ( at + sz > len ) return ERANGE;
+	mem = (char **)( buf + at );
+	at += sz;
+	*g = *r;
+	for ( i = 0; i <= k + 1; i++ ) {
+		const char *s = ( i == 0 ) ? r->gr_name : ( i == 1 ) ? r->gr_passwd : r->gr_mem[i - 2];
+		char	*d;
+
+		n = strlen(s) + 1;
+		if ( at + n > len ) return ERANGE;
+		d = buf + at;
+		memcpy(d, s, n);
+		at += n;
+		if ( i == 0 ) g->gr_name = d;
+		else if ( i == 1 ) g->gr_passwd = d;
+		else mem[i - 2] = d;
+	}
+	mem[k] = NULL;
+	g->gr_mem = mem;
+	*res = g;
+	return 0;
+}
+
+int getgrgid_r( gid_t gid, struct group *g, char *buf, size_t len, struct group **res )
+{
+	struct group *r;
+
+	errno = 0;
+	r = getgrgid(gid);
+	*res = NULL;
+	if ( r == NULL ) return ( errno == ENOMEM ) ? ENOMEM : 0;
+	return gr_copy(r, g, buf, len, res);
+}
+
+int getgrnam_r( const char *name, struct group *g, char *buf, size_t len, struct group **res )
+{
+	struct group *r;
+
+	errno = 0;
+	r = getgrnam(name);
+	*res = NULL;
+	if ( r == NULL ) return ( errno == ENOMEM ) ? ENOMEM : 0;	/* none of that name, or no room */
+	return gr_copy(r, g, buf, len, res);
+}
+
+static int gr_at;
+void setgrent( void )		{ gr_at = 0; }
+void endgrent( void )		{ gr_at = 0; }
+struct group *getgrent( void )
+{
+	int	r = gr_find(0, NULL, gr_at);
+
+	if ( r > 0 ) {
+		gr_at++;
+		return &gr;
+	}
+	if ( r < 0 && errno != ENOMEM && gr_at < (int)NGROUPS_ ) return gr_fixed((size_t)gr_at++);
+	return NULL;
+}
+
+/* base, and every group of /etc/group that lists name among its members */
+int getgrouplist( const char *name, gid_t base, gid_t *list, int *n )
+{
+	struct group	*g;
+	int		k = 0, i, at, room = *n;
+	char		**m;
+
+	if ( room > 0 ) list[0] = base;
+	k = 1;
+	for ( at = 0; gr_find(0, NULL, at) > 0; at++ ) {
+		g = &gr;
+		if ( g->gr_gid == base ) continue;
+		for ( m = g->gr_mem; *m != NULL && strcmp(*m, name) != 0; m++ ) ;
+		if ( *m == NULL ) continue;
+		for ( i = 0; i < k && i < room && list[i] != g->gr_gid; i++ ) ;
+		if ( i < k && i < room ) continue;
+		if ( k < room ) list[k] = g->gr_gid;
+		k++;
+	}
+	*n = k;
+	return ( k > room ) ? -1 : 0;
+}
+
+int initgroups( const char *name, gid_t base )
+{
+	(void)name;
+	(void)base;
+	return 0;
+}
+
+/*
+ * Where a name handed out is kept until the next call: a name has no
+ * bound, so the room grows to the longest name met (and is used again,
+ * never made smaller). NULL with errno ENOMEM when it cannot.
  */
 typedef struct {
 	char	*s;
@@ -149,234 +582,6 @@ static char *nb_put( NAMEBUF *b, const char *s )
 	}
 	memmove(b->s, s, n);
 	return b->s;
-}
-
-static struct passwd	pw;
-static NAMEBUF		pw_name, pw_gecos;
-static struct group	gr;
-static NAMEBUF		gr_name;
-static char		*gr_mem[2];
-
-/*
- * The name of the user the program acts for, whole, as its object has
- * it, in memory of its own (free it); NULL when it has none or it cannot
- * be had.
- */
-static char *own_name( void )
-{
-	const T_OBCRD	*c = me();
-	char		*b = NULL, *t;
-	SZ		cap = 64, need = 0;
-
-	if ( c == NULL ) return NULL;
-	for ( ;; ) {
-		t = realloc(b, (size_t)cap);
-		if ( t == NULL ) {
-			free(b);
-			errno = ENOMEM;
-			return NULL;
-		}
-		b = t;
-		if ( ob_ref_nam(&c->user, (UB *)b, cap, &need) < E_OK ) {
-			free(b);
-			return NULL;
-		}
-		if ( need <= cap ) break;
-		cap = need;		/* the room was short: as much as the whole name takes */
-	}
-	if ( b[0] == 0 ) {
-		free(b);
-		return NULL;
-	}
-	return b;
-}
-
-static struct passwd *pw_fill( uid_t uid, const char *name, const char *gecos )
-{
-	if ( nb_put(&pw_name, name) == NULL || nb_put(&pw_gecos, gecos) == NULL ) {
-		return NULL;
-	}
-	memset(&pw, 0, sizeof(pw));
-	pw.pw_name = pw_name.s;
-	pw.pw_passwd = (char *)"*";
-	pw.pw_uid = uid;
-	pw.pw_gid = ( uid == PSX_UID_SYSTEM || uid == PSX_UID_ADMIN ) ? PSX_GID_ADMIN : PSX_GID_USERS;
-	pw.pw_gecos = pw_gecos.s;
-	pw.pw_dir = (char *)_PATH_HOME;
-	pw.pw_shell = (char *)"/bin/tsh";
-	return &pw;
-}
-
-struct passwd *getpwuid( uid_t uid )
-{
-	struct passwd	*p;
-	char		b[24], *own;
-	size_t		i;
-
-	for ( i = 0; i < NUSERS; i++ ) {
-		if ( users[i].id == uid ) return pw_fill(uid, users[i].name, users[i].gecos);
-	}
-	if ( uid == getuid() && ( own = own_name() ) != NULL ) {
-		p = pw_fill(uid, own, own);
-		free(own);
-		return p;
-	}
-	snprintf(b, sizeof(b), "u%u", (unsigned int)uid);
-	return pw_fill(uid, b, b);
-}
-
-struct passwd *getpwnam( const char *name )
-{
-	struct passwd	*p;
-	char		*own;
-	size_t		i;
-
-	for ( i = 0; i < NUSERS; i++ ) {
-		if ( strcmp(users[i].name, name) == 0 ) return pw_fill(users[i].id, users[i].name, users[i].gecos);
-	}
-	if ( ( own = own_name() ) != NULL ) {
-		p = ( strcmp(own, name) == 0 ) ? pw_fill(getuid(), own, own) : NULL;
-		free(own);
-		if ( p != NULL ) return p;
-	}
-	if ( name[0] == 'u' && name[1] >= '0' && name[1] <= '9' ) {
-		return getpwuid((uid_t)strtoul(name + 1, NULL, 10));
-	}
-	return NULL;
-}
-
-int getpwuid_r( uid_t uid, struct passwd *p, char *buf, size_t len, struct passwd **res )
-{
-	struct passwd *r = getpwuid(uid);
-
-	(void)buf;
-	(void)len;
-	*res = NULL;
-	if ( r == NULL ) return ENOMEM;
-	*p = *r;
-	*res = p;
-	return 0;
-}
-
-int getpwnam_r( const char *name, struct passwd *p, char *buf, size_t len, struct passwd **res )
-{
-	struct passwd *r;
-
-	(void)buf;
-	(void)len;
-	errno = 0;
-	r = getpwnam(name);
-	*res = NULL;
-	if ( r == NULL ) return ( errno == ENOMEM ) ? ENOMEM : 0;	/* none of that name, or no room */
-	*p = *r;
-	*res = p;
-	return 0;
-}
-
-static int pw_at;
-void setpwent( void )		{ pw_at = 0; }
-void endpwent( void )		{ pw_at = 0; }
-struct passwd *getpwent( void )
-{
-	if ( pw_at >= (int)NUSERS ) return NULL;
-	pw_at++;
-	return pw_fill(users[pw_at - 1].id, users[pw_at - 1].name, users[pw_at - 1].gecos);
-}
-
-static struct group *gr_fill( gid_t gid, const char *name )
-{
-	if ( nb_put(&gr_name, name) == NULL ) {
-		return NULL;
-	}
-	memset(&gr, 0, sizeof(gr));
-	gr.gr_name = gr_name.s;
-	gr.gr_passwd = (char *)"*";
-	gr.gr_gid = gid;
-	gr_mem[0] = NULL;
-	gr.gr_mem = gr_mem;
-	return &gr;
-}
-
-struct group *getgrgid( gid_t gid )
-{
-	char	b[24];
-	size_t	i;
-
-	for ( i = 0; i < NGROUPS_; i++ ) {
-		if ( groups[i].id == gid ) return gr_fill(gid, groups[i].name);
-	}
-	snprintf(b, sizeof(b), "g%u", (unsigned int)gid);
-	return gr_fill(gid, b);
-}
-
-struct group *getgrnam( const char *name )
-{
-	size_t	i;
-
-	for ( i = 0; i < NGROUPS_; i++ ) {
-		if ( strcmp(groups[i].name, name) == 0 ) return gr_fill(groups[i].id, groups[i].name);
-	}
-	if ( name[0] == 'g' && name[1] >= '0' && name[1] <= '9' ) {
-		return getgrgid((gid_t)strtoul(name + 1, NULL, 10));
-	}
-	return NULL;
-}
-
-int getgrgid_r( gid_t gid, struct group *g, char *buf, size_t len, struct group **res )
-{
-	struct group *r = getgrgid(gid);
-
-	(void)buf;
-	(void)len;
-	*res = NULL;
-	if ( r == NULL ) return ENOMEM;
-	*g = *r;
-	*res = g;
-	return 0;
-}
-
-int getgrnam_r( const char *name, struct group *g, char *buf, size_t len, struct group **res )
-{
-	struct group *r;
-
-	(void)buf;
-	(void)len;
-	errno = 0;
-	r = getgrnam(name);
-	*res = NULL;
-	if ( r == NULL ) return ( errno == ENOMEM ) ? ENOMEM : 0;	/* none of that name, or no room */
-	*g = *r;
-	*res = g;
-	return 0;
-}
-
-static int gr_at;
-void setgrent( void )		{ gr_at = 0; }
-void endgrent( void )		{ gr_at = 0; }
-struct group *getgrent( void )
-{
-	if ( gr_at >= (int)NGROUPS_ ) return NULL;
-	gr_at++;
-	return gr_fill(groups[gr_at - 1].id, groups[gr_at - 1].name);
-}
-
-int getgrouplist( const char *name, gid_t base, gid_t *list, int *n )
-{
-	(void)name;
-	if ( *n < 1 ) {
-		*n = 1;
-		return -1;
-	}
-	list[0] = base;
-	*n = 1;
-	return 0;
-}
-
-int initgroups( const char *name, gid_t base )
-{
-	(void)name;
-	(void)base;
-	return 0;
 }
 
 const char *user_from_uid( uid_t uid, int nouser )
@@ -451,7 +656,7 @@ int setlogin( const char *name )
 static int shell_at;
 char *getusershell( void )
 {
-	static const char *const sh[] = { "/bin/tsh", "/bin/sh", NULL };
+	static const char *const sh[] = { "/bin/tsh", "/bin/sh", "/bin/bash", NULL };
 
 	return ( sh[shell_at] != NULL ) ? (char *)sh[shell_at++] : NULL;
 }

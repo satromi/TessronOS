@@ -22,6 +22,17 @@
  *	(E_LIMIT) and finds it first again, nothing of it cut or lost. Deleting the channel
  *	wakes whoever waits on it with E_DLT. A channel made with a name
  *	is found by it, among the same names as the global names.
+ *
+ *	Record OB_CH_FROM tells who wrote the message read last. A queue
+ *	watched for OB_E_CHANGE (knl_obchan_edge_on) is told of the first
+ *	message that comes after a read found it empty: the edge is armed
+ *	by that read and fired by the write, both under the channel's lock,
+ *	and the notice is posted once the lock is let go.
+ *
+ *	A queue can be waited on with others (obc_pol): there is something
+ *	to read while a message is on it, room to write while it is not
+ *	full. Its watchers are told under the channel's lock as a message is
+ *	put on or taken off, and let go as it goes.
  */
 
 #include <sys/machine.h>
@@ -36,6 +47,7 @@ typedef struct obcmsg {
 	struct obcmsg *next;
 	SZ	size;
 	ID	from;			/* the process that wrote it, 0 the kernel */
+	UW	mark;			/* the kernel's: told when it is taken or thrown away (knl_obchan_hooks), 0 none */
 	UB	body[];			/* size bytes */
 } OBCMSG;
 
@@ -55,10 +67,41 @@ typedef struct {
 	INT	opens;
 	BOOL	doomed;
 	ID	last_from;		/* who wrote the message read last */
+	BOOL	edged;			/* watched for OB_E_CHANGE: the edge kept */
+	T_OBEDGE edge;
+	/*
+	 * While a reader's task does what a marked message it took stands
+	 * for (obc_taken): what that task puts on this channel meanwhile goes
+	 * in front of what was waiting, after what it put before, so that
+	 * the reader reads what came of the message before anything that
+	 * came after it
+	 */
+	ID	ins_tid;		/* that task, 0 none */
+	OBCMSG	*ins_last;		/* the last it put in front, NULL none yet */
+	OBPLIST	pw;			/* watchers (obc_pol) */
 } OBCH;
 
 LOCAL OBCH	*obc[OBC_MAX];
 LOCAL ID	obc_mtx = 0;
+
+/*
+ * A message the kernel marked (knl_obchan_wri_mark) is told to the one
+ * who asked (knl_obchan_hooks) when a reader takes it -- in the reader's
+ * task, after the channel's lock is let go and before the read returns,
+ * so that what is done for it is done before the reader sees it -- or,
+ * when the channel goes with the message still on it, that it was
+ * thrown away: that is told under the channel's lock, so what it does
+ * takes no lock a channel's writer may hold. Set once, before any
+ * message is marked.
+ */
+LOCAL void	(*obc_taken)( UW mark ) = NULL;
+LOCAL void	(*obc_dropped)( UW mark ) = NULL;
+
+EXPORT void knl_obchan_hooks( void (*taken)( UW mark ), void (*dropped)( UW mark ) )
+{
+	obc_taken = taken;
+	obc_dropped = dropped;
+}
 
 #define LOCK()		tk_loc_mtx(obc_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(obc_mtx)
@@ -163,8 +206,12 @@ LOCAL void ch_free( INT i )
 		OBCMSG	*m = c->head;
 
 		c->head = m->next;
+		if ( m->mark != 0 && obc_dropped != NULL ) {
+			obc_dropped(m->mark);
+		}
 		Kfree(m);
 	}
+	knl_obpoll_gone(&c->pw, FALSE);
 	if ( c->prt != NULL ) Kfree(c->prt);
 	if ( c->name != NULL ) Kfree(c->name);
 	Kfree(c);
@@ -322,10 +369,20 @@ LOCAL ER obc_remove( CONST TS_UUID *uuid )
 	LOCK();
 	i = index_of(uuid);
 	if ( i >= 0 ) {
+		OBCMSG	*m;
+
 		obc[i]->doomed = TRUE;
+		/* nobody reads it from now on: what the marked messages stood for is let go of now */
+		for ( m = obc[i]->head; m != NULL; m = m->next ) {
+			if ( m->mark != 0 && obc_dropped != NULL ) {
+				obc_dropped(m->mark);
+			}
+			m->mark = 0;
+		}
 		tk_del_sem(obc[i]->sem_free);
 		tk_del_sem(obc[i]->sem_used);
 		obc[i]->sem_free = obc[i]->sem_used = 0;
+		knl_obpoll_gone(&obc[i]->pw, (BOOL)( obc[i]->opens > 0 ));
 		if ( obc[i]->opens <= 0 ) {
 			ch_free(i);
 		}
@@ -435,6 +492,78 @@ LOCAL ER ch_wait( INT h, BOOL room, TMO tmo, OBCH **p_c, ID *p_sf, ID *p_su )
 }
 
 /*
+ * A read that found the queue empty: the edge armed, and fired at once
+ * when a message came between the wait giving up and the lock taken
+ */
+LOCAL void edge_arm( OBCH *c )
+{
+	TS_UUID	u;
+	BOOL	fired = FALSE;
+
+	LOCK();
+	if ( c->edged && !c->doomed ) {
+		knl_obedge_arm(&c->edge);
+		if ( c->head != NULL && knl_obedge_came(&c->edge) ) {
+			fired = TRUE;
+			u = c->uuid;
+		}
+	}
+	UNLOCK();
+	if ( fired && knl_obedge_take(&c->edge) ) {
+		knl_ob_post(&u, 0, OB_E_CHANGE, NULL);
+	}
+}
+
+/* OB_CH_FROM: the process that wrote the message read last */
+LOCAL ER from_read( INT h, void *buf, SZ size, SZ *p_asize )
+{
+	OBCH	*c;
+	ID	sf, su, who;
+
+	if ( buf == NULL || size < (SZ)sizeof(ID) ) {
+		return E_PAR;
+	}
+	c = ch_of(h, &sf, &su);
+	if ( c == NULL ) {
+		return E_DLT;
+	}
+	LOCK();
+	who = c->last_from;
+	UNLOCK();
+	knl_memcpy(buf, &who, sizeof(who));
+	if ( p_asize != NULL ) {
+		*p_asize = sizeof(who);
+	}
+	return E_OK;
+}
+
+/*
+ * The queue uuid watched for OB_E_CHANGE (ob_ntf_evt): from now on the
+ * first message after a read that found it empty is told. A message
+ * already waiting is told at once.
+ */
+EXPORT void knl_obchan_edge_on( CONST TS_UUID *uuid )
+{
+	TS_UUID	u;
+	BOOL	fired = FALSE;
+	INT	i;
+
+	LOCK();
+	i = index_of(uuid);
+	if ( i >= 0 ) {
+		obc[i]->edged = TRUE;
+		knl_obedge_arm(&obc[i]->edge);
+		fired = (BOOL)( obc[i]->head != NULL && knl_obedge_came(&obc[i]->edge)
+				&& knl_obedge_take(&obc[i]->edge) );
+		u = obc[i]->uuid;
+	}
+	UNLOCK();
+	if ( fired ) {
+		knl_ob_post(&u, 0, OB_E_CHANGE, NULL);
+	}
+}
+
+/*
  * One message taken off, waited for up to tmo. With less room than it
  * takes, nothing is taken: E_LIMIT and its length in *p_asize, the
  * message still first, for the reader to read again with room enough.
@@ -445,12 +574,19 @@ LOCAL ER obc_rtm( INT h, INT recno, D off, void *buf, SZ size, SZ *p_asize, TMO 
 	OBCMSG	*m;
 	ID	sf, su;
 	SZ	n;
+	UW	mark;
 	ER	er;
 
+	if ( recno == OB_CH_FROM && off == 0 ) {
+		return from_read(h, buf, size, p_asize);
+	}
 	if ( recno != 0 || off != 0 ) {
 		return E_PAR;
 	}
 	er = ch_wait(h, FALSE, tmo, &c, &sf, &su);
+	if ( er == E_TMOUT && c != NULL ) {
+		edge_arm(c);
+	}
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -474,12 +610,33 @@ LOCAL ER obc_rtm( INT h, INT recno, D off, void *buf, SZ size, SZ *p_asize, TMO 
 	c->count--;
 	c->bytes -= n;
 	c->last_from = m->from;
+	knl_obpoll_tell(&c->pw);		/* room came */
+	mark = m->mark;
+	if ( c->ins_last == m ) {
+		c->ins_last = NULL;	/* read already: what is put in front next goes first */
+	}
 	UNLOCK();
 	knl_memcpy(buf, m->body, (INT)n);
 	Kfree(m);
 	tk_sig_sem(sf, 1);
 	if ( p_asize != NULL ) {
 		*p_asize = n;
+	}
+	/* what the kernel waits to do until the reader has come to this message, done before it returns */
+	if ( mark != 0 && obc_taken != NULL ) {
+		ID	me = tk_get_tid();
+
+		LOCK();
+		c->ins_tid = me;		/* the reader's handle keeps c */
+		c->ins_last = NULL;
+		UNLOCK();
+		obc_taken(mark);
+		LOCK();
+		if ( c->ins_tid == me ) {
+			c->ins_tid = 0;
+			c->ins_last = NULL;
+		}
+		UNLOCK();
 	}
 	return E_OK;
 }
@@ -490,13 +647,34 @@ LOCAL ER obc_rea( INT h, INT recno, D off, void *buf, SZ size, SZ *p_asize, BOOL
 	return obc_rtm(h, recno, off, buf, size, p_asize, nowait ? TMO_POL : TMO_FEVR);
 }
 
+LOCAL ER ch_put( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
+		 BOOL nowait, UW mark );
+
 /* One message put on */
 LOCAL ER obc_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
 		  BOOL nowait )
 {
+	return ch_put(h, recno, off, buf, size, p_asize, nowait, 0);
+}
+
+/*
+ * One message put on by the kernel, not waited for, marked: its mark is
+ * told when it is taken or thrown away (knl_obchan_hooks). h is a
+ * handle of the channel manager's (the port opened through it).
+ */
+EXPORT ER knl_obchan_wri_mark( INT h, CONST void *buf, SZ size, UW mark )
+{
+	return ch_put(h, 0, 0, buf, size, NULL, TRUE, mark);
+}
+
+LOCAL ER ch_put( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize,
+		 BOOL nowait, UW mark )
+{
 	OBCH	*c;
 	ID	sf, su;
 	ER	er;
+	BOOL	fired = FALSE;
+	TS_UUID	fu;
 
 	OBCMSG	*m;
 
@@ -513,6 +691,7 @@ LOCAL ER obc_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize
 	m->next = NULL;
 	m->size = size;
 	m->from = ts_get_pid();
+	m->mark = mark;
 	knl_memcpy(m->body, buf, (INT)size);
 	for ( ;; ) {
 		c = ch_of(h, &sf, &su);
@@ -522,11 +701,29 @@ LOCAL ER obc_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize
 		}
 		LOCK();
 		if ( !c->doomed && c->bytes + size <= OB_CH_BYTES ) {
-			if ( c->tail != NULL ) c->tail->next = m;
-			else c->head = m;
-			c->tail = m;
+			if ( c->ins_tid != 0 && c->ins_tid == tk_get_tid() ) {
+				/* what came of the message the writer's reader took: in front, in the order put */
+				if ( c->ins_last != NULL ) {
+					m->next = c->ins_last->next;
+					c->ins_last->next = m;
+				} else {
+					m->next = c->head;
+					c->head = m;
+				}
+				if ( m->next == NULL ) c->tail = m;
+				c->ins_last = m;
+			} else {
+				if ( c->tail != NULL ) c->tail->next = m;
+				else c->head = m;
+				c->tail = m;
+			}
 			c->count++;
 			c->bytes += size;
+			knl_obpoll_tell(&c->pw);
+			if ( c->edged && knl_obedge_came(&c->edge) ) {
+				fired = TRUE;
+				fu = c->uuid;
+			}
 			UNLOCK();
 			break;
 		}
@@ -539,6 +736,9 @@ LOCAL ER obc_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize
 		}
 	}
 	tk_sig_sem(su, 1);
+	if ( fired && knl_obedge_take(&c->edge) ) {
+		knl_ob_post(&fu, 0, OB_E_CHANGE, NULL);
+	}
 	if ( p_asize != NULL ) {
 		*p_asize = size;
 	}
@@ -684,6 +884,26 @@ EXPORT ID knl_obchan_last_from( CONST TS_UUID *uuid )
 	return pid;
 }
 
+/* What holds for the queue of h now, as a poll set asks (obj.h), w put on its watchers */
+LOCAL INT obc_pol( INT h, OBPWAIT *w )
+{
+	OBCH	*c;
+	INT	r = 0;
+
+	LOCK();
+	c = ( h >= 1 && h <= OBC_MAX ) ? obc[h - 1] : NULL;
+	if ( c == NULL ) {
+		UNLOCK();
+		return E_NOEXS;
+	}
+	if ( c->count > 0 ) r |= OB_PL_IN;
+	if ( !c->doomed && c->bytes < OB_CH_BYTES ) r |= OB_PL_OUT;
+	if ( c->doomed ) r |= OB_PL_HUP;
+	if ( w != NULL && !c->doomed ) knl_obpoll_link(&c->pw, w);
+	UNLOCK();
+	return r;
+}
+
 LOCAL CONST T_OBMGR obc_mgr = {
 	OB_T_CHANNEL, OB_S_QUEUE, "channel",
 	obc_find, obc_ref, obc_prot, obc_setprot, obc_create, obc_remove,
@@ -696,8 +916,9 @@ LOCAL CONST T_OBMGR obc_mgr = {
 	NULL,			/* records replaced by writing over them */
 	NULL,			/* nothing to wait for */
 	obc_rtm,
-	NULL,
-	obc_refnam
+	obc_pol,
+	obc_refnam,
+	NULL			/* nothing written after the end (O_APPEND) */
 };
 
 EXPORT ER knl_obchan_init( void )

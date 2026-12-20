@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make a TSFS native volume from directories of TADjs files.
 
-  tools/tsfs-import [-L label] [--size N] [--keep-uuid] [--format 4|5]
+  tools/tsfs-import [-L label] [--size N] [--keep-uuid] [--format 4|5|6]
                    [--root UUID] [--sysbox UUID] [--domain UUID]
                    [--partition N | --offset N | --whole] dir [dir ...] image
 
@@ -10,7 +10,9 @@ directories is put on it, as mktsfs --from does. tsfs-volume.json, as
 tsfs-export writes it, gives the label and the roots unless the options
 say otherwise; with --keep-uuid the volume takes its UUID as well. Each
 root is a hold on its object, as with mktsfs. The volume is of version
-5 unless --format (or TSFS_FORMAT in the environment) says 4.
+6 unless --format (or TSFS_FORMAT in the environment) says 4 or 5. The
+dates of the metadata are read to the part of a second they give; on a
+volume of version 6 one before 1985 is kept as it is.
 
 Exit status: 0 when every object went on, 1 when some was left out, 2
 when no volume was made.
@@ -69,7 +71,7 @@ def main():
         roots[k] = getattr(args, k) or info.get(k)
 
     try:
-        version = format_version(args, 5)
+        version = format_version(args)
         length = parse_size(args.size) if args.size else None
         if length is not None:
             length -= length % BLOCK_SIZE

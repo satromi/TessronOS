@@ -39,6 +39,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -279,7 +280,7 @@ LOCAL void add( INT kind, void *dev, CONST char *name )
 		if ( t == NULL || p == NULL ) {
 			if ( t != NULL ) Kfree(t);
 			if ( p != NULL ) Kfree(p);
-			tm_printf((UB *)"acpi: no memory for %s\n", name);
+			DLOG(SYS, (UB *)"acpi: no memory for %s\n", name);
 			return;
 		}
 		for ( i = 0; i < n_pw; i++ ) t[i] = pwt[i];
@@ -302,7 +303,7 @@ LOCAL void add( INT kind, void *dev, CONST char *name )
 			   : ( kind == K_LID ) ? &lid_ops : &btn_ops, p, &p->uuid);
 	if ( er < E_OK ) {
 		p->used = FALSE;
-		tm_printf((UB *)"acpi: %s not made a device object (%d)\n", name, (INT)er);
+		DLOG(SYS, (UB *)"acpi: %s not made a device object (%d)\n", name, (INT)er);
 		return;
 	}
 	{
@@ -312,7 +313,7 @@ LOCAL void add( INT kind, void *dev, CONST char *name )
 			one[i] = ( p->text[i] == '\n' ) ? ',' : p->text[i];
 		}
 		one[i] = 0;
-		tm_printf((UB *)"acpi: %s (%s): %s\n", name, p->path, one);
+		DLOG(SYS, (UB *)"acpi: %s (%s): %s\n", name, p->path, one);
 	}
 }
 
@@ -342,8 +343,6 @@ LOCAL void add( INT kind, void *dev, CONST char *name )
  */
 IMPORT INT	knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name );
 IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
-IMPORT void	knl_usb_lock( void );
-IMPORT void	knl_usb_unlock( void );
 IMPORT void	knl_acpi_power_button_array( void );	/* acpi_os.c */
 
 #define BA_DSM_REV	1
@@ -369,9 +368,7 @@ LOCAL void ba_report( void )
 	knl_memset(r, 0, sizeof(r));
 	if ( ba_down & 1 ) r[k++] = HID_KEY_VOLUP;
 	if ( ba_down & 2 ) r[k++] = HID_KEY_VOLDOWN;
-	knl_usb_lock();
-	knl_hid_ext_report(ba_hd, r, 8);
-	knl_usb_unlock();
+	knl_hid_ext_report(ba_hd, r, 8);		/* under the input layer's own lock */
 }
 
 LOCAL void ba_key( UB bit, BOOL down )
@@ -405,7 +402,7 @@ LOCAL BOOL ba_notified( void *dev, unsigned int value )
 	}
 	if ( what != NULL && ba_said < BA_SAID ) {
 		ba_said++;
-		tm_printf((UB *)"acpi: buttons: %s (%x)\n", what, value);
+		DLOG(SYS, (UB *)"acpi: buttons: %s (%x)\n", what, value);
 	}
 	switch ( value ) {
 	case 0xc4: case 0xc5:
@@ -436,21 +433,19 @@ LOCAL void ba_start( void )
 	if ( knl_acpica_path(d, path, sizeof(path)) != 0 ) path[0] = '\0';
 	if ( knl_acpica_dsm_int(d, ba_dsm, BA_DSM_REV, BA_DSM_FUNCS, &funcs) != 0
 	  || ( funcs & ( 1ULL << BA_DSM_BTNL ) ) == 0 ) {
-		tm_printf((UB *)"acpi: buttons (%s, INT33D5): no 5-button array (_DSM functions %x)\n",
+		DLOG(SYS, (UB *)"acpi: buttons (%s, INT33D5): no 5-button array (_DSM functions %x)\n",
 			  path, (UINT)funcs);
 		return;
 	}
-	knl_usb_lock();				/* the input layer's devices, as the USB manager's are */
-	ba_hd = knl_hid_ext_attach(TRUE, NULL, 0, (CONST UB *)"acpibtn");
-	knl_usb_unlock();
+	ba_hd = knl_hid_ext_attach(TRUE, NULL, 0, (CONST UB *)"acpibtn");	/* under the input layer's own lock */
 	if ( ba_hd < 0 ) ba_hd = 0;
 	ba_dev = d;				/* before the array tells of anything */
 	if ( knl_acpica_dsm_int(d, ba_dsm, BA_DSM_REV, BA_DSM_BTNL, &v) != 0 ) {
 		ba_dev = NULL;
-		tm_printf((UB *)"acpi: buttons (%s, INT33D5): the 5-button array did not load\n", path);
+		DLOG(SYS, (UB *)"acpi: buttons (%s, INT33D5): the 5-button array did not load\n", path);
 		return;
 	}
-	tm_printf((UB *)"acpi: buttons (%s, INT33D5): the 5-button array loaded (_DSM functions %x); "
+	DLOG(SYS, (UB *)"acpi: buttons (%s, INT33D5): the 5-button array loaded (_DSM functions %x); "
 		  "Volume Up c4/c5, Volume Down c6/c7, power ce/cf; keyboard %d\n", path, (UINT)funcs, ba_hd);
 }
 

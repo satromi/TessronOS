@@ -65,7 +65,7 @@
  *	amplifier when it has one (the backend's set_level of DN_SDVOLMIC);
  *	otherwise knl_snd_capture multiplies the samples by it, held to 16
  *	bits. It is applied as it is set, as a recording starts and as an
- *	input comes, and each time said on the console in a line.
+ *	input comes, and each time said in the log (DLOG SND) in a line.
  *
  *	Rate conversion: to a lower rate, the mean of the input samples since
  *	the previous output sample; to a higher one, a straight line between
@@ -100,6 +100,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/proc.h>
 #include <ts/ob.h>
 #include "sndhw.h"
@@ -124,12 +125,14 @@ IMPORT void knl_usb_kick( void );
 #define WHY_ENDCNT	1
 #define WHY_OVERRUN	2
 #define WHY_UNDERRUN	3
+#define WHY_TAKEN	4		/* the microphone given to the active session */
 
 LOCAL CONST UW rate_hz[6] = { 8000, 11025, 16000, 22050, 44100, 48000 };
 
 typedef struct {
 	BOOL		used;
 	ID		key;		/* the process, or -task for a kernel task */
+	ID		ses;		/* its process's session; OB_SES_SYSTEM for a kernel task */
 	INT		unit;		/* the unit it was opened as */
 	UB		prog[16];	/* its process's program object, zeros none */
 	UW		peak;		/* the loudest it sounded of late, after its volume */
@@ -339,7 +342,7 @@ EXPORT void knl_snd_test_in( BOOL on )
 	loop_on = loop_tone = on;
 	tone_ms = knl_usb_ms();
 	unlock();
-	tm_printf((UB *)"TessronOS: snd: the test's input %s\n", on ? "on" : "off");
+	DLOG(SND, (UB *)"TessronOS: snd: the test's input %s\n", on ? "on" : "off");
 }
 #else
 LOCAL void loop_poll( void )       { }
@@ -644,7 +647,7 @@ LOCAL ER loop_outs( SNDOUTS *l )
 /*
  * Every output of every backend there is now, and the backend of each,
  * into outl, with the lock held: how many, -1 when there is no memory
- * for them (said in the console, once until they are gathered again).
+ * for them (said in the log, DLOG SND, once until they are gathered again).
  */
 LOCAL INT all_outputs( void )
 {
@@ -667,7 +670,7 @@ LOCAL INT all_outputs( void )
 #endif
 	if ( er < E_OK || outl.nomem ) {
 		if ( !outl_short ) {
-			tm_printf((UB *)"TessronOS: snd: no memory to gather the outputs in: none is listed or played on\n");
+			DLOG(SND, (UB *)"TessronOS: snd: no memory to gather the outputs in: none is listed or played on\n");
 		}
 		outl_short = TRUE;
 		outl.n = 0;
@@ -729,7 +732,7 @@ LOCAL CONST SNDHW *pick( IDBUF *id )
 		return NULL;
 	}
 	if ( id != NULL && idb_set(id, out_at(k)->id) < E_OK ) {
-		tm_printf((UB *)"TessronOS: snd: no memory for the id of the output: nothing plays\n");
+		DLOG(SND, (UB *)"TessronOS: snd: no memory for the id of the output: nothing plays\n");
 		return NULL;
 	}
 
@@ -914,6 +917,29 @@ none:
 	return FALSE;
 }
 
+/*
+ * The session a channel's process belongs to, kept when it is made: a
+ * process stays in its session. A kernel task works for the system, and
+ * a process with no session left (ending) is not held back either.
+ */
+LOCAL ID ses_of_key( ID key )
+{
+	ID	sid = ( key > 0 ) ? knl_ses_of(key) : OB_SES_SYSTEM;
+
+	return ( sid < 0 ) ? OB_SES_SYSTEM : sid;
+}
+
+/*
+ * Whether a channel is heard: the system's sound and the active session's
+ * are; another session's channel is read on at its pace and not sounded.
+ * Two atomic reads, so it may be asked at any level (the output's task,
+ * the interrupt of a stream).
+ */
+LOCAL BOOL chan_audible( CONST CHAN *c )
+{
+	return ( c->ses == OB_SES_SYSTEM || c->ses == knl_ses_front() );
+}
+
 /* The requester's channel, set up at its first request (NULL: no memory for one) */
 LOCAL CHAN *chan_of( INT unit, ID key, CONST UB *prog )
 {
@@ -933,6 +959,7 @@ LOCAL CHAN *chan_of( INT unit, ID key, CONST UB *prog )
 			c = chs[i];
 			knl_memset(c, 0, sizeof(*c));
 			c->key = key;
+			c->ses = ses_of_key(key);
 			c->unit = unit;
 			knl_memcpy(c->prog, prog, sizeof(c->prog));
 			c->bufsz = BUF_DEFAULT + 1;
@@ -1103,10 +1130,12 @@ EXPORT void knl_snd_capture( CONST UB *src, INT frames, INT channels )
 	CHAN	*c = rec_ch;
 	INT	i, fb = 2 * channels, g = mic_gain;
 	UW	pk = mic_peak, fall;
+	BOOL	hush;
 
 	if ( c == NULL || c->ctl != PCM_REC || channels <= 0 || frames <= 0 ) {
 		return;
 	}
+	hush = !chan_audible(c);	/* an inactive session's recording gets silence, as long as it runs */
 	snd_stat.in_frames += (UW)frames;
 	/* the level falls from the top to nought in a second, whatever the rate */
 	fall = (UW)( (UD)frames * 32768 / ( ( rec_in_rate > 0 ) ? rec_in_rate : 48000 ) );
@@ -1115,6 +1144,9 @@ EXPORT void knl_snd_capture( CONST UB *src, INT frames, INT channels )
 		INT	l = (H)(src[0] | (src[1] << 8));
 		INT	r = ( channels > 1 ) ? (H)(src[2] | (src[3] << 8)) : l;
 
+		if ( hush ) {
+			l = r = 0;
+		}
 		/* the microphone's volume, where the hardware has none of its own; held to 16 bits */
 		if ( g != GAIN_ONE ) {
 			l = clamp16((INT)( ( (D)l * g ) >> 16 ));
@@ -1368,8 +1400,12 @@ LOCAL INT gain_of( UW vol )
 
 LOCAL INT chan_gain( CONST CHAN *c )
 {
-	VOLENT	*v = vol_of(c->prog, chan_pid(c), FALSE);
+	VOLENT	*v;
 
+	if ( !chan_audible(c) ) {
+		return 0;		/* time goes on, nothing is heard */
+	}
+	v = vol_of(c->prog, chan_pid(c), FALSE);
 	return ( v == NULL ) ? GAIN_ONE : v->mute ? 0 : gain_of(v->vol);
 }
 
@@ -1421,6 +1457,21 @@ EXPORT void knl_snd_tag( INT unit, CONST UB *prog )
 	for ( i = 0; i < nch; i++ ) {
 		if ( chs[i]->used && chs[i]->key == key && chs[i]->unit == unit ) {
 			knl_memcpy(chs[i]->prog, prog, 16);
+		}
+	}
+	unlock();
+}
+
+/* The requester's channels of a unit taken for session ses's (a session that need not exist) */
+EXPORT void knl_snd_ses_tag( INT unit, ID ses )
+{
+	ID	key = requester();
+	INT	i;
+
+	lock();
+	for ( i = 0; i < nch; i++ ) {
+		if ( chs[i]->used && chs[i]->key == key && chs[i]->unit == unit ) {
+			chs[i]->ses = ses;
 		}
 	}
 	unlock();
@@ -1545,6 +1596,9 @@ EXPORT INT knl_snd_mix( UB *dst, INT frames, UW rate, INT channels, BOOL wait )
 			}
 		}
 		for ( m = 0; m < nmon; m++ ) {
+			if ( !chan_audible(mon[m]) ) {
+				mon[m]->mon_l = mon[m]->mon_r = 0;	/* an inactive session records silence */
+			}
 			input(mon[m], soft16(mon[m]->mon_l), soft16(mon[m]->mon_r));
 			mon[m]->mon_l = mon[m]->mon_r = 0;
 		}
@@ -1595,7 +1649,7 @@ EXPORT void knl_snd_in_rate( UW in )
 		return;
 	}
 	out = rate_hz[c->mode.sampling];
-	tm_printf((UB *)"TessronOS: snd: the input now at %d Hz (was %d)\n", (INT)in, (INT)rec_in_rate);
+	DLOG(SND, (UB *)"TessronOS: snd: the input now at %d Hz (was %d)\n", (INT)in, (INT)rec_in_rate);
 	rec_in_rate = in;
 	c->down = ( in >= out );
 	c->step = ratio16(in, out);
@@ -1629,8 +1683,21 @@ LOCAL ER start_rec( CHAN *c )
 		c->ctl = PCM_REC;
 		return E_OK;
 	}
+	/*
+	 * Another program records: the person at the machine is given the
+	 * microphone, a session behind is not -- one of the active
+	 * session's, or the system's, takes it from one of a session
+	 * behind, whose recording stops (WHY_TAKEN) and reads nothing more;
+	 * the other way round, or between two of the same standing, the
+	 * one asking waits its turn (E_BUSY)
+	 */
 	if ( rec_ch != NULL && rec_ch != c ) {
-		return E_BUSY;			/* another program records */
+		if ( !chan_audible(c) || chan_audible(rec_ch) ) {
+			return E_BUSY;
+		}
+		rec_end(rec_ch, WHY_TAKEN);
+		rec_ch = NULL;			/* its input stopped below, and started again for c */
+		DLOG(SND, (UB *)"TessronOS: snd: the microphone taken from a session behind\n");
 	}
 	hw = hw_record();
 	if ( hw == NULL ) {
@@ -1752,7 +1819,7 @@ LOCAL BOOL move_stream( CONST SNDHW *old )
 	INT		i;
 	ER		er = E_NOSPT;
 
-	/* what played kept for the console in was_id, and play_id emptied */
+	/* what played kept for the log in was_id, and play_id emptied */
 	b = was_id;
 	was_id = play_id;
 	play_id = b;
@@ -1767,7 +1834,7 @@ LOCAL BOOL move_stream( CONST SNDHW *old )
 		er = hw->play_start(idb(&pick_id), &rate, &play_channels);
 	}
 	nmove++;
-	tm_printf((UB *)"TessronOS: snd: the stream moves from %s to %s (%d)\n",
+	DLOG(SND, (UB *)"TessronOS: snd: the stream moves from %s to %s (%d)\n",
 		  ( idb(&was_id)[0] != 0 ) ? (CONST char *)idb(&was_id) : "nothing",
 		  ( hw != NULL ) ? (CONST char *)idb(&pick_id) : "nothing", (INT)er);
 	if ( er >= E_OK ) {
@@ -1850,10 +1917,26 @@ LOCAL BOOL id_ok( CONST UB *id )
 
 LOCAL void outputs_look( void );
 
+/*
+ * What the machine sounds and hears through, for all of it -- the
+ * output, the whole's volume, the microphone's -- is the person's at the
+ * machine to set: from a session behind it is refused (E_OACV), as is
+ * any other change of it a person makes there, while what a program
+ * plays stays its own to set (design 8.7.8). A task of the kernel and a
+ * process of the system's set it (knl_ses_at_front).
+ */
+LOCAL ER snd_front( void )
+{
+	return knl_ses_at_front(ts_get_pid()) ? E_OK : E_OACV;
+}
+
 EXPORT ER knl_snd_select( CONST UB *id )
 {
 	if ( id == NULL || !id_ok(id) ) {
 		return E_PAR;
+	}
+	if ( snd_front() < E_OK ) {
+		return E_OACV;
 	}
 	if ( !snd_ready ) {
 		return idb_set(&sel_id, id);
@@ -1862,10 +1945,10 @@ EXPORT ER knl_snd_select( CONST UB *id )
 	if ( !same_id(idb(&sel_id), id) ) {
 		if ( idb_set(&sel_id, id) < E_OK ) {
 			unlock();
-			tm_printf((UB *)"TessronOS: snd: no memory for the id of the output chosen\n");
+			DLOG(SND, (UB *)"TessronOS: snd: no memory for the id of the output chosen\n");
 			return E_NOMEM;
 		}
-		tm_printf((UB *)"TessronOS: snd: output %s chosen\n", (CONST char *)idb(&sel_id));
+		DLOG(SND, (UB *)"TessronOS: snd: output %s chosen\n", (CONST char *)idb(&sel_id));
 	}
 	choose_again();
 	keep_start();
@@ -1884,7 +1967,7 @@ EXPORT ER knl_snd_keep( BOOL on )
 	lock();
 	if ( keep_on != on ) {
 		keep_on = on;
-		tm_printf((UB *)"TessronOS: snd: the stream %s\n", on ? "kept going" : "stops when nothing plays");
+		DLOG(SND, (UB *)"TessronOS: snd: the stream %s\n", on ? "kept going" : "stops when nothing plays");
 	}
 	keep_start();
 	follow();
@@ -2074,7 +2157,7 @@ EXPORT UW knl_snd_mic_vol( UH level )
 
 LOCAL CONST char *CONST mic_kind_names[MIC_KINDS] = { "test", "usb", "i2s", "hdmi", "hda", "bt" };
 
-/* What takes the volume in the hardware of a kind, for the console */
+/* What takes the volume in the hardware of a kind, for the log (DLOG SND) */
 LOCAL CONST char *mic_hw_name( INT kind )
 {
 	switch ( kind ) {
@@ -2089,7 +2172,7 @@ LOCAL CONST char *mic_hw_name( INT kind )
  * The microphone's volume to the input hw, with the lock held: to its
  * amplifier when it has one (DN_SDVOLMIC), else into the samples. One
  * whose volume was never set keeps its hardware's level, which the
- * volume shown is then made from. Said on the console in a line with
+ * volume shown is then made from. Said in the log (DLOG SND) in a line with
  * why, unless why is NULL.
  */
 LOCAL void mic_apply( CONST SNDHW *hw, CONST char *why )
@@ -2124,11 +2207,11 @@ LOCAL void mic_apply( CONST SNDHW *hw, CONST char *why )
 		return;
 	}
 	if ( how == SND_MIC_HW ) {
-		tm_printf((UB *)"TessronOS: snd: microphone (%s) volume %d%s on %s: %s at level %04x%s\n", why,
+		DLOG(SND, (UB *)"TessronOS: snd: microphone (%s) volume %d%s on %s: %s at level %04x%s\n", why,
 			  (INT)e->vol, e->mute ? " muted" : "", mic_kind_names[kind], mic_hw_name(kind),
 			  (INT)v.lv, e->set ? "" : " (its own, not set)");
 	} else {
-		tm_printf((UB *)"TessronOS: snd: microphone (%s) volume %d%s on %s: the samples multiplied by %d.%02d\n",
+		DLOG(SND, (UB *)"TessronOS: snd: microphone (%s) volume %d%s on %s: the samples multiplied by %d.%02d\n",
 			  why, (INT)e->vol, e->mute ? " muted" : "", mic_kind_names[kind],
 			  mic_gain / GAIN_ONE, ( mic_gain % GAIN_ONE ) * 100 / GAIN_ONE);
 	}
@@ -2277,6 +2360,9 @@ EXPORT ER knl_snd_mix_set( CONST SDMixSet *s, BOOL keep )
 
 	if ( s == NULL || s->lv > SND_VOL_MAX || s->rv > SND_VOL_MAX ) {
 		return E_PAR;
+	}
+	if ( ( s->what == SND_MIX_ALL || s->what == SND_MIX_IN ) && snd_front() < E_OK ) {
+		return E_OACV;
 	}
 	lock();
 	if ( s->what == SND_MIX_ALL ) {

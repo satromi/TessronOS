@@ -1,5 +1,5 @@
 if_iwxvar.h: the device configurations the header defines are static
-(docs/tessronos/09-network.md 9.6.9).
+(docs/design/09-network.md 9.6.9).
 
 Why: the header defines the objects of the cards' configurations
 (const struct iwx_device_cfg iwx_..._cfg = { ... }), which only

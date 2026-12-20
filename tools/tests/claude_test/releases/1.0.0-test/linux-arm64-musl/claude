@@ -1,0 +1,46 @@
+#!/bin/bash
+# The fake claude of the test. What the real one needs of the system as
+# it starts is checked first, each time; then it installs itself as the
+# real one does, or says its version.
+fail() { echo "fake claude: $*" >&2; exit 1; }
+
+# Bun reads the lowest address a program may map and stops when it cannot
+# or when it is 0: its code and heap need the lowest pages unmapped
+min=
+read -r min < /proc/sys/vm/mmap_min_addr || fail "cannot read /proc/sys/vm/mmap_min_addr"
+case "$min" in
+''|*[!0-9]*) fail "/proc/sys/vm/mmap_min_addr is not a number: $min" ;;
+esac
+[ "$min" -gt 0 ] || fail "/proc/sys/vm/mmap_min_addr is 0"
+
+# Bun's process.execPath is /proc/self/exe: for a program started through
+# ld-musl it must name the program's own file, which install copies
+cu=/bin/coreutils
+exe=$("$cu" --coreutils-prog=readlink /proc/self/exe) || fail "cannot read /proc/self/exe"
+[ "$exe" -ef "$cu" ] || fail "/proc/self/exe of coreutils is $exe"
+
+case "$1" in
+install)
+	data="${XDG_DATA_HOME:-$HOME/.local/share}"
+	ver="$data/claude/versions/1.0.0-test"
+	mkdir -p "$HOME/.local/bin" "$data/claude/versions"
+	"$cu" --coreutils-prog=cp "$0" "$ver.tmp" || fail "cannot copy $0"
+	a=$(sha256sum "$0" | cut -d' ' -f1)
+	b=$(sha256sum "$ver.tmp" | cut -d' ' -f1)
+	[ "$a" = "$b" ] || fail "the copy of $0 is not whole"
+	chmod 755 "$ver.tmp"
+	"$cu" --coreutils-prog=mv -f "$ver.tmp" "$ver" || fail "cannot rename $ver.tmp"
+	ln -sf "$ver" "$HOME/.local/bin/claude"
+	[ -x "$HOME/.local/bin/claude" ] || fail "$HOME/.local/bin/claude cannot be run"
+	printf '{"installMethod":"native","autoUpdates":false}\n' > "$HOME/.claude.json.tmp"
+	"$cu" --coreutils-prog=mv -f "$HOME/.claude.json.tmp" "$HOME/.claude.json" || fail "cannot rename .claude.json"
+	echo "mmap_min_addr $min, execPath checked"
+	echo "fake claude installed in $HOME/.local/bin"
+	;;
+--version)
+	echo "1.0.0-test (fake Claude Code)"
+	;;
+*)
+	echo "fake claude $*"
+	;;
+esac

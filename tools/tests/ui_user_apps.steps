@@ -3,7 +3,9 @@
 # started as a double press on its link starts it (an accessory) or with
 # its template (a program that edits a document), its window looked for;
 # then a wallpaper chosen and placed in システム環境設定 and a backup
-# saved to /boot and restored from there; and last, that the kernel told
+# saved to /boot and restored from there (the boot disk is the
+# administrators' alone, design 7.2: the password of the person logged
+# in, of that group, typed each time it is opened); and last, that the kernel told
 # of no call refused for want of a right ("!OACV!"). The programs of
 # the packages of etc/pkg (PCM Player, MPEG Player) are among them.
 # シリアル通信 is left out: it takes the second serial port this test is
@@ -75,15 +77,24 @@ wait 300
 click 470 431
 wait 300
 click 644 505
-# 80: every object 仮身サンプル links to, through record 0, on the test disk. The 原紙箱 it links
+wait 1500
+text ktest-login
+key 28
+expect the administrator's rights for process
+# 80 (R1.500): every object 仮身サンプル links to, through record 0, on the test disk. The 原紙箱 it links
 # to has held links to the programs since R1.300 (14 of them, and 5 objects they link to), and
 # the packages' programs (PCM Player, MPEG Player) are among them; the 61 of before was the
-# network without those
-expectin 120 backup: saved 80 objects in 1 volumes
+# network without those. 85 since R1.600: 仮身サンプル links to マイクロスクリプト付箋サンプル説明,
+# which links to two 付箋 objects, each linking to its SCRIPT object
+expectin 120 backup: saved 85 objects in 1 volumes
 wait 1000
 # the 復帰 tab, the first volume's head read with 〈復帰〉, and restored with it again
 click 237 165
-wait 2000
+wait 1500
+text ktest-login
+key 28
+expect the administrator's rights for process
+wait 1000
 click 644 505
 wait 1500
 shot ua_volume

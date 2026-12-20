@@ -36,7 +36,6 @@
 
 BOOL	fg_cabinet = TRUE;
 
-#define ACC_MAX		256		/* accessories listed */
 
 static void box_told( CONST T_DTANS *an );
 
@@ -46,9 +45,36 @@ static CONST T_TAHOST	ab_host = {
 };
 
 /* The accessories as the list was last made: the program objects, and whether 小物 lists each */
-static TS_UUID	acc_id[ACC_MAX];
-static BOOL	acc_show[ACC_MAX];
-static INT	acc_n;
+/* as many as the desktop lists: the tables grow to them */
+static TS_UUID	*acc_id = NULL;
+static BOOL	*acc_show = NULL;
+static UB	**acc_name = NULL;		/* each as long as the desktop says it */
+static CONST UB	**acc_names = NULL;
+static BOOL	*acc_dim = NULL;
+static INT	acc_n, acc_cap = 0;
+
+/* Room for n accessories in every table: FALSE without memory (the tables then as they were) */
+static BOOL acc_room( INT n )
+{
+	INT	cap = ( acc_cap > 0 ) ? acc_cap : 64, i;
+	void	*p;
+
+	if ( n <= acc_cap ) return TRUE;
+	while ( cap < n ) cap *= 2;
+	if ( ( p = realloc(acc_id, sizeof(TS_UUID) * (size_t)cap) ) == NULL ) return FALSE;
+	acc_id = (TS_UUID *)p;
+	if ( ( p = realloc(acc_show, sizeof(BOOL) * (size_t)cap) ) == NULL ) return FALSE;
+	acc_show = (BOOL *)p;
+	if ( ( p = realloc(acc_name, sizeof(UB *) * (size_t)cap) ) == NULL ) return FALSE;
+	acc_name = (UB **)p;
+	if ( ( p = realloc(acc_names, sizeof(UB *) * (size_t)cap) ) == NULL ) return FALSE;
+	acc_names = (CONST UB **)p;
+	if ( ( p = realloc(acc_dim, sizeof(BOOL) * (size_t)cap) ) == NULL ) return FALSE;
+	acc_dim = (BOOL *)p;
+	for ( i = acc_cap; i < cap; i++ ) acc_name[i] = NULL;
+	acc_cap = cap;
+	return TRUE;
+}
 
 static ER ab_start( T_OBREF *p_ref )
 {
@@ -71,16 +97,18 @@ static ER acc_load( T_TAD **p_rec )
 	INT	i, n = 1;
 	char	s[48];
 	ER	er = E_OK;
-	static UB	*acc_name[ACC_MAX];	/* each as long as the desktop says it */
-	static CONST UB	*names[ACC_MAX];
-	static BOOL	dim[ACC_MAX];
 
-	for ( i = 0; i < ACC_MAX; i++ ) {
+	for ( i = 0; i < acc_cap; i++ ) {
 		free(acc_name[i]);
 		acc_name[i] = NULL;
 	}
 	acc_n = 0;
-	for ( i = 0; i < n && i < ACC_MAX; i++ ) {
+	/* every accessory the desktop lists: as many as its first answer says */
+	for ( i = 0; i < n; i++ ) {
+		if ( !acc_room(i + 1) ) {
+			er = E_NOMEM;
+			break;
+		}
 		memset(&rq, 0, sizeof(rq));
 		rq.req = DT_RQ_ACC_LIST;
 		rq.recno = i;
@@ -102,13 +130,13 @@ static ER acc_load( T_TAD **p_rec )
 		}
 		acc_id[acc_n] = an.into;
 		acc_show[acc_n] = (BOOL)( ( an.flags & DT_F_HIDDEN ) == 0 );
-		names[acc_n] = acc_name[acc_n];
-		dim[acc_n] = (BOOL)!acc_show[acc_n];
+		acc_names[acc_n] = acc_name[acc_n];
+		acc_dim[acc_n] = (BOOL)!acc_show[acc_n];
 		acc_n++;
 	}
 	if ( er == E_NOEXS && acc_n == 0 ) er = E_OK;	/* no accessory at all: an empty box */
 	if ( er < E_OK ) return er;
-	rec = tl_record("小物箱", acc_id, names, dim, acc_n, &tl_rows, NULL);
+	rec = tl_record("小物箱", acc_id, acc_names, acc_dim, acc_n, &tl_rows, NULL);
 	if ( rec == NULL ) return E_NOMEM;
 	*p_rec = rec;
 	snprintf(s, sizeof(s), "%d accessories", acc_n);

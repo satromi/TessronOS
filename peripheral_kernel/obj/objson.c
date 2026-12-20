@@ -200,6 +200,55 @@ EXPORT INT knl_oj_set( UB *j, INT len, INT max, INT obj, CONST char *key,
 	return splice(j, len, max, close + n, 0, val, vlen);
 }
 
+/*
+ * A member of the object at obj taken out with the comma that parts it
+ * from the next one, or from the one before when it is the last: the new
+ * length, len when there is none of that key, or -1 when the text around
+ * it is not as JSON has it. The key is looked for as it is written,
+ * without escapes, as the keys the system writes are.
+ */
+EXPORT INT knl_oj_drop( UB *j, INT len, INT obj, CONST char *key )
+{
+	INT	v, e, ks, p, n;
+
+	v = knl_oj_member(j, len, obj, key);
+	if ( v < 0 ) {
+		return len;
+	}
+	e = knl_oj_skip(j, len, v);
+	if ( e < 0 ) {
+		return -1;
+	}
+	/* back from the value over the colon to the quotes of the key */
+	for ( p = v - 1; p > obj && is_ws(j[p]); p-- ) ;
+	if ( p <= obj || j[p] != ':' ) {
+		return -1;
+	}
+	for ( p--; p > obj && is_ws(j[p]); p-- ) ;
+	if ( p <= obj || j[p] != '"' ) {
+		return -1;
+	}
+	for ( ks = p - 1; ks > obj && j[ks] != '"'; ks-- ) ;
+	if ( ks <= obj ) {
+		return -1;
+	}
+	p = knl_oj_ws(j, len, e);
+	if ( p < len && j[p] == ',' ) {
+		e = knl_oj_ws(j, len, p + 1);		/* the comma after it, and the space up to the next */
+	} else {
+		for ( p = ks - 1; p > obj && is_ws(j[p]); p-- ) ;
+		if ( j[p] == ',' ) {
+			ks = p;				/* the last: the comma before it */
+		}
+	}
+	n = len - ( e - ks );
+	for ( p = ks; p < n; p++ ) {
+		j[p] = j[p + ( e - ks )];
+	}
+	j[n] = 0;
+	return n;
+}
+
 /* The value at k1, or at k1.k2 when k2 is given */
 EXPORT INT knl_oj_path( CONST UB *j, INT len, CONST char *k1, CONST char *k2 )
 {

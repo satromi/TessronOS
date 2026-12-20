@@ -1,6 +1,6 @@
 # A window made larger by its sizing corner is drawn to its new edges (design 10.1), for
-# tools/ui_run.py. 原紙集め (a process: 仮身一覧's code, its window at 660,40 to 880,528, the
-# corner at 870,518) is carried by the corner to 1060,700 in steps: the work area (670,69 to
+# tools/ui_run.py. 原紙集め (a process: 仮身一覧's code, its window at 660,40 to 880,582, the
+# corner at 870,572) is carried by the corner to 1060,700 in steps: the work area (670,69 to
 # 1052,692) is white to the right and the foot, where it grew. A program narrows what may be
 # drawn for a piece of its drawing and puts back what it found; the size changing meanwhile
 # must not leave it drawing within the old size for good (dp_set_place). Made smaller, and
@@ -13,10 +13,10 @@ waitwin 原紙集め
 expect basecol: up
 wait 1000
 win 原紙集め
-want ok 660 40 880 528
+want ok 660 40 880 582
 logmark
-drag 870 518 1060 700
-expectsince basecol: 16 templates in 6 rows 382 wide
+drag 870 572 1060 700
+expectsince basecol: 18 templates in 6 rows 382 wide
 wait 1500
 win 原紙集め
 want ok 660 40 1070 710

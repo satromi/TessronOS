@@ -2,5 +2,6 @@
 <document>
 <p>基本印刷</p>
 <p>印刷のプログラム(basic-print)。仮身を選んで実行メニューから選ぶと、開かずにその実身の文章か図形を印刷する(PDFのファイルに書き出す)。アプリケーションの〈印刷〉も、これの印刷設定・印刷詳細設定・画面表示のパネルで指定する。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="019a6c96-e262-7dfd-a3bc-1e85d495d60d_0.xtad" vobjid="01a0d8c4-53a0-747a-a78b-ea45a8b3b702" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

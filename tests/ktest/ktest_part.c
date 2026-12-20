@@ -32,6 +32,10 @@
 #include <ts/sysdef.h>
 #include <ts/uuid.h>
 
+/* outer_kernel/wm/wmobj.h: a panel's parts, copied out */
+IMPORT INT  knl_pn_count( INT pid, BOOL *p_menu );
+IMPORT ER   knl_pn_part( INT pid, INT i, T_WMPART *out );
+
 LOCAL INT	wid = 0;
 LOCAL BOOL	ready = FALSE;
 
@@ -85,12 +89,6 @@ LOCAL void part_set( T_WMPART *pt, UINT kind, INT num,
 	pt->top   = 1;
 	pt->rows  = 0;
 	pt->caret = 0;
-	for ( i = 0; i < WM_SB_MAX; i++ ) {
-		pt->sbv[i] = 0;
-		pt->sbw[i] = 0;
-		pt->sblo[i] = 0;
-		pt->sbhi[i] = 0;
-	}
 	pt->sb_n = 0;
 	pt->sb_at = 0;
 	pt->lo = 0;
@@ -1643,6 +1641,56 @@ LOCAL void test_volume( void )
 }
 
 /*
+ * A box of twelve fields along a line, more than the six once kept in
+ * the part, with a label longer than the label's field: every field is
+ * worked out from the label, its value written and read in the state
+ * record whole, and set and read one at a time.
+ */
+LOCAL void test_fields_many( void )
+{
+	T_WMPANEL	*d;
+	INT		pid, k, v = 0, st[12], back[12];
+	UB		lab[200];
+	INT		n = 0;
+
+	if ( !ready ) KT_SKIP("no window");
+
+	d = wm_panel_new(KT_PN_ROOM);
+	KT_ASSERT(d != NULL);
+	if ( d == NULL ) return;
+	d->num = 15;  d->owner = 0;  d->kind = WM_PNL_PLAIN;
+	d->r.left = 40;  d->r.top = 240;  d->r.right = 760;  d->r.bottom = 340;
+	d->npart = 1;
+	part_set(&d->part[0], SB_PARTS, 1, 10, 10, 700, 42);
+	/* "項目の欄##" twelve times: 168 bytes, more than the label's field */
+	for ( k = 0; k < 12; k++ ) {
+		CONST char *w = "項目の欄##";
+		INT	j;
+
+		for ( j = 0; w[j] != 0; j++ ) lab[n++] = (UB)w[j];
+	}
+	lab[n] = 0;
+	KT_ASSERT(n >= WM_LABEL_MAX);
+	KT_ASSERT_ER(wm_part_set_label(&d->part[0], lab, n), E_OK);
+	pid = wm_panel_open(wid, d);
+	wm_panel_free(d);
+	KT_ASSERT(pid > 0);
+	if ( pid <= 0 ) return;
+	KT_ASSERT_ER(wm_panel_draw(pid), E_OK);
+
+	for ( k = 0; k < 12; k++ ) st[k] = 10 + k;
+	KT_ASSERT(knl_pn_set_state(pid, 0, (UB *)st, sizeof(st)) >= E_OK);
+	KT_ASSERT_EQ(knl_pn_state(pid, 0, (UB *)back, sizeof(back)), (INT)sizeof(back));	/* twelve fields, all of them */
+	for ( k = 0; k < 12; k++ ) KT_ASSERT_EQ(back[k], 10 + k);
+	KT_ASSERT_ER(wm_panel_set_field(pid, 1, 11, 77), E_OK);
+	KT_ASSERT_ER(wm_panel_field(pid, 1, 11, &v), E_OK);
+	KT_ASSERT_EQ(v, 77);
+	KT_ASSERT_ER(wm_panel_draw(pid), E_OK);
+	KT_ASSERT_EQ(wm_panel_self_check(), 0);
+	KT_ASSERT_ER(wm_panel_close(pid), E_OK);
+}
+
+/*
  * A number box takes digits and steps; a box of fields along a line
  * reads its fields out of its own words, one field per run of hashes.
  */
@@ -1671,9 +1719,16 @@ LOCAL void test_boxes( void )
 			d->part[1].label[k] = (UB)tmpl[k];
 		}
 		d->part[1].label[k] = 0;
-		d->part[1].sblo[0] = 0;  d->part[1].sbhi[0] = 9999;
-		d->part[1].sblo[1] = 1;  d->part[1].sbhi[1] = 12;
-		d->part[1].sblo[2] = 1;  d->part[1].sbhi[2] = 31;
+		{
+			T_WMSBF	*sb = wm_part_sb_room(&d->part[1], 3);
+
+			KT_ASSERT(sb != NULL);
+			if ( sb != NULL ) {
+				sb[0].lo = 0;  sb[0].hi = 9999;
+				sb[1].lo = 1;  sb[1].hi = 12;
+				sb[2].lo = 1;  sb[2].hi = 31;
+			}
+		}
 	}
 
 	pid = wm_panel_open(wid, d);
@@ -2077,6 +2132,182 @@ LOCAL void test_scroll_draw( void )
 	KT_ASSERT_ER(wm_panel_close(sd_pid), E_OK);
 }
 
+/*
+ * Rows of parts copied whole (design 16.2.2, wm_panel_clone): a panel of
+ * three rows given twenty more, each a copy of the first. A copy is of
+ * the same kind, rectangle, words and names as its original; its number
+ * is new and no two parts share one; the number box its volume names and
+ * the group of its choice are its own row's. The memory running out
+ * while a copy's names are made leaves the panel as it was.
+ */
+#define KT_CL_ROWS	3
+#define KT_CL_MORE	20
+#define KT_CL_F		6		/* words, a box, a volume, its number box, a pop-up, a choice */
+#define KT_CL_ROW(k)	( 100 + (k) * 10 )
+
+LOCAL BOOL clone_same( INT pid, INT i, INT j )
+{
+	T_WMPART	*a = (T_WMPART *)Kmalloc(sizeof(T_WMPART));
+	T_WMPART	*b = (T_WMPART *)Kmalloc(sizeof(T_WMPART));
+	BOOL		same = FALSE;
+	INT		k;
+
+	if ( a != NULL && b != NULL && knl_pn_part(pid, i, a) >= E_OK && knl_pn_part(pid, j, b) >= E_OK ) {
+		same = ( a->type == b->type && a->r.left == b->r.left && a->r.top == b->r.top
+		      && a->r.right == b->r.right && a->r.bottom == b->r.bottom
+		      && a->lo == b->lo && a->hi == b->hi && a->value == b->value );
+		for ( k = 0; same && k < WM_LABEL_MAX && ( a->label[k] != 0 || b->label[k] != 0 ); k++ ) {
+			if ( a->label[k] != b->label[k] ) same = FALSE;
+		}
+	}
+	if ( a != NULL ) Kfree(a);
+	if ( b != NULL ) Kfree(b);
+	return same;
+}
+
+LOCAL INT part_field( INT pid, INT i, INT which )
+{
+	T_WMPART	*a = (T_WMPART *)Kmalloc(sizeof(T_WMPART));
+	INT		v = -1;
+
+	if ( a != NULL && knl_pn_part(pid, i, a) >= E_OK ) {
+		v = ( which == 0 ) ? a->num : ( which == 1 ) ? a->sub : a->group;
+	}
+	if ( a != NULL ) Kfree(a);
+	return v;
+}
+
+/* Whether no two parts of the panel have the same number */
+LOCAL BOOL nums_apart( INT pid )
+{
+	INT	n = knl_pn_count(pid, NULL), i, k, a;
+
+	for ( i = 0; i < n; i++ ) {
+		a = part_field(pid, i, 0);
+		for ( k = i + 1; k < n; k++ ) {
+			if ( part_field(pid, k, 0) == a ) return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+LOCAL void test_clone( void )
+{
+	T_WMPANEL	*d;
+	T_WMPART	*pt;
+	INT		pid, k, f, j, n, at, top, v = -1, map[KT_CL_F], big[40];
+	UB		nm[16];
+
+	if ( !ready ) KT_SKIP("no window");
+	d = wm_panel_new(0);
+	KT_ASSERT(d != NULL);
+	if ( d == NULL ) return;
+	d->num = 43;  d->owner = 0;  d->kind = WM_PNL_PLAIN;
+	d->r.left = 0;  d->r.top = 0;  d->r.right = 470;  d->r.bottom = 8 + ( KT_CL_ROWS + KT_CL_MORE ) * 30;
+	for ( k = 0; k < KT_CL_ROWS; k++ ) {
+		INT	y = 4 + k * 30;
+
+		pt = wm_panel_part_add(d);
+		if ( pt == NULL ) break;
+		part_set(pt, WM_PT_LABEL, KT_CL_ROW(k), 4, y, 60, y + 26);
+		pt->label[0] = 'r';  pt->label[1] = (UB)( '0' + k );
+		pt = wm_panel_part_add(d);
+		if ( pt == NULL ) break;
+		part_set(pt, WM_PT_BOX, KT_CL_ROW(k) + 1, 64, y, 180, y + 26);
+		pt = wm_panel_part_add(d);
+		if ( pt == NULL ) break;
+		part_set(pt, WM_PT_VOL, KT_CL_ROW(k) + 2, 184, y + 2, 300, y + 24);
+		pt->type |= P_HALIGN;
+		pt->lo = 100;  pt->hi = 0;  pt->value = 50;
+		pt->sub = KT_CL_ROW(k) + 3;
+		pt = wm_panel_part_add(d);
+		if ( pt == NULL ) break;
+		part_set(pt, WM_PT_NUMBOX, KT_CL_ROW(k) + 3, 304, y, 340, y + 26);
+		pt = wm_panel_part_add(d);
+		if ( pt == NULL ) break;
+		part_set(pt, WM_PT_POPUP, KT_CL_ROW(k) + 4, 344, y, 420, y + 26);
+		pt = wm_panel_part_add(d);
+		if ( pt == NULL ) break;
+		part_set(pt, WM_PT_CHOICE, KT_CL_ROW(k) + 5, 424, y, 466, y + 26);
+		pt->group = k + 1;
+		pt->label[0] = 'c';
+	}
+	KT_ASSERT_EQ(d->npart, KT_CL_ROWS * KT_CL_F);
+	pid = wm_panel_open(wid, d);
+	wm_panel_free(d);
+	KT_ASSERT(pid > 0);
+	if ( pid <= 0 ) return;
+	/* each pop-up its names: the first row's three */
+	for ( k = 0; k < KT_CL_ROWS; k++ ) {
+		cpy(nm, "one\0two\0three\0", 14);
+		nm[0] = (UB)( 'a' + k );
+		KT_ASSERT_ER(knl_pn_set_names(pid, k * KT_CL_F + 4, nm, 14), E_OK);
+	}
+	cpy(nm, "one\0two\0three\0", 14);
+	nm[0] = 'a';				/* the first row's, which every copy has */
+	KT_ASSERT_ER(wm_panel_set(pid, KT_CL_ROW(0) + 4, 1), E_OK);
+
+	/* nothing numbered so: nothing copied */
+	KT_ASSERT_EQ(knl_wmobj_panel_clone(pid, 5000, KT_CL_F, map), E_NOEXS);
+	KT_ASSERT_EQ(knl_pn_count(pid, NULL), KT_CL_ROWS * KT_CL_F);
+
+	top = KT_CL_ROW(KT_CL_ROWS - 1) + KT_CL_F - 1;
+	for ( j = 0; j < KT_CL_MORE; j++ ) {
+		at = knl_pn_count(pid, NULL);
+		n = knl_wmobj_panel_clone(pid, KT_CL_ROW(0), KT_CL_F, map);
+		KT_ASSERT_EQ(n, KT_CL_F);
+		if ( n != KT_CL_F ) break;
+		KT_ASSERT_EQ(knl_pn_count(pid, NULL), at + KT_CL_F);
+		for ( f = 0; f < KT_CL_F; f++ ) {
+			KT_ASSERT_EQ(map[f], top + 1 + f);		/* one past the largest, the row's offsets kept */
+			KT_ASSERT_EQ(part_field(pid, at + f, 0), map[f]);
+			KT_ASSERT(clone_same(pid, f, at + f));
+		}
+		KT_ASSERT(names_are(pid, at + 4, nm, 14));
+		KT_ASSERT_EQ(part_field(pid, at + 2, 1), map[3]);	/* its volume's number box is its own */
+		KT_ASSERT_EQ(part_field(pid, at + 5, 2), 1 + KT_CL_ROWS + j);	/* a group of its own */
+		top = map[KT_CL_F - 1];
+	}
+	n = knl_pn_count(pid, NULL);
+	KT_ASSERT_EQ(n, ( KT_CL_ROWS + KT_CL_MORE ) * KT_CL_F);
+	KT_ASSERT(nums_apart(pid));
+	/* a copy is worked on its own: its pop-up chosen, the first row's stays */
+	KT_ASSERT_ER(wm_panel_set(pid, map[4], 3), E_OK);
+	KT_ASSERT_ER(wm_panel_get(pid, KT_CL_ROW(0) + 4, &v), E_OK);
+	KT_ASSERT_EQ(v, 1);
+	KT_ASSERT_ER(wm_panel_get(pid, map[4], &v), E_OK);
+	KT_ASSERT_EQ(v, 3);
+	KT_ASSERT_ER(wm_panel_draw(pid), E_OK);
+	KT_ASSERT_EQ(wm_panel_self_check(), 0);
+
+	/*
+	 * the memory running out at the third pop-up's names of four rows
+	 * copied at once (the three of the definition and the first copy):
+	 * E_NOMEM, and the panel as it was, no number given
+	 */
+	knl_pn_test_nomem(2);
+	KT_ASSERT_EQ(knl_wmobj_panel_clone(pid, KT_CL_ROW(0), KT_CL_ROW(KT_CL_ROWS) + 1 - KT_CL_ROW(0), big),
+		     E_NOMEM);
+	knl_pn_test_nomem(0);
+	KT_ASSERT_EQ(knl_pn_count(pid, NULL), n);
+	for ( k = 0; k < KT_CL_ROW(KT_CL_ROWS) + 1 - KT_CL_ROW(0); k++ ) {
+		KT_ASSERT_EQ(big[k], 0);
+	}
+	KT_ASSERT(nums_apart(pid));
+	KT_ASSERT_EQ(wm_panel_self_check(), 0);
+	/* the table of parts not made larger: the same */
+	knl_pn_test_nomem_parts(1);
+	n = knl_wmobj_panel_clone(pid, KT_CL_ROW(0), KT_CL_F, map);
+	knl_pn_test_nomem_parts(0);
+	KT_ASSERT(n == KT_CL_F || n == E_NOMEM);	/* E_NOMEM only when the table had to grow */
+	if ( n == E_NOMEM ) {
+		KT_ASSERT_EQ(knl_pn_count(pid, NULL), ( KT_CL_ROWS + KT_CL_MORE ) * KT_CL_F);
+	}
+	KT_ASSERT_ER(wm_panel_draw(pid), E_OK);
+	KT_ASSERT_EQ(wm_panel_self_check(), 0);
+	KT_ASSERT_ER(wm_panel_close(pid), E_OK);
+}
+
 EXPORT void ktest_part( void )
 {
 	KT_RUN(test_start);
@@ -2104,5 +2335,7 @@ EXPORT void ktest_part( void )
 	KT_RUN(test_long_words);
 	KT_RUN(test_dbox_many);
 	KT_RUN(test_msg_long);
-	KT_RUN(test_limit);
+	KT_RUN(test_fields_many);
+	KT_RUN(test_clone);
+	KT_RUN(test_limit);		/* last: it closes the window the others draw in */
 }

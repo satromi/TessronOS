@@ -11,7 +11,7 @@
  *	glprog.c
  *	A program the kernel tests start as a process (tests/ktest/ktest_gl.c)
  *	to draw with OpenGL ES (make GL=1: Mesa with softpipe when there is
- *	no GPU; docs/tessronos/13-gpu.md 13.6), on /boot as GLPROG.ELF.
+ *	no GPU; docs/design/13-gpu.md 13.6), on /boot as GLPROG.ELF.
  *
  *	The start-up argument names what to draw; every drawing is read back
  *	with glReadPixels (or out of the window's pixels) and compared with
@@ -40,8 +40,10 @@
  */
 
 #include <config.h>		/* first: the core's types as wide as the kernel's */
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -604,6 +606,72 @@ static int test_v3dpath( void )
 	return 0;
 }
 
+/*
+ * The DRM shim's tables past their old sizes, against the pretended V3D:
+ * 1500 synchronisation objects (there were 1024), 100 descriptors of the
+ * GPU (64), 300 sync_file descriptors (256); then sync_file descriptors
+ * until the shim's range of 1024 is full, which is EMFILE, and all of
+ * them closed and the range usable again
+ */
+int	ts_gl_drm_open( void );
+int	drmSyncobjCreate( int fd, uint32_t flags, uint32_t *handle );
+int	drmSyncobjDestroy( int fd, uint32_t handle );
+int	drmSyncobjExportSyncFile( int fd, uint32_t handle, int *sync_file_fd );
+
+int	fcntl( int fd, int cmd, ... );	/* not from fcntl.h: its O_ names are those of ts/fs.h here */
+
+#define DRMFD_N		1024		/* the shim's descriptors, 0x3400 to 0x37ff */
+#define DUPFD		0		/* F_DUPFD */
+#define SYNCOBJ_SIGNALED 1		/* DRM_SYNCOBJ_CREATE_SIGNALED */
+
+static int test_drmfds( void )
+{
+	static uint32_t	h[1500];
+	static int	fd[DRMFD_N + 1];
+	int		g, n = 0, i, k, r = 0;
+	uint32_t	sh;
+
+	ts_gl_drm_fake(1);
+	g = ts_gl_drm_open();
+	if ( g < 0 ) {
+		ts_gl_drm_fake(0);
+		return 1001;
+	}
+	for ( i = 0; i < 1500 && r == 0; i++ ) {
+		if ( drmSyncobjCreate(g, 0, &h[i]) != 0 ) r = 1002;
+		else if ( i > 0 && h[i] == h[i - 1] ) r = 1003;
+	}
+	for ( k = 0; k < i; k++ ) {
+		if ( drmSyncobjDestroy(g, h[k]) != 0 && r == 0 ) r = 1004;
+	}
+	if ( r == 0 && drmSyncobjCreate(g, SYNCOBJ_SIGNALED, &sh) != 0 ) r = 1005;
+	for ( i = 0; i < 100 && r == 0; i++ ) {
+		fd[n] = fcntl(g, DUPFD, 0);
+		if ( fd[n] < 0 ) r = 1006;
+		else n++;
+	}
+	for ( i = 0; i < 300 && r == 0; i++ ) {
+		if ( drmSyncobjExportSyncFile(g, sh, &fd[n]) != 0 ) r = 1007;
+		else n++;
+	}
+	while ( r == 0 && n < DRMFD_N ) {
+		if ( drmSyncobjExportSyncFile(g, sh, &fd[n]) != 0 ) break;
+		n++;
+	}
+	printf("glprog: drmfds: %d descriptors besides the first, then errno %d\n", n, errno);
+	if ( r == 0 && ( n != DRMFD_N - 1 || errno != EMFILE ) ) r = 1008;
+	for ( i = 0; i < n; i++ ) {
+		if ( close(fd[i]) != 0 && r == 0 ) r = 1009;
+	}
+	n = 0;
+	if ( r == 0 && drmSyncobjExportSyncFile(g, sh, &fd[0]) != 0 ) r = 1010;
+	else if ( r == 0 ) close(fd[0]);
+	(void)drmSyncobjDestroy(g, sh);
+	close(g);
+	ts_gl_drm_fake(0);
+	return r;
+}
+
 #ifdef __x86_64__
 /*
  * The platform's choice of Intel's driver (iris), its screen and the
@@ -667,6 +735,7 @@ int main( void )
 	else if ( strcmp(mode, "win") == 0 )	r = test_win();
 	else if ( strcmp(mode, "speed") == 0 )	r = test_speed();
 	else if ( strcmp(mode, "v3dpath") == 0 ) r = test_v3dpath();
+	else if ( strcmp(mode, "drmfds") == 0 ) r = test_drmfds();
 #ifdef __x86_64__
 	else if ( strcmp(mode, "irispath") == 0 ) r = test_irispath();
 	else if ( strcmp(mode, "i915sync") == 0 ) r = test_i915sync();

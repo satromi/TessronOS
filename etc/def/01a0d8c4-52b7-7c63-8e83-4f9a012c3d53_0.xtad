@@ -2,5 +2,6 @@
 <document>
 <p>ユーザ環境設定</p>
 <p>使用者の名前と入力方式、時刻と時刻合わせとタイムゾーン、ポインタ・キーボード・表示・音の属性、編集メニューのキー割り当てを見て変える小物。変えた値はすぐに使われ、更新して終了するとユーザ情報の実身に書かれて次の起動からも使われる。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997_0.xtad" vobjid="01a0d8c4-52b7-76ea-b4f6-c8f45c40abcd" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

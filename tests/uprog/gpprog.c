@@ -11,7 +11,7 @@
  *	gpprog.c
  *	A program the kernel tests start as a process (tests/ktest/ktest_gl.c)
  *	to reach the GPU through SVC class 10 (gp_, include/ts/gpuapp.h,
- *	docs/tessronos/13-gpu.md 13.5), built with lib/libts like any
+ *	docs/design/13-gpu.md 13.5), built with lib/libts like any
  *	program; on /boot as GPPROG.ELF.
  *
  *	The start-up argument says what to do. The exit code is 0 when every

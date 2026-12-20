@@ -24,8 +24,7 @@
 /*
  * Memory allocation management information
  *
- *  Order of members must not be changed because members are used
- *  with casting from MPLCB.
+ *  A variable size memory pool has one as a member (MPLCB's imacb).
  */
 typedef struct {
 	W		memsz;

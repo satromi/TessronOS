@@ -27,6 +27,20 @@
 Noinit(EXPORT FP knl_intvec_tbl[N_INTVEC]);
 
 /*
+ * Every handler is called through rng_inthdr, which gives the random
+ * source the interrupt's time and number (rng.c) first: the handlers
+ * themselves are kept here.
+ */
+IMPORT void knl_rng_irq( UINT intno );
+Noinit(LOCAL FP rng_hdr_tbl[N_INTVEC]);
+
+LOCAL void rng_inthdr( UINT intno, UW ack )
+{
+	knl_rng_irq(intno);
+	(*(void (*)( UINT, UW ))rng_hdr_tbl[intno])(intno, ack);
+}
+
+/*
  * The IDT, shared by all processors. Every gate is an interrupt gate.
  * The breakpoint (3) and the overflow (4) gates have DPL 3, so a user
  * program's INT3 and INTO raise #BP and #OF as such; with DPL 0 they
@@ -102,6 +116,10 @@ EXPORT ER knl_define_inthdr( INT intno, ATR intatr, FP inthdr )
 	}
 	if ( inthdr != NULL && (intatr & TA_HLNG) == 0 ) {
 		return E_NOSPT;
+	}
+	if ( inthdr != NULL ) {
+		rng_hdr_tbl[intno] = inthdr;
+		inthdr = (FP)rng_inthdr;
 	}
 	knl_intvec_tbl[intno] = inthdr;
 	return E_OK;

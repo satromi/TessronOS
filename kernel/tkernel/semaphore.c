@@ -476,7 +476,8 @@ SYSCALL INT td_sem_que( ID semid, ID list[], INT nent )
 
 	semcb = get_semcb(semid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&semcb->klk);
 	if ( semcb->semid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -488,7 +489,8 @@ SYSCALL INT td_sem_que( ID semid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&semcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

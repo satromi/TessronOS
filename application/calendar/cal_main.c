@@ -62,7 +62,10 @@
 #include <ts/tadlnk.h>
 #include <ts/tvvop.h>
 #include "cal_tad.h"
+#include <ts/tvwork.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 #define DBL_NS		( 450ULL * 1000000ULL )	/* a second press within this is a double one */
@@ -79,9 +82,8 @@
 #define MIN_W		400
 #define MIN_H		300
 
-#define LINK_MAX	256
-#define HOL_MAX		400
-#define OUT_MAX		( 512 * 1024 )
+#define OUT_FIRST	( 64 * 1024 )		/* a record being made is given this much first, and twice as much as it fills */
+#define LINK_FIRST	64			/* links of a month room is made for first, and twice as many as they fill it */
 #define CHUNK		( 64 * 1024 )
 #define UNDO_MAX	16			/* changes that can be taken back */
 
@@ -138,11 +140,11 @@ typedef struct {
 	BOOL		pick;			/* taken */
 } CLINK;
 
-/* The month's links as they were before a change */
+/* The month's links as they were before a change: their elements one after another, and each one's length */
 typedef struct {
 	INT	n;
-	INT	len[LINK_MAX];
 	UB	*bytes;
+	INT	len[];
 } SNAP;
 
 /* ---------------------------------------------------------------- state */
@@ -153,17 +155,18 @@ static INT	g_caln;
 static BOOL	g_autoref;		/* its store counts the links of its records itself */
 static TS_UUID	g_hol, g_tpl;		/* 休日 and 年月日実身 */
 static BOOL	g_has_hol, g_has_tpl;
-static CTHOL	g_hols[HOL_MAX];
+static CTHOL	*g_hols;		/* as many as are named, in memory of their own */
 static INT	g_nhol;
 static UW	g_paper = C_PAPER;	/* the 予定表 object's paper */
 
 static INT	g_y, g_m;		/* the month shown */
 static INT	g_ty, g_tm, g_td;	/* today */
 static BOOL	g_has_month;
+static BOOL	g_unread;		/* its links not all read for want of memory: not written from them */
 static TS_UUID	g_month;
-static CLINK	g_l[LINK_MAX];
-static INT	g_nl;
-static INT	g_more[32];		/* links of each day not shown for want of room */
+static CLINK	*g_l;			/* room for g_lroom, made twice as large as it fills */
+static INT	g_nl, g_lroom;
+static INT	g_more[32];		/* links of each day (1 to 31) not shown for want of room */
 static BOOL	g_show_hidden;		/* 隠蔽仮身を表示 */
 static SNAP	*g_undo[UNDO_MAX];
 static INT	g_nundo;
@@ -192,7 +195,6 @@ static BOOL	g_hold_right, g_hold_foot;
 static BOOL	g_hold_moved;
 static INT	g_hx0, g_hy0, g_hx, g_hy;
 
-static UB	g_out[OUT_MAX];
 static char	g_meta_none[1];
 static char	*g_meta = g_meta_none;	/* the metadata meta_of read last ("" when none) */
 
@@ -210,7 +212,7 @@ static void note( CONST char *s )
 	char	line[300];
 
 	snprintf(line, sizeof(line), "calendar: %s\n", s);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 /* On the message line and the strip, and on the console */
@@ -227,45 +229,53 @@ static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
 
 /* ---------------------------------------------------------------- records */
 
-/* A whole record of an object, 0 after it; NULL when it cannot be read */
+/* A whole record of an object, however long, 0 after it; NULL when it cannot be read */
 static UB *rec_read( CONST TS_UUID *u, INT recno, INT *p_len )
 {
-	T_OBREC	r[16];
-	INT	cnt = 0, i, at = 0;
-	UD	size = 0;
-	SZ	asz = 0;
 	UB	*buf = NULL;
-	BOOL	found = FALSE;
-	ID	k;
+	INT	n = ui_rec_all(u, recno, 0, &buf);
 
-	*p_len = 0;
-	k = ob_opn_obj(u, OB_OP_R);
-	if ( k <= 0 ) return NULL;
-	if ( ob_lst_rec(k, r, 16, &cnt) >= E_OK ) {
-		for ( i = 0; i < cnt && i < 16; i++ ) {
-			if ( r[i].recno == recno ) {
-				size = r[i].size;
-				found = TRUE;
-			}
-		}
-	}
-	if ( found && size < 16 * 1024 * 1024 ) buf = malloc((size_t)size + 1);
-	while ( buf != NULL && (UD)at < size ) {
-		SZ	n = ( size - at > CHUNK ) ? CHUNK : (SZ)( size - at );
-
-		if ( ob_rea_rec(k, recno, (D)at, buf + at, n, &asz) < E_OK || asz <= 0 ) break;
-		at += (INT)asz;
-	}
-	ob_cls_obj(k);
-	if ( buf != NULL && (UD)at != size ) {
+	*p_len = ( n > 0 ) ? n : 0;
+	if ( n < 0 ) {
 		free(buf);
-		buf = NULL;
-	}
-	if ( buf != NULL ) {
-		buf[size] = 0;
-		*p_len = (INT)size;
+		return NULL;
 	}
 	return buf;
+}
+
+/* Room for a text made as long as it is */
+static void *grow( void *p, SZ size )
+{
+	if ( size == 0 ) {
+		free(p);
+		return NULL;
+	}
+	return realloc(p, (size_t)size);
+}
+
+/* A record or an element being made: from first bytes, twice as long as it fills (let go of by out_free) */
+static void out_open( CTBUF *b, INT first )
+{
+	ct_buf_grow(b, first, grow);
+}
+
+static void out_free( CTBUF *b )
+{
+	free(b->p);
+	b->p = NULL;
+	b->n = b->max = 0;
+}
+
+/* The next <link> element of x after el (el->at and el->len 0 for the first): FALSE after the last */
+static BOOL link_next( CONST UB *x, INT n, CTEL *el )
+{
+	INT	at = el->at + el->len;
+	CTEL	e;
+
+	if ( x == NULL || at >= n || ct_links(x + at, n - at, &e, 1) != 1 ) return FALSE;
+	el->at = at + e.at;
+	el->len = e.len;
+	return TRUE;
 }
 
 static ER write_all( ID k, INT recno, CONST UB *data, INT len )
@@ -467,70 +477,103 @@ static void new_vobjid( TS_UUID *u )
 #define REL_HOL		"休日"
 #define REL_TPL		"年月日実身"
 
+/* A link's relationship, whole, its escapes undone, to free; NULL when it has none or without memory */
+static UB *rel_of( CONST UB *el, INT len )
+{
+	INT	n = ct_attr_text(el, len, "relationship", NULL, 0);
+	UB	*r;
+
+	if ( n < 0 ) return NULL;
+	r = malloc((size_t)n + 1);
+	if ( r != NULL ) (void)ct_attr_text(el, len, "relationship", r, n + 1);
+	return r;
+}
+
 /* Whether the link's relationship has word w among its words */
 static BOOL rel_has( CONST UB *el, INT len, CONST char *w )
 {
-	UB	r[160];
-	INT	n = ct_attr_text(el, len, "relationship", r, sizeof(r)), i = 0, a, wl = (INT)strlen(w);
+	UB	*r = rel_of(el, len);
+	INT	n = ( r != NULL ) ? (INT)strlen((CONST char *)r) : 0, i = 0, a, wl = (INT)strlen(w);
+	BOOL	has = FALSE;
 
-	while ( n > 0 && i < n ) {
+	while ( !has && i < n ) {
 		while ( i < n && r[i] == ' ' ) i++;
 		a = i;
 		while ( i < n && r[i] != ' ' ) i++;
-		if ( i - a == wl && memcmp(r + a, w, (size_t)wl) == 0 ) return TRUE;
+		if ( i - a == wl && memcmp(r + a, w, (size_t)wl) == 0 ) has = TRUE;
 	}
-	return FALSE;
+	free(r);
+	return has;
 }
 
-/* The link at el[i] of the 予定表's record given word w too, the record written again */
-static void rel_give( CTEL *el, INT i, CONST char *w )
+/* The link e of the 予定表's record given word w too, the record written again */
+static void rel_give( CONST CTEL *e, CONST char *w )
 {
-	UB	r[160], v[200];
-	INT	n = ct_attr_text(g_calx + el[i].at, el[i].len, "relationship", r, sizeof(r));
+	UB	*r = rel_of(g_calx + e->at, e->len), *v;
+	INT	n = ( r != NULL ) ? (INT)strlen((CONST char *)r) : 0;
 	CTSET	set;
 	CTBUF	b;
+	ER	er;
 
-	if ( n < 0 ) n = 0;
-	r[n] = 0;
-	snprintf((char *)v, sizeof(v), "%s%s%s", (char *)r, ( n > 0 ) ? " " : "", w);
+	v = malloc((size_t)n + strlen(w) + 2);
+	if ( v == NULL ) {
+		free(r);
+		note("no memory to give the relationship");
+		return;
+	}
+	snprintf((char *)v, (size_t)n + strlen(w) + 2, "%s%s%s", ( r != NULL ) ? (char *)r : "", ( n > 0 ) ? " " : "", w);
+	free(r);
 	set.name = "relationship";
 	set.value = v;
-	ct_buf(&b, g_out, OUT_MAX);
-	ct_putn(&b, g_calx, el[i].at);
-	ct_link_edit(&b, g_calx + el[i].at, el[i].len, &set, 1);
-	ct_putn(&b, g_calx + el[i].at + el[i].len, g_caln - el[i].at - el[i].len);
-	if ( b.fail || rec_write(&g_cal, b.p, b.n) < E_OK ) return;
-	note("relationship given");
+	out_open(&b, g_caln + OUT_FIRST);
+	ct_putn(&b, g_calx, e->at);
+	ct_link_edit(&b, g_calx + e->at, e->len, &set, 1);
+	ct_putn(&b, g_calx + e->at + e->len, g_caln - e->at - e->len);
+	er = b.fail ? E_NOMEM : rec_write(&g_cal, b.p, b.n);
+	out_free(&b);
+	free(v);
+	if ( er >= E_OK ) note("relationship given");
+}
+
+/* The k-th <link> element of the 予定表's record (from 0): FALSE when it has fewer */
+static BOOL cal_link( INT k, CTEL *e )
+{
+	e->at = e->len = 0;
+	while ( link_next(g_calx, g_caln, e) ) {
+		if ( k-- == 0 ) return TRUE;
+	}
+	return FALSE;
 }
 
 /* Its record read again, and the 休日 object and the template found by their links' relationships */
 static void cal_read( void )
 {
-	CTEL	el[LINK_MAX];
-	INT	n, i, hol_by_name = -1, tpl_by_name = -1;
+	CTEL	e;
+	INT	i, hol_by_name = -1, tpl_by_name = -1;
 
 	free(g_calx);
 	g_calx = rec_read(&g_cal, 0, &g_caln);
 	g_has_hol = g_has_tpl = FALSE;
 	if ( g_calx == NULL ) return;
-	n = ct_links(g_calx, g_caln, el, LINK_MAX);
-	for ( i = 0; i < n; i++ ) {
+	e.at = e.len = 0;
+	while ( link_next(g_calx, g_caln, &e) ) {
 		TS_UUID	u;
 
-		if ( !ct_target(g_calx + el[i].at, el[i].len, &u) ) continue;
-		if ( !g_has_hol && rel_has(g_calx + el[i].at, el[i].len, REL_HOL) ) {
+		if ( !ct_target(g_calx + e.at, e.len, &u) ) continue;
+		if ( !g_has_hol && rel_has(g_calx + e.at, e.len, REL_HOL) ) {
 			g_hol = u;
 			g_has_hol = TRUE;
-		} else if ( !g_has_tpl && rel_has(g_calx + el[i].at, el[i].len, REL_TPL) ) {
+		} else if ( !g_has_tpl && rel_has(g_calx + e.at, e.len, REL_TPL) ) {
 			g_tpl = u;
 			g_has_tpl = TRUE;
 		}
 	}
-	for ( i = 0; i < n && ( !g_has_hol || !g_has_tpl ); i++ ) {
+	e.at = e.len = 0;
+	for ( i = 0; ( !g_has_hol || !g_has_tpl ) && link_next(g_calx, g_caln, &e); i++ ) {
 		TS_UUID	u;
 		UB	*nm;
 
-		if ( !ct_target(g_calx + el[i].at, el[i].len, &u) ) continue;
+		if ( !ct_target(g_calx + e.at, e.len, &u) ) continue;
 		nm = name_of(&u);
 		if ( nm == NULL ) continue;
 		if ( !g_has_hol && name_is(nm, "休日") ) {
@@ -545,16 +588,14 @@ static void cal_read( void )
 		free(nm);
 	}
 	/* found by their names: given the words, one after the other (the record is read again between) */
-	if ( hol_by_name >= 0 ) {
-		rel_give(el, hol_by_name, REL_HOL);
+	if ( hol_by_name >= 0 && cal_link(hol_by_name, &e) ) {
+		rel_give(&e, REL_HOL);
 		if ( tpl_by_name >= 0 ) {
 			free(g_calx);
 			g_calx = rec_read(&g_cal, 0, &g_caln);
-			n = ( g_calx != NULL ) ? ct_links(g_calx, g_caln, el, LINK_MAX) : 0;
-			if ( tpl_by_name >= n ) tpl_by_name = -1;
 		}
 	}
-	if ( tpl_by_name >= 0 && g_calx != NULL ) rel_give(el, tpl_by_name, REL_TPL);
+	if ( tpl_by_name >= 0 && g_calx != NULL && cal_link(tpl_by_name, &e) ) rel_give(&e, REL_TPL);
 	if ( hol_by_name >= 0 || tpl_by_name >= 0 ) {
 		free(g_calx);
 		g_calx = rec_read(&g_cal, 0, &g_caln);
@@ -572,16 +613,15 @@ static void paper_read( void )
 /* The month object of y/m among the 予定表's links */
 static BOOL month_find( INT y, INT m, TS_UUID *p_u )
 {
-	CTEL	el[LINK_MAX];
+	CTEL	e;
 	UB	want[8], *nm;
-	INT	n, i;
 	BOOL	is;
 
 	if ( g_calx == NULL ) return FALSE;
 	ct_month_name(want, y, m);
-	n = ct_links(g_calx, g_caln, el, LINK_MAX);
-	for ( i = 0; i < n; i++ ) {
-		if ( !ct_target(g_calx + el[i].at, el[i].len, p_u) ) continue;
+	e.at = e.len = 0;
+	while ( link_next(g_calx, g_caln, &e) ) {
+		if ( !ct_target(g_calx + e.at, e.len, p_u) ) continue;
 		nm = name_of(p_u);
 		is = ( nm != NULL && strcmp((char *)nm, (char *)want) == 0 );
 		free(nm);
@@ -590,15 +630,45 @@ static BOOL month_find( INT y, INT m, TS_UUID *p_u )
 	return FALSE;
 }
 
+/*
+ * The holidays of a record, as many as it names: counted first, and read
+ * into a table of that size, which takes the place of the one kept. From
+ * the 休日 object's text (month 0) or from a month's record. Without
+ * memory, none.
+ */
+static void hol_keep( CONST UB *x, INT n, INT y, INT m )
+{
+	INT	room = 0;
+	INT	k = ( x == NULL ) ? 0 : ( m == 0 ) ? ct_hol_text(x, n, NULL, 0, NULL, &room)
+					   : ct_hol_month(x, n, y, m, NULL, 0, NULL, &room);
+	CTHOL	*h = NULL;
+
+	/* the table and the room for the names (as long as they are) in one piece */
+	if ( k > 0 && ( h = malloc(sizeof(CTHOL) * (size_t)k + (size_t)room) ) == NULL ) {
+		say("メモリが足りないため、休日を読めませんでした");
+		k = 0;
+	}
+	if ( h != NULL ) {
+		UB	*names = (UB *)( h + k );
+
+		k = ( m == 0 ) ? ct_hol_text(x, n, h, k, names, &room) : ct_hol_month(x, n, y, m, h, k, names, &room);
+	}
+	free(g_hols);
+	g_hols = h;
+	g_nhol = k;
+}
+
 static void hol_read( void )
 {
 	UB	*x;
 	INT	n = 0;
 
-	g_nhol = 0;
-	if ( !g_has_hol ) return;
+	if ( !g_has_hol ) {
+		hol_keep(NULL, 0, 0, 0);
+		return;
+	}
 	x = rec_read(&g_hol, 0, &n);
-	if ( x != NULL ) g_nhol = ct_hol_text(x, n, g_hols, HOL_MAX);
+	hol_keep(x, n, 0, 0);
 	free(x);
 }
 
@@ -643,12 +713,32 @@ static void links_free( void )
 	g_nl = 0;
 }
 
+/*
+ * Room for more links than the month shown has, made twice as large as
+ * it must be when it fills: FALSE without memory, the links as they are.
+ * The table moves as it grows: a link is known by its place in it.
+ */
+static BOOL links_room( INT more )
+{
+	INT	room = ( g_lroom > 0 ) ? g_lroom : LINK_FIRST;
+	CLINK	*l;
+
+	if ( more <= 0 || g_nl + more <= g_lroom ) return TRUE;
+	if ( g_nl > 0x3FFFFFFF - more ) return FALSE;
+	while ( room < g_nl + more ) room = ( room < 0x20000000 ) ? room * 2 : g_nl + more;
+	l = realloc(g_l, sizeof(CLINK) * (size_t)room);
+	if ( l == NULL ) return FALSE;
+	g_l = l;
+	g_lroom = room;
+	return TRUE;
+}
+
 /* A link added to the month shown: its element copied */
 static BOOL link_add( CONST UB *el, INT len, CONST TS_UUID *target )
 {
 	CLINK	*l;
 
-	if ( g_nl >= LINK_MAX ) return FALSE;
+	if ( !links_room(1) ) return FALSE;
 	l = &g_l[g_nl];
 	l->el = malloc((size_t)len + 1);
 	if ( l->el == NULL ) return FALSE;
@@ -713,24 +803,66 @@ static INT today_in( INT y, INT m )
 	return ( y == g_ty && m == g_tm ) ? g_td : 0;
 }
 
+/*
+ * The links of the month shown as they are written, every one or only
+ * those taken, in a table of their number (to free): NULL without memory
+ * (or when there are none); how many in *p_n
+ */
+static CTLNK *links_out( BOOL picked_only, INT *p_n )
+{
+	CTLNK	*l;
+	INT	i, n = 0;
+
+	*p_n = 0;
+	for ( i = 0; i < g_nl; i++ ) {
+		if ( !picked_only || g_l[i].pick ) n++;
+	}
+	l = malloc(sizeof(CTLNK) * (size_t)( ( n > 0 ) ? n : 1 ));
+	if ( l == NULL ) return NULL;
+	for ( i = 0, n = 0; i < g_nl; i++ ) {
+		if ( picked_only && !g_l[i].pick ) continue;
+		l[n].el = g_l[i].el;
+		l[n].len = g_l[i].len;
+		l[n].name = g_l[i].name;
+		n++;
+	}
+	*p_n = n;
+	return l;
+}
+
+/* A month's record made from its links, as long as it comes to: E_NOMEM without memory (let go of by out_free) */
+static ER month_rec( CTBUF *b, INT today_d, CONST CTLNK *l, INT nl )
+{
+	ER	er;
+
+	out_open(b, OUT_FIRST);
+	er = ct_month_xml(b, g_y, g_m, today_d, g_hols, g_nhol, l, nl);
+	return b->fail ? E_NOMEM : er;
+}
+
 /* The month's record written again from its links */
 static ER month_save( void )
 {
-	CTLNK	l[LINK_MAX];
+	CTLNK	*l;
 	CTBUF	b;
-	INT	i;
+	INT	n;
 	ER	er;
 
 	if ( !g_has_month ) return E_OK;
-	for ( i = 0; i < g_nl; i++ ) {
-		l[i].el = g_l[i].el;
-		l[i].len = g_l[i].len;
-		l[i].name = g_l[i].name;
+	l = g_unread ? NULL : links_out(FALSE, &n);
+	if ( l == NULL ) {
+		er = E_NOMEM;
+	} else {
+		er = month_rec(&b, today_in(g_y, g_m), l, n);
+		if ( er >= E_OK ) er = rec_write(&g_month, b.p, b.n);
+		out_free(&b);
+		free(l);
 	}
-	ct_buf(&b, g_out, OUT_MAX);
-	er = ct_month_xml(&b, g_y, g_m, today_in(g_y, g_m), g_hols, g_nhol, l, g_nl);
-	if ( er >= E_OK ) er = rec_write(&g_month, b.p, b.n);
-	if ( er < E_OK ) {
+	if ( er == E_NOMEM ) {
+		say("メモリが足りないため、年月実身を保存できません");
+	} else if ( er == E_LIMIT ) {
+		say("ディスクの空きが足りないため、年月実身を保存できません");
+	} else if ( er < E_OK ) {
 		char	s[80];
 
 		snprintf(s, sizeof(s), "年月実身を保存できません（%d）", (INT)er);
@@ -749,7 +881,6 @@ static ER month_make( void )
 	UB	mn[8], vrec[512];
 	char	json[640];
 	CTBUF	b, v;
-	CTEL	el[LINK_MAX];
 	INT	box[4], n;
 	TS_UUID	vid;
 	ER	er;
@@ -764,13 +895,13 @@ static ER month_make( void )
 		 "\"applist\":{\"virtual-object-list\":{\"name\":\"仮身一覧\",\"defaultOpen\":true},"
 		 "\"base-calendar\":{\"name\":\"予定表\",\"defaultOpen\":false},"
 		 "\"basic-text-editor\":{\"name\":\"基本テキストエディタ\",\"defaultOpen\":false}}}", mn);
-	ct_buf(&b, g_out, OUT_MAX);
-	er = ct_month_xml(&b, g_y, g_m, today_in(g_y, g_m), g_hols, g_nhol, NULL, 0);
+	er = month_rec(&b, today_in(g_y, g_m), NULL, 0);
 	if ( er >= E_OK ) er = obj_make(json, "virtual-object-list", b.p, b.n, &g_month);
+	out_free(&b);
 	if ( er < E_OK ) return er;
 
 	/* the link in the 予定表: under the ones it has, one a row */
-	n = ct_links(g_calx, g_caln, el, LINK_MAX);
+	n = ct_links(g_calx, g_caln, NULL, 0);
 	box[0] = 10;
 	box[1] = n * 40 + 10;
 	box[2] = 160;
@@ -778,9 +909,11 @@ static ER month_make( void )
 	new_vobjid(&vid);
 	ct_buf(&v, vrec, sizeof(vrec));
 	ct_link_new(&v, &g_month, &vid, box, FALSE);
-	ct_buf(&b, g_out, OUT_MAX);
+	out_open(&b, g_caln + (INT)sizeof(vrec) + 64);
 	er = ct_insert(&b, g_calx, g_caln, v.p, v.n);
+	if ( b.fail ) er = E_NOMEM;
 	if ( er >= E_OK ) er = rec_write(&g_cal, b.p, b.n);
+	out_free(&b);
 	if ( er >= E_OK && !g_autoref ) er = ob_lnk_obj(&g_month);
 	if ( er < E_OK ) {
 		(void)ob_del_obj(&g_month);
@@ -812,18 +945,24 @@ static void undo_clear( void )
 	while ( g_nundo > 0 ) snap_free(g_undo[--g_nundo]);
 }
 
-/* The month's links as they are now, kept before a change; the oldest kept goes when there are too many */
-static void undo_push( void )
+/*
+ * The month's links as they are now, kept before a change, however many;
+ * the oldest kept goes when there are too many. FALSE without memory:
+ * the change cannot be taken back then, and the person is told.
+ */
+static BOOL undo_push( void )
 {
-	SNAP	*s = malloc(sizeof(SNAP));
+	SNAP	*s = malloc(sizeof(SNAP) + sizeof(INT) * (size_t)g_nl);
 	INT	i, total = 0, at = 0;
 
-	if ( s == NULL ) return;
-	for ( i = 0; i < g_nl; i++ ) total += g_l[i].len;
-	s->bytes = malloc((size_t)total + 1);
-	if ( s->bytes == NULL ) {
+	if ( s != NULL ) {
+		for ( i = 0; i < g_nl; i++ ) total += g_l[i].len;
+		s->bytes = malloc((size_t)total + 1);
+	}
+	if ( s == NULL || s->bytes == NULL ) {
 		free(s);
-		return;
+		say("メモリが足りないため、この操作は取り消せません");
+		return FALSE;
 	}
 	s->n = g_nl;
 	for ( i = 0; i < g_nl; i++ ) {
@@ -837,6 +976,13 @@ static void undo_push( void )
 		g_nundo--;
 	}
 	g_undo[g_nundo++] = s;
+	return TRUE;
+}
+
+/* What undo_push kept let go of, the change not made after all */
+static void undo_drop( BOOL kept )
+{
+	if ( kept && g_nundo > 0 ) snap_free(g_undo[--g_nundo]);
 }
 
 /*
@@ -847,15 +993,25 @@ static void undo_push( void )
 static void undo_do( void )
 {
 	SNAP	*s;
-	TS_UUID	was[LINK_MAX];
-	BOOL	used[LINK_MAX];
+	TS_UUID	*was;
+	BOOL	*used;
 	INT	nwas = g_nl, i, k, at = 0;
 
 	if ( g_nundo == 0 ) {
 		say("取り消せる操作がありません");
 		return;
 	}
-	s = g_undo[--g_nundo];
+	s = g_undo[g_nundo - 1];
+	was = malloc(sizeof(TS_UUID) * (size_t)( ( nwas > 0 ) ? nwas : 1 ));
+	used = malloc(sizeof(BOOL) * (size_t)( ( nwas > 0 ) ? nwas : 1 ));
+	if ( was == NULL || used == NULL || !links_room(s->n - g_nl) ) {
+		/* nothing changed: it can be taken back when there is memory */
+		free(was);
+		free(used);
+		say("メモリが足りないため、取り消せません");
+		return;
+	}
+	g_nundo--;
 	for ( i = 0; i < g_nl; i++ ) {
 		was[i] = g_l[i].target;
 		used[i] = FALSE;
@@ -874,6 +1030,8 @@ static void undo_do( void )
 	for ( k = 0; k < nwas; k++ ) {
 		if ( !used[k] && !g_autoref ) (void)ob_unl_obj(&was[k]);
 	}
+	free(was);
+	free(used);
 	snap_free(s);
 	(void)month_save();
 	layout();
@@ -887,8 +1045,8 @@ static void undo_do( void )
 static void month_show( INT y, INT m )
 {
 	UB	*x = NULL, mn[8];
-	CTEL	*el;
-	INT	n = 0, k, i;
+	CTEL	e;
+	INT	n = 0, lost = 0;
 	char	s[80];
 
 	links_free();
@@ -899,20 +1057,23 @@ static void month_show( INT y, INT m )
 	g_hold = HOLD_NONE;
 	g_pasted = 0;
 	g_has_month = month_find(y, m, &g_month);
-	el = malloc(sizeof(CTEL) * LINK_MAX);
 	if ( g_has_month ) x = rec_read(&g_month, 0, &n);
-	if ( x != NULL && el != NULL ) {
-		k = ct_links(x, n, el, LINK_MAX);
-		for ( i = 0; i < k; i++ ) {
+	if ( x != NULL ) {
+		/* room for every link it has, asked first */
+		if ( !links_room(ct_links(x, n, NULL, 0)) ) lost = -1;
+		e.at = e.len = 0;
+		while ( lost == 0 && link_next(x, n, &e) ) {
 			TS_UUID	u;
 
-			if ( ct_target(x + el[i].at, el[i].len, &u) ) (void)link_add(x + el[i].at, el[i].len, &u);
+			if ( ct_target(x + e.at, e.len, &u) && !link_add(x + e.at, e.len, &u) ) lost = -1;
 		}
 		/* with no 休日 object, the holidays the month itself names */
-		if ( !g_has_hol ) g_nhol = ct_hol_month(x, n, y, m, g_hols, HOL_MAX);
+		if ( !g_has_hol ) hol_keep(x, n, y, m);
 	}
 	free(x);
-	free(el);
+	/* not all of it: the month is not written from what was read, which would lose the rest */
+	g_unread = (BOOL)( lost != 0 );
+	if ( g_unread ) say("メモリが足りないため、この月の仮身をすべては読めませんでした");
 	ct_month_name(mn, y, m);
 	if ( g_strip ) ui_set_text(&g_ui, P_MONTH, (CONST char *)mn);
 	snprintf(s, sizeof(s), "month %s links %d%s", mn, g_nl, g_has_month ? "" : " (none yet)");
@@ -973,14 +1134,17 @@ static ER ask_desktop( T_DTREQ *rq, T_DTANS *an, INT wait_ms )
 /* ---------------------------------------------------------------- 印刷 */
 
 /* A month record made a page and put in the object of pages */
-static ER print_put( T_UIPRN *up, CONST UB *x, INT n, UB *page, INT max )
+static ER print_put( T_UIPRN *up, CONST UB *x, INT n )
 {
 	CTBUF	b;
 	ER	er;
 
-	ct_buf(&b, page, max);
+	out_open(&b, n + 1024);
 	er = ct_print_page(&b, x, n);
-	return ( er < E_OK ) ? er : ui_prn_page(up, b.p, b.n);
+	if ( b.fail ) er = E_NOMEM;
+	if ( er >= E_OK ) er = ui_prn_page(up, b.p, b.n);
+	out_free(&b);
+	return er;
 }
 
 /*
@@ -989,46 +1153,61 @@ static ER print_put( T_UIPRN *up, CONST UB *x, INT n, UB *page, INT max )
  * (DT_RQ_PRINT). The desktop's panels say how; the file it writes goes
  * on the desktop.
  */
+/*
+ * 印刷 asked of the desktop and not answered yet (ts/tvwork.h,
+ * TV_PRINTS): the answer comes when 基本印刷 has printed or been put
+ * away, and the window goes on being drawn and worked meanwhile
+ */
+static TV_PRINTS	g_prn;
+
+static void printed( ER er, void *arg )
+{
+	char	s[48];
+
+	snprintf(s, sizeof(s), "print answered %d", (INT)er);
+	note(s);
+	g_dirty = TRUE;
+}
+
 static ER print_months( BOOL all )
 {
-	T_UIPRN	up;
-	UB	*page = malloc(OUT_MAX);
+	T_UIPRN	*up = tw_print_room(&g_prn);
 	ER	er;
 	char	s[96];
 
-	if ( page == NULL ) return E_NOMEM;
-	er = ui_prn_open(&up, &g_cal);
-	if ( er < E_OK ) {
-		free(page);
-		return er;
+	if ( up == NULL ) {
+		say("前の印刷が終わってから印刷してください");
+		return E_LIMIT;
 	}
+	er = ui_prn_open(up, &g_cal);
+	if ( er < E_OK ) return er;
 	if ( !all ) {
-		CTLNK	l[LINK_MAX];
+		CTLNK	*l;
 		CTBUF	b;
-		INT	i;
+		INT	n;
 
-		for ( i = 0; i < g_nl; i++ ) {
-			l[i].el = g_l[i].el;
-			l[i].len = g_l[i].len;
-			l[i].name = g_l[i].name;
-		}
-		ct_buf(&b, g_out, OUT_MAX);
-		er = ct_month_xml(&b, g_y, g_m, 0, g_hols, g_nhol, l, g_nl);
-		if ( er >= E_OK ) er = print_put(&up, b.p, b.n, page, OUT_MAX);
+		l = links_out(FALSE, &n);
+		er = ( l != NULL ) ? month_rec(&b, 0, l, n) : E_NOMEM;
+		if ( er >= E_OK ) er = print_put(up, b.p, b.n);
+		if ( l != NULL ) out_free(&b);
+		free(l);
 	} else if ( g_calx != NULL ) {
-		CTEL	el[LINK_MAX];
-		INT	key[LINK_MAX], n, i, k, cnt = 0;
-		TS_UUID	us[LINK_MAX];
+		CTEL	e;
+		INT	*key, n = ct_links(g_calx, g_caln, NULL, 0), i, k, cnt = 0;
+		TS_UUID	*us;
 
-		/* the month objects among the links, in the order of their months */
-		n = ct_links(g_calx, g_caln, el, LINK_MAX);
-		for ( i = 0; i < n; i++ ) {
+		/* the month objects among the links, as many as there are, in the order of their months */
+		key = malloc(sizeof(INT) * (size_t)( ( n > 0 ) ? n : 1 ));
+		us = malloc(sizeof(TS_UUID) * (size_t)( ( n > 0 ) ? n : 1 ));
+		if ( key == NULL || us == NULL ) er = E_NOMEM;
+		e.at = e.len = 0;
+		while ( er >= E_OK && cnt < n && link_next(g_calx, g_caln, &e) ) {
 			TS_UUID	u;
 			UB	*nm;
 			INT	y, m;
 			BOOL	month;
 
-			if ( !ct_target(g_calx + el[i].at, el[i].len, &u) ) continue;
+			if ( !ct_target(g_calx + e.at, e.len, &u) ) continue;
 			nm = name_of(&u);
 			month = ( nm != NULL && ct_is_month(nm, &y, &m) );
 			free(nm);
@@ -1046,35 +1225,42 @@ static ER print_months( BOOL all )
 			UB	*x = rec_read(&us[i], 0, &len);
 
 			if ( x == NULL ) continue;
-			er = print_put(&up, x, len, page, OUT_MAX);
+			er = print_put(up, x, len);
 			free(x);
 		}
+		free(key);
+		free(us);
 	}
-	if ( er >= E_OK ) er = ui_prn_ready(&up);
-	snprintf(s, sizeof(s), "print %s pages %d (%d)", all ? "all" : "month", up.pages, (INT)er);
+	if ( er >= E_OK ) er = ui_prn_ready(up);
+	snprintf(s, sizeof(s), "print %s pages %d (%d)", all ? "all" : "month", up->pages, (INT)er);
 	note(s);
 	if ( er == E_NOEXS ) {
 		say("印刷する月がありません");
+	} else if ( er == E_NOMEM ) {
+		say("メモリが足りないため、印刷できません");
 	} else if ( er >= E_OK ) {
 		T_DTREQ	rq;
-		T_DTANS	an;
 
 		memset(&rq, 0, sizeof(rq));
 		rq.req = DT_RQ_PRINT;
-		rq.target = up.obj;
+		rq.target = up->obj;
 		{
 			UB	*nm = name_of(&g_cal);
 
 			(void)dq_part(&g_dq, DT_TAIL_NAME, NM_OR_EMPTY(nm), -1);
 			free(nm);
 		}
-		/* the person works the desktop's panels: as long as that takes */
-		er = ask_desktop(&rq, &an, 60 * 60 * 1000);
+		/* the person works the desktop's panels: answered whenever that ends */
+		er = dq_print(&g_dq, &g_prn, up, &rq, &g_win, g_port, printed, NULL);
+		if ( er >= E_OK ) {
+			note("print asked");
+			return E_OK;
+		}
 		snprintf(s, sizeof(s), "print answered %d", (INT)er);
 		note(s);
+		return er;
 	}
-	ui_prn_close(&up);
-	free(page);
+	ui_prn_close(up);
 	return er;
 }
 
@@ -1134,6 +1320,7 @@ static void day_make( INT d )
 	CTBUF	b, v;
 	TS_UUID	u, vid;
 	INT	n = 0, i, box[4];
+	BOOL	kept;
 	ER	er;
 
 	if ( d < 1 || d > ct_days(g_y, g_m) ) return;
@@ -1146,11 +1333,15 @@ static void day_make( INT d )
 		link_open(i);
 		return;
 	}
-	if ( g_nl >= LINK_MAX ) {
-		say("この月にはこれ以上置けません");
+	if ( !links_room(1) ) {
+		say("メモリが足りないため、予定を作れません");
 		return;
 	}
 	er = month_make();
+	if ( er == E_LIMIT ) {
+		say("ディスクの空きが足りないため、年月実身を作れません");
+		return;
+	}
 	if ( er < E_OK ) {
 		snprintf(s, sizeof(s), "年月実身を作れません（%d）", (INT)er);
 		say(s);
@@ -1158,8 +1349,8 @@ static void day_make( INT d )
 	}
 
 	/* its text: the template with the day put in, or the day alone */
-	ct_buf(&b, g_out, OUT_MAX);
 	if ( g_has_tpl ) tpl = rec_read(&g_tpl, 0, &n);
+	out_open(&b, n + 1024);
 	if ( tpl != NULL ) ct_apply_date(&b, tpl, n, day);
 	else ct_day_doc(&b, day);
 	free(tpl);
@@ -1168,26 +1359,38 @@ static void day_make( INT d )
 		 "\"editable\":true,\"deletable\":true,\"readable\":true,"
 		 "\"applist\":{\"basic-text-editor\":{\"name\":\"基本文章編集\",\"defaultOpen\":true},"
 		 "\"basic-figure-editor\":{\"name\":\"基本図形編集\",\"defaultOpen\":false}}}", day);
-	er = b.fail ? E_LIMIT : obj_make(json, "basic-text-editor", b.p, b.n, &u);
-	if ( er < E_OK ) {
+	er = b.fail ? E_NOMEM : obj_make(json, "basic-text-editor", b.p, b.n, &u);
+	out_free(&b);
+	if ( er == E_NOMEM ) {
+		snprintf(s, sizeof(s), "メモリが足りないため、%s の実身を作れません", day);
+		say(s);
+		return;
+	} else if ( er == E_LIMIT ) {
+		snprintf(s, sizeof(s), "ディスクの空きが足りないため、%s の実身を作れません", day);
+		say(s);
+		return;
+	} else if ( er < E_OK ) {
 		snprintf(s, sizeof(s), "%s の実身を作れません（%d）", day, (INT)er);
 		say(s);
 		return;
 	}
 
 	/* its link, in its cell */
-	undo_push();
+	kept = undo_push();
 	ct_day_box(g_y, g_m, d, 0, box);
 	new_vobjid(&vid);
 	ct_buf(&v, vrec, sizeof(vrec));
 	ct_link_new(&v, &u, &vid, box, TRUE);
-	if ( !link_add(v.p, v.n, &u) ) {
+	if ( v.fail || !link_add(v.p, v.n, &u) ) {
+		undo_drop(kept);
 		(void)ob_del_obj(&u);
+		say("メモリが足りないため、予定を作れません");
 		return;
 	}
 	er = month_save();
 	if ( er >= E_OK && !g_autoref ) er = ob_lnk_obj(&u);
 	if ( er < E_OK ) {
+		undo_drop(kept);
 		g_nl--;
 		free(g_l[g_nl].el);
 		free(g_l[g_nl].name);
@@ -1210,7 +1413,7 @@ static INT delete_picked( CONST char *what )
 	char	s[120];
 
 	if ( picked() == 0 ) return 0;
-	undo_push();
+	(void)undo_push();
 	for ( i = g_nl - 1; i >= 0; i-- ) {
 		TS_UUID	u;
 
@@ -1366,7 +1569,8 @@ static void text_fit( INT x, INT y, CONST UB *s, UW col, INT px, INT width )
 	if ( width <= 0 ) return;
 	strncpy(b, (CONST char *)s, sizeof(b) - 4);
 	b[sizeof(b) - 4] = 0;
-	if ( dp_text_width((CONST UB *)b, px) <= width ) {
+	/* what did not go into b was cut already: it takes the "…" whatever fits */
+	if ( strlen((CONST char *)s) < sizeof(b) - 4 && dp_text_width((CONST UB *)b, px) <= width ) {
 		(void)dp_text(g_gid, x, y, (CONST UB *)b, col, px);
 		return;
 	}
@@ -1388,7 +1592,7 @@ static void draw_links( void )
 	T_DPRECT	clip;
 	INT		i, box[4];
 
-	ct_buf(&b, g_out, OUT_MAX);
+	out_open(&b, OUT_FIRST);
 	ct_put(&b, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<figure>\n");
 	for ( i = 0; i < g_nl; i++ ) {
 		CLINK	*l = &g_l[i];
@@ -1402,12 +1606,17 @@ static void draw_links( void )
 		ct_put(&b, "\n");
 	}
 	ct_put(&b, "</figure>\n</tad>\n");
-	if ( b.fail ) return;
+	if ( b.fail ) {
+		out_free(&b);
+		say("メモリが足りないため、仮身を表示できません");
+		return;
+	}
 	clip.left = 0;
 	clip.top = grid_top();
 	clip.right = g_w;
 	clip.bottom = g_h;
 	(void)dp_draw_tad(g_gid, &clip, 0, 0, b.p, b.n);
+	out_free(&b);
 }
 
 /* The size a link held by its edge comes to, where the hand is */
@@ -1579,6 +1788,11 @@ static ER strip_open( void )
 		g_ui.pk = 0;
 		return E_OBJ;
 	}
+	/* told before it is put on the window, where it can be found and its parts worked from then on */
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE;
+	req.id = 1;
+	(void)ob_ntf_evt(g_ui.pk, OB_REC_ANY, &req, g_port);
 	memset(&mp, 0, sizeof(mp));
 	if ( ob_map_rec(g_ui.pk, 0, g_kw, &mp) < E_OK ) {
 		ob_cls_obj(g_ui.pk);
@@ -1593,10 +1807,6 @@ static ER strip_open( void )
 		g_ui.pk = 0;
 		return E_NOMEM;
 	}
-	memset(&req, 0, sizeof(req));
-	req.events = OB_E_CHANGE;
-	req.id = 1;
-	(void)ob_ntf_evt(g_ui.pk, OB_REC_ANY, &req, g_port);
 	g_strip = TRUE;
 	return E_OK;
 }
@@ -1752,6 +1962,7 @@ static void ask_month( void )
 	v[0] = g_y;
 	v[1] = g_m;
 	ui_set_fields(&q, P_YM, v, 2);
+	note("month panel open");
 	while ( done == 0 ) {
 		ev = ( ui_wait(&g_ui, &m, TMO_FEVR) >= E_OK ) ? ui_dlg_take(&q, &m, &num) : UI_EV_CLOSE;
 		switch ( ev ) {
@@ -1791,11 +2002,11 @@ static void hex_col( char *out, UINT c, CONST char *dflt )
 static BOOL link_put( CONST UB *el, INT len, CONST TS_UUID *target, INT *box )
 {
 	char	vs[TS_UUID_STRLEN + 1], ids[TS_UUID_STRLEN + 8], num[5][12];
-	static UB	tmp[16384];
 	CTSET	set[7];
 	CTBUF	b;
 	TS_UUID	vid;
 	INT	k;
+	BOOL	ok;
 
 	ct_fit_box(box);
 	new_vobjid(&vid);
@@ -1815,25 +2026,17 @@ static BOOL link_put( CONST UB *el, INT len, CONST TS_UUID *target, INT *box )
 		set[2 + k].name = bn[k];
 		set[2 + k].value = (CONST UB *)num[k];
 	}
-	ct_buf(&b, tmp, sizeof(tmp));
+	out_open(&b, ( el != NULL ) ? len + 512 : 1024);
 	if ( el != NULL ) {
 		ct_link_edit(&b, el, len, set, 7);
 	} else {
 		ct_link_new(&b, target, &vid, box, FALSE);
 	}
-	if ( b.fail || !link_add(b.p, b.n, target) ) return FALSE;
+	ok = (BOOL)( !b.fail && link_add(b.p, b.n, target) );
+	out_free(&b);
+	if ( !ok ) return FALSE;
 	if ( !g_autoref ) (void)ob_lnk_obj(target);
 	return TRUE;
-}
-
-/* Room for an element made as long as it is */
-static void *grow( void *p, SZ size )
-{
-	if ( size == 0 ) {
-		free(p);
-		return NULL;
-	}
-	return realloc(p, (size_t)size);
 }
 
 /* Links dropped on the window: put in the month where they were let go */
@@ -1846,8 +2049,9 @@ static void dropped( void )
 	ER		er;
 
 	if ( ( d = ui_drop(&g_ui) ) == NULL ) return;
-	if ( g_nl + d->n > LINK_MAX ) {
-		ui_drop_answer(&g_ui, d, OB_DR_REFUSE, "この月にはこれ以上置けません");
+	/* room for all of them, asked first */
+	if ( !links_room(d->n) ) {
+		ui_drop_answer(&g_ui, d, OB_DR_REFUSE, "メモリが足りないため、仮身を置けません");
 		return;
 	}
 	if ( ( er = month_make() ) < E_OK ) {
@@ -1855,7 +2059,7 @@ static void dropped( void )
 		return;
 	}
 	ui_drop_answer(&g_ui, d, OB_DR_ACCEPT, "");
-	undo_push();
+	(void)undo_push();
 	x = to_rx(d->x);
 	y = to_ry(d->y);
 	pick_none();
@@ -1900,11 +2104,14 @@ static void dropped( void )
 			say("メモリが足りないため、仮身をすべては置けませんでした");
 			break;
 		}
-		if ( link_add(b.p, b.n, &v->target) ) {
-			if ( !g_autoref ) (void)ob_lnk_obj(&v->target);
-			g_l[g_nl - 1].pick = TRUE;
-			n++;
+		if ( !link_add(b.p, b.n, &v->target) ) {
+			free(b.p);
+			say("メモリが足りないため、仮身をすべては置けませんでした");
+			break;
 		}
+		if ( !g_autoref ) (void)ob_lnk_obj(&v->target);
+		g_l[g_nl - 1].pick = TRUE;
+		n++;
 		free(b.p);
 	}
 	if ( n > 0 ) {
@@ -1918,33 +2125,60 @@ static void dropped( void )
 	}
 }
 
+/*
+ * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
+ * said it takes, again while a set put in meanwhile makes it more
+ */
+static T_TRSTSV *tray_stsv( void )
+{
+	T_TRSTSV	*s;
+	ER		n = tr_get_stsv(NULL, 0), got;
+
+	while ( n > 0 ) {
+		s = malloc((size_t)n);
+		if ( s == NULL ) return NULL;
+		got = tr_get_stsv(s, n);
+		if ( got >= E_OK && got <= n ) return s;
+		free(s);
+		n = got;
+	}
+	return NULL;
+}
+
 /* ---------------------------------------------------------------- the tray */
 
 /* What is taken, to the tray as a figure of links: one set, named for how many */
 static INT tray_copy( void )
 {
-	CTLNK	l[LINK_MAX];
+	CTLNK	*l;
 	CTBUF	b;
 	T_TRREC	r;
 	UB	name[TR_NAME_MAX];
-	INT	i, n = 0;
+	INT	n = 0;
+	ER	er;
 
-	for ( i = 0; i < g_nl; i++ ) {
-		if ( !g_l[i].pick ) continue;
-		l[n].el = g_l[i].el;
-		l[n].len = g_l[i].len;
-		l[n].name = g_l[i].name;
-		n++;
+	if ( picked() == 0 ) return 0;
+	l = links_out(TRUE, &n);
+	if ( l == NULL ) {
+		say("メモリが足りないため、トレーに入れられませんでした");
+		return 0;
 	}
-	if ( n == 0 ) return 0;
-	ct_buf(&b, g_out, OUT_MAX);
-	if ( ct_frag(&b, l, n) < E_OK ) return 0;
+	out_open(&b, OUT_FIRST);
+	er = ct_frag(&b, l, n);
+	free(l);
+	if ( b.fail ) {
+		out_free(&b);
+		say("メモリが足りないため、トレーに入れられませんでした");
+		return 0;
+	}
 	memset(&r, 0, sizeof(r));
 	r.kind = TR_TAD;
 	r.data = b.p;
 	r.size = b.n;
 	snprintf((char *)name, sizeof(name), "仮身%d個", n);
-	if ( tr_psh_dat(&r, 1, name) < E_OK ) {
+	if ( er >= E_OK ) er = tr_psh_dat(&r, 1, name);
+	out_free(&b);
+	if ( er < E_OK ) {
 		say("トレーに入れられませんでした");
 		return 0;
 	}
@@ -1961,11 +2195,10 @@ static UB *tray_frag( INT *p_len )
 	INT	i;
 
 	*p_len = 0;
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
+	for ( i = 0; ; i++ ) {	/* to the last record of the set: tr_ref_rec ends it */
 		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) return NULL;
 		if ( inf.kind == TR_TAD && inf.size > 0 && inf.size < 16 * 1024 * 1024 ) break;
 	}
-	if ( i == TR_REC_MAX ) return NULL;
 	buf = malloc((size_t)inf.size + 1);
 	if ( buf == NULL ) return NULL;
 	if ( tr_rea_rec(TR_HAND, i, buf, inf.size, &asz) < E_OK || asz != inf.size ) {
@@ -1980,10 +2213,10 @@ static UB *tray_frag( INT *p_len )
 /* Whether the set in hand holds a fragment to take links from */
 static BOOL tray_has_links( void )
 {
-	T_TRSTS	*s = malloc(sizeof(T_TRSTS));
+	T_TRSTSV *s = tray_stsv();
 	BOOL	yes = FALSE;
 
-	if ( s != NULL && tr_get_sts(s) >= E_OK && s->hand > 0 && s->hand <= TR_LEVELS ) {
+	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) {
 		yes = (BOOL)( ( s->set[s->hand].kinds & ( 1U << TR_TAD ) ) != 0 );
 	}
 	free(s);
@@ -1999,20 +2232,22 @@ static BOOL tray_has_links( void )
 static void tray_paste( BOOL take )
 {
 	UB	*x;
-	CTEL	el[LINK_MAX];
-	INT	n = 0, k, i, put = 0, off;
+	CTEL	el;
+	INT	n = 0, k, put = 0, off;
+	BOOL	lost = FALSE;
 	char	s[80];
 
 	x = tray_frag(&n);
-	k = ( x != NULL ) ? ct_links(x, n, el, LINK_MAX) : 0;
+	k = ( x != NULL ) ? ct_links(x, n, NULL, 0) : 0;
 	if ( k == 0 ) {
 		free(x);
 		say("トレーに仮身がありません");
 		return;
 	}
-	if ( g_nl + k > LINK_MAX ) {
+	/* room for all of them, asked first */
+	if ( !links_room(k) ) {
 		free(x);
-		say("この月にはこれ以上置けません");
+		say("メモリが足りないため、仮身を置けません");
 		return;
 	}
 	if ( month_make() < E_OK ) {
@@ -2020,24 +2255,25 @@ static void tray_paste( BOOL take )
 		say("年月実身を作れません");
 		return;
 	}
-	undo_push();
+	(void)undo_push();
 	pick_none();
 	g_pasted++;
 	off = STEP * g_pasted;
-	for ( i = 0; i < k; i++ ) {
-		CONST UB	*e = x + el[i].at;
+	el.at = el.len = 0;
+	while ( !lost && link_next(x, n, &el) ) {
+		CONST UB	*e = x + el.at;
 		TS_UUID		u;
 		INT		box[4], w, h;
 
-		if ( !ct_target(e, el[i].len, &u) ) continue;
-		box[0] = ct_attr_int(e, el[i].len, "vobjleft", -1);
-		box[1] = ct_attr_int(e, el[i].len, "vobjtop", -1);
-		w = ct_attr_int(e, el[i].len, "vobjright", -1) - box[0];
-		h = ct_attr_int(e, el[i].len, "vobjbottom", -1) - box[1];
+		if ( !ct_target(e, el.len, &u) ) continue;
+		box[0] = ct_attr_int(e, el.len, "vobjleft", -1);
+		box[1] = ct_attr_int(e, el.len, "vobjtop", -1);
+		w = ct_attr_int(e, el.len, "vobjright", -1) - box[0];
+		h = ct_attr_int(e, el.len, "vobjbottom", -1) - box[1];
 		if ( box[0] < 0 || box[1] < 0 || w < LINK_MIN_W || h < 8 ) {
 			/* a link of a text: one under another at the left */
-			w = ct_attr_int(e, el[i].len, "width", 150);
-			h = ct_attr_int(e, el[i].len, "heightPx", CT_LINK_H);
+			w = ct_attr_int(e, el.len, "width", 150);
+			h = ct_attr_int(e, el.len, "heightPx", CT_LINK_H);
 			if ( w < LINK_MIN_W ) w = 150;
 			if ( h < 8 ) h = CT_LINK_H;
 			box[0] = 10;
@@ -2047,20 +2283,23 @@ static void tray_paste( BOOL take )
 		box[1] += off;
 		box[2] = box[0] + w;
 		box[3] = box[1] + h;
-		if ( link_put(e, el[i].len, &u, box) ) {
+		if ( link_put(e, el.len, &u, box) ) {
 			g_l[g_nl - 1].pick = TRUE;
 			put++;
+		} else {
+			lost = TRUE;
 		}
 	}
 	free(x);
 	if ( put > 0 ) {
 		(void)month_save();
-		if ( take ) (void)tr_del_dat(TR_HAND);
+		if ( take && !lost ) (void)tr_del_dat(TR_HAND);
 	}
 	layout();
 	snprintf(s, sizeof(s), "pasted %d", put);
 	note(s);
-	snprintf(s, sizeof(s), "%d個の仮身を%s", put, take ? "トレーから移動しました" : "トレーから複写しました");
+	if ( lost ) snprintf(s, sizeof(s), "メモリが足りないため、%d個の仮身だけをトレーから置きました", put);
+	else snprintf(s, sizeof(s), "%d個の仮身を%s", put, take ? "トレーから移動しました" : "トレーから複写しました");
 	say(s);
 	g_dirty = TRUE;
 }
@@ -2068,17 +2307,24 @@ static void tray_paste( BOOL take )
 /* The トレー row of the edit menu: a row for each level, the one in hand ticked */
 static void tray_menu( ID mid )
 {
-	static UB	rows[TR_LEVELS][WM_LABEL_MAX];
 	TS_UUID		td;
-	T_TRSTS		*s = malloc(sizeof(T_TRSTS));
-	INT		i;
+	T_TRSTSV	*s = tray_stsv();
+	UB		*rows;
+	INT		i, at = 0, room = 0;
 
 	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK && tr_get_sts(s) >= E_OK ) {
-		for ( i = 1; i <= s->nlevel && i <= TR_LEVELS; i++ ) {
-			snprintf((char *)rows[i - 1], WM_LABEL_MAX, "%d %s", i, (char *)s->set[i].name);
+	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
+		/* the rows one after another, each with its terminator: the list whole (stride 0) */
+		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
+		rows = malloc((size_t)room + 1);
+		if ( rows != NULL ) {
+			for ( i = 1; i <= s->nlevel; i++ ) {
+				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
+					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
+			}
+			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
+			free(rows);
 		}
-		(void)mn_set_lst(mid, &td, "tray.level", (CONST UB *)rows, WM_LABEL_MAX, s->nlevel);
 		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
 		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
 	}
@@ -2091,13 +2337,12 @@ static void tray_menu( ID mid )
 static void move_picked( INT dx, INT dy )
 {
 	INT	i, n = 0;
+	BOOL	kept = undo_push();
 	char	s[80];
 
-	undo_push();
 	for ( i = 0; i < g_nl; i++ ) {
 		CLINK	*l = &g_l[i];
 		INT	box[4];
-		static UB	tmp[16384];
 		CTBUF	b;
 
 		if ( !l->pick || l->day || !l->shown ) continue;
@@ -2106,16 +2351,17 @@ static void move_picked( INT dx, INT dy )
 		box[2] = box[0] + ( l->r.right - l->r.left );
 		box[3] = box[1] + ( l->r.bottom - l->r.top );
 		ct_fit_box(box);
-		ct_buf(&b, tmp, sizeof(tmp));
+		out_open(&b, l->len + 256);
 		ct_link_put(&b, l->el, l->len, box, -1, FALSE);
 		if ( link_set(i, &b) ) n++;
+		out_free(&b);
 	}
 	if ( n > 0 ) {
 		(void)month_save();
 		snprintf(s, sizeof(s), "moved %d", n);
 		note(s);
 	} else {
-		snap_free(g_undo[--g_nundo]);
+		undo_drop(kept);
 	}
 	layout();
 	g_dirty = TRUE;
@@ -2126,8 +2372,8 @@ static void size_link( INT i )
 {
 	CLINK	*l = &g_l[i];
 	INT	box[4], w, h;
-	static UB	tmp[16384];
 	CTBUF	b;
+	BOOL	kept, ok;
 	char	s[120];
 
 	sized_box(l, &w, &h);
@@ -2136,11 +2382,14 @@ static void size_link( INT i )
 	box[2] = box[0] + w;
 	box[3] = box[1] + h;
 	ct_fit_box(box);
-	undo_push();
-	ct_buf(&b, tmp, sizeof(tmp));
+	kept = undo_push();
+	out_open(&b, l->len + 256);
 	ct_link_put(&b, l->el, l->len, box, -1, FALSE);
-	if ( !link_set(i, &b) ) {
-		snap_free(g_undo[--g_nundo]);
+	ok = link_set(i, &b);
+	out_free(&b);
+	if ( !ok ) {
+		undo_drop(kept);
+		say("メモリが足りないため、大きさを変えられません");
 		return;
 	}
 	(void)month_save();
@@ -2172,7 +2421,7 @@ static BOOL vlink_of( INT i, VLINK *k )
 	k->l.target = c->target;
 	k->l.box = c->r;
 	k->l.look.disp = disp_of(c);	/* the frame shown unless the link says otherwise */
-	k->l.app = c;
+	k->l.app = (void *)(UBINT)i;	/* its place in the table, which moves as it grows */
 	return TRUE;
 }
 
@@ -2184,7 +2433,7 @@ static void vlink_free( VLINK *k )
 
 static INT vlink_index( CONST T_TVLINK *l )
 {
-	return (INT)( (CLINK *)l->app - g_l );
+	return (INT)(UBINT)l->app;
 }
 
 static BOOL	g_forgot;		/* an object's name may have changed: every link's read again */
@@ -2206,23 +2455,23 @@ static BOOL vop_named( TS_UUID *p_parent, TS_UUID *p_chan )
 /* Link i with attributes set (a value of NULL takes one off), the change kept to be undone, and the month written */
 static BOOL link_edit( INT i, CONST CTSET *set, INT n )
 {
-	INT	max = g_l[i].len + 512, k;
-	UB	*tmp;
+	INT	max, k;
 	CTBUF	b;
-	BOOL	ok;
+	BOOL	ok, kept;
 
+	if ( i < 0 || i >= g_nl ) return FALSE;
+	max = g_l[i].len + 512;
 	for ( k = 0; k < n; k++ ) {
 		if ( set[k].value != NULL ) max += 6 * (INT)strlen((CONST char *)set[k].value);
 	}
-	tmp = malloc((size_t)max);
-	if ( tmp == NULL ) return FALSE;
-	ct_buf(&b, tmp, max);
+	out_open(&b, max);
 	ct_link_edit(&b, g_l[i].el, g_l[i].len, set, n);
-	undo_push();
+	kept = undo_push();
 	ok = link_set(i, &b);
-	free(tmp);
+	out_free(&b);
 	if ( !ok ) {
-		snap_free(g_undo[--g_nundo]);
+		undo_drop(kept);
+		say("メモリが足りないため、仮身を変えられません");
 		return FALSE;
 	}
 	(void)month_save();
@@ -2238,6 +2487,7 @@ static BOOL vop_put( T_TVLINK *l, UINT what, CONST T_TVPUT *p )
 	CTVOPTXT	t;
 	char		hs[12], bs[12];
 
+	if ( i < 0 || i >= g_nl ) return FALSE;
 	if ( what != TV_VOP_W_LOOK ) {
 		set[0].name = ( what == TV_VOP_W_REL ) ? "relationship" : "applist";
 		set[0].value = ( p->len > 0 ) ? p->text : NULL;
@@ -2371,11 +2621,11 @@ static void carry_out( void )
 static void link_copy_put_as( INT i, CONST TS_UUID *nid, INT step, BOOL undo )
 {
 	INT	box[4];
-	static UB	tmp[16384];
 	CTSET	set[2];
 	CTBUF	b;
+	BOOL	kept = FALSE, ok;
 
-	if ( g_nl >= LINK_MAX ) return;
+	if ( i < 0 || i >= g_nl ) return;
 	box[0] = to_rx(g_l[i].r.left) + step;
 	box[1] = to_ry(g_l[i].r.top) + step;
 	box[2] = box[0] + ( g_l[i].r.right - g_l[i].r.left );
@@ -2385,15 +2635,17 @@ static void link_copy_put_as( INT i, CONST TS_UUID *nid, INT step, BOOL undo )
 	set[0].value = NULL;
 	set[1].name = "dlen";
 	set[1].value = (CONST UB *)"0";
-	ct_buf(&b, tmp, sizeof(tmp));
+	out_open(&b, g_l[i].len + 256);
 	ct_link_edit(&b, g_l[i].el, g_l[i].len, set, 2);
-	if ( b.fail ) return;
-	if ( undo ) undo_push();
-	pick_none();
-	if ( !link_put(b.p, b.n, nid, box) ) {
-		if ( undo ) snap_free(g_undo[--g_nundo]);
+	if ( !b.fail && undo ) kept = undo_push();
+	ok = (BOOL)( !b.fail && link_put(b.p, b.n, nid, box) );
+	out_free(&b);
+	if ( !ok ) {
+		undo_drop(kept);
+		say("メモリが足りないため、仮身を置けません");
 		return;
 	}
+	pick_none();
 	g_l[g_nl - 1].pick = TRUE;
 	(void)month_save();
 	layout();
@@ -2451,8 +2703,6 @@ static void month_link_told( CONST TS_UUID *month, CONST TS_UUID *vobjid, CONST 
 		ct_link_edit(&b, x + el.at, el.len, set, n);
 		ct_putn(&b, x + el.at + el.len, len - el.at - el.len);
 	} else {
-		static UB	tmp[16384];
-
 		new_vobjid(&vid);
 		ct_uuid_str(&vid, vs);
 		ct_uuid_str(nid, ids);
@@ -2461,11 +2711,12 @@ static void month_link_told( CONST TS_UUID *month, CONST TS_UUID *vobjid, CONST 
 		add[1].name = "vobjid";	add[1].value = (CONST UB *)vs;
 		add[2].name = "name";	add[2].value = NULL;
 		add[3].name = "dlen";	add[3].value = (CONST UB *)"0";
-		ct_buf(&e, tmp, sizeof(tmp));
+		out_open(&e, el.len + 256);
 		ct_link_edit(&e, x + el.at, el.len, add, 4);
 		ct_buf(&b, y, max);
 		if ( !e.fail ) (void)ct_insert(&b, x, len, e.p, e.n);
 		else b.fail = TRUE;
+		out_free(&e);
 	}
 	if ( !b.fail && rec_write(month, b.p, b.n) >= E_OK && nid != NULL && !g_autoref ) (void)ob_lnk_obj(nid);
 	free(y);
@@ -2480,7 +2731,6 @@ static void month_link_told( CONST TS_UUID *month, CONST TS_UUID *vobjid, CONST 
  */
 static void link_told( CONST T_DTANS *an )
 {
-	static UB	tmp[16384];
 	CTVIEW	v;
 	CTSET	set[CT_VIEW_SET];
 	CTBUF	b;
@@ -2494,11 +2744,14 @@ static void link_told( CONST T_DTANS *an )
 	} else if ( ( i = link_with(&vid) ) >= 0 && an->how == DT_HOW_LINK_ADD ) {
 		link_copy_put_as(i, &an->into, 0, FALSE);
 	} else if ( i >= 0 ) {
-		ct_buf(&b, tmp, sizeof(tmp));
+		out_open(&b, g_l[i].len + 256);
 		ct_link_edit(&b, g_l[i].el, g_l[i].len, set, n);
 		if ( link_set(i, &b) ) (void)month_save();
+		out_free(&b);
 	}
 	if ( an->how == DT_HOW_LINK_VIEW ) snprintf(s, sizeof(s), "link view written back: %s,%s", v.sx, v.sy);
+	else if ( an->how == DT_HOW_LINK_KEEP ) snprintf(s, sizeof(s), "link applist told: %s",
+							 ( set[0].value != NULL ) ? "kept as said" : "none");
 	else snprintf(s, sizeof(s), "a link to the copy saved put with its link");
 	note(s);
 	g_dirty = TRUE;
@@ -2650,7 +2903,7 @@ static void command( CONST char *code, INT on, INT index )
 		for ( n = 0; n < g_nl; n++ ) {
 			if ( g_l[n].pick ) link_open(n);
 		}
-	} else if ( strcmp(code, "print.month") == 0 ) (void)print_months(FALSE);
+	} else if ( strcmp(code, "print") == 0 ) (void)print_months(FALSE);
 	else if ( strcmp(code, "print.all") == 0 ) (void)print_months(TRUE);
 	else if ( strcmp(code, "delete") == 0 ) {
 		n = delete_picked("deleted");
@@ -2721,7 +2974,7 @@ static void key( CONST T_OBNTM *m )
 		case 'x': case 'X':	command("cut", -1, 0);		break;
 		case 'v': case 'V':	command("paste", -1, 0);	break;
 		case 'z': case 'Z':	command("moveback", -1, 0);	break;
-		case 'p': case 'P':	command("print.month", -1, 0);	break;
+		case 'p': case 'P':	command("print", -1, 0);	break;
 		default:		break;
 		}
 		return;
@@ -2916,6 +3169,7 @@ static void strip_event( CONST T_OBNTM *m )
 
 static void event( CONST T_OBNTM *m )
 {
+	if ( tw_print_event(&g_prn, m) ) return;	/* 印刷 answered */
 	if ( g_strip && same_uuid(&m->uuid, &g_ui.pnl) ) {
 		strip_event(m);
 		return;
@@ -3011,13 +3265,17 @@ int main( void )
 	while ( !g_closing ) {
 		for ( TMO tmo = TMO_FEVR; !g_closing && ob_rea_tmo(g_port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK; tmo = TMO_POL ) event(&m);
 		links_told();		/* what a panel's wait took the notice of is read too */
+		(void)tw_print_event(&g_prn, NULL);
 		if ( g_dirty && !g_closing ) paint();
 	}
+	tw_print_drop(&g_prn);
 	if ( g_lport > 0 ) {
 		ob_cls_obj(g_lport);
 		(void)ob_del_obj(&g_lch);
 	}
 	links_free();
+	free(g_l);
+	free(g_hols);
 	undo_clear();
 	strip_close();
 	if ( g_kw > 0 ) ob_cls_obj(g_kw);

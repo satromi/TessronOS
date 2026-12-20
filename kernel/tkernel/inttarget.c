@@ -30,6 +30,7 @@
 #include "kernel.h"
 #include <tm/tmonitor.h>
 #include <tk/syslib.h>
+#include <ts/dlog.h>
 
 EXPORT T_PRCSET	knl_prc_chore;		/* never empty; PRC 1 always, which takes the system timer */
 EXPORT T_PRCSET	knl_prc_rt;		/* kept for real time: no device's interrupt */
@@ -367,7 +368,7 @@ EXPORT ER knl_cpu_roles( CONST T_PRCSET *chore, CONST T_PRCSET *rt )
 	}
 	ISpinUnlock(&it_lock, &s);
 	if ( changed ) {
-		tm_printf((UB *)"cpu: roles: for chores %d, for real time %d (bits of PRC 1 up: %lx, %lx)\n",
+		DLOG(KNL, (UB *)"cpu: roles: for chores %d, for real time %d (bits of PRC 1 up: %lx, %lx)\n",
 			  prc_count(&c), prc_count(&r), (UD)c.w[0], (UD)r.w[0]);
 	}
 	return er;

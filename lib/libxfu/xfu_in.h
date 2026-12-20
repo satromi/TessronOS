@@ -41,7 +41,8 @@
 #define XFU_APP_FIG	1		/* basic-figure-editor */
 #define XFU_APP_LIST	2		/* virtual-object-list */
 #define XFU_APP_ARCHIVE	3		/* archive-manager: a BTRON archive */
-#define XFU_NAPP	4
+#define XFU_APP_CODE	4		/* tessronos-codeedit: a text, basic-text-editor chosen besides */
+#define XFU_NAPP	5
 #define XFU_APP_NONE	(-1)
 
 /* ---------------------------------------------------------------- bytes and text */

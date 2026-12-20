@@ -44,6 +44,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -176,30 +177,30 @@ EXPORT BOOL knl_hwp_init( void )
 	if ( a < 6 || b != 0x756e6547U || d != 0x49656e69U || c != 0x6c65746eU ) return FALSE;
 	cpuid(1, 0, &a, &b, &c, &d);
 	if ( c & 0x80000000U ) {
-		tm_printf((UB *)"hwp: a virtual machine: the clock is the host's\n");
+		DLOG(SYS, (UB *)"hwp: a virtual machine: the clock is the host's\n");
 		return FALSE;
 	}
 	cpuid(6, 0, &a, &b, &c, &d);
 	if ( ( a & CPUID6_HWP ) == 0 ) {
-		tm_printf((UB *)"hwp: no HWP: the firmware's clock steps, as before\n");
+		DLOG(SYS, (UB *)"hwp: no HWP: the firmware's clock steps, as before\n");
 		return FALSE;
 	}
 	cpuid(7, 0, &a, &b, &c, &d);
 	if ( d & ( 1U << 15 ) ) {
 		/* performance and ratios are of different scales on the two kinds of core */
-		tm_printf((UB *)"hwp: a hybrid processor: HWP left as the firmware set it\n");
+		DLOG(SYS, (UB *)"hwp: a hybrid processor: HWP left as the firmware set it\n");
 		return FALSE;
 	}
 	cpuid(6, 0, &a, &b, &c, &d);
 	if ( knl_bootarg(knl_bootargs, "intel_pstate", v, sizeof(v)) && knl_strcmp((char *)v, "no_hwp") == 0 ) {
-		tm_printf((UB *)"hwp: intel_pstate=no_hwp: HWP and the energy bias left as the firmware set them\n");
+		DLOG(SYS, (UB *)"hwp: intel_pstate=no_hwp: HWP and the energy bias left as the firmware set them\n");
 		return FALSE;
 	}
 	epp = (BOOL)( ( a & CPUID6_HWP_EPP ) != 0 );
 	dec = (BOOL)( ( rdmsr(MSR_POWER_CTL) & POWER_CTL_DEC ) != 0 );
 	hwp_forced = (BOOL)( ( rdmsr(MSR_PM_ENABLE) & 1 ) != 0 );
 	if ( !hwp_forced && !epp && !dec ) {
-		tm_printf((UB *)"hwp: HWP without an energy preference: not turned on\n");
+		DLOG(SYS, (UB *)"hwp: HWP without an energy preference: not turned on\n");
 		return FALSE;
 	}
 	has_notify = (BOOL)( ( a & CPUID6_HWP_NOTIFY ) != 0 );
@@ -212,7 +213,7 @@ EXPORT BOOL knl_hwp_init( void )
 		if ( model == epp_default[i].model ) epp_balance_perf = epp_default[i].epp;
 	}
 	hwp_on = TRUE;
-	tm_printf((UB *)"hwp: HWP to be on (%s), the powersave policy: minimum the most efficient ratio %d, maximum %s; "
+	DLOG(SYS, (UB *)"hwp: HWP to be on (%s), the powersave policy: minimum the most efficient ratio %d, maximum %s; "
 		  "energy bias %d when the firmware left 0%s; balance_performance EPP %d%s\n",
 		  hwp_forced ? "the firmware had turned it on" : "turned on by the kernel",
 		  (INT)( ( rdmsr(MSR_PLATFORM_INFO) >> 40 ) & 0xff ),

@@ -1,0 +1,60 @@
+--- a/src/gallium/auxiliary/translate/translate_generic.c
++++ b/src/gallium/auxiliary/translate/translate_generic.c
+@@ -613,11 +613,10 @@
+              */
+          }
+          else {
+-            index = elt;
+-            if (index_size > 0) {
+-               /* clamp to avoid going out of bounds */
+-               index = MIN2(index, tg->attrib[attr].max_index);
+-            }
++            /* clamp to avoid going out of bounds, also for a draw without
++             * indices whose vertices go past the end of the buffer
++             */
++            index = MIN2(elt, tg->attrib[attr].max_index);
+          }
+ 
+          src = tg->attrib[attr].input_ptr +
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -165,6 +165,15 @@
+ 
+ 
+ 
++/* The work is done on the CPU: there is no device to be reset */
++static enum pipe_reset_status
++softpipe_get_device_reset_status(struct pipe_context *pipe)
++{
++   (void)pipe;
++   return PIPE_NO_RESET;
++}
++
++
+ static void
+ softpipe_render_condition(struct pipe_context *pipe,
+                           struct pipe_query *query,
+@@ -229,6 +238,7 @@
+    softpipe->pipe.texture_barrier = softpipe_texture_barrier;
+    softpipe->pipe.memory_barrier = softpipe_memory_barrier;
+    softpipe->pipe.render_condition = softpipe_render_condition;
++   softpipe->pipe.get_device_reset_status = softpipe_get_device_reset_status;
+    
+    /*
+     * Alloc caches for accessing drawing surfaces and textures.
+--- a/src/gallium/drivers/softpipe/sp_screen.c
++++ b/src/gallium/drivers/softpipe/sp_screen.c
+@@ -261,6 +261,13 @@
+    caps->fragment_shader_derivatives = true;
+    caps->anisotropic_filter = true;
+    caps->max_render_targets = PIPE_MAX_COLOR_BUFS;
++   /* The shaders' accesses of buffers, images and texels are checked
++    * against their bounds (tgsi_exec, sp_image, sp_tex_sample) and so are
++    * the fetches of vertices and indices (the draw module), and a context
++    * is never reset: the CPU does the work (softpipe_get_device_reset_status)
++    */
++   caps->device_reset_status_query = true;
++   caps->robust_buffer_access_behavior = true;
+    caps->max_dual_source_render_targets = 1;
+    caps->occlusion_query = true;
+    caps->query_time_elapsed = true;

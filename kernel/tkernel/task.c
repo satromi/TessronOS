@@ -134,8 +134,6 @@ EXPORT void knl_make_dormant( TCB *tcb )
 	tcb->swn	= 0;		/* the next run starts on a new stack */
 #endif
 
-	tcb->klockwait	= FALSE;
-	tcb->klocked	= FALSE;
 
 #if USE_DBGSPT && defined(USE_FUNC_TD_INF_TSK)
 	tcb->stime	= 0;
@@ -148,8 +146,22 @@ EXPORT void knl_make_dormant( TCB *tcb )
 	tcb->mtxlist	= NULL;
 #endif
 
-	/* Set context to start task */
-	knl_setup_context(tcb);
+	/*
+	 * The frame it starts from is built when it is started
+	 * (knl_dormant_context), not here: the stack of a task stopped
+	 * where it stood is left as it was, the links of the calls it was
+	 * stopped in (TCB obtake) among the frames at its top, for whoever
+	 * stopped it to give back their holds (knl_ob_tsk_stopped).
+	 */
+	tcb->ctxdue = TRUE;
+}
+
+EXPORT void knl_dormant_context( TCB *tcb )
+{
+	if ( tcb->ctxdue ) {
+		tcb->ctxdue = FALSE;
+		knl_setup_context(tcb);
+	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -263,8 +275,8 @@ SYSCALL INT td_rdy_que( PRI pri, ID list[], INT nent )
 
 	CHECK_PRI(pri);
 
-	BEGIN_DISABLE_INTERRUPT;
-	KLK_SCHED_DI();
+	BEGIN_CRITICAL_SECTION;
+	KLK_SCHED();
 	tskque = &knl_ready_queue.tskque[int_priority(pri)];
 	for ( q = tskque->next; q != tskque; q = q->next ) {
 		if ( n++ < nent ) {
@@ -272,7 +284,7 @@ SYSCALL INT td_rdy_que( PRI pri, ID list[], INT nent )
 		}
 	}
 	KLK_UNSCHED();
-	END_DISABLE_INTERRUPT;
+	END_CRITICAL_SECTION;
 
 	return n;
 }

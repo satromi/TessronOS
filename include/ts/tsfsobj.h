@@ -57,6 +57,28 @@ extern "C" {
 #define TSFSO_F_TRASH	0x1000		/* TRASH, the cabinet the disk repair gathers 隠れ屑実身 in:
 					   what only it reaches goes when it goes */
 #define TSFSO_F_SPARE	0x2000		/* its spare place (OB_SPARE) holds runs: it is on the orphan tree */
+#define TSFSO_F_FMT6	0x4000		/* the object block is of version 6 (TSFSBLK_INCOMPAT_FMT6) */
+/*
+ * Kept for later, never set yet (a check finds them wrong): only bytes
+ * added at the end of the records (chattr's a), and no change at all
+ * (chattr's i). They are kept now because a kernel of version 5 keeps
+ * flags it does not know as they are and would not honour them.
+ */
+#define TSFSO_F_APPEND	0x0008
+#define TSFSO_F_IMMUTABLE 0x0010
+
+/*
+ * The object's own features (OB_INCOMPAT, OB_ROCOMPAT of a version 6
+ * object block). A kernel that does not know one of the incompatible
+ * ones does not open the object (E_NOSPT); one that does not know one
+ * of the read-only ones does not write it (E_RONLY). SPARSE: the run
+ * trees of its records may leave logical blocks out (a hole, read as
+ * zeros) and may have runs whose count has TSFSO_RUN_UNWRITTEN (taken,
+ * read as zeros). This code knows the meaning, which its check
+ * accepts, but does not read or write such an object yet.
+ */
+#define TSFSO_I_SPARSE		0x0001
+#define TSFSO_RUN_UNWRITTEN	0x8000000000000000ULL	/* in the count of a run of a leaf */
 #define TSFSO_F_AUTOREF	TSFS_F_AUTOREF	/* given out by ts_obj_ref only: never stored */
 
 /* The record number of the icon, which belongs to no record */
@@ -95,6 +117,13 @@ IMPORT ER ts_obj_create_as( ID vol, CONST TS_UUID *uuid, CONST UB *json, INT jso
 IMPORT ER ts_obj_delete( ID vol, CONST TS_UUID *uuid );
 IMPORT ER ts_obj_exists( ID vol, CONST TS_UUID *uuid );
 IMPORT ER ts_obj_ref( ID vol, CONST TS_UUID *uuid, T_ROBJ *pk_robj );
+/*
+ * The object's generation: changes whenever a block of it is written,
+ * its index entry comes or goes, a transaction is taken back or a volume
+ * attached or let go. What was read of it while this stayed the same is
+ * still what the volume holds (tsfs.c's inode cache).
+ */
+IMPORT UD ts_obj_igen( ID vol, CONST TS_UUID *uuid );
 IMPORT ER ts_obj_list( ID vol, CONST TS_UUID *from, TS_UUID *buf, INT n,
 		       INT *p_cnt );
 
@@ -175,6 +204,16 @@ IMPORT ER ts_obj_gc_list( ID vol, CONST TS_UUID *from, TS_UUID *buf, INT n,
 			  INT *p_cnt );
 IMPORT ER ts_obj_gc_one( ID vol, CONST TS_UUID *uuid );
 IMPORT ER ts_obj_gc_all( ID vol, INT *p_cnt );
+/*
+ * What happened since the last call, oldest first, each given to fn with
+ * its volume and taken off; fn NULL drops them. Called with no volume's
+ * lock held. `what`: TS_TOLD_GONE, an object collected (ts_obj_gc_one,
+ * and so ts_obj_gc_all and ts_obj_drop_cycles); TS_TOLD_COUNT, an
+ * object whose count of links the links of another object moved.
+ */
+#define TS_TOLD_GONE	0
+#define TS_TOLD_COUNT	1
+IMPORT void ts_obj_gone_flush( void (*fn)( ID vol, CONST TS_UUID *uuid, INT what ) );
 
 /* Metadata: the JSON text */
 IMPORT ER ts_obj_get_meta( ID vol, CONST TS_UUID *uuid, UB *json, SZ size,
@@ -182,6 +221,29 @@ IMPORT ER ts_obj_get_meta( ID vol, CONST TS_UUID *uuid, UB *json, SZ size,
 IMPORT ER ts_obj_set_meta( ID vol, CONST TS_UUID *uuid, CONST UB *json,
 			   SZ size );
 IMPORT ER ts_obj_set_name( ID vol, CONST TS_UUID *uuid, CONST UB *name );
+
+/*
+ * The times of an object (T_TSFSTIM). Only the records' contents move
+ * the time it was updated; the metadata, the name, the flags, the icon
+ * and the count of its links do not, and on a volume of version 6 move
+ * the time of the change (changed) instead, which the contents move
+ * too. ts_obj_set_tim sets those of mask (TSFS_TIM_*) to what pk holds
+ * (on version 6 the time of the change becomes now). ts_obj_atime moves
+ * the time it was read to now when it is not after the time it was
+ * updated or changed, or is a day old (Linux's relatime): the store
+ * calls it as the last key that read the records closes.
+ */
+IMPORT ER ts_obj_get_tim( ID vol, CONST TS_UUID *uuid, T_TSFSTIM *pk );
+IMPORT ER ts_obj_set_tim( ID vol, CONST TS_UUID *uuid, UINT mask, CONST T_TSFSTIM *pk );
+IMPORT ER ts_obj_atime( ID vol, CONST TS_UUID *uuid );
+
+/*
+ * For the repair of a volume of version 6: the object block's times
+ * brought into their range and the fields that are to be 0 made 0
+ * (tsfsfmt.h), and the block written as version 6. A feature of its own
+ * that is not known is left as it is.
+ */
+IMPORT ER ts_obj_fix_head( ID vol, CONST TS_UUID *uuid );
 
 /*
  * The icon, a management part beside the metadata: read (how large in
@@ -229,6 +291,30 @@ IMPORT ER ts_obj_rpl_rec( ID vol, CONST TS_UUID *uuid, INT recno, CONST void *bu
 			  SZ size );
 
 /*
+ * A part of an xmlTAD record changed in place in one transaction with
+ * the link table (design 7.3): the bytes at off replaced by buf, the
+ * record ending after them with end, else as long as it was. The record
+ * is expect bytes long; E_NOSPT when it cannot be done so, and the
+ * record is to be written whole.
+ */
+IMPORT ER ts_obj_pat_rec( ID vol, CONST TS_UUID *uuid, INT recno, UD expect, UD off,
+			  CONST void *buf, SZ size, BOOL end );
+
+/*
+ * A write within what a record holds already, its bytes written after
+ * the volume's lock is let go: ts_obj_wri_map takes the runs of the
+ * stretch (and sets the record's time) under the lock, ts_obj_wri_runs
+ * writes the bytes into them and gives the runs back. E_NOSPT from the
+ * first when the write cannot be done so and goes through
+ * ts_obj_wri_rec under the lock instead.
+ */
+IMPORT ER ts_obj_wri_map( ID vol, CONST TS_UUID *uuid, INT recno, UD off, SZ size, void **p_runs );
+IMPORT ER ts_obj_wri_runs( ID vol, void *runs, UD off, CONST void *buf, SZ size );
+
+/* Whether closing a key changes nothing (asked with the volume's lock shared) */
+IMPORT BOOL ts_obj_close_still( ID vol, CONST TS_UUID *uuid, BOOL rd );
+
+/*
  * Resources: bytes named by (record, number) with a file name extension,
  * the icon being the one whose record number is TSFSO_ICON_REC.
  */
@@ -268,7 +354,16 @@ IMPORT ER ts_obj_res_ext( ID vol, CONST TS_UUID *uuid, INT recno, INT resno,
  */
 IMPORT ER ts_obj_begin( ID vol );
 IMPORT ER ts_obj_end( ID vol, BOOL commit );
+/* The same, closed into the log's queue and not waited for: made real as an operation's own is */
+IMPORT ER ts_obj_end_queued( ID vol, BOOL commit );
 IMPORT BOOL ts_obj_trx_open( ID vol );
+
+/*
+ * How many times an object of the volume was put on the list of garbage
+ * since the system started: a collection for a full volume is not made
+ * again while it stays the same.
+ */
+IMPORT UD ts_obj_junk( ID vol );
 
 /*
  * The metadata scanner, which lives in kernel/fs/tsfs.c and is used by

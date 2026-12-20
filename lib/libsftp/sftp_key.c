@@ -10,16 +10,19 @@
 /*
  *	sftp_key.c
  *	The person's private key for SSH: two objects of their own, in the
- *	shape the VPN's are (docs/tessronos/09-network.md 9.7.2).
+ *	shape the VPN's are (docs/design/09-network.md 9.7.2).
  *
  *	  ＳＳＨの鍵		record 1, 32 random bytes, made the first time
  *	  ＳＳＨの秘密鍵	record 1, the PEM sealed with those by AES-256-GCM:
  *				the nonce, the text, the tag
  *
- *	Both are the owner's, rw-------, with no ACL. No link points to them, so a
- *	hold (ob_lnk_obj) keeps them, and they are found among all the
- *	objects by owner and by a mark in the metadata (tessronos.ssh), not
- *	by name or by any place. One that has been opened to others is not
+ *	Both are the owner's, rw-------, with no ACL. The person's own object
+ *	in USERS links to them as of the kinds USRES_K_SSH_KEY and
+ *	USRES_K_SSH_SECRET (ob_fnd_usr), not by name. Those made before R1.600
+ *	were linked from nowhere, kept by a hold (ob_lnk_obj), and are found
+ *	among all the objects by owner and by a mark in the metadata
+ *	(tessronos.ssh); they are then put in the own object and the hold let
+ *	go. One that has been opened to others is not
  *	used. The separation protects a copy of the one object; it protects
  *	nothing against the same person's programs or a disk taken away.
  */
@@ -77,8 +80,27 @@ static BOOL k_marked( CONST TS_UUID *u, CONST char *kind )
 	return yes;
 }
 
-/* The person's object of a kind. E_NOEXS when there is none, E_OACV when others can reach it */
-static ER k_find( CONST char *kind, TS_UUID *p_u )
+/* The kind of the person's own object in USERS (design 8.7.7) a kind of ours is kept as */
+static CONST char *k_usres( CONST char *kind )
+{
+	return ( strcmp(kind, K_KIND_KEY) == 0 ) ? USRES_K_SSH_KEY : USRES_K_SSH_SECRET;
+}
+
+/*
+ * An object of ours put in the person's own object: its link keeps it
+ * from then on, and the hold (ob_lnk_obj) it was kept by before R1.600
+ * is let go. With no own object to put it in, the hold keeps it.
+ */
+static void k_adopt( CONST char *kind, CONST TS_UUID *u )
+{
+	if ( ob_put_usr(k_usres(kind), u) >= E_OK ) (void)ob_unl_obj(u);
+}
+
+/*
+ * The person's object of a kind made before R1.600, found among all the
+ * objects. E_NOEXS when there is none, E_OACV when others can reach it.
+ */
+static ER k_find_old( CONST char *kind, TS_UUID *p_u )
 {
 	T_OBCRD	me;
 	UB	pbuf[OB_PRT_SIZE(16, 4)];
@@ -100,6 +122,22 @@ static ER k_find( CONST char *kind, TS_UUID *p_u )
 		er = ( ( prt->mode & 0077 ) != 0 ) ? E_OACV : E_OK;
 	}
 	free(ids);
+	return er;
+}
+
+/*
+ * The person's object of a kind: the one their own object links to, or
+ * one of before R1.600, which is then put there. E_NOEXS when there is
+ * none, E_OACV when others can reach it.
+ */
+static ER k_find( CONST char *kind, TS_UUID *p_u )
+{
+	ER	er = ob_fnd_usr(k_usres(kind), OB_USR_FIND, p_u);
+
+	if ( er == E_NOEXS || er == E_PAR ) {		/* E_PAR: the system, with no own object */
+		er = k_find_old(kind, p_u);
+		if ( er >= E_OK ) k_adopt(kind, p_u);
+	}
 	return er;
 }
 
@@ -147,6 +185,7 @@ static ER k_make( CONST char *kind, TS_UUID *p_u )
 	if ( key > 0 ) ob_cls_obj(key);
 	if ( er >= E_OK ) er = ob_lnk_obj(p_u);
 	if ( er < E_OK ) (void)ob_del_obj(p_u);
+	if ( er >= E_OK ) k_adopt(kind, p_u);
 	return er;
 }
 

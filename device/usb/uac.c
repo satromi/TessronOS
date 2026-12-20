@@ -34,6 +34,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/snd.h>
 #include "usbdev.h"
@@ -498,7 +499,7 @@ EXPORT ER knl_uac_attach( USBDEV *dev )
 	u->used = TRUE;
 	dev->audio = u;
 	uac_changed = TRUE;
-	USB_LOG("usb: audio %x.%02x: %d recording, %d playback settings\n",
+	DLOG(USB, (UB *)"usb: audio %x.%02x: %d recording, %d playback settings\n",
 		u->bcd >> 8, u->bcd & 0xff, u->cap.nalt, u->play.nalt);
 
 	return E_OK;
@@ -895,7 +896,7 @@ LOCAL ER uac_play_start( CONST UB *id, UW *rate, INT *channels )
 		out_uac = NULL;
 		return er;
 	}
-	USB_LOG("usb: audio plays at %d Hz, %d channels, %d us a packet\n",
+	DLOG(USB, (UB *)"usb: audio plays at %d Hz, %d channels, %d us a packet\n",
 		(INT)r, a->channels, (INT)out_fmt.period_us);
 
 	return E_OK;

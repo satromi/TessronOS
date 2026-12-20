@@ -87,6 +87,11 @@ typedef struct {
 #define RTM_QUIT	18
 
 #define RTM_NAME	96		/* bytes of a resource's name, a format, a device's name */
+/*
+ * MIDI messages one RTM_MIDI carries: the record is fixed, so an element
+ * with more is sent as several of them for the same time, in its order
+ */
+#define RTM_MIDI_MAX	16
 #define RTM_PARAMS	160
 
 /* Where a medium is: a resource of an object ("_0_0.mp3"), or a record of it (recno >= 0) */
@@ -124,7 +129,7 @@ typedef struct {
 		} note;
 		struct {		/* RTM_MIDI */
 			INT	n;
-			UB	msg[16][3];
+			UB	msg[RTM_MIDI_MAX][3];
 		} midi;
 		struct {		/* RTM_STREAM */
 			INT	number;

@@ -71,6 +71,8 @@
 #include <ts/uuid.h>
 #include <ts/ob.h>
 #include <ts/part.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 
 /* The parts, by the numbers the data box gives them */
@@ -219,7 +221,26 @@ LOCAL void state_show( void )
 		ui_set_text(&ui, P_ST_ADDR, "（ネットワークがありません）");
 		return;
 	}
-	state_line(P_ST_ADDR, len, "ADDRESS", "（まだありません）");
+	{
+		/*
+		 * The address, then what an administrator changed beside the
+		 * settings (ip, ifconfig of Linux's programs): the other addresses
+		 * the interface has, and the interface taken down
+		 */
+		char	s[CF_VAL_MAX * 4];
+		INT	i, at;
+
+		at = snprintf(s, sizeof(s), "%s", ( cf_get(net_rec, len, "ADDRESS", 0, v, sizeof(v)) && strcmp(v, "0.0.0.0") != 0 )
+					       ? v : "（まだありません）");
+		for ( i = 0; cf_get(net_rec, len, "ADDRESS_MORE", i, v, sizeof(v)) && at < (INT)sizeof(s); i++ ) {
+			at += snprintf(s + at, sizeof(s) - (size_t)at, "%s%s", ( i == 0 ) ? "（ほかに " : "、", v);
+		}
+		if ( i > 0 && at < (INT)sizeof(s) ) at += snprintf(s + at, sizeof(s) - (size_t)at, "）");
+		if ( cf_get(net_rec, len, "IFUP", 0, v, sizeof(v)) && strcmp(v, "down") == 0 && at < (INT)sizeof(s) ) {
+			at += snprintf(s + at, sizeof(s) - (size_t)at, "（インタフェースは停止中）");
+		}
+		ui_set_text(&ui, P_ST_ADDR, s);
+	}
 	/*
 	 * With no address the interface still has the mask of the address
 	 * 0.0.0.0 that waits for DHCP (its class's, 255.0.0.0): not shown
@@ -599,7 +620,7 @@ LOCAL BOOL write_out( CONST T_CFNET *n, CONST T_CFNET6 *n6 )
 
 			(void)ui_ask(&ui, PN_WARN, lines, 3);
 		}
-		tm_putstring((CONST UB *)"netenv: not written: no right\n");
+		DLOG(APP, (CONST UB *)"netenv: not written: no right\n");
 		return FALSE;
 	}
 	if ( er < E_OK ) {
@@ -614,7 +635,7 @@ LOCAL BOOL write_out( CONST T_CFNET *n, CONST T_CFNET6 *n6 )
 	was = *n;
 	was6 = *n6;
 	to_sheet6(&was6);			/* the addresses as the record has them */
-	tm_putstring((CONST UB *)"netenv: written\n");
+	DLOG(APP, (CONST UB *)"netenv: written\n");
 	(void)tk_dly_tsk(500);			/* the system takes it as it sees it written */
 	state_show();
 	state6_show();
@@ -911,7 +932,7 @@ LOCAL void w_state( void )
 	(void)cf_get(w_rec, len, "STATE", 0, v, sizeof(v));
 	if ( strcmp(w_cur_state, v) != 0 ) {
 		snprintf(line, sizeof(line), "netenv: wifi state %s\n", v);
-		tm_putstring((CONST UB *)line);
+		DLOG(APP, (CONST UB *)line);
 	}
 	snprintf(w_cur_state, sizeof(w_cur_state), "%s", v);
 	w_sae = ( cf_get(w_rec, len, "SAE", 0, v, sizeof(v)) && strcmp(v, "yes") == 0 );
@@ -1062,7 +1083,7 @@ LOCAL void w_scan_show( void )
 		char	m[64];
 
 		snprintf(m, sizeof(m), "netenv: scan %d networks, %d shown\n", n, w_nbss);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 	}
 	if ( w_nbss == 0 ) {
 		none = !w_down() ? "（見つかったネットワークはありません）"
@@ -1137,7 +1158,7 @@ LOCAL void w_pick_bss( void )
 	if ( i >= 0 ) {
 		ui_set_value(&ui, PW_SAVED, i + 2);
 		w_pick_saved();
-		tm_putstring((CONST UB *)"netenv: saved network chosen\n");
+		DLOG(APP, (CONST UB *)"netenv: saved network chosen\n");
 	} else {
 		ui_set_value(&ui, PW_SAVED, 1);
 		ui_set_text(&ui, PW_PASS, "");
@@ -1162,7 +1183,7 @@ LOCAL ER w_change( CONST char *line )
 	char	m[64];
 
 	snprintf(m, sizeof(m), ( er >= E_OK ) ? "netenv: wifi changed\n" : "netenv: wifi not changed: %d\n", (INT)er);
-	tm_putstring((CONST UB *)m);
+	DLOG(APP, (CONST UB *)m);
 	return er;
 }
 
@@ -1313,7 +1334,7 @@ LOCAL BOOL w_save( BOOL join )
 		return FALSE;
 	}
 	if ( join && k >= 0 && ( kept || !keyed ) && w_saved[k].sec == sec && w_saved[k].autojoin == autojoin ) {
-		tm_putstring((CONST UB *)"netenv: wifi joined as saved\n");
+		DLOG(APP, (CONST UB *)"netenv: wifi joined as saved\n");
 	} else {
 		snprintf(line, sizeof(line), "SAVE %s %s %s%s%s", hex, w_sec_of(sec),
 			 autojoin ? "auto" : "manual", ( keyed && !kept ) ? " " : "", ( keyed && !kept ) ? pass : "");
@@ -1348,7 +1369,7 @@ LOCAL BOOL w_save( BOOL join )
 		w_state();
 		if ( strcmp(w_cur_state, "connected") == 0 && strcmp(w_cur_ssid, hex) == 0 ) {
 			/* that network is joined already: nothing is asked of the card */
-			tm_putstring((CONST UB *)"netenv: that network is joined already\n");
+			DLOG(APP, (CONST UB *)"netenv: that network is joined already\n");
 			return TRUE;
 		}
 		snprintf(c, sizeof(c), "CONNECT %s", hex);
@@ -1513,7 +1534,7 @@ int main( void )
 	ui_icon(SYSDEF_PROG_NETENV);
 	ui_attr(UI_ATTR_HIDDEN);		/* filled hidden, and shown once (ui_reveal) */
 	if ( ui_open(&ui, SYSDEF_BOX_NETENV, PN_MAIN, wm_new_x(200), wm_new_y(120)) < E_OK ) {
-		tm_putstring((CONST UB *)"netenv: no window\n");
+		DLOG(APP, (CONST UB *)"netenv: no window\n");
 		return 1;
 	}
 	if ( conf_read() < E_OK ) {
@@ -1540,7 +1561,7 @@ int main( void )
 	ui_set_value(&ui, PW_AUTO, 1);
 	w_parts();
 	ui_reveal(&ui);
-	tm_putstring((CONST UB *)"netenv: ready\n");
+	DLOG(APP, (CONST UB *)"netenv: ready\n");
 
 	link_at = ui_now() + W_LINK_MS;
 	while ( !closing ) {
@@ -1583,7 +1604,7 @@ int main( void )
 				if ( id == P6_ON || id == P6_HOW ) parts6();
 				if ( id == PW_SAVED ) {
 					w_pick_saved();
-					if ( ui_value(&ui, PW_SAVED) >= 2 ) tm_putstring((CONST UB *)"netenv: saved network chosen\n");
+					if ( ui_value(&ui, PW_SAVED) >= 2 ) DLOG(APP, (CONST UB *)"netenv: saved network chosen\n");
 				}
 				if ( id == PW_SCAN_LIST ) w_pick_bss();
 				if ( id == PW_SEC || id == PW_EAP_METHOD ) w_parts();
@@ -1600,6 +1621,6 @@ int main( void )
 	if ( w_kcard > 0 ) ob_cls_obj(w_kcard);
 	if ( w_kdevs > 0 ) ob_cls_obj(w_kdevs);
 	ui_close(&ui);
-	tm_putstring((CONST UB *)"netenv: closed\n");
+	DLOG(APP, (CONST UB *)"netenv: closed\n");
 	return 0;
 }

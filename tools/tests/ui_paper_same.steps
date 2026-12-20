@@ -1,6 +1,6 @@
 # 背景色変更 with 仮身属性と同じ (design 11.3), for tools/ui_run.py on a kernel built
-# with UITEST=1: TADjsについて (基本文章編集, a process) asks with DT_RQ_PAPER from its
-# menu (表示, 背景色変更 at 752,645), and the pop-up opens at the pointer, held to the
+# with UITEST=1: 操作説明 (基本文章編集, a process) asks with DT_RQ_PAPER from its
+# menu (表示, 背景色変更 at 752,625), and the pop-up opens at the pointer, held to the
 # foot of the screen (its chart from 760,682, 15 apart, and the switch 仮身属性と同じ
 # at 770,781 under it). The object's metadata gives it a paper: the switch starts
 # off. A colour of the chart chosen is kept as its paper; the switch put on takes
@@ -14,15 +14,15 @@ logmark
 click 600 560 1
 expectsince document: menu
 wait 600
-move 610 506
+move 610 485
 wait 200
-move 610 525
+move 610 505
 wait 400
-move 680 525
+move 680 505
 wait 600
-move 752 645
+move 752 625
 wait 400
-click 752 645
+click 752 625
 expectsince desktop: paper asked, same off
 wait 1000
 shot paper_open
@@ -40,15 +40,15 @@ logmark
 click 600 560 1
 expectsince document: menu
 wait 600
-move 610 506
+move 610 485
 wait 200
-move 610 525
+move 610 505
 wait 400
-move 680 525
+move 680 505
 wait 600
-move 752 645
+move 752 625
 wait 400
-click 752 645
+click 752 625
 expectsince desktop: paper asked, same off
 wait 1000
 click 770 781
@@ -67,15 +67,15 @@ logmark
 click 600 560 1
 expectsince document: menu
 wait 600
-move 610 506
+move 610 485
 wait 200
-move 610 525
+move 610 505
 wait 400
-move 680 525
+move 680 505
 wait 600
-move 752 645
+move 752 625
 wait 400
-click 752 645
+click 752 625
 expectsince desktop: paper asked, same on
 wait 1000
 shot paper_again

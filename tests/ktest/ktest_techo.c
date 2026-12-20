@@ -863,6 +863,118 @@ out:
 	Kfree(m);
 }
 
+/* ---------------------------------------------------------------- past the old limits */
+
+LOCAL void *grow( void *p, SZ size )
+{
+	return Krealloc(p, (size_t)size);
+}
+
+/*
+ * A day of 40 rows, each 3000 bytes (past the 512 of a field and the 40
+ * rows 印刷 wrote), a person whose メモ1 is 6000 bytes (past a paragraph of
+ * 5120), 3000 lines of 休日 (past 1024), 2600 of them dates (past 512):
+ * read, written and read back whole; found by a word at their ends.
+ */
+#define MANY_ROWS	40
+#define ROW_LEN		3000
+#define MEMO_LEN	6000
+#define HOL_LINES	3000
+
+LOCAL void test_many( void )
+{
+	TCDB	*db = Kmalloc(sizeof(TCDB)), *rd = Kmalloc(sizeof(TCDB));
+	CTBUF	b, w;
+	INT	i, k, n, bad = 0;
+	CONST UB *r[MANY_ROWS + 2];
+
+	KT_ASSERT(db != NULL && rd != NULL);
+	if ( db == NULL || rd == NULL ) return;
+	tc_init(db);
+	tc_init(rd);
+	ct_buf_grow(&b, 64 * 1024, grow);
+	ct_put(&b, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<document>\n<p><tab-format/>");
+	for ( i = 0; i < MANY_ROWS; i++ ) {
+		if ( i > 0 ) ct_put(&b, "<p>");
+		ct_put(&b, "2026/11/23<tab/>");
+		ct_num(&b, i);
+		for ( k = 0; k < ROW_LEN - 8; k++ ) ct_put(&b, ( k % 50 == 49 ) ? " " : "あ");
+		ct_put(&b, "おわり");
+		ct_num(&b, i);
+		ct_put(&b, "</p>\n");
+	}
+	ct_put(&b, "<p><tab-format/>ながい<tab/><tab/><tab/><tab/><tab/>長井 太郎<tab/><tab/><tab/>");
+	for ( k = 0; k < MEMO_LEN; k++ ) ct_put(&b, "m");
+	ct_put(&b, "メモのおわり</p>\n<p><tab-format/>");
+	for ( i = 0; i < HOL_LINES; i++ ) {
+		if ( i > 0 ) ct_put(&b, "<p>");
+		if ( i < 400 ) {
+			ct_put(&b, "注");
+			ct_num(&b, i);
+		} else {
+			/* 2600 dates: one a day from 2030/1/1 on, as "Y/M/D" */
+			INT	day = tc_day_add(20300101, i - 400), y, m, d;
+
+			tc_day_split(day, &y, &m, &d);
+			ct_num(&b, y);
+			ct_put(&b, "/");
+			ct_num(&b, m);
+			ct_put(&b, "/");
+			ct_num(&b, d);
+		}
+		ct_put(&b, "</p>\n");
+	}
+	ct_put(&b, "<p><tab-format/></p>\n</document>\n</tad>\n");
+	KT_ASSERT(!b.fail);
+	if ( b.fail ) goto out;
+	KT_ASSERT_ER(tc_read(db, b.p, b.n), E_OK);
+	n = tc_plans(db, 20261123, r, MANY_ROWS + 2);
+	KT_ASSERT_EQ(n, MANY_ROWS);
+	for ( i = 0; i < n && i < MANY_ROWS; i++ ) {
+		if ( s_len(r[i]) < ( ROW_LEN - 8 ) * 2 ) bad++;	/* letters of 3 bytes, a space of 1 every 50 */
+	}
+	KT_ASSERT_EQ(bad, 0);
+	KT_ASSERT_EQ(db->nhl, HOL_LINES);
+	KT_ASSERT_EQ(db->nr, HOL_LINES - 400);
+	/* the last date read as a rule, and the day after it none */
+	{
+		INT	last = tc_day_add(20300101, HOL_LINES - 401), y, m, d;
+
+		tc_day_split(last, &y, &m, &d);
+		KT_ASSERT(tc_holiday(db, y, m, d));
+		tc_day_split(tc_day_add(last, 1), &y, &m, &d);
+		KT_ASSERT(!tc_holiday(db, y, m, d));
+	}
+	/* found by the words at the ends, past where a search looked before */
+	KT_ASSERT_EQ(tc_find_plan(db, TC_DAY_FIRST - 1, (CONST UB *)"おわり39"), 20261123);
+	KT_ASSERT(tc_find_addr(db, 0, (CONST UB *)"メモ:メモのおわり") >= 0);
+	KT_ASSERT_EQ(s_len(tc_addr_get(db, 0, TC_F_MEMO1)), MEMO_LEN + 18);
+	/* written and read back, nothing cut */
+	ct_buf_grow(&w, 64 * 1024, grow);
+	KT_ASSERT_ER(tc_write(db, &w, (CONST UB *)"多数"), E_OK);
+	KT_ASSERT(!w.fail);
+	if ( !w.fail ) {
+		KT_ASSERT_ER(tc_read(rd, w.p, w.n), E_OK);
+		KT_ASSERT_EQ(tc_plans(rd, 20261123, r, MANY_ROWS + 2), MANY_ROWS);
+		KT_ASSERT(s_len(r[MANY_ROWS - 1]) == s_len(db->p[MANY_ROWS - 1].text));
+		KT_ASSERT_EQ(s_len(tc_addr_get(rd, 0, TC_F_MEMO1)), MEMO_LEN + 18);
+		KT_ASSERT(rd->nhl == HOL_LINES && rd->nr == HOL_LINES - 400);
+	}
+	if ( w.p != NULL ) Kfree(w.p);
+	/* 印刷 of the day: every row */
+	ct_buf_grow(&w, 64 * 1024, grow);
+	KT_ASSERT_ER(tc_print_plans(db, &w, 20261123), E_OK);
+	KT_ASSERT(!w.fail && holds(w.p, w.n, "おわり0") && holds(w.p, w.n, "おわり39"));
+	if ( w.p != NULL ) Kfree(w.p);
+	tm_printf((UB *)"  record %d bytes: %d rows, %d holiday lines, %d dates\n", b.n, db->np, db->nhl, db->nr);
+out:
+	if ( b.p != NULL ) Kfree(b.p);
+	tc_clear(db);
+	tc_clear(rd);
+	Kfree(db);
+	Kfree(rd);
+}
+
 EXPORT void ktest_techo( void )
 {
 	tm_printf((UB *)"\n[techo] 電子手帳 (design 11.23)\n");
@@ -875,6 +987,7 @@ EXPORT void ktest_techo( void )
 	KT_RUN(test_search);
 	KT_RUN(test_print);
 	KT_RUN(test_template);
+	KT_RUN(test_many);
 	KT_RUN_SCREEN(test_program);
 	KT_RUN_SCREEN(test_places);
 	if ( meta0 != NULL ) {

@@ -67,6 +67,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <ts/ob.h>
+#include <ts/gpuapp.h>
 
 extern "C" {
 ER	dt_gettime( int64_t *p_t );
@@ -305,6 +306,36 @@ static bool timed_wait()
 	long ms = ( t1.tv_sec - t0.tv_sec ) * 1000 + ( t1.tv_nsec - t0.tv_nsec ) / 1000000;
 	std::printf("cxxprog: timed wait %ld ms\n", ms);
 	return r == ETIMEDOUT && ms >= 45 && ms < 2000;
+}
+
+/*
+ * std::condition_variable::wait_for: the deadline is taken on
+ * std::chrono::steady_clock and handed to pthread_cond_clockwait as a
+ * CLOCK_MONOTONIC time, so the two clocks must be one. They are compared
+ * first; a steady_clock far from CLOCK_MONOTONIC would make the wait
+ * last until a time that does not come.
+ */
+static bool cv_wait_for()
+{
+	struct timespec	t0, t1;
+	long long	mono, steady;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	steady = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
+	mono = (long long)t0.tv_sec * 1000 + t0.tv_nsec / 1000000;
+	std::printf("cxxprog: steady_clock %lld ms, CLOCK_MONOTONIC %lld ms\n", steady, mono);
+	if ( steady - mono > 1000 || mono - steady > 1000 ) return false;
+
+	std::mutex			m;
+	std::condition_variable		cv;
+	std::unique_lock<std::mutex>	lk(m);
+	bool r = cv.wait_for(lk, std::chrono::milliseconds(50), [] { return false; });
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+
+	long ms = ( t1.tv_sec - t0.tv_sec ) * 1000 + ( t1.tv_nsec - t0.tv_nsec ) / 1000000;
+	std::printf("cxxprog: condition_variable::wait_for %ld ms\n", ms);
+	return !r && ms >= 45 && ms < 2000;
 }
 
 static bool detached_and_sem()
@@ -1249,6 +1280,7 @@ ssize_t	getrandom( void *buf, size_t len, unsigned int flags );
 #define SBX_NETWORK	( SBX_ALL & ~( SBX_OBJ | SBX_NET ) )
 
 static const TS_UUID	sbx_rnd = OB_UUID_RANDOM_INIT;	/* 乱数, a device object */
+static const TS_UUID	sbx_inp = OB_UUID_INPUT_INIT;	/* 入力, a device object */
 
 static void *sbx_thread( void *a )
 {
@@ -1411,7 +1443,11 @@ static int sbx_network( void )
 	if ( s < 0 ) return 57;
 	close(s);
 	/* but no device's object, nor the GPU, the windows, or another process */
-	if ( ob_opn_obj(&sbx_rnd, OB_OP_READ) != E_OACV ) return 58;
+	if ( ob_opn_obj(&sbx_inp, OB_OP_READ) != E_OACV ) return 58;
+	/* random bytes are no device's: 乱数 is opened to be read by a child born restricted */
+	k = ob_opn_obj(&sbx_rnd, OB_OP_READ);
+	if ( k <= 0 ) return 59;
+	ob_cls_obj(k);
 	(void)ck;
 	if ( gp_opn_gpu() != E_OACV ) return 60;
 	if ( us_lst_dev(nullptr, 0) != E_OACV ) return 61;
@@ -1427,6 +1463,60 @@ static int sbx_network( void )
 		if ( ob_cre_obj(&cr, &u) != E_OACV ) return 63;
 	}
 	std::printf("cxxprog: sbx: network: store and sockets open, devices, GPU, processes refused ok\n");
+	std::fflush(stdout);
+	return 0;
+}
+
+/*
+ * "sbx g": the set of the browser's GPU process, refusing. The GPU's
+ * calls work; a BO of its own context is made an object with no name
+ * (ob_cre_key) and given another key of its own (ob_dup_key), as the
+ * GPU process does for the windows' buffers; making it by ob_cre_obj or
+ * opening it by its UUID is refused, as are the devices and the network.
+ */
+static int sbx_gpu( void )
+{
+	T_OBGBMAKE	mk;
+	T_OBCRE		cr;
+	T_GPBO		bo;
+	TS_UUID		u, u2;
+	ID		k = 0, k2, kx = 0;
+	INT		ctx;
+	int		s;
+
+	if ( ts_sandbox_enter(SBX_ALL & ~SBX_GPU, SBX_REFUSE) != 0 ) return 70;
+	if ( ts_get_sbx() != ( ( SBX_ALL & ~SBX_GPU ) | ( SBX_REFUSE << 16 ) ) ) return 71;
+	ctx = gp_opn_gpu();
+	if ( ctx <= 0 ) return 72;
+	if ( gp_cre_bo(ctx, 4096, GPU_BO_NOGPU, &bo) < E_OK ) return 73;
+	std::memset(&mk, 0, sizeof(mk));
+	mk.ctx = ctx;
+	mk.handle = bo.handle;
+	std::memset(&cr, 0, sizeof(cr));
+	cr.type = OB_T_STORAGE;
+	cr.sub = OB_S_GPUBO;
+	cr.arg = &mk;
+	cr.argsz = sizeof(mk);
+	if ( ob_cre_obj(&cr, &u2) != E_OACV ) return 74;
+	if ( ob_cre_key(&cr, OB_OP_R, &k, &u) < E_OK || k <= 0 ) return 75;
+	if ( ob_opn_obj(&u, OB_OP_R) != E_OACV ) return 76;
+	k2 = ob_dup_key(k, OB_OP_R, ts_get_pid());
+	if ( k2 <= 0 ) return 77;
+	ob_cls_obj(k2);
+	/* a name or flags are not for an object with no name */
+	cr.name = (const UB *)"bo";
+	if ( ob_cre_key(&cr, OB_OP_R, &kx, nullptr) != E_PAR ) return 78;
+	cr.name = nullptr;
+	cr.flags = OB_F_TRANSIENT;
+	if ( ob_cre_key(&cr, OB_OP_R, &kx, nullptr) != E_PAR ) return 79;
+	if ( ob_opn_obj(&sbx_rnd, OB_OP_READ) != E_OACV ) return 80;
+	errno = 0;
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	if ( s >= 0 || errno != EPERM ) return 81;
+	ob_cls_obj(k);
+	(void)gp_del_bo(ctx, bo.handle);
+	(void)gp_cls_gpu(ctx);
+	std::printf("cxxprog: sbx: gpu: the GPU's calls and a BO's object with no name ok; by UUID, devices, network refused ok\n");
 	std::fflush(stdout);
 	return 0;
 }
@@ -1539,6 +1629,7 @@ static int sbx_mode( const char *mode )
 	case 'k':	return sbx_end();
 	case 'p':	return sbx_parent();
 	case 'q':	return sbx_child();
+	case 'g':	return sbx_gpu();
 	default:	return 99;
 	}
 }
@@ -1572,7 +1663,7 @@ static int run_prc_mode( const char *mode )
  * only): an INT3, which must end the process as a breakpoint. Those
  * between processes (run_prc_mode): "shma", "shmb", "shmc" share memory,
  * "pdp" is a parent whose children end with it, "wait" one of them;
- * "sbx r", "sbx n", "sbx k", "sbx p" (and its child "sbx q") are
+ * "sbx r", "sbx n", "sbx k", "sbx g", "sbx p" (and its child "sbx q") are
  * restricted (sbx_mode).
  */
 static int run_mode( const char *mode )
@@ -1852,6 +1943,7 @@ int main()
 
 	STEP(13, "pthreads", pthreads_work());
 	STEP(14, "timed wait", timed_wait());
+	STEP(23, "condition_variable wait_for", cv_wait_for());
 	STEP(15, "detached threads", detached_and_sem());
 	STEP(21, "mutex ended after its unlock", mutex_ended());
 	STEP(22, "waits racing", waits_racing());

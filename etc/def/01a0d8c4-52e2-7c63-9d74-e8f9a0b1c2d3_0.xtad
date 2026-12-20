@@ -2,5 +2,6 @@
 <document>
 <p>ウインドウ一覧</p>
 <p>画面のウインドウを手前から順に、それぞれが見せる実身の仮身として、ウインドウの題名で一覧する小物。仮身を開くと、そのウインドウが前に出る。プロセスとして動く(application/systool/wl_main.c)。</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-52e2-7c91-acbc-21ecbefa6d13" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -146,6 +146,10 @@ Inline void knl_setup_stacd( TCB *tcb, INT stacd )
 {
 	SStackFrame	*ssp = tcb->tskctxb.ssp;
 
+	if ( tcb->tskctxb.uframe != 0 ) {
+		tcb->tskctxb.uframe = 0;	/* every register as knl_tsk_set_uframe set it */
+		return;
+	}
 	ssp->rdi = (UD)(BINT)stacd;
 	ssp->rsi = (UD)(UBINT)tcb->exinf;
 }

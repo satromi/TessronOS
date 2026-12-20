@@ -176,7 +176,7 @@ LOCAL T_WMPART *add( T_WMPANEL *def, UW type, INT num, INT l, INT t, INT w, INT 
 LOCAL T_WMPANEL *panel_def( UW col, CONST BOOL *same )
 {
 	LOCAL CONST char * CONST forms[3] = { "RGB", "HSL", "HEX" };
-	T_WMPANEL	*def = dt_pn_new(POP_W - 2 * DT_PN_IN, POP_H + ( ( same != NULL ) ? SAME_H : 0 ) - 2 * DT_PN_IN);
+	T_WMPANEL	*def = dt_pn_new(DT_PNL_COLOUR, POP_W - 2 * DT_PN_IN, POP_H + ( ( same != NULL ) ? SAME_H : 0 ) - 2 * DT_PN_IN);
 	T_WMPART	*pt;
 	INT		k;
 
@@ -346,14 +346,16 @@ LOCAL BOOL drop_take( UW *p_col )
 {
 	T_WMEV		ev;
 	T_DPRECT	r;
-	UINT		was = wm_pointer_kind(), btn;
+	UINT		was = wm_pointer_kind(), btn, taken;
 	INT		x = 0, y = 0;
 	UW		px = 0;
 	BOOL		got = FALSE;
 
 	(void)wm_set_pointer(WM_PT_PICK);
 	wm_update();
+	taken = wm_input_grab(WM_GRAB_ALL);	/* a press on any window picks its colour */
 	while ( !dt_stopping() ) {
+		dt_requests_short();	/* what programs ask that needs no answer of the person's */
 		if ( wm_read_event(&ev, 2000) < E_OK ) {
 			continue;
 		}
@@ -369,6 +371,7 @@ LOCAL BOOL drop_take( UW *p_col )
 			break;
 		}
 	}
+	(void)wm_input_grab(taken);
 	(void)wm_set_pointer(was);
 	wm_update();
 
@@ -415,6 +418,7 @@ LOCAL BOOL pick_at( INT owner, UW *io, INT x, INT y, BOOL *p_same )
 	UW		col = *io & 0x00FFFFFFU, c, prev;
 	INT		pid, wid, was = wm_focused(), form = FORM_RGB;
 	INT		h = 0, s = 0, v = 0, k, n, hh;
+	UINT		taken;
 
 	def = panel_def(col, p_same);
 	if ( def == NULL ) {
@@ -431,12 +435,15 @@ LOCAL BOOL pick_at( INT owner, UW *io, INT x, INT y, BOOL *p_same )
 	form_show(pid, form);
 	panel_show(pid, form, FALSE, col, h, s, v);
 	wm_update();
+	/* the keys are the pop-up's whichever window holds them, and a press elsewhere puts it away */
+	taken = wm_input_grab(WM_GRAB_SEE | WM_GRAB_KEYS);
 
 	while ( ans == WM_ANS_NONE ) {
 		if ( dt_stopping() ) {
 			ans = WM_ANS_CANCEL;
 			break;
 		}
+		dt_requests_short();	/* what programs ask that needs no answer of the person's */
 		if ( wm_read_event(&ev, 2000) < E_OK ) {
 			continue;
 		}
@@ -508,6 +515,7 @@ LOCAL BOOL pick_at( INT owner, UW *io, INT x, INT y, BOOL *p_same )
 		same_off(pid, p_same, prev, col);
 		wm_update();
 	}
+	(void)wm_input_grab(taken);
 	if ( p_same != NULL && wm_panel_get(pid, CP_SAME, &n) >= E_OK ) {
 		*p_same = (BOOL)( n != 0 );
 	}

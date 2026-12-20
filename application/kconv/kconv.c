@@ -28,15 +28,23 @@
  *
  *	The engine's C library stands on the tsmozc_host_* functions here:
  *	memory from a region of its own, the clock, and files. The files
- *	are objects: the profile directory the engine names is the 学習箱,
- *	and each file in it an object the box links to (design 18.20).
+ *	are objects: the profile directory the engine names is the 学習箱
+ *	of the person at the machine, in their own object in USERS (kc_box),
+ *	and each file in it an object the box links to (design 18.20). When
+ *	someone else comes to the machine, what was learnt is written to the
+ *	box of the one before and the engine reads the new one's.
  *
- *	The words the person registered (ユーザ辞書, SYSDEF_DICT_USER,
- *	ts/udic.h) are read when the converter starts and again whenever
- *	their object is written, which 単語登録 does: the romaji converter
- *	offers them for a reading typed whole, and mozc is given them as its
- *	user dictionary (design 11.16). While someone is logged in they are
- *	that person's own (kw_person); else those of 利用者, SYSDEF_DICT_USER.
+ *	The words the person registered (ユーザ辞書, ts/udic.h) are read when
+ *	the converter starts and again whenever their object is written,
+ *	which 単語登録 does: the romaji converter offers them for a reading
+ *	typed whole, and mozc is given them as its user dictionary (design
+ *	11.16). They are the ones in the own object in USERS of the person
+ *	at the machine, nobody's on the screens of the login and the lock (kw_person).
+ *
+ *	The same object keeps the person's settings of the conversion
+ *	(UD_REC_CONF, which ユーザ環境設定's かな漢字変換設定 writes): they
+ *	are read as mozc starts and again whenever the record is written,
+ *	and handed to mozc as they are (tsmozc_config).
  */
 
 #include <sys/machine.h>
@@ -52,12 +60,14 @@
 #include <ts/keymap.h>
 #include <ts/hid.h>
 #include <ts/udic.h>
+#include <ts/sysnote.h>
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- the user's words */
 
 /*
- * The user dictionary's text, read whole; kw_sem keeps a look-up from
- * meeting the text being replaced.
+ * The user dictionary's text, read whole; kw_sem (a mutex, TA_INHERIT) keeps a look-up
+ * from meeting the text being replaced.
  */
 LOCAL UB	*kw_text = NULL;
 LOCAL INT	kw_len = 0;
@@ -65,210 +75,95 @@ LOCAL ID	kw_sem = 0;
 
 LOCAL void kw_lock( void )
 {
-	if ( kw_sem > 0 ) (void)tk_wai_sem(kw_sem, 1, TMO_FEVR);
+	if ( kw_sem > 0 ) (void)tk_loc_mtx(kw_sem, TMO_FEVR);
 }
 
 LOCAL void kw_unlock( void )
 {
-	if ( kw_sem > 0 ) (void)tk_sig_sem(kw_sem, 1);
+	if ( kw_sem > 0 ) (void)tk_unl_mtx(kw_sem);
 }
 
 /*
- * Whose words they are: a person logged in has a dictionary of their own,
- * their object linked from 辞書箱, told by its owner and by what its
- * metadata says it is (tessronos.userdic). The person cannot link from
- * the box, so it is made here the first time they log in. It starts with
- * the words of the dictionary there has been, so that nobody's words are
- * lost by logging in; that one is left as it is, for 利用者.
+ * The person whose words are typed with: the owner of the active session,
+ * the system's while none is. Set when the sessions change, in the task
+ * that switched them (kw_ses), so that the words are looked for in the
+ * new person's object at once; the watcher (kw_watch) then reads them
+ * and has the engine follow.
  */
-#define KW_META_ROOM	4096
-#define KW_NOTE		"<tad version=\"1.0\" encoding=\"UTF-8\">\n<document>\n<p>" \
-			"単語登録で登録した単語です。持ち主だけが読み書きできます。" \
-			"</p>\n</document>\n</tad>\n"
+LOCAL TS_UUID	kw_who;
+LOCAL volatile BOOL kw_who_ok = FALSE;
+
+LOCAL void kw_front( TS_UUID *u )
+{
+	CONST T_OBCRD	*c;
+
+	kw_lock();
+	if ( kw_who_ok ) {
+		*u = kw_who;
+		kw_unlock();
+		return;
+	}
+	kw_unlock();
+	c = knl_ses_crd(knl_ses_front());
+	*u = ( c != NULL ) ? c->user : ob_user_system;
+}
+
+LOCAL void kw_front_put( CONST TS_UUID *u )
+{
+	kw_lock();
+	kw_who = *u;
+	kw_who_ok = TRUE;
+	kw_unlock();
+}
 
 LOCAL BOOL kw_same( CONST TS_UUID *a, CONST TS_UUID *b )
 {
 	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
 }
 
-/* Whether the n bytes at a and b are the same */
-LOCAL BOOL kw_bytes( CONST UB *a, CONST char *b, INT n )
+/* The size of an object's record recno, or -1 when it has none */
+LOCAL SZ kw_rec_size_of( ID key, INT recno )
 {
-	INT	i;
-
-	for ( i = 0; i < n; i++ ) {
-		if ( a[i] != (UB)b[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
-/* Whether u is user's dictionary */
-LOCAL BOOL kw_is_of( CONST TS_UUID *u, CONST TS_UUID *user )
-{
-	UB	pbuf[OB_PRT_SIZE(16, 4)];
-	T_OBPRT	*prt = (T_OBPRT *)pbuf;
-	UB	*meta;
-	SZ	asz = 0;
-	ID	key;
-	BOOL	yes = FALSE;
-
-	if ( ob_get_prt(u, prt, sizeof(pbuf), &asz) < E_OK || !kw_same(&prt->owner, user) ) {
-		return FALSE;
-	}
-	key = ob_opn_obj(u, OB_OP_ATRRD);
-	if ( key <= 0 ) {
-		return FALSE;
-	}
-	meta = (UB *)Kmalloc(KW_META_ROOM);
-	if ( meta != NULL && ob_get_atr(key, meta, KW_META_ROOM - 1, &asz) >= E_OK ) {
-		SZ	i;
-		static CONST char	mark[] = "\"userdic\"";
-		INT			n = (INT)sizeof(mark) - 1;
-
-		for ( i = 0; !yes && i + n <= asz; i++ ) {
-			yes = kw_bytes(meta + i, mark, n);
-		}
-	}
-	if ( meta != NULL ) Kfree(meta);
-	(void)ob_cls_obj(key);
-	return yes;
-}
-
-/* The size of an object's record 1: what the dictionary holds, whatever it is */
-LOCAL SZ kw_rec_size( ID key )
-{
-	T_OBREC	rec[4];
+	T_OBREC	rec[8];
 	INT	cnt = 0, i;
-	SZ	size = 0;
+	SZ	size = -1;
 
-	if ( ob_lst_rec(key, rec, 4, &cnt) >= E_OK ) {
-		for ( i = 0; i < cnt && i < 4; i++ ) {
-			if ( rec[i].recno == 1 ) size = (SZ)rec[i].size;
+	if ( ob_lst_rec(key, rec, 8, &cnt) >= E_OK ) {
+		for ( i = 0; i < cnt && i < 8; i++ ) {
+			if ( rec[i].recno == recno ) size = (SZ)rec[i].size;
 		}
 	}
 	return size;
 }
 
-/* The words the dictionary there has been holds, put in the new one's record */
-LOCAL ER kw_copy_words( ID to, INT recno )
+/* The size of an object's record 1: what the dictionary holds, whatever it is */
+LOCAL SZ kw_rec_size( ID key )
 {
-	TS_UUID	u;
-	UB	*t;
-	SZ	asz = 0, size;
-	ID	key;
-	ER	er = E_OK;
+	SZ	size = kw_rec_size_of(key, UD_REC_WORDS);
 
-	if ( ts_str_to_uuid(SYSDEF_DICT_USER, &u) < E_OK ) {
-		return E_OK;
-	}
-	key = ob_opn_obj(&u, OB_OP_R);
-	if ( key <= 0 ) {
-		return E_OK;			/* none: it starts with no words */
-	}
-	size = kw_rec_size(key);
-	if ( size > 0 ) {
-		t = (UB *)Kmalloc(size);
-		if ( t == NULL ) {
-			er = E_NOMEM;
-		} else if ( ob_rea_rec(key, 1, 0, t, size, &asz) >= E_OK && asz > 0 ) {
-			SZ	wr = 0;
-
-			er = ob_wri_rec(to, recno, 0, t, ( asz > size ) ? size : asz, &wr);
-		}
-		if ( t != NULL ) Kfree(t);
-	}
-	(void)ob_cls_obj(key);
-	return er;
-}
-
-/* user's dictionary made, theirs alone, and linked from 辞書箱 */
-LOCAL ER kw_make( CONST T_OBCRD *crd, CONST TS_UUID *box, TS_UUID *p_u )
-{
-	static CONST char meta[] =
-		"{\"name\":\"ユーザ辞書(個人)\",\"relationship\":[],\"linktype\":false,\"refCount\":0,"
-		"\"recordCount\":2,\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":{},"
-		"\"tessronos\":{\"userdic\":true,"
-		"\"records\":[{\"n\":0,\"rt\":1},{\"n\":1,\"rt\":15}]}}";
-	T_OBPRT	prt;
-	T_OBCRE	cr;
-	INT	recno = -1;
-	SZ	asz = 0;
-	ID	key;
-	ER	er;
-
-	knl_memset(&prt, 0, sizeof(prt));
-	prt.owner = crd->user;
-	if ( crd->ngrp > 0 ) prt.group = crd->grp[0];
-	prt.mode = 0600;
-	knl_memset(&cr, 0, sizeof(cr));
-	cr.type = OB_T_STORAGE;
-	cr.sub = OB_S_FILE;
-	cr.json = (CONST UB *)meta;
-	cr.jsonsz = (SZ)( sizeof(meta) - 1 );
-	cr.near = *box;
-	cr.prt = &prt;
-	er = ob_cre_obj(&cr, p_u);
-	if ( er < E_OK ) {
-		return er;
-	}
-	/* a new object filled record by record: nobody reads it half made */
-	key = ob_opn_obj(p_u, OB_OP_R | OB_OP_WRITE | OB_OP_RECORD | OB_O_EXCL);
-	er = ( key > 0 ) ? E_OK : ( key < 0 ) ? (ER)key : E_SYS;
-	if ( er >= E_OK ) er = ob_apd_rec(key, OB_RT_TAD, 0, &recno);
-	if ( er >= E_OK ) er = ob_wri_rec(key, recno, 0, KW_NOTE, (SZ)( sizeof(KW_NOTE) - 1 ), &asz);
-	if ( er >= E_OK ) er = ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno);
-	if ( er >= E_OK ) er = kw_copy_words(key, recno);
-	if ( key > 0 ) (void)ob_cls_obj(key);
-	if ( er >= E_OK ) er = om_obj_link_add(box, p_u);
-	if ( er < E_OK ) {
-		tm_printf((UB *)"kconv: a person's dictionary not made (%d)\n", (INT)er);
-		(void)ob_del_obj(p_u);
-	} else {
-		tm_printf((UB *)"kconv: a person's dictionary made\n");
-	}
-	return er;
+	return ( size > 0 ) ? size : 0;
 }
 
 /*
- * The dictionary of whoever is at the machine, into *u. Should anything
- * keep the person's from being found or made, those of 利用者 are used:
- * typing goes on, and the words are not lost.
+ * The dictionary of whoever is at the machine, into *u: the one in their
+ * own object in USERS (USRES_K_USERDIC), copied from 標準's the first
+ * time it is asked for; the words of 利用者 when nobody is logged in.
+ * Should USERS give none (a volume made before it), the machine's,
+ * SYSDEF_DICT_USER: typing goes on, and the words are not lost. The
+ * words (UD_REC_WORDS) and the settings (UD_REC_CONF) are both looked
+ * for here alone.
  */
 LOCAL ER kw_person( TS_UUID *u )
 {
-	CONST T_OBCRD	*crd = knl_ob_session_crd();
-	TS_UUID		box, *lk;
-	INT		cnt = 0, i;
-	ER		er = E_NOEXS;
+	TS_UUID	who;
 
-	/* the watcher and a reader may come here together: one makes it, and the other finds it */
-	kw_lock();
-	if ( crd != NULL && !kw_same(&crd->user, &ob_user_person)
-	  && ts_str_to_uuid(SYSDEF_DICT_BOX, &box) >= E_OK
-	  && ob_lst_lnk(&box, NULL, NULL, 0, &cnt) >= E_OK ) {
-		lk = ( cnt > 0 ) ? (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)cnt) : NULL;
-		if ( lk != NULL ) {
-			INT	got = 0;
-
-			if ( ob_lst_lnk(&box, NULL, lk, cnt, &got) >= E_OK ) {
-				for ( i = 0; i < got && i < cnt && er < E_OK; i++ ) {
-					if ( kw_is_of(&lk[i], &crd->user) ) {
-						*u = lk[i];
-						er = E_OK;
-					}
-				}
-			}
-			Kfree(lk);
-		}
-		if ( er < E_OK ) {
-			er = kw_make(crd, &box, u);
-		}
-		if ( er >= E_OK ) {
-			kw_unlock();
-			return E_OK;
-		}
+	kw_front(&who);
+	if ( kw_same(&who, &ob_user_system) ) {
+		return E_NOEXS;		/* the screens of the login and the lock: nobody's words (design 8.7.8) */
 	}
-	kw_unlock();
+	if ( knl_usres_find(&who, USRES_K_USERDIC, OB_USR_MAKE, u) >= E_OK ) {
+		return E_OK;
+	}
 	return ts_str_to_uuid(SYSDEF_DICT_USER, u);
 }
 
@@ -312,6 +207,46 @@ LOCAL UB *kw_read( INT *p_len )
 	return t;
 }
 
+#if USE_MOZC
+/*
+ * The person's settings (UD_REC_CONF of their dictionary object), read
+ * whole into memory taken for them; NULL when the object or the record
+ * is not there, which is the engine's defaults.
+ */
+LOCAL UB *kw_conf_read( INT *p_len )
+{
+	TS_UUID	u;
+	UB	*t = NULL;
+	SZ	size, asz = 0;
+	D	at = 0;
+	ID	key;
+
+	*p_len = 0;
+	if ( kw_person(&u) < E_OK ) {
+		return NULL;
+	}
+	key = ob_opn_obj(&u, OB_OP_R);
+	if ( key <= 0 ) {
+		return NULL;
+	}
+	size = kw_rec_size_of(key, UD_REC_CONF);
+	if ( size >= 0 ) {
+		t = (UB *)Kmalloc(size + 1);
+	}
+	while ( t != NULL && at < (D)size ) {
+		if ( ob_rea_rec(key, UD_REC_CONF, at, t + at, size - at, &asz) < E_OK || asz <= 0 ) break;
+		at += asz;
+	}
+	ob_cls_obj(key);
+	if ( t == NULL ) {
+		return NULL;
+	}
+	t[at] = 0;
+	*p_len = (INT)at;
+	return t;
+}
+#endif
+
 /* The words read again, in place of those there were */
 LOCAL void kw_load( void )
 {
@@ -332,7 +267,7 @@ LOCAL void kw_load( void )
 	if ( old != NULL ) {
 		Kfree(old);
 	}
-	tm_printf((UB *)"kconv: user dictionary read (%d words)\n", ud_count(t, len));
+	DLOG(APP, (UB *)"kconv: user dictionary read (%d words)\n", ud_count(t, len));
 }
 
 #if USE_MOZC
@@ -357,25 +292,42 @@ LOCAL UB *kw_engine( INT *p_n )
 
 /* ---------------------------------------------------------------- the romaji converter */
 
-#define RK_SESS		8
-#define RK_TEXT		256
-#define RK_CAND		9		/* a reading's candidates: the list shows nine */
+/*
+ * The composition and what is committed with it go out in one T_KCOUT,
+ * whose text holds TSMOZC_TEXT_MAX bytes: the kana kept is no more than
+ * leaves room for what one key adds (RK_STEP: up to four romaji settled
+ * as kana of two letters each), and when a key would go past it the kana
+ * so far is committed first, so nothing typed is lost. A candidate is
+ * committed alone, so it may be as long as leaves room for what the key
+ * that committed it adds.
+ */
+#define RK_STEP		32
+#define RK_KANA		( TSMOZC_TEXT_MAX - 1 - 2 * RK_STEP )
+#define RK_PAGE		9		/* candidates a page of the list shows: keys 1 to 9 choose */
 
 typedef struct {
 	BOOL	used;
-	UB	kana[RK_TEXT];		/* the kana made so far */
+	UB	kana[TSMOZC_TEXT_MAX];	/* the kana made so far, nk of RK_KANA at most */
 	INT	nk;
 	UB	roma[4];		/* romaji not yet a kana */
 	INT	nr;
 	BOOL	conv;			/* converted: a candidate is shown for the kana */
 	BOOL	listed;			/* ... and the list of them is shown */
 	INT	ncand, sel;
-	INT	coff[RK_CAND + 1];	/* where each candidate starts in cand */
+	INT	*coff;			/* where each candidate starts in cand, ncand + 1 of them; grown */
+	INT	coffcap;
 	UB	*cand;			/* the candidates' words, end to end; grown as they need */
 	INT	candcap;
 } RKSESS;
 
-LOCAL RKSESS	rk_sess[RK_SESS];
+/*
+ * The sessions, each made once and kept (its number is its place): the
+ * table grows by doubling, the one before left in place, so that rk_of
+ * reads it without the lock.
+ */
+LOCAL RKSESS	**volatile rk_sess = NULL;
+LOCAL volatile INT rk_nsess = 0;
+LOCAL INT	rk_cap = 0;
 
 typedef struct {
 	CONST char	*roma;
@@ -454,7 +406,8 @@ LOCAL void rk_put( RKSESS *s, CONST char *t )
 {
 	INT	i;
 
-	for ( i = 0; t[i] != 0 && s->nk < RK_TEXT - 8; i++ ) {
+	/* rk_key commits the kana before a key could go past RK_KANA: this stops only past the field */
+	for ( i = 0; t[i] != 0 && s->nk < TSMOZC_TEXT_MAX - 1; i++ ) {
 		s->kana[s->nk++] = (UB)t[i];
 	}
 }
@@ -593,8 +546,21 @@ LOCAL void rk_cand_add( RKSESS *s, CONST UB *w, INT n )
 	INT	k, i, at = s->coff[s->ncand];
 
 	/* the composition handed out holds TSMOZC_TEXT_MAX bytes: a longer word could not be committed whole */
-	if ( s->ncand >= RK_CAND || n <= 0 || n >= TSMOZC_TEXT_MAX ) {
+	if ( n <= 0 || n > RK_KANA ) {
 		return;
+	}
+	if ( s->ncand + 2 > s->coffcap ) {
+		INT	cap = ( s->coffcap > 0 ) ? s->coffcap * 2 : 16, *nc;
+
+		while ( cap < s->ncand + 2 ) cap *= 2;
+		nc = (INT *)Kmalloc(sizeof(INT) * (SZ)cap);
+		if ( nc == NULL ) {
+			return;
+		}
+		knl_memcpy(nc, s->coff, sizeof(INT) * (SZ)( s->ncand + 1 ));
+		Kfree(s->coff);
+		s->coff = nc;
+		s->coffcap = cap;
 	}
 	if ( at + n > s->candcap ) {
 		INT	cap = ( s->candcap > 0 ) ? s->candcap : 256;
@@ -629,24 +595,34 @@ LOCAL void rk_cand_add( RKSESS *s, CONST UB *w, INT n )
  */
 LOCAL BOOL rk_convert( RKSESS *s )
 {
-	UDENT	e[RK_CAND];
-	UB	y[RK_TEXT];
+	UDENT	*e = NULL;
+	UB	y[TSMOZC_TEXT_MAX];
 	INT	n, i;
 
 	if ( s->nk <= 0 ) {
 		return FALSE;
+	}
+	if ( s->coff == NULL ) {
+		s->coff = (INT *)Kmalloc(sizeof(INT) * 16);
+		if ( s->coff == NULL ) return FALSE;
+		s->coffcap = 16;
 	}
 	for ( i = 0; i < s->nk; i++ ) y[i] = s->kana[i];
 	ud_hira(y, s->nk);
 	s->ncand = 0;
 	s->coff[0] = 0;
 	kw_lock();
-	n = ( kw_text != NULL ) ? ud_lookup(kw_text, kw_len, y, s->nk, e, RK_CAND - 2) : 0;
-	if ( n > RK_CAND - 2 ) n = RK_CAND - 2;
+	/* every word the reading has: asked how many, then taken */
+	n = ( kw_text != NULL ) ? ud_lookup(kw_text, kw_len, y, s->nk, NULL, 0) : 0;
+	if ( n > 0 ) {
+		e = (UDENT *)Kmalloc(sizeof(UDENT) * (SZ)n);
+		n = ( e != NULL ) ? ud_lookup(kw_text, kw_len, y, s->nk, e, n) : 0;
+	}
 	for ( i = 0; i < n; i++ ) {
 		rk_cand_add(s, e[i].word, e[i].nword);	/* copied while the text cannot change */
 	}
 	kw_unlock();
+	if ( e != NULL ) Kfree(e);
 	if ( s->ncand == 0 ) {
 		return FALSE;
 	}
@@ -756,22 +732,53 @@ LOCAL BOOL rk_voice( RKSESS *s, BOOL half )
 
 LOCAL INT rk_open( void )
 {
-	INT	i;
+	RKSESS	**t, *s;
+	INT	i, cap;
 
-	for ( i = 0; i < RK_SESS; i++ ) {
-		if ( !rk_sess[i].used ) {
-			knl_memset(&rk_sess[i], 0, sizeof(rk_sess[i]));
-			rk_sess[i].used = TRUE;
+	kw_lock();
+	for ( i = 0; i < rk_nsess; i++ ) {
+		if ( !rk_sess[i]->used ) {
+			s = rk_sess[i];
+			knl_memset(s, 0, sizeof(*s));
+			s->used = TRUE;
+			kw_unlock();
 			return i + 1;
 		}
 	}
-	return E_LIMIT;
+	/* one more: the table doubled when it is full (the one before is not let go) */
+	t = rk_sess;
+	cap = rk_cap;
+	if ( rk_nsess >= rk_cap ) {
+		cap = ( rk_cap > 0 ) ? rk_cap * 2 : 8;
+		t = (RKSESS **)Kcalloc((SZ)cap, sizeof(RKSESS *));
+		if ( t == NULL ) {
+			kw_unlock();
+			return E_NOMEM;
+		}
+		for ( i = 0; i < rk_nsess; i++ ) t[i] = rk_sess[i];
+	}
+	s = (RKSESS *)Kcalloc(1, sizeof(RKSESS));
+	if ( s == NULL ) {
+		if ( t != rk_sess ) Kfree(t);
+		kw_unlock();
+		return E_NOMEM;
+	}
+	s->used = TRUE;
+	t[rk_nsess] = s;
+	rk_sess = t;
+	rk_cap = cap;
+	rk_nsess++;
+	i = rk_nsess;
+	kw_unlock();
+	return i;
 }
 
 LOCAL RKSESS *rk_of( INT kid )
 {
-	return ( kid >= 1 && kid <= RK_SESS && rk_sess[kid - 1].used )
-	       ? &rk_sess[kid - 1] : NULL;
+	INT	n = rk_nsess;
+	RKSESS	**t = rk_sess;
+
+	return ( t != NULL && kid >= 1 && kid <= n && t[kid - 1]->used ) ? t[kid - 1] : NULL;
 }
 
 /*
@@ -820,9 +827,20 @@ LOCAL INT rk_conv_key( RKSESS *s, UINT code, T_KCOUT *out )
 	case TSMOZC_K_LIST_PREV:
 	case TSMOZC_K_LIST_NEXT:
 	case TSMOZC_K_PG_U:
-	case TSMOZC_K_PG_D:
+	case TSMOZC_K_PG_D: {
+		/* the page before or after, its first candidate chosen; the first and last pages go round */
+		INT	pages = ( s->ncand + RK_PAGE - 1 ) / RK_PAGE, pg = s->sel / RK_PAGE;
+
+		if ( s->listed && pages > 1 ) {
+			pg = ( code == TSMOZC_K_LIST_PREV || code == TSMOZC_K_PG_U ) ? ( pg + pages - 1 ) % pages
+										     : ( pg + 1 ) % pages;
+			s->sel = pg * RK_PAGE;
+			rk_out(s, out, NULL, 0);
+			return TSMOZC_CNV | TSMOZC_LIST | TSMOZC_LISTCHG;
+		}
 		rk_out(s, out, NULL, 0);
-		return s->listed ? TSMOZC_LIST : 0;	/* one page holds them all */
+		return s->listed ? TSMOZC_LIST : 0;
+	}
 	default:
 		return -1;
 	}
@@ -845,6 +863,15 @@ LOCAL INT rk_key( INT kid, UINT code, UINT stat, T_KCOUT *out )
 			return r;
 		}
 		nd = rk_fix(s, done);			/* typing on: what was shown is committed */
+	}
+	/*
+	 * A key that types, with the kana near as long as it is kept: the
+	 * kana so far committed first, the key starting what comes after
+	 */
+	if ( nd == 0 && s->nk + RK_STEP > RK_KANA
+	  && ( ( code > 0x20 && code < 0x7F ) || ( code != TSMOZC_K_SPACE && rk_tc_ucs(code) != 0 ) ) ) {
+		for ( nd = 0; nd < s->nk; nd++ ) done[nd] = s->kana[nd];
+		s->nk = 0;
 	}
 	also = ( nd > 0 ) ? TSMOZC_OUT : 0;
 	busy = (BOOL)( s->nk + s->nr > 0 );
@@ -902,7 +929,7 @@ LOCAL INT rk_key( INT kid, UINT code, UINT stat, T_KCOUT *out )
 	case TSMOZC_K_NL:
 	case TSMOZC_K_IEND: {
 		/* committed as it stands */
-		UB	all[RK_TEXT + 4];
+		UB	all[TSMOZC_TEXT_MAX];
 		INT	n = 0, i;
 
 		rk_settle(s);
@@ -941,12 +968,14 @@ LOCAL INT rk_key( INT kid, UINT code, UINT stat, T_KCOUT *out )
 LOCAL INT rk_list( INT kid, UB *buf, INT size, INT *p_count, INT *p_first, INT *p_total )
 {
 	RKSESS	*s = rk_of(kid);
-	INT	k, i, at = 0, n = 0;
+	INT	k, i, at = 0, n = 0, first;
 
 	if ( s == NULL || !s->conv || buf == NULL || size <= 0 ) {
 		return E_NOEXS;
 	}
-	for ( k = 0; k < s->ncand; k++ ) {
+	/* the page of RK_PAGE the one chosen is on */
+	first = s->sel - s->sel % RK_PAGE;
+	for ( k = first; k < s->ncand && k < first + RK_PAGE; k++ ) {
 		INT	len = s->coff[k + 1] - s->coff[k];
 
 		if ( at + len + 1 > size ) break;
@@ -955,7 +984,7 @@ LOCAL INT rk_list( INT kid, UB *buf, INT size, INT *p_count, INT *p_first, INT *
 		n++;
 	}
 	if ( p_count != NULL ) *p_count = n;
-	if ( p_first != NULL ) *p_first = 1;
+	if ( p_first != NULL ) *p_first = first + 1;
 	if ( p_total != NULL ) *p_total = s->ncand;
 	return s->sel + 1;
 }
@@ -985,7 +1014,15 @@ LOCAL INT rk_choose( INT kid, INT n, T_KCOUT *out )
 
 /*
  * The engine's task. A request is put in kc_req and the task woken; it
- * answers in the request and wakes the caller. Callers take turns.
+ * answers in the request and wakes the caller. Callers take turns. The
+ * request the engine works on is a job of its own (KCJOB), not the
+ * caller's: a caller that stops waiting leaves the job to the engine,
+ * which frees it when done, so that nothing is written to a caller's
+ * stack or buffers after it has returned. A job lives only while its
+ * caller holds the turn (kc_turn, a mutex): 強制終了 does not stop a
+ * task of the desktop that holds a mutex but cuts its wait for the
+ * answer (an event flag, kc_dflg), and the caller then gives the job up
+ * itself; so no job is left behind by a task stopped where it stood.
  */
 #define KC_STACK	( 8 * 1024 * 1024 )
 #define KC_HEAP_MB	256
@@ -1010,11 +1047,77 @@ typedef struct {
 #define OP_LIST		5
 #define OP_INPUT	6
 #define OP_WORDS	7
+#define OP_CONFIG	8
+#define OP_CLEAR	9
+#define OP_FOLLOW	10
+#define OP_FLUSH	11
 
+/*
+ * The settings and the clearing are the engine's from when it could be
+ * told them: an engine object made before has neither, and an image
+ * linked with it converts with the engine's defaults.
+ */
+IMPORT int tsmozc_config( const char *text, unsigned long size ) __attribute__((weak));
+IMPORT int tsmozc_clear( void ) __attribute__((weak));
+
+LOCAL TS_UUID		kc_lbox;			/* the 学習箱 the engine's files are in (kc_box) */
+LOCAL volatile BOOL	kc_lbox_ok = FALSE;
+/*
+ * Whose 学習箱 that is: the person the engine learnt for, changed only
+ * where what it learnt is written out (OP_FOLLOW), so that what one
+ * person taught it never goes to the box of the one after
+ */
+LOCAL TS_UUID		kc_lwho;
+LOCAL volatile BOOL	kc_lwho_ok = FALSE;
+
+/* The engine follows the person whose words are typed with: their box from the next file opened */
+LOCAL void kc_lwho_follow( void )
+{
+	kw_front(&kc_lwho);
+	kc_lwho_ok = TRUE;
+	kc_lbox_ok = FALSE;
+}
 LOCAL ID	kc_task = 0;
-LOCAL ID	kc_go, kc_done;		/* semaphores */
+LOCAL ID	kc_go;			/* a semaphore: a request put in kc_req */
+LOCAL ID	kc_dflg;		/* an event flag: bit 1, a job answered */
 LOCAL ID	kc_turn;		/* a mutex: one request at a time */
-LOCAL KCREQ	*kc_req;
+LOCAL KCREQ	*kc_req;		/* the request not yet taken by the engine, NULL none; under kc_jmtx */
+LOCAL KCREQ	*kc_cur = NULL;		/* the request the engine works on, NULL none */
+LOCAL ID	kc_jmtx;		/* a mutex (TA_INHERIT): kc_req, a job's done and gone */
+#if USE_KTEST
+EXPORT volatile BOOL	kc_test_hold = FALSE;	/* the tests: the engine holds the request it took, unanswered */
+#endif
+
+/*
+ * A request as the engine works on it: the caller's copied in, with
+ * room of its own for what the engine writes (q's pointers point here)
+ */
+typedef struct {
+	KCREQ	q;			/* first: the engine's KCREQ * is the job's */
+	T_KCOUT	out;
+	INT	v1, v2, v3;
+	BOOL	gone;			/* the caller stopped waiting: the engine frees the job */
+	UB	data[];			/* the caller's buf, copied */
+} KCJOB;
+
+/* The engine's answer to job r given: to its caller, or the job freed when the caller has gone */
+LOCAL void kc_finish( KCREQ *r )
+{
+	KCJOB	*j = (KCJOB *)r;
+
+	kc_cur = NULL;
+	tk_loc_mtx(kc_jmtx, TMO_FEVR);
+	if ( j->gone ) {
+		Kfree(j);
+		tk_unl_mtx(kc_jmtx);
+		DLOG(APP, (UB *)"kconv: a request given up on, freed as answered\n");
+		return;
+	}
+	r->done = TRUE;
+	tk_set_flg(kc_dflg, 1);
+	tk_unl_mtx(kc_jmtx);
+}
+
 LOCAL volatile BOOL	kc_up = FALSE;		/* the engine is made and running */
 LOCAL volatile BOOL	kc_gone = FALSE;	/* it could not be, or it stopped */
 
@@ -1080,16 +1183,22 @@ LOCAL void kc_serve( INT stacd, void *exinf )
 	}
 	dict = kc_dict(&dsize);
 	if ( dict == NULL ) {
-		tm_printf((UB *)"kconv: no dictionary for mozc\n");
+		DLOG(APP, (UB *)"kconv: no dictionary for mozc\n");
+		knl_sys_note(SN_WARN, "kconv.mozc", NULL, NULL, "かな漢字変換を使えません",
+			     "かな漢字変換の辞書が見つからないため、漢字に変換できません。\n"
+			     "ひらがなとカタカナは、これまでどおり入力できます。");
 		kc_gone = TRUE;
 		tk_ext_tsk();
 	}
 	if ( tsmozc_start(dict, (unsigned long)dsize) < 0 ) {
-		tm_printf((UB *)"kconv: mozc could not be started\n");
+		DLOG(APP, (UB *)"kconv: mozc could not be started\n");
+		knl_sys_note(SN_WARN, "kconv.mozc", NULL, NULL, "かな漢字変換を使えません",
+			     "かな漢字変換を起動できなかったため、漢字に変換できません。\n"
+			     "ひらがなとカタカナは、これまでどおり入力できます。");
 		kc_gone = TRUE;
 		tk_ext_tsk();
 	}
-	tm_printf((UB *)"kconv: mozc started (%s)\n", tsmozc_note());
+	DLOG(APP, (UB *)"kconv: mozc started (%s)\n", tsmozc_note());
 	/* the user's words, as its user dictionary */
 	{
 		UB	*w;
@@ -1101,10 +1210,20 @@ LOCAL void kc_serve( INT stacd, void *exinf )
 		w = kw_engine(&n);
 		if ( w != NULL ) {
 			if ( tsmozc_words((CONST char *)w, (unsigned long)n) < 0 ) {
-				tm_printf((UB *)"kconv: mozc did not take the user dictionary\n");
+				DLOG(APP, (UB *)"kconv: mozc did not take the user dictionary\n");
 			}
 			Kfree(w);
 		}
+	}
+	/* the person's settings */
+	if ( tsmozc_config != NULL ) {
+		UB	*c;
+		INT	n = 0;
+
+		c = kw_conf_read(&n);
+		(void)tsmozc_config(( c != NULL ) ? (CONST char *)c : "", (unsigned long)n);
+		DLOG(APP, (UB *)"kconv: settings given to mozc (%d bytes)\n", n);
+		if ( c != NULL ) Kfree(c);
 	}
 	kc_up = TRUE;
 
@@ -1114,7 +1233,19 @@ LOCAL void kc_serve( INT stacd, void *exinf )
 		if ( tk_wai_sem(kc_go, 1, TMO_FEVR) < E_OK ) {
 			continue;
 		}
+		tk_loc_mtx(kc_jmtx, TMO_FEVR);
 		r = kc_req;
+		kc_req = NULL;
+		kc_cur = r;
+		tk_unl_mtx(kc_jmtx);
+		if ( r == NULL ) {
+			continue;		/* withdrawn before it was taken */
+		}
+#if USE_KTEST
+		while ( kc_test_hold ) {
+			tk_dly_tsk(10);
+		}
+#endif
 		switch ( r->op ) {
 		case OP_OPEN:
 			r->ret = tsmozc_open(TSMOZC_M_ROMAN);
@@ -1139,43 +1270,147 @@ LOCAL void kc_serve( INT stacd, void *exinf )
 		case OP_WORDS:
 			r->ret = ( tsmozc_words((CONST char *)r->buf, (unsigned long)r->size) < 0 ) ? E_IO : E_OK;
 			break;
+		case OP_CONFIG:
+			r->ret = ( tsmozc_config == NULL ) ? E_NOSPT
+				 : ( tsmozc_config((CONST char *)r->buf, (unsigned long)r->size) < 0 ) ? E_IO : E_OK;
+			break;
+		case OP_CLEAR:
+			/* only what the engine learnt for the person who asks: their own 学習箱 (r->buf) */
+			if ( !kc_lwho_ok ) {
+				kw_front(&kc_lwho);
+				kc_lwho_ok = TRUE;
+			}
+			if ( kw_same(&kc_lwho, &ob_user_system) || !kw_same(&kc_lwho, (CONST TS_UUID *)r->buf) ) {
+				r->ret = E_BUSY;
+				break;
+			}
+			r->ret = ( tsmozc_clear == NULL ) ? E_NOSPT : ( tsmozc_clear() < 0 ) ? E_IO : E_OK;
+			break;
+		case OP_FOLLOW:
+			/*
+			 * What was learnt written to the box it came from. What the
+			 * engine holds of it in memory -- the history of the
+			 * predictions, of the segments and of the boundaries --
+			 * is let go next, with the box taken away first, so that
+			 * clearing writes nothing to anyone's: the new person's
+			 * box is not read into memory still holding the one
+			 * before's, and nothing of the one before's is written to
+			 * the new one's (a box with no history leaves the history
+			 * empty). The next file opened finds the new one's; the
+			 * engine reads them when it is given the words
+			 * (kc_words_reload), which follows this.
+			 */
+			tsmozc_flush();
+			kc_lwho = ob_user_system;
+			kc_lwho_ok = TRUE;
+			kc_lbox_ok = FALSE;
+			if ( tsmozc_clear != NULL ) (void)tsmozc_clear();
+			kc_lwho_follow();
+			r->ret = E_OK;
+			break;
+		case OP_FLUSH:
+			tsmozc_flush();
+			r->ret = E_OK;
+			break;
 		default:
 			r->ret = E_PAR;
 			break;
 		}
-		r->done = TRUE;
-		tk_sig_sem(kc_done, 1);
+		kc_finish(r);
 	}
 }
 
 /*
- * A request done by the engine's task: its answer. The turn is a mutex,
- * so that a caller stopped while it waits (the desktop's task, stopped
- * by 強制終了 to start the desktop again) does not keep it; the answer
- * to such a caller's request may still come, and is told from the one
- * asked for now by the request's own mark.
+ * A request done by the engine's task: its answer. The engine works on a
+ * copy (KCJOB), made, answered and freed while the caller holds the turn
+ * (kc_turn), and its results are copied back to r under kc_jmtx: a task
+ * of the desktop holding a mutex is not stopped by 強制終了, so the job
+ * is never left half handed back. A wait that ends unanswered -- the
+ * engine not answering in 10 seconds, or the wait cut (E_RLWAI, 強制終了
+ * starting the desktop again) -- withdraws a job the engine has not
+ * taken, or leaves one it has taken to it, which frees it if it ever
+ * answers. After 10 seconds the engine is not asked again.
  */
 LOCAL INT kc_call( KCREQ *r )
 {
+	KCJOB	*j;
+	SZ	len;
+	UINT	ptn;
+	ER	er;
+
 	if ( !kc_up ) {
 		return E_NOEXS;
 	}
+	len = ( r->buf == NULL ) ? 0 : ( r->op == OP_CLEAR ) ? (SZ)sizeof(TS_UUID)
+	    : ( r->size > 0 ) ? (SZ)r->size : 0;
 	if ( tk_loc_mtx(kc_turn, TMO_FEVR) < E_OK ) {
 		return E_SYS;
 	}
-	r->done = FALSE;
-	kc_req = r;
+	if ( !kc_up ) {
+		tk_unl_mtx(kc_turn);
+		return E_NOEXS;
+	}
+	j = (KCJOB *)Kmalloc(sizeof(KCJOB) + (size_t)len);
+	if ( j == NULL ) {
+		tk_unl_mtx(kc_turn);
+		return E_NOMEM;
+	}
+	j->q = *r;
+	j->q.done = FALSE;
+	j->gone = FALSE;
+	if ( r->out != NULL ) {
+		j->out = *r->out;
+		j->q.out = &j->out;
+	}
+	j->v1 = j->v2 = j->v3 = 0;
+	if ( r->p1 != NULL ) j->q.p1 = &j->v1;
+	if ( r->p2 != NULL ) j->q.p2 = &j->v2;
+	if ( r->p3 != NULL ) j->q.p3 = &j->v3;
+	if ( len > 0 ) {
+		knl_memcpy(j->data, r->buf, len);
+		j->q.buf = j->data;
+	}
+	tk_loc_mtx(kc_jmtx, TMO_FEVR);
+	kc_req = &j->q;
+	tk_unl_mtx(kc_jmtx);
 	tk_sig_sem(kc_go, 1);
-	while ( !r->done ) {
-		if ( tk_wai_sem(kc_done, 1, 10000) < E_OK ) {
+	for ( ;; ) {
+		er = tk_wai_flg(kc_dflg, 1, TWF_ORW | TWF_BITCLR, &ptn, 10000);
+		tk_loc_mtx(kc_jmtx, TMO_FEVR);
+		if ( j->q.done ) {
+			break;			/* kc_jmtx held */
+		}
+		if ( er >= E_OK ) {
+			/* the bit of an answer to a job given up on before: not this one's */
+			tk_unl_mtx(kc_jmtx);
+			continue;
+		}
+		if ( kc_req == &j->q ) {
+			kc_req = NULL;		/* not taken: withdrawn */
+			Kfree(j);
+		} else {
+			j->gone = TRUE;		/* taken: the engine frees it when it answers */
+		}
+		tk_unl_mtx(kc_jmtx);
+		if ( er == E_TMOUT ) {
 			/* the engine stopped in the middle: it is not asked again */
 			kc_up = FALSE;
 			kc_gone = TRUE;
-			tm_printf((UB *)"kconv: mozc did not answer\n");
-			tk_unl_mtx(kc_turn);
-			return E_TMOUT;
+			DLOG(APP, (UB *)"kconv: mozc did not answer\n");
+		} else {
+			DLOG(APP, (UB *)"kconv: the wait for mozc cut (%d): the request given up on\n", (INT)er);
 		}
+		tk_unl_mtx(kc_turn);
+		return er;
 	}
+	r->ret = j->q.ret;
+	if ( r->out != NULL ) *r->out = j->out;
+	if ( r->p1 != NULL ) *r->p1 = j->v1;
+	if ( r->p2 != NULL ) *r->p2 = j->v2;
+	if ( r->p3 != NULL ) *r->p3 = j->v3;
+	if ( r->op == OP_LIST && len > 0 ) knl_memcpy(r->buf, j->data, len);
+	Kfree(j);
+	tk_unl_mtx(kc_jmtx);
 	tk_unl_mtx(kc_turn);
 
 	return r->ret;
@@ -1194,12 +1429,12 @@ EXPORT void *tsmozc_host_sbrk( long incr )
 	if ( kc_heap == NULL ) {
 		kc_heap = (UB *)knl_vmap(size / 4096, 0);
 		if ( kc_heap == NULL ) {
-			tm_printf((UB *)"kconv: no heap for mozc\n");
+			DLOG(APP, (UB *)"kconv: no heap for mozc\n");
 			return (void *)-1;
 		}
 	}
 	if ( incr < 0 ? (SZ)-incr > kc_heap_used : kc_heap_used + (SZ)incr > size ) {
-		tm_printf((UB *)"kconv: mozc's heap is full\n");
+		DLOG(APP, (UB *)"kconv: mozc's heap is full\n");
 		return (void *)-1;
 	}
 	p = kc_heap + kc_heap_used;
@@ -1236,25 +1471,25 @@ EXPORT void tsmozc_host_log( const char *s, int len )
 		line[k++] = (UB)s[i];
 		if ( k == (INT)sizeof(line) - 1 || s[i] == '\n' ) {
 			line[k] = 0;
-			tm_putstring(line);
+			DLOG(APP, (UB *)"%s", line);
 			k = 0;
 		}
 	}
 	if ( k > 0 ) {
 		line[k] = 0;
-		tm_putstring(line);
+		DLOG(APP, (UB *)"%s", line);
 	}
 }
 
 EXPORT void tsmozc_host_exit( int code )
 {
-	tm_printf((UB *)"kconv: mozc stopped (%d)\n", code);
+	DLOG(APP, (UB *)"kconv: mozc stopped (%d)\n", code);
 	kc_up = FALSE;
 	kc_gone = TRUE;
-	if ( kc_req != NULL ) {
-		kc_req->ret = E_SYS;
-		kc_req->done = TRUE;
-		tk_sig_sem(kc_done, 1);
+	if ( kc_cur != NULL ) {
+		/* the request it stopped in answered: a finished one is not touched again */
+		kc_cur->ret = E_SYS;
+		kc_finish(kc_cur);
 	}
 	tk_ext_tsk();
 }
@@ -1348,9 +1583,38 @@ LOCAL CONST UB *kc_file( CONST char *path, BOOL *p_dir )
 	return NULL;
 }
 
+/*
+ * The box mozc's profile (what it learns, its user dictionary file) is
+ * kept in: decided here alone. It is the 学習箱 in the own object in
+ * USERS of the person the engine learns for (kc_lwho), found the first
+ * time the engine asks and kept: what the engine holds learnt is written
+ * to the box it was read from. kc_learn_follow lets it go, and takes the
+ * person now at the machine, each time the active session changes.
+ */
 LOCAL ER kc_box( TS_UUID *box )
 {
-	return ob_fnd_sys(SYSROLE_LEARN, SYSDEF_LEARN_BOX, box);
+	ER	er;
+
+	if ( kc_lbox_ok ) {
+		*box = kc_lbox;
+		return E_OK;
+	}
+	if ( !kc_lwho_ok ) {
+		kw_front(&kc_lwho);
+		kc_lwho_ok = TRUE;
+	}
+	if ( kw_same(&kc_lwho, &ob_user_system) ) {
+		return E_NOEXS;		/* nobody at the machine: nothing is learnt nor read (design 8.7.8) */
+	}
+	er = knl_usres_find(&kc_lwho, USRES_K_LEARN, OB_USR_MAKE, box);
+	if ( er < E_OK ) {
+		er = ob_fnd_sys(SYSROLE_LEARN, SYSDEF_LEARN_BOX, box);	/* a volume without USERS: the machine's */
+	}
+	if ( er >= E_OK ) {
+		kc_lbox = *box;
+		kc_lbox_ok = TRUE;
+	}
+	return er;
 }
 
 LOCAL INT kc_nothing( void *ctx, void *buf, SZ n )
@@ -1840,7 +2104,7 @@ EXPORT ER kc_words_reload( void )
 		er = kc_call(&r);
 		Kfree(w);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"kconv: mozc did not take the user dictionary (%d)\n", (INT)er);
+			DLOG(APP, (UB *)"kconv: mozc did not take the user dictionary (%d)\n", (INT)er);
 			return er;
 		}
 	}
@@ -1848,15 +2112,147 @@ EXPORT ER kc_words_reload( void )
 	return E_OK;
 }
 
+EXPORT ER kc_config_reload( void )
+{
+#if USE_MOZC
+	KCREQ	r;
+	UB	*c;
+	INT	n = 0;
+	ER	er;
+
+	if ( !kc_up ) {
+		return E_NOSPT;
+	}
+	c = kw_conf_read(&n);
+	knl_memset(&r, 0, sizeof(r));
+	r.op = OP_CONFIG;
+	r.buf = ( c != NULL ) ? c : (UB *)"";
+	r.size = n;
+	er = kc_call(&r);
+	if ( c != NULL ) Kfree(c);
+	DLOG(APP, (UB *)"kconv: settings read (%d bytes, %d)\n", n, (INT)er);
+	return er;
+#else
+	return E_NOSPT;
+#endif
+}
+
+/*
+ * Someone else at the machine: what the engine learnt written to the
+ * 学習箱 of the one before, and the engine's files looked for in the new
+ * one's from now on. The engine reads them again when it is next given
+ * the words (kc_words_reload, tsmozc_words), which follows this.
+ */
+LOCAL ER kc_learn_follow( void )
+{
+#if USE_MOZC
+	KCREQ	r;
+
+	if ( !kc_up ) {
+		kc_lwho_follow();
+		return E_OK;
+	}
+	knl_memset(&r, 0, sizeof(r));
+	r.op = OP_FOLLOW;
+	return kc_call(&r);
+#else
+	return E_OK;
+#endif
+}
+
+/*
+ * What the engine holds written to the box of the person it now learns
+ * for, at once: the learning files it kept open while it was told to
+ * follow (OP_FOLLOW) wrote what was let go to the new box as they were
+ * opened again on it, and the person's own, now in memory, is to be in
+ * the box again before anything else happens.
+ */
+LOCAL void kc_learn_flush( void )
+{
+#if USE_MOZC
+	KCREQ	r;
+
+	if ( !kc_up ) {
+		return;
+	}
+	knl_memset(&r, 0, sizeof(r));
+	r.op = OP_FLUSH;
+	(void)kc_call(&r);
+#endif
+}
+
+/*
+ * What mozc learnt forgotten for user: their own 学習箱 alone, the one
+ * the engine learns into while user is the person at the machine.
+ * E_BUSY while it learns for another person (user's session is not the
+ * active one), or for nobody.
+ */
+EXPORT ER kc_learn_clear( CONST TS_UUID *user )
+{
+#if USE_MOZC
+	KCREQ	r;
+	TS_UUID	who;
+	ER	er;
+
+	if ( user == NULL ) {
+		return E_PAR;
+	}
+	if ( !kc_up ) {
+		return E_NOSPT;
+	}
+	who = *user;
+	knl_memset(&r, 0, sizeof(r));
+	r.op = OP_CLEAR;
+	r.buf = (UB *)&who;
+	er = kc_call(&r);
+	DLOG(APP, (UB *)"kconv: what mozc learnt cleared (%d)\n", (INT)er);
+	return er;
+#else
+	(void)user;
+	return E_NOSPT;
+#endif
+}
+
+EXPORT INT kc_engine( void )
+{
+#if USE_MOZC
+	if ( kc_up ) {
+		return KC_ENGINE_UP;
+	}
+	return ( kc_task > 0 && !kc_gone ) ? KC_ENGINE_STARTING : KC_ENGINE_NONE;
+#else
+	return KC_ENGINE_NONE;
+#endif
+}
+
 #define KW_WATCH_PRI	30		/* low: reading the words is not urgent */
 #define KW_RETRY_TICKS	20		/* the dictionary looked for again every 2 s while its disk is out */
 
 LOCAL ID	kw_watch_tsk = 0;
+LOCAL BOOL	kw_hooked = FALSE;
+
+/*
+ * Another session made the active one (knl_ses_hook): its owner's words
+ * are the ones looked for from now on, and the watcher woken to read
+ * them, write out what the engine learnt for the one before and have it
+ * read the new one's
+ */
+LOCAL void kw_ses( UINT ev, ID sid, ID other, CONST TS_UUID *user )
+{
+	(void)sid;
+	(void)other;
+	if ( ev != OB_SES_EV_SWITCH || user == NULL ) {
+		return;
+	}
+	kw_front_put(user);
+	if ( kw_watch_tsk > 0 ) (void)tk_wup_tsk(kw_watch_tsk);
+}
 
 /*
  * The user dictionary object watched: a write to its record 1 (単語登録
- * writing a word, or anyone) has the words read again. A write and the
- * cut after it come as two notices close together, which are one change.
+ * writing a word, or anyone) has the words read again, and one to its
+ * record UD_REC_CONF (ユーザ環境設定) the settings. A write and the cut
+ * after it come as two notices close together, which are one change.
  * Its disk taken out (OB_E_DETACH), the key is let go at once and the
  * object looked for again until it is back (quiet: nothing said when not).
  */
@@ -1872,8 +2268,8 @@ LOCAL ID kw_watch_on( ID port, BOOL quiet )
 	knl_memset(&req, 0, sizeof(req));
 	req.events = OB_E_CHANGE | OB_E_DETACH;
 	key = ob_opn_obj(&u, OB_OP_ATRRD);
-	if ( key <= 0 || ob_ntf_evt(key, 1, &req, port) <= 0 ) {
-		if ( !quiet ) tm_printf((UB *)"kconv: the user dictionary cannot be watched\n");
+	if ( key <= 0 || ob_ntf_evt(key, OB_REC_ANY, &req, port) <= 0 ) {
+		if ( !quiet ) DLOG(APP, (UB *)"kconv: the user dictionary cannot be watched\n");
 		if ( key > 0 ) (void)ob_cls_obj(key);
 		return 0;
 	}
@@ -1898,16 +2294,22 @@ LOCAL void kw_watch( INT stacd, void *exinf )
 		kw_watch_tsk = 0;
 		tk_exd_tsk();
 	}
-	who = knl_ob_session_crd()->user;
+	kw_front(&who);
 	key = kw_watch_on(port, FALSE);
 	for ( ;; ) {
-		if ( !kw_same(&who, &knl_ob_session_crd()->user) ) {
+		TS_UUID	now;
+
+		kw_front(&now);
+		if ( !kw_same(&who, &now) ) {
 			/* someone else at the machine: their words, and theirs watched */
-			who = knl_ob_session_crd()->user;
+			who = now;
 			if ( key > 0 ) (void)ob_cls_obj(key);
 			key = kw_watch_on(port, FALSE);
+			(void)kc_learn_follow();
 			(void)kc_words_reload();
-			tm_printf((UB *)"kconv: the user dictionary of the person now at the machine read\n");
+			kc_learn_flush();
+			(void)kc_config_reload();
+			DLOG(APP, (UB *)"kconv: the user dictionary of the person now at the machine read\n");
 		}
 		if ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) < E_OK || asz == 0 ) {
 			/*
@@ -1918,10 +2320,11 @@ LOCAL void kw_watch( INT stacd, void *exinf )
 				lost_ticks = 0;
 				if ( ( key = kw_watch_on(port, TRUE) ) > 0 ) {
 					(void)kc_words_reload();
-					tm_printf((UB *)"kconv: the user dictionary watched again\n");
+					(void)kc_config_reload();
+					DLOG(APP, (UB *)"kconv: the user dictionary watched again\n");
 				}
 			}
-			tk_dly_tsk(100);		/* nothing yet */
+			(void)tk_slp_tsk(100);		/* nothing yet: woken at once by a change of the session (kw_ses) */
 			continue;
 		}
 		if ( m.event == OB_E_DETACH ) {
@@ -1931,27 +2334,47 @@ LOCAL void kw_watch( INT stacd, void *exinf )
 			lost_ticks = 0;
 			continue;
 		}
-		do {
-			tk_dly_tsk(50);
-		} while ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) >= E_OK && asz > 0 );
-		(void)kc_words_reload();
+		{
+			/* which records the change was to: one not named (the object's) may be either */
+			BOOL	words = FALSE, conf = FALSE;
+
+			do {
+				words = (BOOL)( words || m.recno == UD_REC_WORDS || m.recno < 0 );
+				conf = (BOOL)( conf || m.recno == UD_REC_CONF || m.recno < 0 );
+				tk_dly_tsk(50);
+			} while ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) >= E_OK && asz > 0 );
+			if ( words ) (void)kc_words_reload();
+			if ( conf ) (void)kc_config_reload();
+		}
 	}
 }
 
 /* The words read, and their object watched from now on */
 LOCAL void kw_start( void )
 {
-	T_CSEM	cs;
+	T_CMTX	cs;
 	T_CTSK	ct;
 	ID	id;
 
 	if ( kw_sem <= 0 ) {
 		knl_memset(&cs, 0, sizeof(cs));
-		cs.sematr = TA_TFIFO | TA_FIRST;
-		cs.isemcnt = 1;
-		cs.maxsem = 1;
-		id = tk_cre_sem(&cs);
+		cs.mtxatr = TA_INHERIT;
+		id = tk_cre_mtx(&cs);
 		if ( id > 0 ) kw_sem = id;
+	}
+	if ( !kw_hooked ) {
+		/* hooked first, then the one at the machine now: no change of the session is missed between */
+		kw_hooked = (BOOL)( knl_ses_hook(kw_ses) >= E_OK );
+		if ( kw_hooked ) {
+			CONST T_OBCRD	*c = knl_ses_crd(knl_ses_front());
+
+			kw_lock();
+			if ( !kw_who_ok ) {		/* a change told since is newer */
+				kw_who = ( c != NULL ) ? c->user : ob_user_system;
+				kw_who_ok = TRUE;
+			}
+			kw_unlock();
+		}
 	}
 	if ( kw_text == NULL ) {
 		kw_load();
@@ -1985,15 +2408,24 @@ EXPORT ER kc_start( void )
 	cs.isemcnt = 0;
 	cs.maxsem = 1;
 	kc_go = tk_cre_sem(&cs);
-	kc_done = tk_cre_sem(&cs);
+	{
+		T_CFLG	cf;
+
+		cf.exinf = NULL;
+		cf.flgatr = TA_TFIFO | TA_WSGL;
+		cf.iflgptn = 0;
+		kc_dflg = tk_cre_flg(&cf);
+	}
 	{
 		T_CMTX	cm;
 
 		cm.exinf = NULL;
 		cm.mtxatr = TA_TFIFO;
 		kc_turn = tk_cre_mtx(&cm);
+		cm.mtxatr = TA_INHERIT;
+		kc_jmtx = tk_cre_mtx(&cm);
 	}
-	if ( kc_go < E_OK || kc_done < E_OK || kc_turn < E_OK ) {
+	if ( kc_go < E_OK || kc_dflg < E_OK || kc_turn < E_OK || kc_jmtx < E_OK ) {
 		return E_NOMEM;
 	}
 	ct.exinf = NULL;
@@ -2003,7 +2435,7 @@ EXPORT ER kc_start( void )
 	ct.stksz = KC_STACK;
 	kc_task = tk_cre_tsk(&ct);
 	if ( kc_task < E_OK ) {
-		tm_printf((UB *)"kconv: no task for mozc (%d)\n", (INT)kc_task);
+		DLOG(APP, (UB *)"kconv: no task for mozc (%d)\n", (INT)kc_task);
 		kc_gone = TRUE;
 		return kc_task;
 	}
@@ -2057,6 +2489,9 @@ EXPORT void kc_close( INT kid )
 			if ( s->cand != NULL ) Kfree(s->cand);
 			s->cand = NULL;
 			s->candcap = 0;
+			if ( s->coff != NULL ) Kfree(s->coff);
+			s->coff = NULL;
+			s->coffcap = 0;
 			s->used = FALSE;
 		}
 		return;

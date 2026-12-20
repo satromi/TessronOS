@@ -52,6 +52,9 @@
 #include <ts/soapp.h>
 #include <ts/json.h>
 #include <ts/tls.h>
+#include <ts/httpchunk.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define ERR_NET		16
 #define HTTP_TIMEOUT	30000		/* ms for the whole of one request */
@@ -316,35 +319,6 @@ static const char *hdr_find( const char *h, const char *name, INT *p_len )
 	return NULL;
 }
 
-/* A chunked body put together, in place; its length */
-static INT dechunk( UB *b, INT n )
-{
-	INT	in = 0, out = 0;
-
-	while ( in < n ) {
-		INT	size = 0, k;
-
-		while ( in < n ) {
-			UB	c = b[in];
-
-			if ( c >= '0' && c <= '9' ) size = size * 16 + ( c - '0' );
-			else if ( c >= 'a' && c <= 'f' ) size = size * 16 + ( c - 'a' + 10 );
-			else if ( c >= 'A' && c <= 'F' ) size = size * 16 + ( c - 'A' + 10 );
-			else break;
-			in++;
-		}
-		while ( in < n && b[in] != '\n' ) in++;	/* extensions and the CR */
-		in++;
-		if ( size == 0 ) break;
-		k = ( in + size <= n ) ? size : n - in;
-		if ( k <= 0 ) break;
-		memmove(b + out, b + in, (size_t)k);
-		out += k;
-		in += k + 2;				/* the chunk's CR LF */
-	}
-	return out;
-}
-
 /*
  * An event stream's JSON: the data: lines of each event joined, and of
  * the messages that read as JSON the last that answers a request, or
@@ -448,8 +422,13 @@ static BOOL answer_take( UB *raw, INT n )
 	http_body = ms_alloc((size_t)blen + 1);
 	memcpy(http_body, raw + hend + 4, (size_t)blen);
 	v = hdr_find(http_hdr, "Transfer-Encoding", &vl);
-	if ( v != NULL && vl >= 7 && strncasecmp(v, "chunked", 7) == 0 ) blen = dechunk(http_body, blen);
-	v = hdr_find(http_hdr, "Content-Length", &vl);
+	if ( v != NULL && vl >= 7 && strncasecmp(v, "chunked", 7) == 0 ) {
+		blen = (INT)ts_http_unchunk(http_body, (long)blen);
+		if ( blen < 0 ) return FALSE;
+		v = NULL;			/* chunked: Content-Length is not looked at */
+	} else {
+		v = hdr_find(http_hdr, "Content-Length", &vl);
+	}
 	if ( v != NULL ) {
 		INT	cl = atoi(v);
 
@@ -517,7 +496,7 @@ static void log_fail( const char *method, const char *url, const char *why )
 	char	line[512];
 
 	snprintf(line, sizeof(line), "[Net] HTTP %s %s failed: %s\n", method, url, why);
-	tm_putstring((const UB *)line);
+	DLOG(APP, (const UB *)line);
 }
 
 static INT st_httpreq( MSTH *t, MSN *s, MSSCOPE *sc )

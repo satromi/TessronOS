@@ -43,6 +43,7 @@ extern "C" {
 /* The state of an item (mn_chg_atr) */
 #define MN_GREY		0x0001		/* shown, but cannot be chosen */
 #define MN_TICK		0x0002		/* shown with a mark */
+#define MN_NOW		0x0004		/* the one in use now: its words underlined two deep (half-tone when grey) */
 #define MN_HIDE		0x0010		/* not shown */
 
 /*
@@ -83,7 +84,10 @@ IMPORT INT  mn_atr_decided( ID mid, CONST TS_UUID *def, CONST char *code );
  * A list the definition leaves to the program ("list": true), filled
  * with n labels, each stride bytes apart, or (stride 0) one after another,
  * each ending in its nought, as long as each is. The items keep the
- * list's code and are told apart by T_MNSEL.index.
+ * list's code and are told apart by T_MNSEL.index. An empty label is a
+ * line between the items, which keeps its index. Filled again (a menu
+ * kept and opened again), the items it was filled with before are taken
+ * away first; an empty list leaves nothing of it shown.
  */
 IMPORT ER   mn_set_lst( ID mid, CONST TS_UUID *def, CONST char *code,
 			CONST UB *labels, INT stride, INT n );
@@ -114,15 +118,17 @@ IMPORT BOOL mn_winlist_do( CONST T_MNSEL *sel );
 
 /*
  * The rest of the tail every window's menu ends with (SYSDEF_MENU_TAIL):
- * 小物 and 実行, which only the desktop knows how to fill and to act on.
- * The desktop sets the two while it runs; the menu of a process is
- * filled and its choice there acted on through them.
+ * 機能, 小物 and 実行, which only the desktop knows how to fill and to act
+ * on. The desktop sets the two while it runs; the menu of a process is
+ * filled and its choice there acted on through them. wid is the window
+ * the menu is opened on, which 機能 is filled for (0 none). The kernel's
+ * alone: what a process calls is not changed by it.
  */
-typedef void	(*FP_MNFILL)( ID mid );
-typedef BOOL	(*FP_MNDO)( CONST T_MNSEL *sel );
+typedef void	(*FP_MNFILL)( ID mid, INT wid );
+typedef BOOL	(*FP_MNDO)( CONST T_MNSEL *sel, INT wid );
 IMPORT void mn_tail_hooks( FP_MNFILL fill, FP_MNDO act );
-IMPORT void mn_tail_fill( ID mid );
-IMPORT BOOL mn_tail_do( CONST T_MNSEL *sel );
+IMPORT void mn_tail_fill( ID mid, INT wid );
+IMPORT BOOL mn_tail_do( CONST T_MNSEL *sel, INT wid );
 
 /*
  * For a program running as a process: the menu shown at (x, y) of the

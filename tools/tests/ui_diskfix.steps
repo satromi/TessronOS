@@ -12,10 +12,10 @@
 #
 # A check is an administrator's: each 開始 asks the desktop, which asks for
 # the administrator's password in a panel over its own window (the keys
-# are that panel's). The disk's administrator has none at first, so the
-# first time it is chosen, typed twice (Tab to the second box); after it
-# the password is typed once. The rights are given back when the check is
-# over.
+# are that panel's). The person logged in (ktest, made with the password
+# ktest-login as ui_run starts the machine) is of the administrators'
+# group, so the password is theirs, typed once each time. The rights are
+# given back when the check is over.
 #
 # The menus of the second button open with the item chosen last on the
 # pointer's row, the rows 20 pixels apart (a line is a row too). That of
@@ -46,12 +46,9 @@ click 648 340
 expect dfix: chosen dfix.start
 wait 1000
 shot df_admin_choose
-text ktest-admin
-key 2b
-text ktest-admin
-wait 300
+text ktest-login
 key 28
-expect the administrator's password was set
+expect the administrator's rights for process
 expect dfix: administrator 0
 expect dfix: done 1: found 7 fixed 0 left 7 refused 0 unfixable 0 er 0
 wait 400
@@ -86,7 +83,7 @@ shot df_ask
 click 838 448
 expect dfix: answered 1 1
 wait 1000
-text ktest-admin
+text ktest-login
 key 28
 expect dfix: administrator 0
 expect dfix: done 2: found 7 fixed 7 left 0 refused 0 unfixable 0 er 0
@@ -117,7 +114,7 @@ wait 200
 shot df_full_chosen
 click 875 372
 wait 1000
-text ktest-admin
+text ktest-login
 key 28
 expect dfix: done 3: found 0 fixed 0 left 0 refused 0 unfixable 0 er 0
 wait 400
@@ -142,7 +139,7 @@ click 750 214
 wait 200
 click 875 372
 wait 1000
-text ktest-admin
+text ktest-login
 key 28
 expect dfix: done 4: found 0 fixed 0 left 0 refused 0 unfixable 0 er 0
 wait 400

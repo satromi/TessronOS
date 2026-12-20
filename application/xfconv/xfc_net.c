@@ -70,6 +70,13 @@ EXPORT BOOL xfc_uuid_parse( CONST char *s, TS_UUID *u )
 	return (BOOL)( k == 32 );
 }
 
+/* The cabinet of whoever runs this, in their own object in USERS; the machine's when USERS gives none */
+EXPORT BOOL xfc_cabinet( TS_UUID *u )
+{
+	if ( ob_fnd_usr(USRES_K_CABINET, OB_USR_FIND, u) >= E_OK ) return TRUE;
+	return xfc_uuid_parse(SYSDEF_CABINET, u);
+}
+
 /* ---------------------------------------------------------------- sockets */
 
 LOCAL XFCNET *net_of( void *ctx )
@@ -88,6 +95,40 @@ LOCAL void n_bound( INT s, UINT tmo )
 	(void)so_setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
+/* A connection's number not in use: the table grown (doubled) when all are; -1 for no memory */
+LOCAL INT n_slot( XFCNET *n )
+{
+	INT	c;
+
+	for ( c = 0; c < n->cap; c++ ) {
+		if ( n->s[c] < 0 ) return c;
+	}
+	{
+		INT	cap = ( n->cap > 0 ) ? n->cap * 2 : 4;
+		INT	*ns = (INT *)realloc(n->s, sizeof(INT) * (size_t)cap);
+		UINT	*na;
+
+		if ( ns == NULL ) return -1;
+		n->s = ns;
+		na = (UINT *)realloc(n->addr, sizeof(UINT) * (size_t)cap);
+		if ( na == NULL ) return -1;
+		n->addr = na;
+		for ( c = n->cap; c < cap; c++ ) {
+			n->s[c] = -1;
+			n->addr[c] = 0;
+		}
+		c = n->cap;
+		n->cap = cap;
+		return c;
+	}
+}
+
+/* Whether c is a connection of n that is open */
+LOCAL BOOL n_live( CONST XFCNET *n, INT c )
+{
+	return (BOOL)( c >= 0 && c < n->cap && n->s[c] >= 0 );
+}
+
 LOCAL INT n_open( void *ctx, CONST char *host, UINT port, INT peer )
 {
 	XFCNET			*n = net_of(ctx);
@@ -96,12 +137,12 @@ LOCAL INT n_open( void *ctx, CONST char *host, UINT port, INT peer )
 	INT			c, s;
 	ER			er;
 
-	for ( c = 0; c < XNET_MAX && n->s[c] >= 0; c++ ) ;
-	if ( c == XNET_MAX ) {
-		return E_LIMIT;
+	c = n_slot(n);
+	if ( c < 0 ) {
+		return E_NOMEM;
 	}
 	if ( peer >= 0 ) {
-		if ( peer >= XNET_MAX || n->s[peer] < 0 ) return E_PAR;
+		if ( !n_live(n, peer) ) return E_PAR;
 		addr = n->addr[peer];
 	} else {
 		er = so_resolve(host, &addr);
@@ -136,11 +177,11 @@ LOCAL INT n_listen( void *ctx, INT peer, UB addr[4], UINT *p_port )
 	INT			c, s;
 	ER			er;
 
-	for ( c = 0; c < XNET_MAX && n->s[c] >= 0; c++ ) ;
-	if ( c == XNET_MAX ) {
-		return E_LIMIT;
+	c = n_slot(n);
+	if ( c < 0 ) {
+		return E_NOMEM;
 	}
-	if ( peer < 0 || peer >= XNET_MAX || n->s[peer] < 0 ) {
+	if ( !n_live(n, peer) ) {
 		return E_PAR;
 	}
 	/* the address the server reaches this machine by */
@@ -173,7 +214,7 @@ LOCAL INT n_listen( void *ctx, INT peer, UB addr[4], UINT *p_port )
 		return (INT)er;
 	}
 	n->s[c] = s;
-	n->addr[c] = local;
+	n->addr[c] = n->addr[peer];		/* the server: the one the data may come from */
 	memcpy(addr, &local, 4);		/* network order: a.b.c.d as it is kept */
 	*p_port = so_ntohs(sa.sin_port);
 	return c;
@@ -184,15 +225,30 @@ LOCAL INT n_accept( void *ctx, INT l, INT tmo )
 	XFCNET	*n = net_of(ctx);
 	INT	c, s;
 
-	if ( l < 0 || l >= XNET_MAX || n->s[l] < 0 ) return E_ID;
-	for ( c = 0; c < XNET_MAX && n->s[c] >= 0; c++ ) ;
-	if ( c == XNET_MAX ) {
-		return E_LIMIT;
+	if ( !n_live(n, l) ) return E_ID;
+	c = n_slot(n);
+	if ( c < 0 ) {
+		return E_NOMEM;
 	}
 	n_bound(n->s[l], ( tmo > 0 ) ? (UINT)tmo : n->tmo);	/* so_accept waits as a read */
-	s = so_accept(n->s[l], NULL, NULL);
-	if ( s < 0 ) {
-		return s;
+	/*
+	 * Only the server of the control connection may bring the data: a
+	 * connection from anywhere else, which could hand in a file of its
+	 * own or take the one sent (RFC 2577 5), is closed and the wait goes on.
+	 */
+	for ( ;; ) {
+		struct sockaddr_in	from;
+		socklen_t		flen = sizeof(from);
+
+		memset(&from, 0, sizeof(from));
+		s = so_accept(n->s[l], (struct sockaddr *)&from, &flen);
+		if ( s < 0 ) {
+			return s;
+		}
+		if ( from.sin_family == AF_INET && from.sin_addr.s_addr == n->addr[l] ) {
+			break;
+		}
+		(void)so_close(s);
 	}
 	n_bound(s, n->tmo);
 	n->s[c] = s;
@@ -204,7 +260,7 @@ LOCAL INT n_send( void *ctx, INT c, CONST void *buf, SZ len )
 {
 	XFCNET	*n = net_of(ctx);
 
-	if ( c < 0 || c >= XNET_MAX || n->s[c] < 0 ) return E_ID;
+	if ( !n_live(n, c) ) return E_ID;
 	return so_send(n->s[c], buf, len, 0);
 }
 
@@ -212,7 +268,7 @@ LOCAL INT n_recv( void *ctx, INT c, void *buf, SZ len )
 {
 	XFCNET	*n = net_of(ctx);
 
-	if ( c < 0 || c >= XNET_MAX || n->s[c] < 0 ) return E_ID;
+	if ( !n_live(n, c) ) return E_ID;
 	return so_recv(n->s[c], buf, len, 0);
 }
 
@@ -220,7 +276,7 @@ LOCAL void n_close( void *ctx, INT c )
 {
 	XFCNET	*n = net_of(ctx);
 
-	if ( c < 0 || c >= XNET_MAX || n->s[c] < 0 ) return;
+	if ( !n_live(n, c) ) return;
 	(void)so_close(n->s[c]);
 	n->s[c] = -1;
 }
@@ -238,9 +294,11 @@ static void *n_mem( void *ctx, void *old, SZ size )
 
 EXPORT void xfc_net_init( XFCNET *n, T_FTPNET *net, UINT tmo, UINT lport )
 {
-	INT	i;
-
-	for ( i = 0; i < XNET_MAX; i++ ) n->s[i] = -1;
+	free(n->s);
+	free(n->addr);
+	n->s = NULL;
+	n->addr = NULL;
+	n->cap = 0;
 	n->tmo = tmo;
 	n->lport = lport;
 	net->ctx = n;
@@ -251,6 +309,27 @@ EXPORT void xfc_net_init( XFCNET *n, T_FTPNET *net, UINT tmo, UINT lport )
 	net->listen = n_listen;
 	net->accept = n_accept;
 	net->mem = n_mem;
+}
+
+EXPORT void xfc_net_take( XFCNET *n, XFCNET *from )
+{
+	free(n->s);
+	free(n->addr);
+	n->s = from->s;
+	n->addr = from->addr;
+	n->cap = from->cap;
+	from->s = NULL;
+	from->addr = NULL;
+	from->cap = 0;
+}
+
+EXPORT void xfc_net_free( XFCNET *n )
+{
+	free(n->s);
+	free(n->addr);
+	n->s = NULL;
+	n->addr = NULL;
+	n->cap = 0;
 }
 
 EXPORT ER xfc_net_up( void )
@@ -287,10 +366,13 @@ EXPORT ER xfc_net_up( void )
  * The connections a person made, with the passwords they asked to be
  * kept, are a settings object of that person's: 「ファイル変換の接続」,
  * owned by them and to be read and written by them alone (rw-------),
- * linked from ファイル変換の箱. Its record 1 is the list, as JSON:
- * {"ftp": [...]}; its record 0 says what it is. Each person has one;
- * it is found among the box's links by what its metadata says it is
- * (tessronos.xfconv.connections) and by its owner, never by its name.
+ * linked from the person's own object in USERS as of the kind
+ * USRES_K_XFCONV (ob_fnd_usr). Its record 1 is the list, as JSON:
+ * {"ftp": [...]}; its record 0 says what it is. Each person has one.
+ * One made before R1.600 is linked from ファイル変換の箱 and found among
+ * the box's links by what its metadata says it is
+ * (tessronos.xfconv.connections) and by its owner, never by its name;
+ * it is then put in the own object too.
  *
  * A system before kept the list in the metadata of the box, which every
  * user reads, or of the program object. That list is read when the
@@ -345,8 +427,8 @@ LOCAL BOOL conf_mine( CONST TS_UUID *u, CONST T_OBCRD *me )
 	return yes;
 }
 
-/* The person's settings object, found among the box's links */
-LOCAL BOOL conf_find( TS_UUID *p_u )
+/* The person's settings object of before R1.600, found among the box's links */
+LOCAL BOOL conf_find_old( TS_UUID *p_u )
 {
 	T_OBCRD	me;
 	TS_UUID	box, *lk = NULL;
@@ -363,6 +445,21 @@ LOCAL BOOL conf_find( TS_UUID *p_u )
 	}
 	free(lk);
 	return hit;
+}
+
+/*
+ * The person's settings object: the one their own object links to, or
+ * one of before R1.600, which is then put there as well
+ */
+LOCAL BOOL conf_find( TS_UUID *p_u )
+{
+	ER	er = ob_fnd_usr(USRES_K_XFCONV, OB_USR_FIND, p_u);
+
+	if ( er >= E_OK ) return TRUE;
+	if ( er != E_NOEXS && er != E_PAR ) return FALSE;	/* E_PAR: the system, with no own object */
+	if ( !conf_find_old(p_u) ) return FALSE;
+	(void)ob_put_usr(USRES_K_XFCONV, p_u);
+	return TRUE;
 }
 
 /* A member's string whole into a field (none when it is not there): FALSE for no memory */
@@ -567,7 +664,10 @@ LOCAL char *conf_text( CONST XFCCONN *c, INT n, INT *p_w )
 	return v;
 }
 
-/* The person's settings object made, theirs alone, and linked from the box */
+/*
+ * The person's settings object made, theirs alone, and linked from their
+ * own object; from the box when they have none (the system)
+ */
 LOCAL ER conf_make( TS_UUID *p_u )
 {
 	static CONST char meta[] =
@@ -605,7 +705,7 @@ LOCAL ER conf_make( TS_UUID *p_u )
 	if ( er >= E_OK ) er = ob_wri_rec(key, recno, 0, CONF_TEXT, (SZ)strlen(CONF_TEXT), &asz);
 	if ( er >= E_OK ) er = ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno);
 	if ( key > 0 ) ob_cls_obj(key);
-	if ( er >= E_OK ) er = xfu_box_link(&box, p_u);
+	if ( er >= E_OK && ob_put_usr(USRES_K_XFCONV, p_u) < E_OK ) er = xfu_box_link(&box, p_u);
 	if ( er < E_OK ) (void)ob_del_obj(p_u);
 	return er;
 }

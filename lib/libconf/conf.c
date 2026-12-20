@@ -617,6 +617,12 @@ EXPORT CONST CF_ITEM cf_user_items[] = {
 	{ "SPEAKER",		LK_SPEAKER,	0, 1, 1 },
 
 	{ "EDIT_KEYS",		LK_EDITKEYS,	0, 1, 0 },
+
+	{ "TRAY_LEVELS",	LK_TRAY_LVL,	1, 1000, 10 },
+
+	{ "AUTO_LOCK",		LK_LOCK,	0, 1, 0 },
+	{ "AUTO_LOCK_MINUTES",	LK_LOCK_MIN,	0, 999, 10 },
+	{ "LOCK_ON_SLEEP",	LK_LOCK_SLEEP,	0, 1, 1 },
 };
 
 EXPORT CONST INT cf_user_nitem = (INT)( sizeof(cf_user_items) / sizeof(cf_user_items[0]) );
@@ -690,7 +696,8 @@ EXPORT CONST INT cf_look_nitem = (INT)( sizeof(cf_look_items) / sizeof(cf_look_i
  * user.key (キー属性), user.display (表示属性), user.sound (音属性) and
  * user.editkeys (キー操作). Each takes the lines of the person's record
  * (cf_user_items) of its own sheet (cf_user_page); 〈個人属性〉 -- the
- * name, the kana input, the time, the zone and the time server -- is
+ * name, the kana input, the time, the zone, the time server and the
+ * locking of the screen (LK_LOCK, LK_LOCK_MIN, LK_LOCK_SLEEP) -- is
  * the person's own or the administrator's, and no page takes it.
  */
 LOCAL CONST char *CONST copy_table[][4] = {
@@ -749,7 +756,7 @@ EXPORT CONST char *cf_user_page( UINT look )
 		return "user.display";
 	case LK_CLK_KEY: case LK_CLK_BTN: case LK_SPEAKER:
 		return "user.sound";
-	case LK_EDITKEYS:
+	case LK_EDITKEYS: case LK_TRAY_LVL:
 		return "user.editkeys";
 	default:
 		return NULL;
@@ -969,12 +976,14 @@ EXPORT BOOL cf_link_nth( CONST UB *text, INT len, CONST char *role, INT nth, TS_
 	return TRUE;
 }
 
-/* The link with the role written: in place of the one there, or (anew) always as a paragraph of its own */
-#define LK_WORD_MAX	128	/* bytes of a role or a label (a longer one is refused, -1) */
-#define LK_FIXED_MAX	480	/* the element's own words, the ids and the numbers, the most of the two forms */
-
-LOCAL INT link_set( UB *text, INT len, INT max, CONST char *role, CONST TS_UUID *u,
-		    CONST TS_UUID *vobj, CONST char *label, TS_UUID *p_old, BOOL anew )
+/*
+ * The element of a link, written to out (counted only, when out is NULL): its
+ * words, the ids and the numbers, then the role and the label as long as
+ * they are. para: in a paragraph of its own, led by the label; fig: alone,
+ * at the top left of a figure.
+ */
+LOCAL INT link_el( UB *out, CONST char *role, CONST TS_UUID *u, CONST TS_UUID *vobj,
+		   CONST char *label, BOOL para, BOOL fig )
 {
 	static CONST char *const part[] = {
 		"<link id=\"", "_0.xtad\" vobjid=\"", "\" relationship=\"",
@@ -982,42 +991,24 @@ LOCAL INT link_set( UB *text, INT len, INT max, CONST char *role, CONST TS_UUID 
 		" pictdisp=\"true\" namedisp=\"true\" framedisp=\"true\" roledisp=\"false\""
 		" typedisp=\"false\" updatedisp=\"false\" autoopen=\"false\"/>"
 	};
-	INT	a, e, nl, i, k, shift, rl = slen(role), ll = slen(label);
-	BOOL	para = FALSE, fig = FALSE;
-	UB	el[LK_FIXED_MAX + 2 * LK_WORD_MAX];	/* the fixed words, the role and the label */
-	TS_UUID	old;
+	INT	nl = 0, i, rl = slen(role), ll = slen(label);
+/* c evaluated once whether written or only counted: an argument such as d[--nd] steps alike in both */
+#define EL_PUT(c)	do { UB el_c_ = (UB)( c ); if ( out != NULL ) out[nl] = el_c_; nl++; } while ( 0 )
 
-	if ( p_old != NULL ) for ( i = 0; i < 16; i++ ) p_old->b[i] = 0;
-	if ( text == NULL || role == NULL || u == NULL || vobj == NULL || rl > 128 || ll > 128 ) return -1;
-
-	/* the element: in place of the one with the role, or a paragraph of its own */
-	nl = 0;
-	if ( !anew && link_of(text, len, role, &a, &e, &old) ) {
-		if ( p_old != NULL ) *p_old = old;
-	} else {
-		a = find_at(text, len, "</document>", 0);
-		if ( a >= 0 ) {
-			el[nl++] = '<';
-			el[nl++] = 'p';
-			el[nl++] = '>';
-			for ( i = 0; i < ll; i++ ) el[nl++] = (UB)label[i];
-			para = TRUE;
-		} else {
-			/* a figure (a box of links): the link alone, at its top left */
-			a = find_at(text, len, "</figure>", 0);
-			if ( a < 0 ) return -2;
-			fig = TRUE;
-		}
-		e = a;
+	if ( para ) {
+		EL_PUT('<');
+		EL_PUT('p');
+		EL_PUT('>');
+		for ( i = 0; i < ll; i++ ) EL_PUT(label[i]);
 	}
-	for ( i = 0; part[0][i] != 0; i++ ) el[nl++] = (UB)part[0][i];
-	uuid_put(el + nl, u);
+	for ( i = 0; part[0][i] != 0; i++ ) EL_PUT(part[0][i]);
+	if ( out != NULL ) uuid_put(out + nl, u);
 	nl += 36;
-	for ( i = 0; part[1][i] != 0; i++ ) el[nl++] = (UB)part[1][i];
-	uuid_put(el + nl, vobj);
+	for ( i = 0; part[1][i] != 0; i++ ) EL_PUT(part[1][i]);
+	if ( out != NULL ) uuid_put(out + nl, vobj);
 	nl += 36;
-	for ( i = 0; part[2][i] != 0; i++ ) el[nl++] = (UB)part[2][i];
-	for ( i = 0; i < rl; i++ ) el[nl++] = (UB)role[i];
+	for ( i = 0; part[2][i] != 0; i++ ) EL_PUT(part[2][i]);
+	for ( i = 0; i < rl; i++ ) EL_PUT(role[i]);
 	if ( fig ) {
 		/* closed, at the size of letters it is written at (VOBJ_CLOSED_H) */
 		CONST char	*at[2] = { "\" vobjleft=\"8\" vobjtop=\"8\" vobjright=\"248\" vobjbottom=\"",
@@ -1028,18 +1019,52 @@ LOCAL INT link_set( UB *text, INT len, INT max, CONST char *role, CONST TS_UUID 
 			UB	d[12];
 			INT	nd = 0, v = num[f];
 
-			for ( i = 0; at[f][i] != 0; i++ ) el[nl++] = (UB)at[f][i];
+			for ( i = 0; at[f][i] != 0; i++ ) EL_PUT(at[f][i]);
 			do { d[nd++] = (UB)( '0' + v % 10 ); v /= 10; } while ( v > 0 );
-			while ( nd > 0 ) el[nl++] = d[--nd];
+			while ( nd > 0 ) {
+				nd--;
+				EL_PUT(d[nd]);
+			}
 		}
 	}
-	for ( i = 0; part[3][i] != 0; i++ ) el[nl++] = (UB)part[3][i];
-	if ( fig ) el[nl++] = '\n';
+	for ( i = 0; part[3][i] != 0; i++ ) EL_PUT(part[3][i]);
+	if ( fig ) EL_PUT('\n');
 	if ( para ) {
 		CONST char	*end = "</p>\n";
 
-		for ( i = 0; end[i] != 0; i++ ) el[nl++] = (UB)end[i];
+		for ( i = 0; end[i] != 0; i++ ) EL_PUT(end[i]);
 	}
+#undef EL_PUT
+	return nl;
+}
+
+/* The link with the role written: in place of the one there, or (anew) always as a paragraph of its own */
+LOCAL INT link_set( UB *text, INT len, INT max, CONST char *role, CONST TS_UUID *u,
+		    CONST TS_UUID *vobj, CONST char *label, TS_UUID *p_old, BOOL anew )
+{
+	INT	a, e, nl, i, k, shift;
+	BOOL	para = FALSE, fig = FALSE;
+	TS_UUID	old;
+
+	if ( p_old != NULL ) for ( i = 0; i < 16; i++ ) p_old->b[i] = 0;
+	if ( text == NULL || role == NULL || u == NULL || vobj == NULL ) return -1;
+
+	/* the element: in place of the one with the role, or a paragraph of its own */
+	if ( !anew && link_of(text, len, role, &a, &e, &old) ) {
+		if ( p_old != NULL ) *p_old = old;
+	} else {
+		a = find_at(text, len, "</document>", 0);
+		if ( a >= 0 ) {
+			para = TRUE;
+		} else {
+			/* a figure (a box of links): the link alone, at its top left */
+			a = find_at(text, len, "</figure>", 0);
+			if ( a < 0 ) return -2;
+			fig = TRUE;
+		}
+		e = a;
+	}
+	nl = link_el(NULL, role, u, vobj, label, para, fig);
 
 	/* what stood from a to e is replaced by it */
 	shift = nl - ( e - a );
@@ -1049,7 +1074,7 @@ LOCAL INT link_set( UB *text, INT len, INT max, CONST char *role, CONST TS_UUID 
 	} else if ( shift < 0 ) {
 		for ( k = e; k < len; k++ ) text[k + shift] = text[k];
 	}
-	for ( i = 0; i < nl; i++ ) text[a + i] = el[i];
+	(void)link_el(text + a, role, u, vobj, label, para, fig);
 	return len + shift;
 }
 

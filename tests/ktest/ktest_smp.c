@@ -42,6 +42,26 @@ LOCAL UD mono( void )
 	return ns;
 }
 
+/*
+ * A helper that has counted itself done is still on its way out
+ * (tk_ext_tsk) and is not dormant until then; tk_del_tsk of it before
+ * that is E_OBJ. Wait for it to be dormant, 2s at most, then delete it:
+ * one that never gets there is still reported by the caller's check.
+ */
+LOCAL ER del_done( ID id )
+{
+	T_RTSK	r;
+	INT	i;
+
+	for ( i = 0; i < 2000; i++ ) {
+		if ( tk_ref_tsk(id, &r) != E_OK || r.tskstat == TTS_DMT ) {
+			break;
+		}
+		tk_dly_tsk(1);
+	}
+	return tk_del_tsk(id);
+}
+
 /* every processor reports a valid ID */
 LOCAL void test_get_prc( void )
 {
@@ -95,7 +115,7 @@ LOCAL void test_parallel( void )
 	for ( i = 0; i < n; i++ ) {
 		KT_ASSERT(seen_prc[i] >= 1 && seen_prc[i] <= knl_num_prc);
 		if ( seen_prc[i] != seen_prc[0] ) differ++;
-		KT_ASSERT_ER(tk_del_tsk(id[i]), E_OK);
+		KT_ASSERT_ER(del_done(id[i]), E_OK);
 	}
 	tm_printf((UB*)"  spinners on another processor than the first's: %d of %d\n", differ, n - 1);
 	KT_ASSERT(differ > 0);				/* at least two processors */
@@ -148,7 +168,7 @@ LOCAL void test_ref_cpu( void )
 	}
 	KT_ASSERT_EQ(ts_ref_cpu(b, sz), knl_num_prc);
 	for ( i = 0; i < n; i++ ) {
-		KT_ASSERT_ER(tk_del_tsk(id[i]), E_OK);
+		KT_ASSERT_ER(del_done(id[i]), E_OK);
 	}
 	KT_ASSERT(b->now > a->now);
 	for ( i = 0; i < b->ncpu; i++ ) {
@@ -204,7 +224,7 @@ LOCAL void test_assprc( void )
 	KT_ASSERT_EQ(done_cnt, n);
 	for ( i = 0; i < n; i++ ) {
 		KT_ASSERT_EQ(pinned_prc[i], i + 1);
-		KT_ASSERT_ER(tk_del_tsk(id[i]), E_OK);
+		KT_ASSERT_ER(del_done(id[i]), E_OK);
 	}
 
 	/* an invalid processor is rejected */
@@ -449,7 +469,7 @@ LOCAL void test_stress( void )
 		KT_ASSERT_ER(tk_del_sem(st_sem[i][1]), E_OK);
 	}
 	for ( i = 0; i < NPAIR * 2; i++ ) {
-		KT_ASSERT_ER(tk_del_tsk(id[i]), E_OK);
+		KT_ASSERT_ER(del_done(id[i]), E_OK);
 	}
 	tm_printf((UB*)"  semaphore exchanges in 1s: %d, timeouts: %d\n", (INT)total, (INT)st_tmo);
 	for ( i = 0; i < knl_num_prc; i++ ) {
@@ -583,8 +603,8 @@ LOCAL UD wr_run( INT ms, UW unlock_spin, UW release_spin )
 	KT_ASSERT_EQ(done_cnt, WR_PAIRS * 2);
 	for ( i = 0; i < WR_PAIRS; i++ ) {
 		total += wr_rounds[i];
-		KT_ASSERT_ER(tk_del_tsk(wid[i]), E_OK);
-		KT_ASSERT_ER(tk_del_tsk(sid[i]), E_OK);
+		KT_ASSERT_ER(del_done(wid[i]), E_OK);
+		KT_ASSERT_ER(del_done(sid[i]), E_OK);
 		KT_ASSERT_ER(tk_del_sem(wr_sem[i]), E_OK);
 	}
 	return total;
@@ -884,6 +904,239 @@ LOCAL void test_int_target( void )
 	Kfree(buf);
 }
 
+#ifndef CPU_CORE_X86_64
+/*
+ * An interrupt with no handler: an SGI no one defined, sent to this
+ * processor, is ended at the GIC, counted and dropped, and the processor
+ * goes on (exc_hdl.c Default_Handler)
+ */
+IMPORT UW	knl_int_unhandled( UINT intno );
+IMPORT BOOL	knl_int_in_use( UINT intno );
+
+LOCAL void test_int_nohdr( void )
+{
+	UINT	sgi = 9;
+	UW	before, after;
+	UD	t0;
+	ID	me;
+
+	if ( knl_int_in_use(sgi) ) KT_SKIP("SGI 9 has a handler");
+	before = knl_int_unhandled(sgi);
+	tk_dis_dsp();
+	me = tk_get_prc();
+	EnableInt(sgi, INTPRI_HIGHEST);
+	knl_send_ipi(1U << ( me - 1 ), sgi);
+	t0 = mono();
+	while ( knl_int_unhandled(sgi) == before && mono() - t0 < 100000000ULL ) ;
+	after = knl_int_unhandled(sgi);
+	tk_ena_dsp();
+	tm_printf((UB *)"  SGI %d with no handler on PRC%d: counted %u -> %u\n", sgi, me, before, after);
+	KT_ASSERT_EQ(after, before + 1);
+}
+#endif
+
+/* ---------------------------------------------------------------- the ceiling and the handlers of the time events */
+
+IMPORT volatile UW	knl_kt_handover_spin;	/* mutex.c: between the end of the wait and the ceiling */
+IMPORT UD		knl_get_mono_ns( void );
+
+LOCAL ID		ceil_mtx;
+LOCAL volatile INT	ceil_seen;
+
+/* Waits for the mutex and notes the priority it runs at as it gets it */
+LOCAL void ceil_waiter( INT stacd, void *exinf )
+{
+	T_RTSK	r;
+
+	if ( tk_loc_mtx(ceil_mtx, TMO_FEVR) != E_OK ) {
+		ceil_seen = -2;
+	} else {
+		ceil_seen = ( tk_ref_tsk(TSK_SELF, &r) == E_OK ) ? r.tskpri : -1;
+		tk_unl_mtx(ceil_mtx);
+	}
+	tk_ext_tsk();
+}
+
+/*
+ * A task given a TA_CEILING mutex by tk_unl_mtx runs at the ceiling from
+ * its first instruction: no processor takes it between the end of its
+ * wait and the change of its priority, which a loop there makes long
+ */
+LOCAL void test_mtx_ceiling_handover( void )
+{
+	T_CMTX	cm;
+	T_CTSK	ct;
+	T_RTSK	r;
+	ID	tid;
+	INT	me = tk_get_prc(), other = ( me == 1 ) ? 2 : 1, round, i;
+
+	if ( knl_num_prc < 2 ) {
+		KT_SKIP("one processor");
+	}
+	cm.exinf = NULL;
+	cm.mtxatr = TA_CEILING;
+	cm.ceilpri = KT_PRI_HIGH;
+	ceil_mtx = tk_cre_mtx(&cm);
+	KT_ASSERT(ceil_mtx > 0);
+	for ( round = 0; round < 5; round++ ) {
+		KT_ASSERT_ER(tk_loc_mtx(ceil_mtx, TMO_FEVR), E_OK);
+		ct.exinf = NULL;
+		ct.tskatr = TA_HLNG | TA_RNG0;
+		ct.task = (FP)ceil_waiter;
+		ct.itskpri = KT_PRI_LOW;
+		ct.stksz = 4096;
+		tid = kt_cre_on(&ct, other);
+		KT_ASSERT(tid > 0);
+		ceil_seen = 0;
+		KT_ASSERT_ER(tk_sta_tsk(tid, 0), E_OK);
+		for ( i = 0; i < 1000; i++ ) {
+			if ( tk_ref_tsk(tid, &r) == E_OK && r.tskwait == TTW_MTX ) {
+				break;
+			}
+			tk_dly_tsk(1);
+		}
+		KT_ASSERT_EQ(r.tskwait, TTW_MTX);
+		knl_kt_handover_spin = 300000;
+		KT_ASSERT_ER(tk_unl_mtx(ceil_mtx), E_OK);
+		knl_kt_handover_spin = 0;
+		for ( i = 0; i < 1000 && ceil_seen == 0; i++ ) {
+			tk_dly_tsk(1);
+		}
+		KT_ASSERT_EQ(ceil_seen, KT_PRI_HIGH);
+		KT_ASSERT_ER(del_done(tid), E_OK);
+	}
+	KT_ASSERT_ER(tk_del_mtx(ceil_mtx), E_OK);
+}
+
+LOCAL volatile INT	tev_calls, tev_locked;
+LOCAL volatile BOOL	tev_in;
+LOCAL volatile UD	tev_wait_most;
+LOCAL volatile BOOL	tev_stop;
+
+/* Whether this processor holds a lock of the kernel */
+LOCAL BOOL kernel_lock_held( void )
+{
+	BOOL	held = FALSE;
+
+#if KLK_GIANT
+	held = held || knl_kernel_locked();
+#endif
+#if KLK_FINE
+	held = held || ( knl_klk_nheld() > 0 );
+#endif
+	return held;
+}
+
+LOCAL void tev_hdr( void *exinf )
+{
+	tev_calls++;
+	if ( kernel_lock_held() ) {
+		tev_locked++;
+	}
+}
+
+/* A handler that runs for 5ms */
+LOCAL void tev_long_hdr( void *exinf )
+{
+	UD	t0 = knl_get_mono_ns();
+
+	tev_in = TRUE;
+	while ( knl_get_mono_ns() - t0 < 5000000ULL ) ;
+	tev_in = FALSE;
+	tev_calls++;
+}
+
+/* Measures, on another processor, how long a service call takes while the long handler runs */
+LOCAL void tev_meter( INT stacd, void *exinf )
+{
+	SYSTIM	tim;
+	UD	t0, d;
+
+	while ( !tev_stop ) {
+		if ( !tev_in ) {
+			continue;
+		}
+		t0 = knl_get_mono_ns();
+		tk_get_tim(&tim);
+		d = knl_get_mono_ns() - t0;
+		if ( d > tev_wait_most ) {
+			tev_wait_most = d;
+		}
+	}
+	tk_ext_tsk();
+}
+
+/*
+ * The cyclic and the alarm handlers run with no lock of the kernel held,
+ * called by the timer and called at once by tk_cre_cyc and tk_sta_alm;
+ * and a service call on another processor does not wait for a handler
+ * that runs long
+ */
+LOCAL void test_tev_unlocked( void )
+{
+	T_CCYC	cc;
+	T_CALM	ca;
+	T_CTSK	ct;
+	ID	cyc, alm, tid;
+	INT	i, prc;
+
+	tev_calls = tev_locked = 0;
+	cc.exinf = NULL;
+	cc.cycatr = TA_HLNG | TA_STA;
+	cc.cychdr = (FP)tev_hdr;
+	cc.cyctim = 2;
+	cc.cycphs = 0;				/* the first call at once */
+	cyc = tk_cre_cyc(&cc);
+	KT_ASSERT(cyc > 0);
+	KT_ASSERT(tev_calls >= 1);
+	KT_ASSERT_ER(tk_dly_tsk(30), E_OK);
+	KT_ASSERT_ER(tk_del_cyc(cyc), E_OK);
+	ca.exinf = NULL;
+	ca.almatr = TA_HLNG;
+	ca.almhdr = (FP)tev_hdr;
+	alm = tk_cre_alm(&ca);
+	KT_ASSERT(alm > 0);
+	KT_ASSERT_ER(tk_sta_alm(alm, 0), E_OK);	/* at once */
+	KT_ASSERT_ER(tk_sta_alm(alm, 2), E_OK);
+	KT_ASSERT_ER(tk_dly_tsk(20), E_OK);
+	tm_printf((UB *)"  handlers called: %d, with a lock of the kernel held: %d\n",
+		  (INT)tev_calls, (INT)tev_locked);
+	KT_ASSERT(tev_calls >= 5);
+	KT_ASSERT_EQ(tev_locked, 0);
+
+	if ( knl_num_prc < 2 ) {
+		KT_ASSERT_ER(tk_del_alm(alm), E_OK);
+		KT_SKIP("one processor");
+	}
+	/* the timer's handlers run on PRC 1: the meter on another */
+	prc = ( tk_get_prc() == 2 && knl_num_prc > 2 ) ? 3 : 2;
+	ct.exinf = NULL;
+	ct.tskatr = TA_HLNG | TA_RNG0;
+	ct.task = (FP)tev_meter;
+	ct.itskpri = KT_PRI_LOW;
+	ct.stksz = 4096;
+	tev_stop = FALSE;
+	tev_in = FALSE;
+	tev_wait_most = 0;
+	tid = kt_cre_on(&ct, prc);
+	KT_ASSERT(tid > 0);
+	KT_ASSERT_ER(tk_sta_tsk(tid, 0), E_OK);
+	ca.almhdr = (FP)tev_long_hdr;
+	KT_ASSERT_ER(tk_del_alm(alm), E_OK);
+	alm = tk_cre_alm(&ca);
+	KT_ASSERT(alm > 0);
+	for ( i = 0; i < 4; i++ ) {
+		KT_ASSERT_ER(tk_sta_alm(alm, 5), E_OK);
+		KT_ASSERT_ER(tk_dly_tsk(20), E_OK);
+	}
+	tev_stop = TRUE;
+	KT_ASSERT_ER(del_done(tid), E_OK);
+	KT_ASSERT_ER(tk_del_alm(alm), E_OK);
+	tm_printf((UB *)"  the longest service call on PRC%d while a 5ms handler ran: %d us\n",
+		  prc, (INT)( tev_wait_most / 1000 ));
+	KT_ASSERT(tev_wait_most < 2000000ULL);
+}
+
 EXPORT void ktest_smp( void )
 {
 	KT_RUN(test_get_prc);
@@ -898,4 +1151,9 @@ EXPORT void ktest_smp( void )
 	KT_RUN(test_del_ended);
 	KT_RUN(test_exd_stack);
 	KT_RUN(test_int_target);
+	KT_RUN(test_mtx_ceiling_handover);
+	KT_RUN(test_tev_unlocked);
+#ifndef CPU_CORE_X86_64
+	KT_RUN(test_int_nohdr);
+#endif
 }

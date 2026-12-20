@@ -9,7 +9,7 @@
 
 /*
  *	gpuapp.h
- *	The GPU for a program running as a process (docs/tessronos/13-gpu.md
+ *	The GPU for a program running as a process (docs/design/13-gpu.md
  *	13.5): SVC class 10, gp_.
  *
  *	The calls follow the requests a user side DRM driver makes of its
@@ -110,8 +110,10 @@ IMPORT ER  gp_imp_bo( INT ctx, INT name, T_GPBO *bo );
 
 /*
  * A BO as a real object (OB_T_STORAGE, OB_S_GPUBO of include/ts/ob.h):
- * ob_cre_obj with arg a T_OBGBMAKE, which names a BO of the caller's by
- * its context and number, or by a name of gp_shr_bo (name above 0). The
+ * ob_cre_key (or ob_cre_obj) with arg a T_OBGBMAKE, which names a BO of
+ * the caller's by its context and number, or by a name of gp_shr_bo
+ * (name above 0); ob_cre_key makes it with no name and opened at once,
+ * as a restricted process (include/ts/sbx.h) has to. The
  * object holds the BO for as long as a key to it is open, whoever holds
  * the key, so a key carried by a stream (OB_ST_MSG) takes the BO to
  * another process without a name. Never opened, it goes when the process

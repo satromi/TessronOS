@@ -153,6 +153,7 @@ void fg_model( void )
 		else g_npick++;
 	}
 	fg_sync();
+	fg_shc_due();
 }
 
 void fg_after( void )
@@ -1300,8 +1301,15 @@ static void carry_out( BOOL twice )
 		base_out();
 		return;
 	}
-	/* out of the 小物箱: the accessory pressed copied there, as a 実身複製 of it; the list keeps it */
-	if ( FG_ACCBOX ) twice = TRUE;
+	/*
+	 * out of the 小物箱: the accessory pressed, alone, put there as a link
+	 * to its program object, which starts the accessory when opened; the
+	 * list keeps it. A 実身複製ドラッグ copies the program object as ever.
+	 */
+	if ( FG_ACCBOX ) {
+		fg_pick_none();
+		if ( hold_which >= 0 ) pick_add(hold_which);
+	}
 	if ( twice ) {
 		/* the one pressed, alone */
 		fg_pick_none();
@@ -1320,13 +1328,18 @@ static void carry_out( BOOL twice )
 	memset(&o, 0, sizeof(o));
 	for ( i = 0; k < n && i < g_fig->nsh; i++ ) {
 		if ( !goes_out(i, &b) || tad_lnk_get(g_rec, g_fig->sh[i].link, &v[k]) < E_OK ) continue;
+		if ( FG_ACCBOX ) {
+			/* the grey of one 小物 does not list is the box's alone */
+			v[k].frcol = 0x000000;
+			v[k].chcol = 0x000000;
+		}
 		fg_tvlink(&l[k], &v[k], &b);
 		if ( k == 0 ) o = b;
 		grow(&o, &b);
 		at[k++] = i;
 	}
 	/* out of a tool's list: put there as a copy, for the list is the store's as it is */
-	if ( hold_copy || FG_TOOL ) h.flags |= TV_VOP_F_COPY;
+	if ( hold_copy || FG_TOOL || FG_ACCBOX ) h.flags |= TV_VOP_F_COPY;
 	er = ( k > 0 ) ? tv_vop_carry_out(&h, l, k, &o, hold_x0, hold_y0, twice, placed, &r) : E_NOEXS;
 	if ( er < E_OK ) {
 		snprintf(s, sizeof(s), "carried nowhere (%d)", (INT)er);
@@ -1853,11 +1866,10 @@ static T_TAD *tray_frag( INT *p_rec )
 	SZ	asz = 0;
 	INT	i;
 
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
+	for ( i = 0; ; i++ ) {	/* to the last record of the set: tr_ref_rec ends it */
 		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) return NULL;
 		if ( inf.kind == TR_TAD && inf.size > 0 ) break;
 	}
-	if ( i == TR_REC_MAX ) return NULL;
 	buf = malloc((size_t)inf.size + 1);
 	if ( buf == NULL ) return NULL;
 	if ( tr_rea_rec(TR_HAND, i, buf, inf.size, &asz) >= E_OK ) {

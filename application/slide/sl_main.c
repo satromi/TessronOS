@@ -58,10 +58,12 @@
 #include <ts/slide.h>
 #include <ts/wm.h>
 #include <ts/tvvop.h>
+#include <ts/tvwork.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define SL_PAD		16		/* round a document on the slide, at life size */
-#define SL_PAGE_MAX	256
 #define RT_POLL_MS	100		/* how often a playing slide's program is asked what it wants */
 #define SWIPE_X		80		/* how far across a press must go to be a swipe */
 #define SWIPE_Y		60
@@ -97,7 +99,7 @@
 
 static TS_UUID	g_doc;			/* the document of the slides */
 static UB	*g_name = (UB *)"";	/* the object's name, whole */
-static TS_UUID	g_page[SL_PAGE_MAX];	/* what its links point at, in order */
+static TS_UUID	*g_page;		/* what its links point at, in order: as many as the links (and one more) */
 static INT	g_n, g_cur;
 static BOOL	g_end;			/* the screen after the last */
 static INT	g_tw, g_th;		/* the screen the slides are made for */
@@ -143,7 +145,7 @@ static void note( CONST char *s )
 	}
 	line[n++] = '\n';
 	line[n] = 0;
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 /* A page's name, whole, in memory to free ("" of its own when it has none); NULL without memory */
@@ -528,37 +530,57 @@ static void sl_ground( void )
 	if ( !g_closing ) sl_draw();
 }
 
-/* 印刷: each slide's record a page, handed to the desktop to print */
+/*
+ * 印刷 asked of the desktop and not answered yet (ts/tvwork.h,
+ * TV_PRINTS): the answer comes when 基本印刷 has printed or been put
+ * away, and the window goes on being drawn and worked meanwhile
+ */
+static TV_PRINTS	g_prn;
+
+static void printed( ER er, void *arg )
+{
+	char	s[48];
+
+	snprintf(s, sizeof(s), "print answered %d", (INT)er);
+	note(s);
+}
+
+/* 印刷: each slide's record a page, handed to the desktop to print; its answer comes later */
 static void sl_print( void )
 {
-	T_UIPRN	up;
+	T_UIPRN	*up = tw_print_room(&g_prn);
 	T_DTREQ	rq;
-	T_DTANS	an;
 	ER	er;
 	INT	i;
 	char	s[64];
 
-	er = ui_prn_open(&up, &g_doc);
+	if ( up == NULL ) {
+		(void)wm_msg_put("前の印刷が終わってから印刷してください");
+		return;
+	}
+	er = ui_prn_open(up, &g_doc);
 	for ( i = 0; er >= E_OK && i < g_n; i++ ) {
 		SZ	len = 0;
 		UB	*x = tv_src_read(&g_page[i], 0, &len);
 
 		if ( x == NULL ) continue;
-		er = ui_prn_page(&up, x, (INT)len);
+		er = ui_prn_page(up, x, (INT)len);
 		free(x);
 	}
-	if ( er >= E_OK ) er = ui_prn_ready(&up);
+	if ( er >= E_OK ) er = ui_prn_ready(up);
+	snprintf(s, sizeof(s), "print %d pages (%d)", up->pages, (INT)er);
+	note(s);
 	if ( er >= E_OK ) {
 		memset(&rq, 0, sizeof(rq));
 		rq.req = DT_RQ_PRINT;
-		rq.target = up.obj;
+		rq.target = up->obj;
 		(void)dq_part(&g_dq, DT_TAIL_NAME, g_name, -1);
-		/* the person works the desktop's panels: as long as that takes */
-		er = ask_desktop(&rq, &an, 60 * 60 * 1000);
+		/* the person works the desktop's panels: answered whenever that ends */
+		er = dq_print(&g_dq, &g_prn, up, &rq, &g_win, g_port, printed, NULL);
+		note(( er >= E_OK ) ? "print asked" : "print not asked");
+	} else {
+		ui_prn_close(up);
 	}
-	snprintf(s, sizeof(s), "print %d pages (%d)", up.pages, (INT)er);
-	note(s);
-	ui_prn_close(&up);
 	sl_draw();
 }
 
@@ -611,7 +633,7 @@ static void command( CONST char *code, INT index )
 		tv_src_forget(NULL);
 		sl_draw();
 	} else if ( strcmp(code, "slide.bg") == 0 ) sl_ground();
-	else if ( strcmp(code, "slide.print") == 0 ) {
+	else if ( strcmp(code, "print") == 0 ) {
 		rt_end();
 		sl_print();
 	} else if ( g_has_link ) {
@@ -764,6 +786,7 @@ static void watch_gone( CONST TS_UUID *id );
 
 static void event( CONST T_OBNTM *m )
 {
+	if ( tw_print_event(&g_prn, m) ) return;	/* 印刷 answered */
 	if ( memcmp(&m->uuid, &g_win, sizeof(TS_UUID)) != 0 ) {
 		/* a slide or the document changed: what was read of it is read again */
 		if ( m->event == OB_E_CHANGE ) {
@@ -826,8 +849,8 @@ static void event( CONST T_OBNTM *m )
 /* ---------------------------------------------------------------- start and end */
 
 /* Notices of changes to an object, at the window's channel */
-static TS_UUID	g_watched[SL_PAGE_MAX + 1];
-static ID	g_watch_key[SL_PAGE_MAX + 1];
+static TS_UUID	*g_watched;		/* the document and each page: room for g_n + 1 */
+static ID	*g_watch_key;
 static INT	g_nwatched;
 
 static void watch( CONST TS_UUID *id )
@@ -839,7 +862,7 @@ static void watch( CONST TS_UUID *id )
 	for ( i = 0; i < g_nwatched; i++ ) {
 		if ( memcmp(&g_watched[i], id, sizeof(TS_UUID)) == 0 ) return;
 	}
-	if ( g_nwatched > SL_PAGE_MAX ) return;
+	if ( g_watched == NULL || g_nwatched > g_n ) return;
 	k = ob_opn_obj(id, OB_OP_READ | OB_OP_ATRRD);	/* that it changed is told to one who may read its attributes */
 	if ( k <= 0 ) return;
 	memset(&req, 0, sizeof(req));
@@ -916,7 +939,7 @@ int main( void )
 	SZ	asz = 0;
 	UD	t0 = now_ns();
 	char	s[160];
-	INT	i;
+	INT	i, nlink;
 
 	if ( ts_get_arg(&g_doc, sizeof(g_doc)) < (SZ)sizeof(g_doc) || ob_ref_obj(&g_doc, &ref) < E_OK ) {
 		note("no object to open");
@@ -935,7 +958,17 @@ int main( void )
 		(void)wm_msg_put("スライドを開けません");
 		return 2;
 	}
-	g_n = sl_pages(rec, g_page, SL_PAGE_MAX, &g_tw, &g_th);
+	/* the links are counted first, and the table made for as many */
+	nlink = sl_pages(rec, NULL, 0, &g_tw, &g_th);
+	g_page = (TS_UUID *)calloc((size_t)nlink + 1, sizeof(TS_UUID));
+	g_watched = (TS_UUID *)calloc((size_t)nlink + 2, sizeof(TS_UUID));
+	g_watch_key = (ID *)calloc((size_t)nlink + 2, sizeof(ID));
+	if ( g_page == NULL || g_watched == NULL || g_watch_key == NULL ) {
+		note("no memory");
+		(void)wm_msg_put("メモリが足りないため、スライドを開けません");
+		return 4;
+	}
+	g_n = sl_pages(rec, g_page, nlink, &g_tw, &g_th);
 	if ( g_n <= 0 && sl_has_rt(rec) ) {
 		/* a program of its own and no links: the one slide is itself, at the size it is made for */
 		g_page[0] = g_doc;
@@ -975,6 +1008,7 @@ int main( void )
 		er = ob_rea_tmo(g_port, 0, 0, &m, sizeof(m), &asz, tmo);
 		if ( er >= E_OK ) {
 			event(&m);
+			(void)tw_print_event(&g_prn, NULL);
 		} else if ( er == E_TMOUT && g_rt != NULL ) {
 			/* what a playing slide's program asks of the slides */
 			(void)rt_do(RTP_STATE, 0, 0);
@@ -983,6 +1017,7 @@ int main( void )
 		}
 	}
 	rt_end();
+	tw_print_drop(&g_prn);
 	if ( g_kw > 0 ) ob_cls_obj(g_kw);
 	(void)ob_del_obj(&g_win);
 	ob_cls_obj(g_port);

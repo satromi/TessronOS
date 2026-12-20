@@ -136,10 +136,94 @@ LOCAL INT div_round( D a, D b )
 
 /* ---------------------------------------------------------------- the questions */
 
-EXPORT void kp_init( KPENG *e )
+EXPORT void kp_init( KPENG *e, void *(*more)( void *p, SZ size ) )
 {
 	zero(e, sizeof(*e));
+	e->more = more;
 	e->pick_count = KP_PICK;
+}
+
+LOCAL void let_go( KPENG *e, void *p )
+{
+	if ( p != NULL && e->more != NULL ) (void)e->more(p, 0);
+}
+
+EXPORT void kp_end( KPENG *e )
+{
+	void	*(*more)( void *p, SZ size ) = e->more;
+
+	let_go(e, e->pool);
+	let_go(e, e->q_at);
+	let_go(e, e->q_len);
+	let_go(e, e->pick);
+	let_go(e, e->q);
+	let_go(e, e->seg);
+	let_go(e, e->ph);
+	let_go(e, e->in);
+	kp_init(e, more);
+}
+
+/* *p made to hold n things of size each; FALSE (and nomem) when memory ran out, *p as it was */
+LOCAL BOOL room( KPENG *e, void **p, INT n, INT size )
+{
+	void	*q;
+
+	if ( e->more == NULL || n <= 0 || n > 0x7FFFFFFF / size ) {
+		e->nomem = TRUE;
+		return FALSE;
+	}
+	q = e->more(*p, (SZ)n * (SZ)size);
+	if ( q == NULL ) {
+		e->nomem = TRUE;
+		return FALSE;
+	}
+	*p = q;
+	return TRUE;
+}
+
+/* Room for n more bytes of the questions' text: twice as much as before, or as much as wanted */
+LOCAL BOOL pool_room( KPENG *e, INT n )
+{
+	INT	m;
+
+	if ( e->pool_n + n <= e->pool_max ) return TRUE;
+	m = ( e->pool_max > 0 ) ? e->pool_max : 4096;
+	while ( m < e->pool_n + n && m < 0x3FFFFFFF ) m *= 2;
+	if ( m < e->pool_n + n ) m = e->pool_n + n;
+	if ( !room(e, (void **)&e->pool, m, 1) ) return FALSE;
+	e->pool_max = m;
+	return TRUE;
+}
+
+LOCAL BOOL pool_put( KPENG *e, UB c )
+{
+	if ( !pool_room(e, 1) ) return FALSE;
+	e->pool[e->pool_n++] = c;
+	return TRUE;
+}
+
+/* Room for one more question: its place, its length and its place in a practice */
+LOCAL BOOL q_room( KPENG *e )
+{
+	INT	m;
+
+	if ( e->nq < e->q_max ) return TRUE;
+	m = ( e->q_max > 0 ) ? e->q_max * 2 : 64;
+	if ( !room(e, (void **)&e->q_at, m, sizeof(INT)) || !room(e, (void **)&e->q_len, m, sizeof(INT))
+	  || !room(e, (void **)&e->pick, m, sizeof(INT)) ) return FALSE;
+	e->q_max = m;
+	return TRUE;
+}
+
+/* The question shown made able to hold n letters, and its words, phrases and reading with them */
+LOCAL BOOL letters_room( KPENG *e, INT n )
+{
+	if ( n < 1 ) n = 1;
+	if ( n <= e->l_max ) return TRUE;
+	if ( !room(e, (void **)&e->q, n, sizeof(UH)) || !room(e, (void **)&e->seg, n, sizeof(KPSEG))
+	  || !room(e, (void **)&e->ph, n, sizeof(KPPHRASE)) || !room(e, (void **)&e->in, n, sizeof(UH)) ) return FALSE;
+	e->l_max = n;
+	return TRUE;
 }
 
 LOCAL BOOL name_is( CONST UB *s, INT n, INT at, CONST char *w )
@@ -185,10 +269,15 @@ LOCAL UINT entity( CONST UB *s, INT n, INT *p_i )
 	return v;
 }
 
-/* A paragraph's text, trimmed, added to the questions when it is not empty */
-LOCAL void add_question( KPENG *e, CONST UB *t, INT n )
+/*
+ * A paragraph's text, the last n bytes of the pool from 'start', trimmed
+ * and added to the questions when it is not empty: its letters, or 0
+ * when it is empty. -1 when memory ran out: the text is taken back.
+ */
+LOCAL INT add_question( KPENG *e, INT start, INT n )
 {
-	INT	a = 0, b = n, i, j;
+	CONST UB	*t = e->pool + start;
+	INT		a = 0, b = n, i, j, letters = 0;
 
 	/* blanks off both ends, letter by letter */
 	while ( a < b ) {
@@ -202,25 +291,44 @@ LOCAL void add_question( KPENG *e, CONST UB *t, INT n )
 		if ( !is_ws(utf8_get(t, b, &i)) ) break;
 		b = j;
 	}
-	if ( b <= a || e->nq >= KP_Q_MAX || e->pool_n + ( b - a ) > KP_POOL ) return;
-	e->q_at[e->nq] = e->pool_n;
+	if ( b <= a ) {
+		e->pool_n = start;
+		return 0;
+	}
+	if ( !q_room(e) ) {
+		e->pool_n = start;
+		return -1;
+	}
+	for ( i = a; i < b; i++ ) {
+		if ( ( t[i] & 0xC0 ) != 0x80 ) letters++;
+	}
+	e->q_at[e->nq] = start + a;
 	e->q_len[e->nq] = b - a;
-	for ( i = a; i < b; i++ ) e->pool[e->pool_n++] = t[i];
+	e->pool_n = start + b;
 	e->nq++;
+	return letters;
 }
+
+/* A byte of a paragraph's text put in the pool; FALSE when memory ran out */
+#define PUT(c)	pool_put(e, (UB)( c ))
 
 /*
  * Every element named p, and the text inside it as textContent has it:
- * the text of what is nested in it too, the entities read.
+ * the text of what is nested in it too, the entities read. A paragraph
+ * goes straight into the pool, however long it is.
  */
 EXPORT INT kp_questions( KPENG *e, CONST UB *x, INT n )
 {
-	static UB	t[4096];
-	INT		i = 0, k;
+	INT	i = 0, k, start, longest = 0, got;
+	BOOL	ok = TRUE;
 
 	e->nq = 0;
 	e->pool_n = 0;
-	while ( x != NULL && i < n ) {
+	e->npick = 0;
+	e->nqcp = e->nseg = e->nph = e->nin = 0;
+	e->cq = e->cph = e->cch = 0;
+	e->nomem = FALSE;
+	while ( ok && x != NULL && i < n ) {
 		if ( x[i] != '<' || i + 2 >= n || x[i + 1] != 'p'
 		  || !( x[i + 2] == '>' || x[i + 2] == '/' || x[i + 2] == ' ' || x[i + 2] == '\t'
 		     || x[i + 2] == '\n' || x[i + 2] == '\r' ) ) {
@@ -234,8 +342,8 @@ EXPORT INT kp_questions( KPENG *e, CONST UB *x, INT n )
 			continue;
 		}
 		i++;
-		k = 0;
-		while ( i < n ) {
+		start = e->pool_n;
+		while ( ok && i < n ) {
 			if ( x[i] == '<' ) {
 				if ( name_is(x, n, i, "</p>") || name_is(x, n, i, "</p ") ) break;
 				if ( name_is(x, n, i, "<!--") ) {
@@ -244,9 +352,7 @@ EXPORT INT kp_questions( KPENG *e, CONST UB *x, INT n )
 					continue;
 				}
 				if ( name_is(x, n, i, "<![CDATA[") ) {
-					for ( i += 9; i < n && !name_is(x, n, i, "]]>"); i++ ) {
-						if ( k < (INT)sizeof(t) - 1 ) t[k++] = x[i];
-					}
+					for ( i += 9; ok && i < n && !name_is(x, n, i, "]]>"); i++ ) ok = PUT(x[i]);
 					i += 3;
 					continue;
 				}
@@ -262,23 +368,40 @@ EXPORT INT kp_questions( KPENG *e, CONST UB *x, INT n )
 					UB	b[4];
 					INT	m = utf8_put(c, b), j;
 
-					for ( j = 0; j < m && k < (INT)sizeof(t) - 1; j++ ) t[k++] = b[j];
+					for ( j = 0; ok && j < m; j++ ) ok = PUT(b[j]);
 					i = at;
 					continue;
 				}
 			}
-			if ( k < (INT)sizeof(t) - 1 ) t[k++] = x[i];
+			ok = PUT(x[i]);
 			i++;
 		}
-		add_question(e, t, k);
+		/* memory ran out: this paragraph and those after it left out, the ones before kept */
+		got = ok ? add_question(e, start, e->pool_n - start) : -1;
+		if ( got < 0 ) {
+			e->pool_n = start;
+			break;
+		}
+		if ( got > longest ) longest = got;
 		for ( ; i < n && x[i] != '>'; i++ ) ;
 		i++;
 	}
-	if ( e->nq == 0 ) add_question(e, (CONST UB *)"こんにちは", 15);
+	if ( e->nq == 0 ) {
+		CONST char	*w = "こんにちは";
+
+		start = e->pool_n;
+		for ( k = 0; w[k] != 0 && PUT(w[k]); k++ ) ;
+		got = ( w[k] == 0 ) ? add_question(e, start, k) : -1;
+		if ( got > longest ) longest = got;
+	}
+	/* the question shown: room for the longest, made now, so that none is cut or fails when shown */
+	if ( e->nq > 0 && !letters_room(e, longest) ) e->nq = 0;
 	e->npick = e->nq;
 	for ( k = 0; k < e->nq; k++ ) e->pick[k] = k;
 	return e->nq;
 }
+
+#undef PUT
 
 LOCAL BOOL is_open( UH c )
 {
@@ -294,7 +417,8 @@ LOCAL void seg_add( KPENG *e, INT d0, INT d1, INT r0, INT r1 )
 {
 	INT	i;
 
-	if ( e->nseg < KP_SEG_MAX ) {
+	/* each word takes a letter at least: the tables hold a word for each letter (l_max) */
+	if ( e->nseg < e->l_max ) {
 		KPSEG	*s = &e->seg[e->nseg++];
 
 		s->d0 = d0;
@@ -305,9 +429,9 @@ LOCAL void seg_add( KPENG *e, INT d0, INT d1, INT r0, INT r1 )
 	}
 	/* what is typed: the reading, or the word itself */
 	if ( r1 > r0 ) {
-		for ( i = r0; i < r1 && e->nin < KP_IN_MAX; i++ ) e->in[e->nin++] = e->q[i];
+		for ( i = r0; i < r1 && e->nin < e->l_max; i++ ) e->in[e->nin++] = e->q[i];
 	} else {
-		for ( i = d0; i < d1 && e->nin < KP_IN_MAX; i++ ) e->in[e->nin++] = e->q[i];
+		for ( i = d0; i < d1 && e->nin < e->l_max; i++ ) e->in[e->nin++] = e->q[i];
 	}
 }
 
@@ -322,7 +446,7 @@ LOCAL void phrase_add( KPENG *e, INT a, INT b )
 	INT		last = a, st;
 	KPPHRASE	*p;
 
-	if ( e->nph >= KP_PH_MAX ) return;
+	if ( e->nph >= e->l_max ) return;
 	p = &e->ph[e->nph];
 	p->seg0 = e->nseg;
 	p->nseg = 0;
@@ -359,7 +483,7 @@ EXPORT void kp_load( KPENG *e, INT index )
 	at = e->q_at[e->pick[index]];
 	len = e->q_len[e->pick[index]];
 	e->nqcp = 0;
-	while ( i < len && e->nqcp < KP_QCP ) {
+	while ( i < len && e->nqcp < e->l_max ) {
 		e->q[e->nqcp++] = (UH)utf8_get(e->pool + at, len, &i);
 	}
 	e->nseg = 0;
@@ -586,18 +710,21 @@ LOCAL void advance( KPENG *e, UD now, KPRES *r )
 
 EXPORT void kp_start( KPENG *e, UINT (*rnd)( void ), UD now )
 {
-	INT	pool[KP_Q_MAX], np = e->nq, count, i, k;
+	INT	np = e->nq, count, i, k;
 
-	for ( i = 0; i < np; i++ ) pool[i] = i;
+	/*
+	 * pick[i..nq) are the questions not taken yet, in their order: the
+	 * one taken is moved to pick[i], the ones before it one place on.
+	 */
+	for ( i = 0; i < np; i++ ) e->pick[i] = i;
 	count = ( e->pick_count < np ) ? e->pick_count : np;
-	e->npick = 0;
 	for ( i = 0; i < count; i++ ) {
-		INT	at = (INT)( ( rnd != NULL ? rnd() : 0 ) % (UINT)np );
+		INT	at = (INT)( ( rnd != NULL ? rnd() : 0 ) % (UINT)( np - i ) ), t = e->pick[i + at];
 
-		e->pick[e->npick++] = pool[at];
-		for ( k = at; k < np - 1; k++ ) pool[k] = pool[k + 1];
-		np--;
+		for ( k = i + at; k > i; k-- ) e->pick[k] = e->pick[k - 1];
+		e->pick[i] = t;
 	}
+	e->npick = count;
 	e->correct = e->wrong = e->left = e->right = e->shift = e->keys = 0;
 	e->dist = 0;
 	e->last = 0;

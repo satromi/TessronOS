@@ -1,0 +1,29 @@
+# かな漢字変換の候補の一覧 (design 10.10), for tools/ui_run.py on a build with make MOZC=1:
+# 基本文章編集 as a process (pdoc), かな typed and converted twice so that the list comes up
+# under the composition (ime_cand_list); it must be a window with the standard frame and
+# the scroll bar down its right side.
+expectin 180 kconv: mozc started
+mkbig doc 30
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 30
+wait 800
+logmark
+click 300 170
+expectsince document: drew
+key 88
+wait 300
+logmark
+text kanji
+expectsince document: key to screen
+logmark
+key 2c
+expectsince document: key to screen
+wait 500
+logmark
+key 2c
+expectsince document: key to screen
+wait 800
+move 690 490
+wait 300
+shot ime_cand_list

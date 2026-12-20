@@ -1682,6 +1682,20 @@ int ce_set( int col, int row, const unsigned char *text )
  * is given and nothing is worked out; at ce_bulk(0) every formula is
  * worked out once, each in the light of the others.
  */
+static CE_POLL	poll_fn;
+static void	*poll_arg;
+
+void ce_hold( int on )
+{
+	(void)on;
+}
+
+void ce_poll( CE_POLL fn, void *arg )
+{
+	poll_fn = fn;
+	poll_arg = arg;
+}
+
 int ce_bulk( int on )
 {
 	int	i;
@@ -1693,6 +1707,8 @@ int ce_bulk( int on )
 	g_bulk = 0;
 	g_pass++;
 	for ( i = 0; i < ncell; i++ ) {
+		/* asked every 1024 cells whether to go on */
+		if ( poll_fn != NULL && ( i & 1023 ) == 0 && !poll_fn(i, ncell, poll_arg) ) return -2;
 		if ( cells[i].formula[0] != 0 && cells[i].pass != g_pass ) {
 			int	c = cells[i].col, r = cells[i].row;
 			EVSET	ev;

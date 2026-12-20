@@ -55,13 +55,10 @@
 #define TC_Y_LAST	2050		/* and the year of the last */
 #define TC_DAY_FIRST	19900101
 #define TC_DAY_LAST	20501231
-#define TC_LINE_MAX	512		/* bytes of a field, with its terminator */
-#define TC_ROWS		10		/* 記入欄 of a day of the 予定表 */
+#define TC_ROWS		10		/* 記入欄 of a day of the 予定表, at the least */
 #define TC_NF		10		/* fields of a person of the 住所録 */
 #define TC_IDX_N	11		/* the indexes of the 住所録 */
 #define TC_IDX_OTHER	10		/* 他 */
-#define TC_RULE_MAX	512		/* holiday dates */
-#define TC_HOLLINE_MAX	1024		/* lines of the 休日 part */
 
 /* The fields of a person, in the order the record has them */
 #define TC_F_YOMI	0
@@ -97,10 +94,10 @@ typedef struct {
 	TCADDR	**a;
 	INT	na, amax;
 	UB	**hl;			/* the 休日 lines as written */
-	INT	nhl;
+	INT	nhl, hlmax;
 	UINT	week;			/* bit w: weekday w (0 Sunday) is a holiday */
 	BOOL	jp;			/* a line "祝日": the national holidays, as the law makes them */
-	TCRULE	r[TC_RULE_MAX];
+	TCRULE	*r;			/* the dates of the lines: room for one a line */
 	INT	nr;
 	/* the paper of 印刷, in points: its size and the margins */
 	INT	pw, ph, mt, mb, ml, mr;

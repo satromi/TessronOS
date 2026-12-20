@@ -11,7 +11,7 @@
  *	cp_stages.h
  *	The compositing shaders' work, written with Mesa's NIR builder: the
  *	stages of compose.c pixel by pixel, with the same integer arithmetic
- *	(docs/tessronos/13-gpu.md 13.10 and 13.11.14).
+ *	(docs/design/13-gpu.md 13.10 and 13.11.14).
  *
  *	Each shader is built as a fragment shader that reads what is behind
  *	its pixel from the render target and writes the pixel there. The

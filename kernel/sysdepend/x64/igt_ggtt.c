@@ -42,6 +42,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -180,12 +181,12 @@ LOCAL void fw_say( void )
 {
 	INT	i;
 
-	tm_printf((UB *)"igt: the firmware's entries: %ld present in %ld runs (%ld into stolen memory), "
+	DLOG(KNL, (UB *)"igt: the firmware's entries: %ld present in %ld runs (%ld into stolen memory), "
 		  "the longest %ld pages at %lx; kept as these ranges:\n", (UD)gt_dev.fw_pages, gt_fw_runs,
 		  gt_fw_stolen, gt_fw_long, gt_fw_long_at << 12);
 	for ( i = 0; i < gt_nrng; i++ ) {
 		if ( gt_rng[i].owner == IGT_GGTT_FIRMWARE ) {
-			tm_printf((UB *)"igt:   %08lx-%08lx (%ld pages)\n", gt_rng[i].off,
+			DLOG(KNL, (UB *)"igt:   %08lx-%08lx (%ld pages)\n", gt_rng[i].off,
 				  gt_rng[i].off + gt_rng[i].size, gt_rng[i].size >> 12);
 		}
 	}
@@ -225,7 +226,7 @@ LOCAL ER look( void )
 	gt_scratch = knl_pf_to_pa(pf);
 
 	fw_ranges();
-	tm_printf((UB *)"igt: %04x:%04x rev %02x, GGTT %ld MB (mappable %ld MB at %lx), stolen %ld MB at %lx, "
+	DLOG(KNL, (UB *)"igt: %04x:%04x rev %02x, GGTT %ld MB (mappable %ld MB at %lx), stolen %ld MB at %lx, "
 		  "%d pages the firmware mapped in %d range(s)\n", d.vendor, d.device,
 		  ts_pcie_cfg_read(d.bus, d.dev, d.fn, 0x08, 1), gt_dev.ggtt_size >> 20, gt_dev.mappable >> 20,
 		  gt_dev.gmadr_pa, gt_dev.stolen_size >> 20, gt_dev.stolen_pa, gt_dev.fw_pages, gt_nrng);
@@ -326,7 +327,7 @@ EXPORT ER knl_igt_ggtt_alloc( UD size, UD align, UINT flags, UINT owner, CONST c
 	}
 	ISpinUnlock(&gt_lock, &imask);
 	if ( over_fw ) {
-		tm_printf((UB *)"igt: GGTT %08lx-%08lx (%s) placed over the firmware's entries: no free room\n",
+		DLOG(KNL, (UB *)"igt: GGTT %08lx-%08lx (%s) placed over the firmware's entries: no free room\n",
 			  *p_off, *p_off + size, ( name != NULL && name[0] != '\0' ) ? name : "-");
 	}
 	return er;
@@ -510,7 +511,7 @@ EXPORT void knl_igt_ggtt_pm_restore( void )
 		}
 	}
 	flush();
-	tm_printf((UB *)"igt: GGTT after the sleep: %ld of %ld entries had changed and were written back\n", diff, n);
+	DLOG(KNL, (UB *)"igt: GGTT after the sleep: %ld of %ld entries had changed and were written back\n", diff, n);
 }
 
 #if USE_KTEST
@@ -571,7 +572,7 @@ EXPORT void knl_igt_ggtt_report( void )
 
 	if ( gt_state != 2 ) return;
 	for ( i = 0; i < gt_nrng; i++ ) {
-		tm_printf((UB *)"igt: GGTT %08lx-%08lx %s %s\n", gt_rng[i].off, gt_rng[i].off + gt_rng[i].size,
+		DLOG(KNL, (UB *)"igt: GGTT %08lx-%08lx %s %s\n", gt_rng[i].off, gt_rng[i].off + gt_rng[i].size,
 			  own[gt_rng[i].owner & 3], gt_rng[i].name);
 	}
 }

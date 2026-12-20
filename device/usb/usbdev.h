@@ -165,6 +165,17 @@ struct usb_dev {
 	void	*audio;
 	void	*camera;
 	void	*user;		/* a process's, opened through SVC class 12 (uusb.c) */
+
+	/*
+	 * Transfers waited for without the manager's lock (the bulk of a
+	 * disk, xhci.c): how many are under way. The device is not let go
+	 * nor reset while there are any (usb_dev_quiet); leaving tells them
+	 * to stop waiting, resetting that a reset of it is under way, which
+	 * the manager's look at its port leaves alone.
+	 */
+	volatile INT	xfers;
+	volatile BOOL	leaving;
+	volatile INT	resetting;
 };
 
 /* An endpoint as its descriptors describe it */
@@ -213,7 +224,13 @@ typedef INT (*USB_FILLFN)( void *ctx, UB *dst, INT max );
  *   dev_mps0		the control packet size the device named
  *   hub_config		the device is a hub
  *   dev_free		the device is gone, with every endpoint it had
- *   control, bulk	one transfer, waiting up to tmo milliseconds
+ *   control, bulk	one transfer, waiting up to tmo milliseconds, with
+ *			the lock held throughout: the class drivers keep their
+ *			state under it across a transfer. A bulk transfer of a
+ *			controller with bulk_unlocked may also be asked for
+ *			without the lock: it is put on the controller under the
+ *			lock and waited for without it (dev->xfers kept up
+ *			meanwhile)
  *   stream_open	a stream of IN transfers delivered through fn
  *   stream_open_out	an isochronous OUT stream fed through fill
  *   stream_close
@@ -283,12 +300,13 @@ struct usb_hc {
 	UB	irqkind;	/* how: PCI_IRQ_* of ts_pcie_irq_alloc, 0 polled */
 	BOOL	irq_silent_told;
 	volatile UW	nirq;	/* the interrupts it raised */
-	UW	irq_mark;	/* the count said next on the console */
+	UW	irq_mark;	/* the count said next in the log (DLOG USB) */
 	ID	flgid;		/* the manager's flag, raised on its events */
 	BOOL	lost;		/* it stopped on an error of its own */
 	BOOL	lost_told;	/* the manager let its devices go for that */
 	UB	*ignored;	/* a byte for each root port: a device given up on is there */
 	INT	nignored;
+	BOOL	bulk_unlocked;	/* its bulk transfers may be asked for without the manager's lock */
 };
 
 /* the bits of the manager's flag */
@@ -338,14 +356,29 @@ IMPORT UD   knl_usb_bus_pa( UD bus );
 
 /* ---------------------------------------------------------------- usbman.c */
 
+/*
+ * The manager's lock: a mutex that passes its waiters' priority on to its
+ * holder (TA_INHERIT). knl_usb_trylock takes it only when it is free;
+ * knl_usb_held says whether the calling task holds it.
+ */
 IMPORT void knl_usb_lock( void );
 IMPORT void knl_usb_unlock( void );
+IMPORT BOOL knl_usb_trylock( void );
+IMPORT BOOL knl_usb_held( void );
+/* Whether the calling task is the manager's */
+IMPORT BOOL knl_usb_is_manager( void );
+
+/* dev's transfers waited for without the lock stopped and gone; with the lock held */
+IMPORT void knl_usb_dev_quiet( USBDEV *dev );
+/* The ports looked at again soon, a reset of a device being over */
+IMPORT void knl_usb_rescan_soon( void );
 
 /*
  * A wait in the middle of a port scan. The manager's task holds the lock
  * for the whole scan; this lets it go in short steps and serves the
  * controllers between them, so the streams already running keep going.
- * Anywhere else it is a plain delay.
+ * Anywhere else it is a delay, with the lock let go meanwhile when the
+ * caller holds it: nobody sleeps holding the manager's lock.
  */
 IMPORT void knl_usb_wait( INT ms );
 
@@ -453,8 +486,5 @@ IMPORT ER   knl_uvc_attach( USBDEV *dev );
 IMPORT void knl_uvc_detach( USBDEV *dev );
 IMPORT void knl_uvc_notify( void );
 IMPORT BOOL knl_uvc_active( void );
-
-/* the log that goes to the console */
-#define USB_LOG(...)	tm_printf((UB *)__VA_ARGS__)
 
 #endif /* __USBDEV_H__ */

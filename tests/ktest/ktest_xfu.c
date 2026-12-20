@@ -1624,7 +1624,7 @@ LOCAL void round_on( CONST char *vol )
 	KT_ASSERT_EQ(om_store_counts(&memo), counts);
 
 	/* the icon of the template of the program each opens with; none for bytes */
-	KT_ASSERT(icon_as(&memo, "basic-text-editor"));
+	KT_ASSERT(icon_as(&memo, "tessronos-codeedit"));
 	KT_ASSERT(icon_as(&pic, "basic-figure-editor"));
 	KT_ASSERT(icon_as(&top, "virtual-object-list"));
 	KT_ASSERT(icon_as(&bin, NULL));

@@ -47,6 +47,8 @@
 #include <ts/fs.h>
 #include <ts/proc.h>
 #include "fsname.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
 #define SECT			512
 
@@ -135,6 +137,7 @@ typedef struct {
 	/* the last compression unit made */
 	UB	*cu;
 	D	cu_at;
+	char	*name;		/* the path it was opened by, "." and empty names left out (nt_name_of) */
 } NFILE;
 
 LOCAL UH rd16( CONST UB *p ) { return (UH)( p[0] | ( p[1] << 8 ) ); }
@@ -731,7 +734,7 @@ LOCAL ER log_clean( NVOL *v, BOOL *pclean )
 	NATTR	l;
 	UB	*pg;
 	UD	best_lsn = 0, off, psize = 4096;
-	BOOL	any = FALSE, clean = TRUE, blank = TRUE;
+	BOOL	any = FALSE, clean = TRUE, blank = TRUE, resized = FALSE;
 	static CONST UH noname[1] = { 0 };
 	ER	er;
 
@@ -758,7 +761,15 @@ LOCAL ER log_clean( NVOL *v, BOOL *pclean )
 			UINT	ra = rd16(pg + 24);
 
 			if ( sys >= 512 && sys <= 64 * 1024 && ( sys & ( sys - 1 ) ) == 0 && sys != psize ) {
-				psize = sys;		/* the journal's own page: read it whole and start over */
+				/* the journal's own page: read it whole and start over,
+				   once; two restart pages of different sizes are a
+				   damaged journal, not a reason to go round for ever */
+				if ( resized ) {
+					er = EX_IO;
+					break;
+				}
+				resized = TRUE;
+				psize = sys;
 				if ( l.size < 2 * psize ) {
 					er = EX_IO;
 					break;
@@ -840,19 +851,30 @@ LOCAL ER safe_to_write( NVOL *v, T_MOUNT *m )
 	}
 	attr_free(&a);
 	if ( major != 3 || ( flags & VOL_DIRTY ) != 0 ) {
-		tm_printf((UB *)"ntfsfs: %s: version %d, flags %x: read only\n", m->dev, major, flags);
+		DLOG(FS, (UB *)"ntfsfs: %s: version %d, flags %x: read only\n", m->dev, major, flags);
+		knl_sys_note(SN_WARN, "fs.foreignro", NULL, NULL, "NTFSのボリュームを読み取り専用で開きました",
+			     ( major != 3 ) ? "このバージョンのNTFSには書き込めません。\nファイルの読み出しはできます。"
+			     : "このNTFSのボリュームには、検査が必要という印が付いています。\n"
+			       "Windowsでディスクを検査すると、書き込めるようになります。");
 		return EX_ROFS;
 	}
 	er = log_clean(v, &clean);
 	if ( er < EX_OK ) return er;
 	if ( !clean ) {
-		tm_printf((UB *)"ntfsfs: %s: its journal has not been played back: read only\n", m->dev);
+		DLOG(FS, (UB *)"ntfsfs: %s: its journal has not been played back: read only\n", m->dev);
+		knl_sys_note(SN_WARN, "fs.foreignro", NULL, NULL, "NTFSのボリュームを読み取り専用で開きました",
+			     "Windowsが正しく終了しなかったため、書き込めません。\n"
+			     "Windowsを起動して正しく終了すると、書き込めるようになります。");
 		return EX_ROFS;
 	}
 	er = hibernated(v, &hib);
 	if ( er < EX_OK ) return er;
 	if ( hib ) {
-		tm_printf((UB *)"ntfsfs: %s: Windows is hibernated on it (or fast start-up): read only\n", m->dev);
+		DLOG(FS, (UB *)"ntfsfs: %s: Windows is hibernated on it (or fast start-up): read only\n", m->dev);
+		knl_sys_note(SN_WARN, "fs.foreignro", NULL, NULL, "NTFSのボリュームを読み取り専用で開きました",
+			     "Windowsが休止状態か高速スタートアップのため、書き込めません。\n"
+			     "Windowsを起動して、高速スタートアップを使わずにシャットダウンすると、\n"
+			     "書き込めるようになります。");
 		return EX_ROFS;
 	}
 	return EX_OK;
@@ -890,7 +912,7 @@ LOCAL ER nt_mount( T_MOUNT *m )
 	cpr = (B)b[64];
 	cpi = (B)b[68];
 	if ( bps != SECT ) {
-		tm_printf((UB *)"ntfsfs: a sector of %d bytes is not handled\n", bps);
+		DLOG(FS, (UB *)"ntfsfs: a sector of %d bytes is not handled\n", bps);
 		er = EX_NOTSUP;
 		goto err;
 	}
@@ -973,7 +995,10 @@ LOCAL ER nt_mount( T_MOUNT *m )
 		if ( er >= EX_OK ) {
 			v->ro = FALSE;
 		} else if ( er != EX_ROFS ) {
-			tm_printf((UB *)"ntfsfs: %s: could not tell whether it is safe to write (%d): read only\n", m->dev, er);
+			DLOG(FS, (UB *)"ntfsfs: %s: could not tell whether it is safe to write (%d): read only\n", m->dev, er);
+			knl_sys_note(SN_WARN, "fs.foreignro", NULL, NULL, "NTFSのボリュームを読み取り専用で開きました",
+				     "ボリュームの状態を読み出せなかったため、書き込みません。\n"
+				     "ファイルの読み出しはできます。");
 		}
 	}
 	m->exinf = v;
@@ -1013,7 +1038,34 @@ LOCAL void nfile_free( NFILE *n )
 	attr_free(&n->ibm);
 	if ( n->ib != NULL ) Kfree(n->ib);
 	if ( n->cu != NULL ) Kfree(n->cu);
+	if ( n->name != NULL ) Kfree(n->name);
 	Kfree(n);
+}
+
+/*
+ * A path kept as it names the file: "/" and its names, with no "."
+ * nor empty name. NULL when there is no memory for it.
+ */
+LOCAL char *path_keep( CONST char *path )
+{
+	char	*s;
+	INT	i, n = 0;
+
+	for ( i = 0; path[i] != 0; i++ ) ;
+	s = (char *)Kmalloc((SZ)i + 2);
+	if ( s == NULL ) return NULL;
+	for ( i = 0; path[i] != 0; ) {
+		INT	b;
+
+		while ( path[i] == '/' ) i++;
+		for ( b = i; path[i] != 0 && path[i] != '/'; i++ ) ;
+		if ( i == b || ( i - b == 1 && path[b] == '.' ) ) continue;
+		s[n++] = '/';
+		for ( ; b < i; b++ ) s[n++] = path[b];
+	}
+	if ( n == 0 ) s[n++] = '/';
+	s[n] = 0;
+	return s;
 }
 
 LOCAL ER nt_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
@@ -1075,6 +1127,7 @@ LOCAL ER nt_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 			goto exit;
 		}
 	}
+	n->name = path_keep(path);
 	f->ino = ino;
 	f->priv = 0;
 	f->obj = n;
@@ -1134,7 +1187,9 @@ LOCAL ER nt_close( T_FILE *f )
 	ER	er = EX_OK;
 
 	tk_loc_mtx(v->mtxid, TMO_FEVR);
-	if ( n->touched ) {
+	if ( f->mount->gone ) {
+		er = EX_IO;			/* the medium is not there: nothing written */
+	} else if ( n->touched ) {
 		er = touch_put(v, n->ino);
 	}
 	nfile_free(n);
@@ -1675,6 +1730,28 @@ LOCAL ER nt_rename( T_MOUNT *m, CONST char *from, CONST char *to )
 	return ( (NVOL *)m->exinf )->ro ? EX_ROFS : EX_NOTSUP;
 }
 
+/*
+ * The path that names an open file now. Nothing on an NTFS volume is
+ * renamed, moved or taken out while it is mounted here (nt_rename and
+ * nt_mkdir say EX_NOTSUP, and the volume is no other system's while it
+ * is), so the path it was opened by still names it. The case of each
+ * name is as it was asked for: names are looked for without regard to
+ * case, and the volume's own case is not read back.
+ */
+LOCAL ER nt_name_of( T_FILE *f, char *path, INT max )
+{
+	NFILE	*n = (NFILE *)f->obj;
+	INT	i;
+
+	if ( n == NULL || n->name == NULL ) return EX_NOTSUP;
+	for ( i = 0; n->name[i] != 0; i++ ) {
+		if ( i + 1 >= max ) return EX_NAMETOOLONG;
+		path[i] = n->name[i];
+	}
+	path[i] = 0;
+	return EX_OK;
+}
+
 EXPORT CONST T_FIMP knl_fimp_ntfs = {
 	.name     = "ntfsfs",
 	.mount    = nt_mount,
@@ -1692,4 +1769,5 @@ EXPORT CONST T_FIMP knl_fimp_ntfs = {
 	.rename   = nt_rename,
 	.statvfs  = nt_statvfs,
 	.sync     = nt_sync,
+	.name_of  = nt_name_of,
 };

@@ -1,0 +1,21 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集の編集">
+<document>
+<p>コード編集の編集</p>
+<p>コード編集のメニューの〈編集〉。取消とやり直し、トレーとの複写と移動、すべて選択、検索/置換、行へ移動。メニューの定義。</p>
+</document>
+<menu>
+<item code="tray">トレー<link id="01a0d889-460c-7eda-8b47-5745d175681c_0.xtad" vobjid="01a0d8c4-5643-7d34-8e45-6f7081925643"/></item>
+<line/>
+<item code="undo">取消</item>
+<item code="redo">やり直し</item>
+<item code="copy" key="C">トレーへ複写</item>
+<item code="paste" key="V">トレーから複写</item>
+<item code="cut" key="X">トレーへ移動</item>
+<item code="moveback" key="Z">トレーから移動</item>
+<line/>
+<item code="selectall" key="A">すべて選択</item>
+<line/>
+<item code="find" key="F">検索/置換</item>
+<item code="goto" key="G">行へ移動</item>
+</menu>
+</tad>

@@ -11,7 +11,7 @@
  *	sysinst.c
  *	システム登録: what the program (application/sysinst/si_main.c, a
  *	process) asks of the desktop (DT_RQ_SYSINST, ts/dtreq.h;
- *	docs/tessronos/03-platform.md 3.10.10, 11-desktop.md 11.32)
+ *	docs/design/03-platform.md 3.10.10, 11-desktop.md 11.32)
  *
  *	The disks, the plan and the copy are the kernel's (si_core.c): the
  *	disks are read through their devices, and the system volume is
@@ -40,6 +40,7 @@
 #ifdef X64
 
 #include "si_core.h"
+#include <ts/dlog.h>
 
 #define SW_STACK	(64 * 1024)
 #define SW_PRI		22		/* the task: below the desktop's */
@@ -244,7 +245,7 @@ LOCAL void list_disks( void )
 	if ( sw_ndisk < 0 || sw_disk == NULL ) sw_ndisk = 0;
 	sw_pdisk = -1;
 	sw_planned = FALSE;
-	tm_printf((UB *)"sysinst: %d disks\n", sw_ndisk);
+	DLOG(APP, (UB *)"sysinst: %d disks\n", sw_ndisk);
 }
 
 /* What is asked before the work starts: what will be written, and what will go */
@@ -261,7 +262,7 @@ LOCAL void confirm_lines( CONST T_SIDISK *dk )
 		(void)put(l[n], k, WM_LABEL_MAX, ")に、システムを上書きします。");
 		n++;
 		(void)put(l[n++], 0, WM_LABEL_MAX, "実身は残ります。登録先の実身・仮身、設定、入れたアプリはそのままです。");
-		if ( sw_plan.ts_form == TSFSBLK_VERSION ) {
+		if ( sw_plan.ts_form > 0 && sw_plan.ts_form < TSFSBLK_VERSION_CUR ) {
 			(void)put(l[n++], 0, WM_LABEL_MAX, "登録先のディスクは、登録のあとの最初の起動で検査し、新しい形式に変えます。");
 		}
 		(void)put(l[n++], 0, WM_LABEL_MAX, "システムの実身(プログラム、メニュー、書体など)を入れ替えます。");
@@ -516,7 +517,7 @@ LOCAL void worker( INT stacd, void *exinf )
 	sw_er = er;
 	sw_over = TRUE;
 	tk_unl_mtx(sw_mtx);
-	tm_printf((UB *)"sysinst: over %d\n", (INT)er);
+	DLOG(APP, (UB *)"sysinst: over %d\n", (INT)er);
 	tk_exd_tsk();
 }
 
@@ -564,7 +565,7 @@ LOCAL ER run( ID pid, CONST TS_UUID *win )
 	}
 	sw_state = SW_RUN;
 	sw_planned = FALSE;
-	tm_printf((UB *)"sysinst: started %s\n", sw_plan.disk);
+	DLOG(APP, (UB *)"sysinst: started %s\n", sw_plan.disk);
 	return E_OK;
 }
 
@@ -576,7 +577,7 @@ LOCAL ER restart( void )
 	if ( sw_state != SW_DONE || sw_er < E_OK ) {
 		return E_OBJ;
 	}
-	tm_printf((UB *)"sysinst: restart\n");
+	DLOG(APP, (UB *)"sysinst: restart\n");
 	key = ob_opn_obj(&ob_uuid_system, OB_OP_WRITE);
 	if ( key > 0 ) {
 		er = ob_wri_rec(key, OB_SYS_POWER, 0, "RESTART", 7, NULL);
@@ -599,7 +600,7 @@ LOCAL void follow( void )
  * A line of the answer's text (DT_TAIL_TEXT), made in t: the lines this
  * says of a disk and a plan are its own, of a few words each
  */
-#define SI_LINE_MAX	DT_TEXT_MAX
+#define SI_LINE_MAX	DT_SI_LINE_MAX
 
 EXPORT ER dt_sysinst_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 {
@@ -642,7 +643,7 @@ EXPORT ER dt_sysinst_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 			     ( way == SI_REPLACE ) ? rq->grab_y : -1, &sw_plan) < E_OK ) {
 			return E_NOMEM;
 		}
-		tm_printf((UB *)"sysinst: plan %s %s%s %d: %d\n", sw_plan.disk, si_mode_name(way),
+		DLOG(APP, (UB *)"sysinst: plan %s %s%s %d: %d\n", sw_plan.disk, si_mode_name(way),
 			  sw_plan.keep ? " keep" : "", ( way == SI_REPLACE ) ? rq->grab_y : -1, sw_plan.why);
 		an->how = (UINT)sw_plan.why;
 		if ( sw_plan.why != SI_R_OK ) {
@@ -670,7 +671,7 @@ EXPORT ER dt_sysinst_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 				Kfree(kp);
 				return E_NOMEM;
 			}
-			tm_printf((UB *)"sysinst: keep %s %s %d: %d\n", kp->disk, si_mode_name(way),
+			DLOG(APP, (UB *)"sysinst: keep %s %s %d: %d\n", kp->disk, si_mode_name(way),
 				  ( way == SI_REPLACE ) ? rq->grab_y : -1, kp->why);
 			an->how = ( kp->why == SI_R_NOTSFS ) ? (UINT)DT_SI_K_NONE : (UINT)kp->why;
 			if ( kp->why != SI_R_OK ) er = dt_ans_cat(an, (CONST UB *)why_text(kp->why, way), -1);

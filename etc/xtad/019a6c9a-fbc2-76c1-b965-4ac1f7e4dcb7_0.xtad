@@ -1,10 +1,43 @@
 <tad version="1.0" encoding="UTF-8">
 <document>
+<docScale hunit="-72" vunit="-72"/>
+<text lang="0" bpat="0"/>
 <p>
-TAD（TRON Application Databus）は、BTRONの文章/画像/図形を横断的に扱える標準フォーマットです。
+<font size="28"><font color="#51aefb"><bold>□TAD</bold></font></font>
 </p>
 <p>
-1つの実身で、文章ファイル・画像ファイル・図形ファイルを分け隔てることなく統合的に扱うことができ、1つの実身を複数のアプリから使い分けることができます。<br/>
+<font size="18">□TADとは</font>
+</p>
+<p>
+TAD(TRON Application Databus)は、BTRONの標準のデータ形式です。文章、図形、画像を同じ形式で表すので、1つの実身の中で、文章、図形、画像を分け隔てなく扱えます。たとえば、文章の中に図形や画像を入れ、図形の中に文字枠や画像や仮身を置けます。仮身も実身のデータの一部として書かれるので、文章の中にも図形の中にも置けます。
+</p>
+<p>
+データの形式が共通なので、1つの実身を複数のアプリケーションで使い分けられます。<link id="019aaf9c-0e6a-7b17-bfb6-a0f6a6067133_0.xtad" vobjid="019a6c9a-fbc2-7c4a-9f2b-5eb1e3ad3e2f" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>と<link id="019aaf9d-2b0d-79e8-bbe2-5baf847986dc_0.xtad" vobjid="019a6c9a-fbc2-7d49-97d4-ca068d999052" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>はどちらもTADの実身を編集し、<link id="019aaf8c-3fb1-7c1a-b87e-748c9086b234_0.xtad" vobjid="019a6c9a-fbc2-71d9-b12b-61dab5ef8522" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>も仮身を並べた図形の実身として同じ形式で扱います。
+</p>
+<p>
+<font size="18">□xmlTAD</font>
+</p>
+<p>
+TessronOSは、TADをXMLの形で書いたxmlTADで実身を記録します。文章、図形、仮身一覧の中身は、実身の最初のレコードにxmlTADで書かれています。プログラム箱や書体のような、仮身を並べた箱の実身も、xmlTADに仮身を並べたものです。
+</p>
+<p>
+<link id="019ab4b0-5083-7496-af93-7b89a5b7f8ee_0.xtad" vobjid="019a6c9a-fbc2-7a24-bfab-6caed975eed4" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>で実身をファイルに書き出すときに「xmlTAD(無変換)」を選ぶと、実身の中身をそのまま.xtadのファイルにできます。
+</p>
+<p>
+<font size="18">□TADjsの実身</font>
+</p>
+<p>
+TessronOSの実身は、TADjs Desktopと同じxmlTADを使い、TADjs Desktopと同じ形式のファイル群と相互に変換できます。
+</p>
+<p>
+・TADjs形式のファイル群を入れたディレクトリをファイル変換で取り込むと、TessronOSの実身に戻り、そのまま開けます。<br/>
+・ファイル変換で「TADjs形式」を選んで書き出すと、実身と、その実身が仮身で指す実身が、TADjs Desktopで開けるファイル群になります。
+</p>
+<p>
+<font size="18">□BTRONのデータ</font>
+</p>
+<p>
+超漢字などのBTRONで作った実身も、ファイル変換でBTRONのCD-ROMから取り込んだり、<link id="019aafb3-2536-74e0-8f32-52673733bf21_0.xtad" vobjid="019a6c9a-fbc2-7a0a-9828-aef2966d6701" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>でBTRONの書庫から取り出したりすると、xmlTADの実身になって開けます。実身と仮身については<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019a6c9a-fbc2-7026-88af-3f2351e1b41b" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="97" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を見てください。
 </p>
 </document>
 </tad>

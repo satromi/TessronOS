@@ -26,6 +26,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -116,22 +117,30 @@ EXPORT UW knl_apic_id( void )
 
 /*
  * An interrupt to another processor: a vector, NMI, INIT or start-up
- * (mode APIC_DM_*). An INIT is asserted; the others are edges.
+ * (mode APIC_DM_*). An INIT is asserted; the others are edges. The
+ * xAPIC takes the destination and the command in two writes: an
+ * interrupt between them whose handler sends one too would leave its
+ * destination in ICR_HI, so the two writes and the wait for the
+ * delivery are made with the interrupts off. (An NMI handler sends
+ * none.) The x2APIC takes both in one write.
  */
 EXPORT void knl_apic_send( UW apic_id, UW vec, UW mode )
 {
 	UW	lo = ( vec & 0xff ) | mode | ICR_ASSERT;
+	UINT	s;
 
 	if ( knl_x2apic_on ) {
 		Asm("mfence" ::: "memory");	/* the write to the MSR is not ordered after the stores before it */
 		wrmsr(MSR_X2APIC_BASE + ( LAPIC_ICR_LO >> 4 ), ( (UD)apic_id << 32 ) | lo);
 		return;
 	}
+	DI(s);
 	lapic_wr(LAPIC_ICR_HI, apic_id << 24);
 	lapic_wr(LAPIC_ICR_LO, lo);
 	while ( ( lapic_rd(LAPIC_ICR_LO) & ICR_PENDING ) != 0 ) {
 		CpuRelax();
 	}
+	EI(s);
 }
 
 /*
@@ -638,7 +647,7 @@ EXPORT void knl_apic_init( void )
 		lapic_wr(LAPIC_LVT_TMR, INTVEC_TIMER);
 	}
 	ioapic_init();
-	tm_printf((UB *)"TessronOS x64: Local APIC %s, ID %d, timer %s; %d IOAPIC inputs\n",
+	DLOG(KNL, (UB *)"TessronOS x64: Local APIC %s, ID %d, timer %s; %d IOAPIC inputs\n",
 		  knl_x2apic_on ? "x2APIC" : "xAPIC", knl_msi_dest,
 		  tsc_deadline ? "TSC deadline" : "one shot",
 		  ( knl_acpi.nioapic > 0 ) ? (INT)knl_acpi.ioapic[0].ninput : 0);

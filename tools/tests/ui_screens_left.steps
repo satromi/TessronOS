@@ -1,5 +1,5 @@
 # The second output put left of and above the main one on システム環境設定's 画面サイズ page
-# (docs/tessronos 10.4.8, 10.4.10), for tools/ui_run.py with UI_SCREENS=2 (QEMU's second
+# (docs/design 10.4.8, 10.4.10), for tools/ui_run.py with UI_SCREENS=2 (QEMU's second
 # bochs-display, 1024 x 800, right of the first at start). The parts are where
 # ui_screens_out.steps says; the side's pop-up opens with the row chosen over the part, a row
 # 20 high (右, 下, 左, 上). With the second screen left of the main one, the main screen and the

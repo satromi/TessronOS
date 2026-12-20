@@ -279,7 +279,8 @@ LOCAL void test_setup( void )
 		if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) >= E_OK ) break;
 		tk_dly_tsk(100);
 	}
-	tk_dly_tsk(1000);			/* the first cabinet opened, and drawn */
+	/* the windows the start opens by itself come up in front of what is opened before them */
+	KT_ASSERT(kt_desk_settled());
 }
 
 /*

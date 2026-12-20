@@ -5,7 +5,7 @@
 #
 #   tools/desk_act.sh STEPS [EXPECT...]
 #
-# Run from build_make after `make TARGET=_QEMU_VIRT_ DESKTOP=1 BUILD_ID=<id>`
+# Run from build_make after `make TARGET=_QEMU_VIRT_ DESKTOP=1 DLOG=all BUILD_ID=<id>`(EXPECT の行は DLOG で出る)
 # and a KTEST build that made the test disk. The environment names them:
 #   ELF   the desktop kernel            (default tessronosdesk.elf)
 #   DISK  the test disk it starts from  (default obj/_QEMU_VIRT__ktest/test_disk.img)

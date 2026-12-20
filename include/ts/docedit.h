@@ -37,9 +37,6 @@ extern "C" {
 
 struct t_dded;
 
-/* A panel of labelled boxes, what each holds coming in and going out */
-#define DE_FIELD_MAX	32
-
 /* 用紙設定: sizes in tenths of a millimetre */
 typedef struct {
 	INT	w, h;
@@ -109,13 +106,13 @@ typedef struct {
 			     UB *out, INT max );
 	BOOL	(*fields_form)( struct t_dded *e, CONST char *title, INT n,
 				CONST char *CONST *labels, CONST char *CONST *hints,
-				UB (*vals)[DE_FIELD_MAX] );
+				UB **vals );	/* vals[i]: each box's words, in memory of its own (Kmalloc), whole; replaced on TRUE */
 	INT	(*list_form)( struct t_dded *e, CONST char *title,
 			      CONST char *CONST *names, INT n, INT start );
 	INT	(*paper_form)( struct t_dded *e, T_DEPAPER *pp );
 	INT	(*find_form)( struct t_dded *e, UB *what, UB *with, INT max, BOOL *p_regex );
 	BOOL	(*pick_colour)( struct t_dded *e, UW *io );
-	INT	(*faces)( struct t_dded *e, UB (*names)[64], INT max );	/* the family names there are */
+	INT	(*faces)( struct t_dded *e, UB (*names)[64], INT max );	/* the family names there are; with names NULL, how many */
 
 	/* the converter of かな漢字 */
 	BOOL	(*ime_key)( struct t_dded *e, UINT code, UINT mods );	/* TRUE: the converter's */

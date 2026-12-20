@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# tools/x64/acpica/build.sh — the ACPI interpreter of the x64 kernel (docs/tessronos/03-platform.md
+# tools/x64/acpica/build.sh — the ACPI interpreter of the x64 kernel (docs/design/03-platform.md
 # 3.10.6): ACPICA's release taken from its project, built as the kernel is built (x86_64-elf,
 # no floating point, no red zone, the kernel's code model) with the OS layer and the kernel's use
 # of it (kernel/sysdepend/acpi/acpica/), into one object ~/tessronos-acpica-x64/acpica.o that the

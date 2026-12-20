@@ -666,6 +666,8 @@ IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 
 LOCAL INT	th_hd;
 
+IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
+
 /* The keys held, as a keyboard's report says */
 LOCAL void th_keys( UB k1, UB k2 )
 {
@@ -821,7 +823,9 @@ EXPORT void ktest_km( void )
 {
 	tm_printf((UB *)"\n[km] キー配列 (design 11.15)\n");
 	KT_RUN(test_tables);
+	knl_wm_input_hold(TRUE);	/* it reads the devices itself (ts_hid_read) */
 	KT_RUN(test_thumb_sim);
+	knl_wm_input_hold(FALSE);
 	KT_RUN_SCREEN(test_nofocus);
 	KT_RUN_SCREEN(test_seen_put);
 	KT_RUN_SCREEN(test_program);

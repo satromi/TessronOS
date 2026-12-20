@@ -14,6 +14,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -41,6 +42,8 @@
 
 IMPORT BOOL	knl_tlb_nmi( void );		/* mmu.c */
 IMPORT BOOL	knl_lockup_nmi( T_EXCFRAME *f );	/* lockup.c */
+IMPORT BOOL	knl_pm_nmi( void );			/* kernel/sysdepend/x64/pm.c */
+IMPORT BOOL	knl_smp_stop_nmi( void );		/* smp.c */
 IMPORT void	knl_lockup_halted( void );
 IMPORT volatile ID	knl_klock_holder;	/* smp.c: the PRC ID holding the kernel lock, 0 none */
 
@@ -459,6 +462,7 @@ EXPORT void knl_kernel_fault( void *frame, UD esr, UD far )
  * program's entry for faults when it named one (knl_prc_flt_give).
  */
 IMPORT BOOL knl_prc_ufault( UBINT va, UD esr );
+IMPORT BOOL knl_lx_fault( T_EXCFRAME *f, UD esr, UD far, INT *p_abort );	/* peripheral_kernel/lx */
 
 /*
  * Whether len bytes at va of the running process's space can be read
@@ -467,7 +471,7 @@ IMPORT BOOL knl_prc_ufault( UBINT va, UD esr );
  */
 LOCAL BOOL el0_readable( UD l0, UBINT va, UBINT len )
 {
-	return va >= USER_TEXT_VA && va + len <= USER_STACK_TOP && va + len > va
+	return va >= USER_LOW_VA && va + len <= USER_STACK_TOP && va + len > va
 	    && knl_pt_lookup(l0, va & PAGE_MASK) != ~(UD)0
 	    && knl_pt_lookup(l0, ( va + len - 1 ) & PAGE_MASK) != ~(UD)0;
 }
@@ -516,6 +520,7 @@ EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 	T_PRCFLT	info;
 	TCB		*me = knl_ctxtsk;
 	BOOL		fixed;
+	INT		lxabort = 0;
 
 	if ( f->vec == VEC_PF && me != NULL && knl_taskindp == 0 ) {
 		me->svcdepth++;
@@ -525,6 +530,18 @@ EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 			/* the program's own entry for it (ts_def_flt) takes it */
 			fixed = knl_prc_flt_give(frame, esr, far);
 		}
+		disint();
+		me->svcdepth--;
+		if ( fixed ) {
+			return;
+		}
+	}
+
+	/* a Linux program's task: the fault's signal to the handler it set (design 5.10.10) */
+	if ( me != NULL && knl_taskindp == 0 && ( me->tskctxb.lx & 1 ) != 0 ) {
+		me->svcdepth++;
+		enaint(0);
+		fixed = knl_lx_fault(f, esr, far, &lxabort);
 		disint();
 		me->svcdepth--;
 		if ( fixed ) {
@@ -551,7 +568,7 @@ EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 	info.lr = f->rbp;
 	/* a task of a process takes the whole process down (design 9.11) */
 	knl_prc_abort(knl_ctxtsk->tskctxb.ttbr0,
-		( f->vec == 6 ) ? TS_ABORT_ILL : TS_ABORT_FAULT, &info);
+		( lxabort != 0 ) ? lxabort : ( f->vec == 6 ) ? TS_ABORT_ILL : TS_ABORT_FAULT, &info);
 	tk_ext_tsk();		/* no return */
 	halt();
 }
@@ -576,8 +593,9 @@ EXPORT void knl_exception_entry( T_EXCFRAME *f )
 /*
  * NMI, the double fault, the machine check (vector.S, on their own
  * stacks): an NMI is a request of another processor's (the translations
- * to drop, where this processor is) or the hardware's; the other two
- * stop the system
+ * to drop, where this processor is, a parked processor to go on, a stop
+ * that the interrupt did not reach) or the hardware's; the other two
+ * stop the system. NMIs are not counted, so every kind is looked at.
  */
 EXPORT void knl_nmi_entry( T_EXCFRAME *f )
 {
@@ -585,6 +603,8 @@ EXPORT void knl_nmi_entry( T_EXCFRAME *f )
 		BOOL	mine = knl_tlb_nmi();
 
 		mine = knl_lockup_nmi(f) || mine;
+		mine = knl_pm_nmi() || mine;
+		(void)knl_smp_stop_nmi();	/* returns only when no stop was asked */
 		if ( mine ) {
 			return;
 		}
@@ -640,7 +660,7 @@ WEAK_FUNC EXPORT void Default_Handler( UINT intno )
 	}
 	for ( m = 1; m < n && m < 1000000000U; m *= 10 ) ;
 	if ( m == n ) {
-		tm_printf((UB *)"TessronOS: interrupt %d on CPU%d with no handler: ended and dropped%s (%u so far)\n",
+		DLOG(KNL, (UB *)"TessronOS: interrupt %d on CPU%d with no handler: ended and dropped%s (%u so far)\n",
 			  intno, exc_cpu(), line ? ", its IOAPIC input masked" : "", n);
 	}
 }

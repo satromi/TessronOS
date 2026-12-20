@@ -2,5 +2,6 @@
 <document>
 <p>単語登録</p>
 <p>かな漢字変換のユーザ辞書に単語を登録、変更、削除する小物。読み、単語、品詞を入れて登録し、登録した単語を読みの順に一覧、検索する。読み、単語、品詞をタブで区切ったテキストで読み込み、書き出す。登録した単語はすぐに変換に使われる。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e18-7e29-816f-295a2a0224a6_0.xtad" vobjid="01a0d8c4-5312-7193-9c18-b1aad1ec4eb4" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

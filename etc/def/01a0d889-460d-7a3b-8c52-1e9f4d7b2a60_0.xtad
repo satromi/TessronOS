@@ -1,13 +1,17 @@
 <tad version="1.0" encoding="UTF-8" filename="コンソールのメニュー">
 <document>
 <p>コンソールのメニュー</p>
-<p>コンソールのウインドウのメニュー。メニューの定義。</p>
+<p>コンソールのウインドウのメニュー。編集(トレーへの複写と貼り込み)、ポインタの下のアドレスを開く、画面消去、記録の表示、全画面表示。メニューの定義。</p>
 </document>
 <menu>
 <include><link id="01a0d889-45e7-7a0c-adb9-ddf2d690ef56_0.xtad" vobjid="01a0d8c3-2002-7e01-8a13-5b2c7d9e0f14"/></include>
+<item>編集<link id="01a0d889-5650-7a21-8b32-4c5d6e7f5650_0.xtad" vobjid="01a0d8c3-2002-7e0a-9b8a-2c9d4e6f7a8c"/></item>
+<item code="openlink">開く</item>
+<line/>
 <item code="clear">画面消去</item>
 <item code="history">起動からの記録を表示</item>
 <item code="follow">末尾を追う</item>
+<item code="fullscreen" key="L">全画面表示</item>
 <include><link id="01a0d889-46bd-7f9c-8bad-e3f4a5b6c789_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a06-c1d2e3f40a06"/></include>
 </menu>
 </tad>

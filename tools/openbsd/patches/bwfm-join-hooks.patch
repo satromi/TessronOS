@@ -1,5 +1,5 @@
 bwfm: two calls to TessronOS's functions, for the security of a join
-and for the chip's events (docs/tessronos/09-network.md 9.6.2, 9.6.8).
+and for the chip's events (docs/design/09-network.md 9.6.2, 9.6.8).
 
 Why: bwfm_connect writes the chip's "mfp" as 0 just before the join and
 gives the chip's own supplicant nothing (the firmware's "sup_wpa",

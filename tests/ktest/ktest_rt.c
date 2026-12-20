@@ -152,7 +152,7 @@ LOCAL void h_media( void *arg, RT *rt, INT k, UINT op, RT_V v )
 LOCAL void h_sound( void *arg, RT *rt, CONST RT_SND *s )
 {
 	if ( s->kind == RT_SND_NOTE ) add('n', s->at, s->pitch, s->velocity, s->stream, s->dur);
-	else if ( s->kind == RT_SND_MIDI ) add('i', s->at, s->msg[0][0], s->msg[0][1], s->nmsg, 0);
+	else if ( s->kind == RT_SND_MIDI ) add('i', s->at, ( s->nmsg > 0 ) ? s->msg[0] : 0, ( s->nmsg > 0 ) ? s->msg[1] : 0, s->nmsg, 0);
 }
 
 LOCAL void h_action( void *arg, RT *rt, UINT act, INT n )
@@ -1063,6 +1063,56 @@ LOCAL INT make_many( SB *b )
 	return b->n;
 }
 
+/*
+ * An expression of 40 constants added up (119 words, past the 64 the
+ * code was once cut to) and a <midi> of 20 messages (past the 16 once
+ * kept): the sum is the whole, and every message reaches the host.
+ */
+LOCAL void test_long_expr_midi( void )
+{
+	SB	b;
+	INT	k, vars[4], n = 0;
+	CONST EV *e = NULL;
+
+	b.max = 16 * 1024;
+	b.n = 0;
+	b.s = (char *)Kmalloc(b.max);
+	if ( b.s == NULL ) return;
+	b.s[0] = 0;
+	sb_add(&b, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<realtime autoplay=\"true\">\n<realData>\n"
+		   "<stream number=\"1\"><deviceName>inst:Piano</deviceName></stream>\n"
+		   "<assign var=\"0x0001\"><expr>");
+	for ( k = 1; k <= 40; k++ ) {
+		sb_add(&b, "<const value=\"");
+		sb_num(&b, k);
+		sb_add(&b, "\"/>");
+		if ( k > 1 ) sb_add(&b, "<op type=\"add\"/>");
+	}
+	sb_add(&b, "</expr></assign>\n<realGroup type=\"serial\" stream=\"1\"><midi>");
+	for ( k = 0; k < 20; k++ ) {
+		sb_add(&b, "<message status=\"90\" data1=\"");
+		sb_num(&b, 40 + k);
+		sb_add(&b, "\" data2=\"64\"/>");
+	}
+	sb_add(&b, "</midi></realGroup>\n</realData>\n</realtime>\n</tad>\n");
+	KT_ASSERT(b.n < b.max - 1);
+	KT_ASSERT(run(b.s, 500 * MS, NULL, 0, 0, vars) >= 0);
+	KT_ASSERT_EQ(vars[0], 820);		/* 1 + 2 + ... + 40 */
+	for ( k = 0; k < nev; k++ ) {
+		if ( ev[k].kind == 'i' ) {
+			e = &ev[k];
+			n++;
+		}
+	}
+	KT_ASSERT_EQ(n, 1);
+	KT_ASSERT(e != NULL);
+	if ( e != NULL ) {
+		KT_ASSERT_EQ(e->c, 20);			/* every message */
+		KT_ASSERT_EQ(e->a, 0x90);
+	}
+	Kfree(b.s);
+}
+
 LOCAL void test_many( void )
 {
 	static CONST INPUT in[1] = { { 300 * MS, RT_IN_KEYDOWN, "Space" } };
@@ -1171,6 +1221,7 @@ EXPORT void ktest_rt( void )
 	KT_RUN(test_slide);
 	KT_RUN(test_binary);
 	KT_RUN(test_many);
+	KT_RUN(test_long_expr_midi);
 	Kfree(ev);
 	ev = NULL;
 }

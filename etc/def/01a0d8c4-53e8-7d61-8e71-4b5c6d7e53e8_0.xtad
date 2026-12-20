@@ -2,5 +2,6 @@
 <document>
 <p>ディスク操作</p>
 <p>デスクトップのメニュー「ディスク操作」の接続、切り離し、状態表示、区画作成、拡張を行うプログラム。メニューで選んだ項目と、押した位置の仮身を受け取って起動し、その一つを行って終わる。単独で起動すると、システムのディスクの状態表示を行う。ディスクとボリュームはデスクトップが持つので、各段階をデスクトップに頼み、ボリュームを変える操作は管理者のパスワードを尋ねてから行う(disk-operation)</p>
+<p>操作説明：<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="01a0d8c4-53e8-74f2-b6db-6b891c380118" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

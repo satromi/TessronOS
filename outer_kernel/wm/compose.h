@@ -25,9 +25,12 @@
 
 #include <ts/dp.h>
 
-#define CP_ROUND_MAX	32		/* the largest corner laid with partial cover */
-#define CP_BLUR_MAX	16		/* the furthest what shows through is spread */
-#define CP_BLUR_DEPTH	3		/* the most times it is halved on the way */
+/*
+ * The levels a spread may have, the screen with them: level k has the
+ * screen's rows >> k, and a screen of 2^15 rows comes to one at level 15,
+ * so a deeper level adds nothing (compose.c sp_plan_of)
+ */
+#define CP_SPREAD_LEVELS	16
 
 typedef struct {
 	T_DPRECT	outer;		/* where it stands on the screen */
@@ -151,9 +154,9 @@ IMPORT UD   cp_hidden( void );
 typedef struct {
 	INT		depth;
 	INT		w[5];
-	T_DPRECT	valid[CP_BLUR_DEPTH + 1];
-	T_DPRECT	down[CP_BLUR_DEPTH + 1];
-	T_DPRECT	up[CP_BLUR_DEPTH + 1];
+	T_DPRECT	valid[CP_SPREAD_LEVELS];
+	T_DPRECT	down[CP_SPREAD_LEVELS];
+	T_DPRECT	up[CP_SPREAD_LEVELS];
 } T_CPSPREAD;
 
 IMPORT BOOL cp_spread_plan( CONST T_DPRECT *box, CONST T_DPRECT *r, INT rad, T_CPSPREAD *p );
@@ -169,6 +172,9 @@ IMPORT void cp_margin_put( UB *back, UINT pitch, CONST T_DPRECT *outer, CONST T_
 
 /* The room the stages keep, let go of (the spread turned off) */
 IMPORT void cp_release( void );
+
+/* The pages of that room, kept between screens */
+IMPORT UD cp_kept_pages( void );
 
 /*
  * The parts of a window as cp_blend lays them: its work area and the

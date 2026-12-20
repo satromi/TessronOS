@@ -7,20 +7,21 @@
 # by its band, made larger by its corner, and closed with 閉じる of its menu.
 # The first click waits for the first window to be drawn: it is to land on a link.
 wait 1000
-click 80 87
-click 80 87 1
-wait 500
-move 100 227
+click 80 72
+click 80 72 1
+# the cabinet's process opens the menu: what the pointer does before it is up does not reach it
+menu m1 open 30
+move 100 232
 wait 150
-move 160 227
+move 160 232
 wait 300
-move 200 227
+move 200 232
 wait 150
-move 210 307
+move 210 292
 wait 150
-click 210 307
-expect info: opened TADjsについての管理情報
-win TADjsについての管理情報
+click 210 292
+expect info: opened 操作説明の管理情報
+win 操作説明の管理情報
 shot info_window
 # 付箋指定, its first 機能付箋 chosen
 click 262 93
@@ -30,7 +31,7 @@ wait 200
 shot info_apps
 # the menu: 編集 two rows below 閉じる, its list to the right, コピー level with it
 click 300 300 1
-wait 300
+menu m2 open 30
 shot info_menu
 move 310 340
 wait 150
@@ -48,14 +49,14 @@ wait 300
 # carried by its band and made larger by its corner
 drag 200 52 300 152
 wait 300
-win TADjsについての管理情報
+win 操作説明の管理情報
 drag 633 611 700 680
 wait 300
-win TADjsについての管理情報
+win 操作説明の管理情報
 shot info_moved
 # 閉じる: 編集 under the pointer, 閉じる two rows above
 click 400 400 1
-wait 300
+menu m3 open 30
 click 408 360
 expect info: chosen close
 expect info: closed

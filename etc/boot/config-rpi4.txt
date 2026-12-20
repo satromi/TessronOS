@@ -1,4 +1,4 @@
-# TessronOS (Raspberry Pi 4, Raspberry Pi 400, Compute Module 4) — docs/tessronos/03-platform.md 3.6
+# TessronOS (Raspberry Pi 4, Raspberry Pi 400, Compute Module 4) — docs/design/03-platform.md 3.6
 # どの設定も [pi4] の節に置く。[pi4] は Raspberry Pi 4 Model B、400、Compute Module 4 の
 # すべてに当てはまり、Raspberry Pi 5 には当てはまらない。このカードを Raspberry Pi 5 に
 # 挿すと、ファームウェアはカーネルを見つけられずに止まる(像は ARMv8.0-A の BCM2711 用)

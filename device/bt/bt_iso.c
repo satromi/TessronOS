@@ -30,6 +30,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
 #include "btint.h"
@@ -102,7 +103,7 @@ EXPORT void knl_btiso_cmd_done( BTC *c, UH op, INT st, CONST UB *r, INT n )
 	case C_LE_READ_FEAT:
 		c->has_ext_adv = c->has_cis = FALSE;
 		if ( st != 0 || n < 8 ) {
-			tm_printf((UB *)"bt: CIS central: unknown, LE features not read (%02x): LE Audio not used\n", st);
+			DLOG(BT, (UB *)"bt: CIS central: unknown, LE features not read (%02x): LE Audio not used\n", st);
 			break;
 		}
 		knl_memcpy(c->le_feat, r, 8);
@@ -110,28 +111,28 @@ EXPORT void knl_btiso_cmd_done( BTC *c, UH op, INT st, CONST UB *r, INT n )
 		c->has_cis = le_feat(c, FEAT_CIS_CENTRAL);
 		if ( c->has_cis && c->tr->iso == NULL ) {
 			c->has_cis = FALSE;
-			tm_printf((UB *)"bt: the way to the controller carries no ISO data\n");
+			DLOG(BT, (UB *)"bt: the way to the controller carries no ISO data\n");
 		}
-		tm_printf((UB *)"bt: LE features %02x %02x %02x %02x %02x %02x %02x %02x: extended advertising %d, CIS peripheral %d, broadcaster %d, synchronized receiver %d\n",
+		DLOG(BT, (UB *)"bt: LE features %02x %02x %02x %02x %02x %02x %02x %02x: extended advertising %d, CIS peripheral %d, broadcaster %d, synchronized receiver %d\n",
 			  r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], c->has_ext_adv,
 			  le_feat(c, FEAT_CIS_PERIPH), le_feat(c, FEAT_ISO_BROADCAST), le_feat(c, FEAT_SYNC_RECEIVER));
-		tm_printf((UB *)"bt: CIS central %s\n", c->has_cis ? "supported: LE Audio used" : "not supported: LE Audio not used");
+		DLOG(BT, (UB *)"bt: CIS central %s\n", c->has_cis ? "supported: LE Audio used" : "not supported: LE Audio not used");
 		break;
 	case C_LE_READ_BUF_V2:
 		if ( st == 0 && n >= 6 ) {
 			c->iso_len = (UH)( r[3] | ( r[4] << 8 ) );
 			c->iso_room = r[5];
-			tm_printf((UB *)"bt: ISO packets of %d bytes, %d at a time\n", c->iso_len, c->iso_room);
+			DLOG(BT, (UB *)"bt: ISO packets of %d bytes, %d at a time\n", c->iso_len, c->iso_room);
 		}
 		if ( st != 0 || n < 6 || c->iso_len <= ISO_SDU_HEAD || c->iso_room <= 0 ) {
 			c->has_cis = FALSE;
-			tm_printf((UB *)"bt: no buffers for ISO data (%02x): LE Audio not used\n", st);
+			DLOG(BT, (UB *)"bt: no buffers for ISO data (%02x): LE Audio not used\n", st);
 		}
 		break;
 	case C_LE_HOST_FEAT:
 		if ( st != 0 ) {
 			c->has_cis = FALSE;
-			tm_printf((UB *)"bt: the host's support of CISes refused (%02x): LE Audio not used\n", st);
+			DLOG(BT, (UB *)"bt: the host's support of CISes refused (%02x): LE Audio not used\n", st);
 		}
 		break;
 	case C_LE_SET_CIG: {
@@ -146,7 +147,7 @@ EXPORT void knl_btiso_cmd_done( BTC *c, UH op, INT st, CONST UB *r, INT n )
 			iso_ncis = k;
 			for ( i = 0; i < k; i++ ) iso_cis[i] = h[i];
 		}
-		tm_printf((UB *)"bt: CIG %d: status %02x, %d CIS\n", CIG_ID, st, k);
+		DLOG(BT, (UB *)"bt: CIG %d: status %02x, %d CIS\n", CIG_ID, st, k);
 		knl_btlea_cig_done(c, st, k, h);
 		break;
 	}
@@ -191,7 +192,7 @@ EXPORT void knl_btiso_cis_est( BTC *c, CONST UB *d, INT len )
 
 	if ( len < 28 ) return;
 	h = (UH)( d[1] | ( d[2] << 8 ) );
-	tm_printf((UB *)"bt: CIS %d: status %02x, latency %d us, PHY %d, BN %d, FT %d, PDU %d bytes, ISO interval %d\n",
+	DLOG(BT, (UB *)"bt: CIS %d: status %02x, latency %d us, PHY %d, BN %d, FT %d, PDU %d bytes, ISO interval %d\n",
 		  h, d[0], d[9] | ( d[10] << 8 ) | ( (UW)d[11] << 16 ), d[15], d[18], d[20],
 		  d[22] | ( d[23] << 8 ), d[26] | ( d[27] << 8 ));
 	knl_btlea_cis_up(c, h, d[0]);
@@ -314,7 +315,7 @@ EXPORT BOOL knl_btiso_send( BTC *c, UH cis, UH seq, CONST UB *sdu, INT n )
 		c->iso_room--;
 		er = c->gone ? E_IO : c->tr->iso(c, b, at + k);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"bt: ISO out on %d failed (%d)\n", cis, (INT)er);
+			DLOG(BT, (UB *)"bt: ISO out on %d failed (%d)\n", cis, (INT)er);
 			return TRUE;		/* the SDU is lost, not sent again late */
 		}
 		off += k;

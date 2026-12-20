@@ -39,6 +39,9 @@
 #include <ts/dt.h>
 #include <ts/blk.h>
 #include "tsfsfmt.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
+#include "tstdlib.h"
 
 /*
  * Map blocks a transaction may change before it becomes real are held
@@ -96,6 +99,14 @@
 #define SB_MKFSTIME	384
 #define SB_XREFUUID	400
 #define SB_GROWTO	416
+#define SB_CSUMROOT	424		/* version 6: kept for later features, 0 while each is not set */
+#define SB_CSUMNODES	432
+#define SB_REFCROOT	440
+#define SB_REFCNODES	448
+#define SB_BACKROOT	456
+#define SB_BACKNODES	464
+#define SB_USAGEUUID	472
+#define SB_RESVBLKS	488
 #define SB_CRC		4092
 
 /* the common head */
@@ -119,11 +130,13 @@
 /*
  * Features beyond what version 4 is: a volume grown, one being grown,
  * one whose user agreed to its conversion, trees of two levels, and the
- * format of version 5
+ * formats of versions 5 and 6. No read-only feature is known: a volume
+ * with any opens read only.
  */
 #define KNOWN_COMPAT	( TSFSBLK_COMPAT_GROWN | TSFSBLK_COMPAT_CONVREQ )
 #define KNOWN_ROCOMPAT	0ULL
-#define KNOWN_INCOMPAT	( TSFSBLK_INCOMPAT_GROWING | TSFSBLK_INCOMPAT_XT2 | TSFSBLK_INCOMPAT_FMT5 )
+#define KNOWN_INCOMPAT	( TSFSBLK_INCOMPAT_GROWING | TSFSBLK_INCOMPAT_XT2 | TSFSBLK_INCOMPAT_FMT5 \
+			| TSFSBLK_INCOMPAT_FMT6 )
 
 #define EXT_API_MAX	767		/* bytes of an extension the API takes: FS_NAME_MAX less its NUL */
 
@@ -145,6 +158,19 @@ typedef struct {
 	UW	crc[AG_MAX_MAP];	/* of each map block */
 	BOOL	dirty;			/* the head on the medium is behind */
 } TSFSAG;
+
+/*
+ * The requests an open volume's device has been given: what the
+ * performance goals (design 11.12) are counted in. Each volume's entry
+ * holds its own, so they go with the entry, which is never given back;
+ * dd is the descriptor while the device is open, 0 otherwise. A device
+ * no volume has open (one being formatted) is not counted.
+ */
+typedef struct {
+	ID	dd;
+	UD	rd, wr, fl;
+	UD	run;		/* blocks asked for at once (TDN_IOMAX), 0 for the default */
+} DEVIO;
 
 /* A table of the groups a grow replaced, kept until the volume closes */
 typedef struct agold {
@@ -179,6 +205,8 @@ typedef struct {
 	struct bcent	*bc_tail;	/* the least */
 	UD		bc_n;
 	UD		bc_hits, bc_misses;
+	UD		bc_shrunk;	/* blocks given back when the heap asked (bc_shrink) */
+	UD		bc_pass;	/* the bc_shrink that last went through it */
 	UD		writes;		/* to the device, since ts_cut_blk last asked */
 	UD		cut_after;	/* writes still to go before the pretended cut */
 	BOOL		cut;		/* a cut is set */
@@ -192,10 +220,19 @@ typedef struct {
 	BOOL		lim_set;	/* ts_blk_lim_test: lim is answered */
 	T_TSFSLIM	lim;
 	UINT		cnv_fault;	/* ts_blk_convert_fault: where the next conversion stops */
+	DEVIO		io;		/* the requests its device has been given */
+	UD		trim_at, trim_n;	/* the run being told to the device as unused: not taken meanwhile (mtxid) */
+	UB		*untrimmed;	/* a bit a group: a block freed in it since it was last told (mtxid) */
+	UD		untrimmed_n;	/* groups the bits are of */
+	UD		opened_ms;	/* when it was opened, and when it was last told of whole, 0 never */
+	UD		trimmed_ms;
+	BOOL		trim_stop;	/* closing: no pass begins, one going stops (tsfsblk_mtxid) */
+	BOOL		trimming;	/* a pass is at work on it */
 } TSFSBLKVOL;
 
-/* Whether the volume is of version 5 */
+/* Whether the volume is of version 5 (6 is too), and of 6 */
 #define IS_FMT5(v)	( ( (v)->sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 )
+#define IS_FMT6(v)	( ( (v)->sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0 )
 
 /*
  * A volume's entry is made the first time one more volume is opened
@@ -334,6 +371,14 @@ LOCAL void sb_pack( CONST T_TSFSBLK_SB *sb, UB *buf )
 	wr64(buf + SB_MKFSTIME, sb->mkfs_time);
 	cpy16(buf + SB_XREFUUID, sb->xref_uuid.b);
 	wr64(buf + SB_GROWTO, sb->grow_to);
+	wr64(buf + SB_CSUMROOT, sb->csum_root);
+	wr64(buf + SB_CSUMNODES, sb->csum_nodes);
+	wr64(buf + SB_REFCROOT, sb->refc_root);
+	wr64(buf + SB_REFCNODES, sb->refc_nodes);
+	wr64(buf + SB_BACKROOT, sb->back_root);
+	wr64(buf + SB_BACKNODES, sb->back_nodes);
+	cpy16(buf + SB_USAGEUUID, sb->usage_uuid.b);
+	wr64(buf + SB_RESVBLKS, sb->resv_blocks);
 	wr32(buf + SB_CRC, ts_crc32c(buf, SB_CRC));
 }
 
@@ -392,16 +437,50 @@ LOCAL ER sb_unpack( CONST UB *buf, T_TSFSBLK_SB *sb )
 	sb->fsck_time     = rd64(buf + SB_FSCKTIME);
 	sb->mkfs_time     = rd64(buf + SB_MKFSTIME);
 	sb->grow_to       = rd64(buf + SB_GROWTO);
+	sb->csum_root     = rd64(buf + SB_CSUMROOT);
+	sb->csum_nodes    = rd64(buf + SB_CSUMNODES);
+	sb->refc_root     = rd64(buf + SB_REFCROOT);
+	sb->refc_nodes    = rd64(buf + SB_REFCNODES);
+	sb->back_root     = rd64(buf + SB_BACKROOT);
+	sb->back_nodes    = rd64(buf + SB_BACKNODES);
+	cpy16(sb->usage_uuid.b, buf + SB_USAGEUUID);
+	sb->resv_blocks   = rd64(buf + SB_RESVBLKS);
 
-	/* version 4 without FMT5, version 5 with it */
-	if ( ( sb->version != TSFSBLK_VERSION && sb->version != TSFSBLK_VERSION5 )
+	/* version 4 without FMT5 and FMT6, version 5 with FMT5 alone, version 6 with both */
+	if ( ( sb->version != TSFSBLK_VERSION && sb->version != TSFSBLK_VERSION5
+	    && sb->version != TSFSBLK_VERSION6 )
 	  || sb->block_size != TSFSBLK_BLOCK_SIZE ) {
 		return E_NOSPT;
 	}
-	if ( ( sb->version == TSFSBLK_VERSION5 ) != ( ( sb->incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 ) ) {
-		return E_OBJ;
+	{
+		BOOL	f5 = (BOOL)( ( sb->incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 );
+		BOOL	f6 = (BOOL)( ( sb->incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0 );
+
+		if ( ( sb->version == TSFSBLK_VERSION && ( f5 || f6 ) )
+		  || ( sb->version == TSFSBLK_VERSION5 && ( !f5 || f6 ) )
+		  || ( sb->version == TSFSBLK_VERSION6 && ( !f5 || !f6 ) ) ) {
+			return E_OBJ;		/* a copy whose version and features do not agree */
+		}
 	}
 	if ( sb->ag_blocks == 0 || sb->ag_count == 0 || sb->total_blocks < TSFSBLK_MIN_BLOCKS ) {
+		return E_OBJ;
+	}
+	/*
+	 * The layout as format and grow make it: the journal behind the two
+	 * superblocks, groups of AG_MIN_BLOCKS to AG_MAX_BLOCKS (so that a
+	 * group's map fits the AG_MAX_MAP checksums of its head), and every
+	 * group starting inside the volume. A superblock otherwise is not
+	 * one, whatever its checksum says, and nothing is sized after it.
+	 */
+	if ( sb->ag_blocks < AG_MIN_BLOCKS || sb->ag_blocks > AG_MAX_BLOCKS
+	  || sb->journal_start < 2 || sb->journal_blocks > JRNL_MAX_BLOCKS
+	  || sb->journal_start >= sb->total_blocks
+	  || sb->journal_blocks >= sb->total_blocks - sb->journal_start ) {
+		return E_OBJ;
+	}
+	if ( sb->ag_count - 1 > ( sb->total_blocks - sb->journal_start - sb->journal_blocks - 1 )
+				/ sb->ag_blocks
+	  || sb->free_blocks > sb->total_blocks ) {
 		return E_OBJ;
 	}
 	return E_OK;
@@ -409,111 +488,46 @@ LOCAL ER sb_unpack( CONST UB *buf, T_TSFSBLK_SB *sb )
 
 /* ---------------------------------------------------------------- device */
 
-/*
- * The requests each open volume's device has been given, by the
- * descriptor it was opened with: what the performance goals (design
- * 11.12) are counted in. A device not in the table (one being formatted)
- * is not counted.
- */
-typedef struct {
-	ID	dd;
-	UD	rd, wr, fl;
-	UD	run;		/* blocks asked for at once (TDN_IOMAX), 0 for the default */
-} DEVIO;
 
 /*
- * By descriptor, in pieces of IO_PIECE: as many pieces as the largest
- * descriptor opened needs (the device management has no bound on them).
- * A larger list of the pieces is made whole and put in place with one
- * exchange; the pieces and the lists before are never freed, so a
- * request counts in its entry without a lock.
+ * The counts of the volume whose device is open as dd, NULL when none.
+ * Without the lock: an entry once made is never given back, and its dd
+ * is put last when the device is opened and cleared before it is closed.
  */
-#define IO_PIECE	256
-
-typedef struct {
-	INT	n;		/* pieces */
-	DEVIO	*p[];
-} IODIR;
-
-LOCAL IODIR	*io_dir = NULL;
-
-/* The entry of descriptor dd; made when make and not there yet. NULL when not there */
-LOCAL DEVIO *io_slot( ID dd, BOOL make )
+LOCAL DEVIO *io_of( ID dd )
 {
-	INT	pc = (INT)( dd / IO_PIECE ), i, n;
-	IODIR	*d, *nd, *was;
-	BOOL	full;
+	INT	n, i;
 
 	if ( dd <= 0 ) {
 		return NULL;
 	}
-	for ( ;; ) {
-		d = __atomic_load_n(&io_dir, __ATOMIC_ACQUIRE);
-		was = d;
-		if ( d != NULL && pc < d->n ) {
-			return &d->p[pc][dd % IO_PIECE];
-		}
-		if ( !make ) {
-			return NULL;
-		}
-		n = ( d != NULL ) ? d->n * 2 : 4;
-		if ( n <= pc ) {
-			n = pc + 1;
-		}
-		nd = (IODIR *)Kcalloc(1, sizeof(IODIR) + sizeof(DEVIO *) * (SZ)n);
-		if ( nd == NULL ) {
-			return NULL;
-		}
-		nd->n = n;
-		for ( i = 0; i < n; i++ ) {
-			nd->p[i] = ( d != NULL && i < d->n ) ? d->p[i] : (DEVIO *)Kcalloc(IO_PIECE, sizeof(DEVIO));
-			if ( nd->p[i] == NULL ) {
-				break;
-			}
-		}
-		full = ( i == n );
-		if ( full && __atomic_compare_exchange_n(&io_dir, &was, nd, FALSE,
-							 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ) {
-			continue;		/* in place: found the next time round */
-		}
-		/* no memory, or another put a list in first: this one goes */
-		while ( --i >= 0 ) {
-			if ( d == NULL || i >= d->n ) Kfree(nd->p[i]);
-		}
-		Kfree(nd);
-		if ( !full ) {
-			return NULL;
+	n = __atomic_load_n(&tsfsblk_nvol, __ATOMIC_ACQUIRE);
+	for ( i = 0; i < n; i++ ) {
+		TSFSBLKVOL	*v = __atomic_load_n(&tsfsblk_vol[i], __ATOMIC_ACQUIRE);
+
+		if ( v != NULL && __atomic_load_n(&v->io.dd, __ATOMIC_ACQUIRE) == dd ) {
+			return &v->io;
 		}
 	}
+	return NULL;
 }
 
-LOCAL DEVIO *io_of( ID dd )
-{
-	DEVIO	*d = io_slot(dd, FALSE);
-
-	return ( d != NULL && __atomic_load_n(&d->dd, __ATOMIC_ACQUIRE) == dd ) ? d : NULL;
-}
-
-LOCAL void io_open( ID dd )
+LOCAL void io_open( TSFSBLKVOL *v, ID dd )
 {
 	UW	max = 0;
 	SZ	asize = 0;
-	DEVIO	*d = io_slot(dd, TRUE);
+	DEVIO	*d = &v->io;
 
-	if ( d != NULL ) {
-		d->rd = d->wr = d->fl = 0;
-		/* what the device takes best at once; a device that does not say keeps the default */
-		d->run = ( tk_srea_dev(dd, TDN_IOMAX, &max, sizeof(max), &asize) >= E_OK
-			   && asize == (SZ)sizeof(max) ) ? (UD)max / TSFSBLK_BLOCK_SIZE : 0;
-		__atomic_store_n(&d->dd, dd, __ATOMIC_RELEASE);
-	}
+	d->rd = d->wr = d->fl = 0;
+	/* what the device takes best at once; a device that does not say keeps the default */
+	d->run = ( tk_srea_dev(dd, TDN_IOMAX, &max, sizeof(max), &asize) >= E_OK
+		   && asize == (SZ)sizeof(max) ) ? (UD)max / TSFSBLK_BLOCK_SIZE : 0;
+	__atomic_store_n(&d->dd, dd, __ATOMIC_RELEASE);
 }
 
-LOCAL void io_close( ID dd )
+LOCAL void io_close( TSFSBLKVOL *v )
 {
-	DEVIO	*d = io_of(dd);
-
-	if ( d != NULL ) __atomic_store_n(&d->dd, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&v->io.dd, 0, __ATOMIC_RELEASE);
 }
 
 LOCAL ER blks_read( ID dd, UD blk, UD n, void *buf )
@@ -572,16 +586,29 @@ LOCAL ER dev_flush( ID dd )
  * medium. A read that has to go to the device puts a place for the
  * block in first, marked as being read; a write that comes meanwhile
  * marks it stale, and the bytes read are then not kept.
+ *
+ * The places are areas of the kernel heap, which everything in the
+ * kernel shares and which is of a fixed size (CNF_IMALLOC_SIZE). What
+ * the caches of every volume hold together is therefore measured
+ * against the heap: no more than BC_HEAP_DIV of it, and no new place
+ * while less than 1/BC_LOW_DIV of the heap is free -- the least
+ * recently used block of the volume's own is taken instead. When the
+ * heap has no room for a request even so, the heap asks the caches to
+ * give blocks back (bc_shrink, a shrinker of knl_Imalloc), the volumes
+ * that hold most first.
  */
 #ifndef CNF_TSFS_CACHE
-#define CNF_TSFS_CACHE	( 32 * 1024 * 1024 )	/* bytes a volume keeps */
+#define CNF_TSFS_CACHE	( 32 * 1024 * 1024 )	/* bytes a volume keeps at most */
 #endif
 #define BC_MAX		( CNF_TSFS_CACHE / TSFSBLK_BLOCK_SIZE )
-#ifndef CNF_TSFS_CACHE_ALL
-#define CNF_TSFS_CACHE_ALL	( 128 * 1024 * 1024 )	/* bytes every volume keeps together */
-#endif
-#define BC_ALL_MAX	( CNF_TSFS_CACHE_ALL / TSFSBLK_BLOCK_SIZE )
+#define BC_HEAP_DIV	2		/* the caches together: up to half the heap */
+#define BC_LOW_DIV	8		/* no new place while less than an eighth of it is free */
 #define BC_LEAST	256		/* blocks a volume keeps whatever the others hold */
+#define BC_SHRINK_MIN	64		/* blocks given back at least when the heap asks */
+
+IMPORT SZ knl_Ifree_bytes( void );
+IMPORT SZ knl_Iheap_bytes( void );
+IMPORT ER knl_Ishrinker_regist( SZ (*fn)( SZ want ) );
 
 LOCAL UD	bc_all = 0;		/* blocks every volume's cache holds together */
 #define BC_BUCKETS	1024
@@ -605,33 +632,51 @@ LOCAL TSFSBLKVOL *bc_vol( ID vol )
 	return ( v != NULL && v->used && v->bc_hash != NULL ) ? v : NULL;
 }
 
+LOCAL SZ bc_shrink( SZ want );
+
+/*
+ * A volume's cache is made and taken away under the lock of the table
+ * of volumes, which bc_shrink holds while it goes through them: it
+ * never finds a cache half made, nor one being taken away.
+ */
 LOCAL ER bc_init( TSFSBLKVOL *v )
 {
 	T_CMTX	cmtx;
+	BCENT	**h;
+	ID	m;
 
-	v->bc_hash = (BCENT **)Kmalloc(sizeof(BCENT *) * BC_BUCKETS);
-	if ( v->bc_hash == NULL ) {
+	(void)knl_Ishrinker_regist(bc_shrink);
+	h = (BCENT **)Kmalloc(sizeof(BCENT *) * BC_BUCKETS);
+	if ( h == NULL ) {
 		return E_NOMEM;
 	}
-	knl_memset(v->bc_hash, 0, sizeof(BCENT *) * BC_BUCKETS);
+	knl_memset(h, 0, sizeof(BCENT *) * BC_BUCKETS);
 	cmtx.exinf = NULL;
 	cmtx.mtxatr = TA_TFIFO;
-	v->bc_mtx = tk_cre_mtx(&cmtx);
-	if ( v->bc_mtx <= 0 ) {
-		Kfree(v->bc_hash);
-		v->bc_hash = NULL;
-		return (ER)v->bc_mtx;
+	m = tk_cre_mtx(&cmtx);
+	if ( m <= 0 ) {
+		Kfree(h);
+		return (ER)m;
 	}
 	v->bc_head = v->bc_tail = NULL;
 	v->bc_n = v->bc_hits = v->bc_misses = 0;
+	tk_loc_mtx(tsfsblk_mtxid, TMO_FEVR);
+	v->bc_mtx = m;
+	__atomic_store_n(&v->bc_hash, h, __ATOMIC_RELEASE);	/* there for the others from now */
+	tk_unl_mtx(tsfsblk_mtxid);
 	return E_OK;
 }
 
 LOCAL void bc_fini( TSFSBLKVOL *v )
 {
 	BCENT	*e, *n;
+	BCENT	**h;
 
-	if ( v->bc_hash == NULL ) {
+	tk_loc_mtx(tsfsblk_mtxid, TMO_FEVR);
+	h = v->bc_hash;
+	__atomic_store_n(&v->bc_hash, (BCENT **)NULL, __ATOMIC_RELEASE);
+	tk_unl_mtx(tsfsblk_mtxid);
+	if ( h == NULL ) {
 		return;
 	}
 	for ( e = v->bc_head; e != NULL; e = n ) {
@@ -640,8 +685,8 @@ LOCAL void bc_fini( TSFSBLKVOL *v )
 	}
 	__atomic_sub_fetch(&bc_all, v->bc_n, __ATOMIC_RELAXED);
 	v->bc_n = 0;
-	Kfree(v->bc_hash);
-	v->bc_hash = NULL;
+	v->bc_head = v->bc_tail = NULL;
+	Kfree(h);
 	tk_del_mtx(v->bc_mtx);
 }
 
@@ -692,19 +737,30 @@ LOCAL void bc_remove( TSFSBLKVOL *v, BCENT *e )
 }
 
 /*
- * Blocks held in the caches of every volume together. Many volumes
- * attached at once would each keep up to BC_MAX; past BC_ALL_MAX in all a
- * volume holding more than BC_LEAST takes the place of its own least
- * recently used block instead of a new one.
+ * Whether a volume takes the place of its own least recently used block
+ * rather than a new one: it holds BC_MAX, or more than BC_LEAST while
+ * the caches of every volume together hold their share of the heap or
+ * the heap is short.
  */
+LOCAL BOOL bc_full( TSFSBLKVOL *v )
+{
+	SZ	heap = knl_Iheap_bytes();
+
+	if ( v->bc_n >= BC_MAX ) {
+		return TRUE;
+	}
+	if ( v->bc_n < BC_LEAST ) {
+		return FALSE;
+	}
+	return (BOOL)( __atomic_load_n(&bc_all, __ATOMIC_RELAXED) * sizeof(BCENT) >= (UD)( heap / BC_HEAP_DIV )
+		       || knl_Ifree_bytes() < heap / BC_LOW_DIV );
+}
 
 /* A place for a block: a new one, or the least recently used given up */
 LOCAL BCENT *bc_room( TSFSBLKVOL *v, UD blk )
 {
 	BCENT	*e = NULL;
-	BOOL	full = (BOOL)( v->bc_n >= BC_MAX
-			       || ( v->bc_n >= BC_LEAST
-				    && __atomic_load_n(&bc_all, __ATOMIC_RELAXED) >= BC_ALL_MAX ) );
+	BOOL	full = bc_full(v);
 
 	if ( full && v->bc_tail != NULL ) {
 		for ( e = v->bc_tail; e != NULL && e->state == BC_LOADING; e = e->prev ) ;
@@ -726,6 +782,65 @@ LOCAL BCENT *bc_room( TSFSBLKVOL *v, UD blk )
 	*bc_bucket(v, blk) = e;
 	bc_use(v, e);
 	return e;
+}
+
+/*
+ * The heap has no room for a request of `want` bytes (knl_Imalloc): the
+ * least recently used blocks given back, from the volume that holds
+ * most, then the next, until about as much as asked for is free, and
+ * BC_SHRINK_MIN blocks at least, so that the next requests find room as
+ * well. The one asking may hold the lock of the table of volumes or of
+ * a cache (bc_room asks under its own), so they are taken without
+ * waiting: a cache whose lock is not free is passed over, and nothing
+ * is given back when the table's is not. Blocks being read are left.
+ * The bytes given back are returned.
+ */
+LOCAL UD	bc_shrinks = 0;		/* bc_shrink's calls, under the table's lock */
+
+LOCAL SZ bc_shrink( SZ want )
+{
+	UD	need = ( (UD)want + sizeof(BCENT) - 1 ) / sizeof(BCENT), got = 0, k, me;
+	INT	i, n;
+
+	if ( need < BC_SHRINK_MIN ) {
+		need = BC_SHRINK_MIN;
+	}
+	if ( tsfsblk_mtxid <= 0 || tk_loc_mtx(tsfsblk_mtxid, TMO_POL) < E_OK ) {
+		return 0;
+	}
+	n = tsfsblk_nvol;
+	me = ++bc_shrinks;
+	while ( got < need ) {
+		TSFSBLKVOL	*v = NULL, *w;
+		BCENT		*e, *p;
+
+		for ( i = 0; i < n; i++ ) {
+			w = tsfsblk_vol[i];
+			if ( w != NULL && w->bc_pass != me && w->used && w->bc_hash != NULL && w->bc_n > 0
+			  && ( v == NULL || w->bc_n > v->bc_n ) ) {
+				v = w;
+			}
+		}
+		if ( v == NULL ) {
+			break;
+		}
+		v->bc_pass = me;
+		if ( tk_loc_mtx(v->bc_mtx, TMO_POL) < E_OK ) {
+			continue;		/* its own holder is the one asking, or another */
+		}
+		for ( k = 0, e = v->bc_tail; e != NULL && got + k < need; e = p ) {
+			p = e->prev;
+			if ( e->state != BC_LOADING ) {
+				bc_remove(v, e);
+				k++;
+			}
+		}
+		got += k;
+		v->bc_shrunk += k;
+		tk_unl_mtx(v->bc_mtx);
+	}
+	tk_unl_mtx(tsfsblk_mtxid);
+	return (SZ)( got * sizeof(BCENT) );
 }
 
 /*
@@ -824,6 +939,64 @@ LOCAL ER cached_read( ID vol, ID dd, UD blk, void *buf )
 	return er;
 }
 
+/*
+ * A run of the records' blocks read through the cache (ts_read_blks):
+ * from it when every block is there, else from the device whole, the
+ * blocks then kept as one read alone would be (a write meanwhile leaves
+ * them out). A run longer than BC_RUN_MAX -- a program loaded, a large
+ * file streamed -- goes past the cache, so that it does not push out
+ * what is read again and again.
+ */
+#define BC_RUN_MAX	128		/* blocks: the read ahead of a record (512KB) */
+
+LOCAL ER bc_run_read( TSFSBLKVOL *v, UD blk, UD n, void *buf )
+{
+	BCENT	*mine[BC_RUN_MAX], *e;
+	UD	i, hit = 0;
+	ER	er;
+
+	tk_loc_mtx(v->bc_mtx, TMO_FEVR);
+	for ( i = 0; i < n; i++ ) {
+		mine[i] = NULL;
+		e = bc_find(v, blk + i);
+		if ( e != NULL && e->state == BC_VALID ) {
+			knl_memcpy((UB *)buf + i * TSFSBLK_BLOCK_SIZE, e->data, TSFSBLK_BLOCK_SIZE);
+			bc_unuse(v, e);
+			bc_use(v, e);
+			hit++;
+		} else if ( e == NULL ) {
+			e = bc_room(v, blk + i);
+			if ( e != NULL ) {
+				e->state = BC_LOADING;
+				mine[i] = e;
+			}
+		}
+	}
+	if ( hit == n ) {
+		v->bc_hits += n;
+		tk_unl_mtx(v->bc_mtx);
+		return E_OK;
+	}
+	v->bc_misses += n - hit;
+	tk_unl_mtx(v->bc_mtx);
+
+	er = blks_read(v->dd, blk, n, buf);
+
+	tk_loc_mtx(v->bc_mtx, TMO_FEVR);
+	for ( i = 0; i < n; i++ ) {
+		e = mine[i];
+		if ( e == NULL ) continue;
+		if ( er >= E_OK && e->state == BC_LOADING ) {
+			knl_memcpy(e->data, (UB *)buf + i * TSFSBLK_BLOCK_SIZE, TSFSBLK_BLOCK_SIZE);
+			e->state = BC_VALID;
+		} else {
+			bc_remove(v, e);
+		}
+	}
+	tk_unl_mtx(v->bc_mtx);
+	return er;
+}
+
 /* ---------------------------------------------------------------- runs not to be taken yet */
 
 /*
@@ -889,6 +1062,19 @@ LOCAL BOOL busy_has( TSFSBLKVOL *v, UD blk )
 	}
 	tk_unl_mtx(v->bc_mtx);
 	return in;
+}
+
+/*
+ * Whether a free block may not be taken now: freed by a transaction not
+ * in the log yet, or in the run being told to the device as unused
+ * (ts_trim_vol). Under the volume's lock.
+ */
+LOCAL BOOL held_back( TSFSBLKVOL *v, UD blk )
+{
+	if ( v->trim_n > 0 && blk >= v->trim_at && blk < v->trim_at + v->trim_n ) {
+		return TRUE;
+	}
+	return busy_has(v, blk);
 }
 
 /* The runs of transactions numbered from `lo` up to below `hi` let go */
@@ -1142,6 +1328,28 @@ LOCAL ER ag_unpack( TSFSBLKVOL *v, UD n, CONST UB *buf )
 /* ---------------------------------------------------------------- errors */
 
 /*
+ * The person told of what became of a volume. The text is given from
+ * "のボリューム..." on, with the device's name in brackets put before it.
+ * The notice opens nothing: the device's object is the device manager's,
+ * and asking for it here, under the volume's lock, could wait on this
+ * same volume (the device box is kept on the system volume).
+ */
+LOCAL void vol_note( CONST UB *devnm, INT level, CONST char *key, CONST char *title, CONST char *text )
+{
+	char	buf[512];
+
+	if ( knl_strlen((CONST char *)devnm) + knl_strlen(text) + 8 > (SZ)sizeof(buf) ) {
+		knl_sys_note(level, key, NULL, NULL, title, text);
+		return;
+	}
+	knl_strcpy(buf, "「");
+	knl_strcat(buf, (CONST char *)devnm);
+	knl_strcat(buf, "」");
+	knl_strcat(buf, text);
+	knl_sys_note(level, key, NULL, NULL, title, buf);
+}
+
+/*
  * Something on the medium is not as it should be. The volume stops
  * writing, so that the damage does not spread, and the superblock says
  * so; it opens read only until it has been checked. With a transaction
@@ -1156,6 +1364,14 @@ LOCAL void note_error( TSFSBLKVOL *v, UD blk, UW kind )
 		/* the first of the volume's errors, with where it was found (KERNEL.TXT) */
 		tm_printf((UB *)"tsfs: %s: ERROR kind %d at block %ld (found from %p): the volume stops writing\n",
 			  v->devnm, (INT)kind, (D)blk, __builtin_return_address(0));
+		vol_note(v->devnm, SN_ERROR, "fs.damaged", "ボリュームへの書き込みを止めました",
+			 ( kind == TSFSBLK_ERR_IO )
+			 ? "のボリュームで、ディスクへの書き込みに失敗しました。\n"
+			   "これ以上壊れないように、書き込みを止めて読み取り専用にしました。\n"
+			   "ディスク修復でボリュームを検査してください。"
+			 : "のボリュームで、内容の誤りが見つかりました。\n"
+			   "これ以上壊れないように、書き込みを止めて読み取り専用にしました。\n"
+			   "ディスク修復でボリュームを検査してください。");
 	}
 	v->rdonly = TRUE;
 	v->err_kind = kind;
@@ -1230,6 +1446,34 @@ LOCAL ER sb_spares( TSFSBLKVOL *v )
 	return er;
 }
 
+/*
+ * Whether a spare of the superblock is of another version than the
+ * superblock: a conversion the power cut short after its superblock and
+ * before its spares. From version 4 the log's head says it as well
+ * (knl_jrnl_conv_left); from version 5 only the spares do.
+ */
+LOCAL BOOL spares_behind( TSFSBLKVOL *v )
+{
+	T_TSFSBLK_SB	s;
+	UB		*buf;
+	UD		n;
+	BOOL		behind = FALSE;
+
+	buf = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	if ( buf == NULL ) {
+		return FALSE;
+	}
+	for ( n = 1; n < v->sb.ag_count && !behind; n++ ) {
+		if ( v->ag[n].spare && blk_read(v->dd, v->ag[n].first + 1, buf) >= E_OK
+		  && sb_unpack(buf, &s) >= E_OK && ts_uuid_cmp(&s.vol_uuid, &v->sb.vol_uuid) == 0
+		  && s.version != v->sb.version ) {
+			behind = TRUE;
+		}
+	}
+	Kfree(buf);
+	return behind;
+}
+
 /* ---------------------------------------------------------------- format */
 
 EXPORT ER ts_format_blk( CONST char *devnm, CONST char *label )
@@ -1244,13 +1488,13 @@ EXPORT ER ts_format_blk_opt( CONST char *devnm, CONST char *label, CONST T_TSFSF
 	DiskInfo	info;
 	UB		*buf, *sbbuf;
 	UD		nblk, jblocks, agb, agn, n, k, bit, meta;
-	UINT		ver = ( opt != NULL && opt->version != 0 ) ? opt->version : TSFSBLK_VERSION5;
+	UINT		ver = ( opt != NULL && opt->version != 0 ) ? opt->version : TSFSBLK_VERSION_CUR;
 	SZ		asize;
 	ID		dd;
 	ER		er = E_OK;
 	INT		i;
 
-	if ( devnm == NULL || ( ver != TSFSBLK_VERSION && ver != TSFSBLK_VERSION5 ) ) {
+	if ( devnm == NULL || ( ver != TSFSBLK_VERSION && ver != TSFSBLK_VERSION5 && ver != TSFSBLK_VERSION6 ) ) {
 		return E_PAR;
 	}
 	dd = tk_opn_dev((UB *)devnm, TD_UPDATE);
@@ -1280,6 +1524,8 @@ EXPORT ER ts_format_blk_opt( CONST char *devnm, CONST char *label, CONST T_TSFSF
 	sb.version        = (UW)ver;
 	if ( ver == TSFSBLK_VERSION5 ) {
 		sb.incompat = TSFSBLK_INCOMPAT_FMT5;
+	} else if ( ver == TSFSBLK_VERSION6 ) {
+		sb.incompat = TSFSBLK_INCOMPAT_FMT5 | TSFSBLK_INCOMPAT_FMT6;
 	}
 	sb.block_size     = TSFSBLK_BLOCK_SIZE;
 	sb.total_blocks   = nblk;
@@ -1355,6 +1601,9 @@ EXPORT ER ts_format_blk_opt( CONST char *devnm, CONST char *label, CONST T_TSFSF
 }
 
 /* ---------------------------------------------------------------- volume */
+
+LOCAL void trim_open( TSFSBLKVOL *v );
+LOCAL void trim_close( TSFSBLKVOL *v );
 
 LOCAL TSFSBLKVOL *vol_of( ID vol )
 {
@@ -1451,12 +1700,36 @@ LOCAL ER vol_load( TSFSBLKVOL *v )
 		Kfree(buf);
 		return er;
 	}
+	{
+		DiskInfo	info;
+		SZ		asize;
+
+		/* a volume larger than its device is not opened: its blocks past the end are not there */
+		if ( tk_srea_dev(v->dd, TDN_DISKINFO, &info, sizeof(info), &asize) >= E_OK
+		  && v->sb.total_blocks > (UD)info.blockcont_d / TSFSBLK_SECT_PER_BLK ) {
+			DLOG(FS, (UB *)"tsfs: %s: the volume says %ld blocks, the device has %ld: not opened\n",
+				  v->devnm, (D)v->sb.total_blocks,
+				  (D)( (UD)info.blockcont_d / TSFSBLK_SECT_PER_BLK ));
+			vol_note(v->devnm, SN_ERROR, "fs.open", "ボリュームを開けませんでした",
+				 "のボリュームは、ディスクの大きさより大きいため開けません。\n"
+				 "ディスクの区画が変えられた恐れがあります。\n"
+				 "ディスク修復でボリュームを検査してください。");
+			Kfree(buf);
+			return E_OBJ;
+		}
+	}
 	v->ag_first = v->sb.journal_start + v->sb.journal_blocks;
 	v->data_end = v->ag_first + v->sb.ag_count * v->sb.ag_blocks;
 	if ( v->data_end > v->sb.total_blocks ) v->data_end = v->sb.total_blocks;
 	if ( v->ag == NULL || v->ag_n < v->sb.ag_count ) {
-		TSFSAG	*a = (TSFSAG *)Kmalloc(sizeof(TSFSAG) * v->sb.ag_count);
+		TSFSAG	*a;
 
+		/* the size of the table is the medium's count: not let wrap round */
+		if ( v->sb.ag_count > (UD)0x7FFFFFFF / sizeof(TSFSAG) ) {
+			Kfree(buf);
+			return E_OBJ;
+		}
+		a = (TSFSAG *)Kmalloc((SZ)( sizeof(TSFSAG) * v->sb.ag_count ));
 		if ( a == NULL ) {
 			Kfree(buf);
 			return E_NOMEM;
@@ -1829,7 +2102,7 @@ LOCAL ER grow_put( TSFSBLKVOL *v, UD blk, CONST void *buf, UD *p_bad )
 	ER	er = meta_write(VOL_ID(v), v->dd, blk, buf);
 
 	if ( er < E_OK ) {
-		tm_printf((UB *)"tsfs: %s: the grow could not write block %ld (%d)\n", v->devnm, (D)blk, (INT)er);
+		DLOG(FS, (UB *)"tsfs: %s: the grow could not write block %ld (%d)\n", v->devnm, (D)blk, (INT)er);
 		*p_bad = blk;
 		return E_IO;
 	}
@@ -1889,8 +2162,12 @@ LOCAL ER grow_write( TSFSBLKVOL *v, UD total, CONST UB *old )
 		if ( sb_write(v) < E_OK ) {
 			note_error(v, 0, TSFSBLK_ERR_IO);
 		} else {
-			tm_printf((UB *)"tsfs: %s: the grow given up at block %ld; the volume stays at %ld blocks\n",
+			DLOG(FS, (UB *)"tsfs: %s: the grow given up at block %ld; the volume stays at %ld blocks\n",
 				  v->devnm, (D)bad, (D)v->sb.total_blocks);
+			vol_note(v->devnm, SN_WARN, "fs.grow", "ボリュームを拡張できませんでした",
+				 "のボリュームの拡張を、途中でやめました。\n"
+				 "ボリュームは元の大きさのまま使えます。\n"
+				 "ディスク修復でボリュームを検査してから、もう一度拡張してください。");
 		}
 		goto out;
 	}
@@ -1979,7 +2256,7 @@ LOCAL ER grow_finish( TSFSBLKVOL *v )
 	if ( er >= E_OK ) er = grow_write(v, total, old);
 	tk_unl_mtx(v->mtxid);
 	Kfree(old);
-	tm_printf((UB *)"tsfs: %s: a grow cut short finished, %d blocks (%d)\n",
+	DLOG(FS, (UB *)"tsfs: %s: a grow cut short finished, %d blocks (%d)\n",
 		  v->devnm, (INT)total, (INT)er);
 	return er;
 }
@@ -2034,7 +2311,7 @@ EXPORT ID ts_opn_vol_blk( CONST char *devnm )
 	v->dd = dd;
 	for ( i = 0; devnm[i] != '\0' && i < (INT)sizeof(v->devnm) - 1; i++ ) v->devnm[i] = (UB)devnm[i];
 	v->devnm[i] = 0;
-	io_open(dd);
+	io_open(v, dd);
 	v->cache_blk = ~(UD)0;
 	v->cache = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
 	cmtx.exinf = NULL;
@@ -2064,27 +2341,38 @@ EXPORT ID ts_opn_vol_blk( CONST char *devnm )
 	if ( ( v->sb.state & TSFSBLK_ST_ERROR ) != 0
 	  || ( v->sb.ro_compat & ~KNOWN_ROCOMPAT ) != 0 ) {
 		v->rdonly = TRUE;		/* until it has been checked */
-		tm_printf((UB *)"tsfs: %s: %s (kind %d at block %ld, first %ld, last %ld): read only, its log not put back, "
+		DLOG(FS, (UB *)"tsfs: %s: %s (kind %d at block %ld, first %ld, last %ld): read only, its log not put back, "
 			  "until it is checked\n", v->devnm, ( v->sb.state & TSFSBLK_ST_ERROR ) ? "an error is recorded"
 			  : "a feature not known", (INT)v->sb.err_kind, (D)v->sb.err_blk, (D)v->sb.err_first,
 			  (D)v->sb.err_last);
+		if ( ( v->sb.state & TSFSBLK_ST_ERROR ) != 0 ) {
+			vol_note(v->devnm, SN_ERROR, "fs.readonly", "ボリュームを読み取り専用で開きました",
+				 "のボリュームには、以前に見つかった誤りが記録されています。\n"
+				 "検査するまで、このボリュームには保存できません。\n"
+				 "ディスク修復でボリュームを検査してください。");
+		} else {
+			vol_note(v->devnm, SN_WARN, "fs.readonly", "ボリュームを読み取り専用で開きました",
+				 "のボリュームは、このバージョンのOSが知らない機能を使っています。\n"
+				 "このボリュームには保存できません。\n"
+				 "OSを新しいバージョンにすると、保存できるようになります。");
+		}
 	}
 	/* a grow the power cut short: done again from where the medium is */
 	if ( !v->rdonly && ( v->sb.incompat & TSFSBLK_INCOMPAT_GROWING ) != 0 ) {
 		(void)grow_finish(v);
 	}
 	/* a conversion the power cut short after its superblock: the log's
-	   head is of version 5 now; the spares and the other copy (written
-	   below) say version 5 too */
-	if ( !v->rdonly && knl_jrnl_conv_left(vol) ) {
+	   head is of version 5 now (from version 4); the spares and the other
+	   copy (written below) take the superblock's version too */
+	if ( !v->rdonly && ( knl_jrnl_conv_left(vol) || spares_behind(v) ) ) {
 		tk_loc_mtx(v->mtxid, TMO_FEVR);
 		(void)sb_spares(v);
 		tk_unl_mtx(v->mtxid);
-		tm_printf((UB *)"tsfs: %s: convert: finished at opening (version 5)\n", v->devnm);
+		DLOG(FS, (UB *)"tsfs: %s: convert: finished at opening (version %d)\n", v->devnm, (INT)v->sb.version);
 	}
 	v->hint = v->ag_first;
 	if ( !v->rdonly ) {
-		tm_printf((UB *)"tsfs: %s: %s\n", v->devnm, ( v->sb.state & TSFSBLK_ST_CLEAN ) != 0
+		DLOG(FS, (UB *)"tsfs: %s: %s\n", v->devnm, ( v->sb.state & TSFSBLK_ST_CLEAN ) != 0
 			  ? "taken down properly the last time"
 			  : "not taken down properly the last time: its log was put back");
 		v->sb.mount_count++;
@@ -2092,6 +2380,7 @@ EXPORT ID ts_opn_vol_blk( CONST char *devnm )
 		v->sb.state &= (UW)~TSFSBLK_ST_CLEAN;	/* in use */
 		v->sb_dirty = TRUE;
 		cache_flush(v);
+		trim_open(v);
 	}
 	return vol;
 
@@ -2102,7 +2391,7 @@ EXPORT ID ts_opn_vol_blk( CONST char *devnm )
 	if ( v->ag != NULL ) Kfree(v->ag);
 	ag_old_free(v);
 	held_free(v);
-	io_close(dd);
+	io_close(v);
 	tk_cls_dev(dd, 0);
 	v->used = FALSE;
 	return er;
@@ -2155,6 +2444,8 @@ EXPORT ER ts_cls_vol_blk( ID vol )
 	if ( v == NULL ) {
 		return E_ID;
 	}
+	trim_close(v);
+
 	/* what the journal holds goes in place before the last superblock */
 	(void)knl_jrnl_close(vol);
 
@@ -2177,7 +2468,7 @@ EXPORT ER ts_cls_vol_blk( ID vol )
 	Kfree(v->cache);
 	Kfree(v->ag);
 	ag_old_free(v);
-	io_close(v->dd);
+	io_close(v);
 	tk_cls_dev(v->dd, 0);
 	v->used = FALSE;
 
@@ -2262,6 +2553,16 @@ EXPORT ER ts_blk_lim_test( ID vol, CONST T_TSFSLIM *lim )
 	return E_OK;
 }
 
+EXPORT INT ts_blk_fmt( ID vol )
+{
+	TSFSBLKVOL	*v = vol_of(vol);
+
+	if ( v == NULL ) {
+		return E_ID;
+	}
+	return IS_FMT6(v) ? TSFSBLK_VERSION6 : IS_FMT5(v) ? TSFSBLK_VERSION5 : TSFSBLK_VERSION;
+}
+
 /*
  * A stop of the conversion set by ts_blk_convert_fault, reached: the
  * power goes, as far as the medium is concerned. The caller holds the
@@ -2277,47 +2578,50 @@ LOCAL BOOL cnv_stop( TSFSBLKVOL *v, UINT where )
 	v->cut = TRUE;
 	v->cut_after = 0;
 	tk_unl_mtx(v->bc_mtx);
-	tm_printf((UB *)"tsfs: %s: convert: stopped after step %d (a test)\n", v->devnm, (INT)where);
+	DLOG(FS, (UB *)"tsfs: %s: convert: stopped after step %d (a test)\n", v->devnm, (INT)where);
 	return TRUE;
 }
 
 /*
- * Steps 4 to 6 of the conversion (7.3). The volume is frozen, which
- * waits for the transactions running and puts every committed one in
- * place: the ring is empty (4). One copy of the superblock is then
- * written with FMT5, without CONVREQ and with version 5, and the
- * device's cache emptied: that is the conversion made (5); a cut in
- * the power before it leaves a volume of version 4. The other copy and
- * the spares follow. Last the journal's head is written as version 5
- * (6); a cut before that leaves a volume of version 5 with a head of
- * version 4 and an empty ring, which opening finishes. Nothing else is
- * written: the blocks of the objects stay where they are.
+ * Steps 4 to 6 of the conversion (7.3), from version 4 or 5 to 6. The
+ * volume is frozen, which waits for the transactions running and puts
+ * every committed one in place: the ring is empty (4). One copy of the
+ * superblock is then written with FMT6 (and FMT5), without CONVREQ and
+ * with version 6, and the device's cache emptied: that is the
+ * conversion made (5); a cut in the power before it leaves the volume
+ * of the version it was. The other copy and the spares follow. Last,
+ * from version 4 only, the journal's head is written as version 5 (6);
+ * a cut before that leaves a volume of version 6 with a head of version
+ * 4 and an empty ring, which opening finishes. Nothing else is written:
+ * the blocks of the objects stay where they are, each written as
+ * version 6 the next time it changes (TSFSO_F_FMT6).
  */
 EXPORT ER ts_blk_convert( ID vol )
 {
 	TSFSBLKVOL	*v = vol_of(vol);
 	T_TSFSBLK_SB	was;
-	BOOL		stopped = FALSE, done;
+	BOOL		stopped = FALSE, done, from4 = FALSE;
 	ER		er = E_OK;
 
 	if ( v == NULL ) {
 		return E_ID;
 	}
 	tk_loc_mtx(v->mtxid, TMO_FEVR);
-	done = IS_FMT5(v);			/* of version 5 already: nothing to do */
+	done = IS_FMT6(v);			/* of version 6 already: nothing to do */
+	from4 = !IS_FMT5(v);
 	if ( done ) {
 		;
 	} else if ( v->rdonly ) {
 		er = E_RONLY;
 	} else if ( v->err_kind != 0 || ( v->sb.state & TSFSBLK_ST_ERROR ) != 0
-		 || ( v->sb.incompat & ~TSFSBLK_INCOMPAT_XT2 ) != 0 ) {
+		 || ( v->sb.incompat & ~( TSFSBLK_INCOMPAT_XT2 | TSFSBLK_INCOMPAT_FMT5 ) ) != 0 ) {
 		er = E_OBJ;
 	}
 	tk_unl_mtx(v->mtxid);
 	if ( done || er < E_OK ) {
 		return er;
 	}
-	tm_printf((UB *)"tsfs: %s: convert: to version 5\n", v->devnm);
+	DLOG(FS, (UB *)"tsfs: %s: convert: from version %d to 6\n", v->devnm, from4 ? 4 : 5);
 
 	/* 4: no transaction runs, every committed one in place, the ring empty */
 	er = knl_jrnl_freeze(vol, TRUE);
@@ -2340,13 +2644,13 @@ EXPORT ER ts_blk_convert( ID vol )
 	/* 5: one copy of the superblock makes it, then the other and the spares */
 	if ( er >= E_OK && !stopped ) {
 		was = v->sb;
-		v->sb.incompat |= TSFSBLK_INCOMPAT_FMT5;
+		v->sb.incompat |= TSFSBLK_INCOMPAT_FMT5 | TSFSBLK_INCOMPAT_FMT6;
 		v->sb.compat &= ~TSFSBLK_COMPAT_CONVREQ;
-		v->sb.version = TSFSBLK_VERSION5;
+		v->sb.version = TSFSBLK_VERSION6;
 		v->sb_dirty = TRUE;
 		er = sb_write(v);
 		if ( er < E_OK ) {
-			/* whether the copy reached the medium is not known; memory stays at 4 */
+			/* whether the copy reached the medium is not known; memory stays as it was */
 			v->sb.incompat = was.incompat;
 			v->sb.compat = was.compat;
 			v->sb.version = was.version;
@@ -2367,14 +2671,14 @@ EXPORT ER ts_blk_convert( ID vol )
 	}
 	tk_unl_mtx(v->mtxid);
 
-	/* 6: the journal's head of version 5 */
-	if ( er >= E_OK && !stopped ) {
+	/* 6: from version 4, the journal's head of version 5 */
+	if ( er >= E_OK && !stopped && from4 ) {
 		er = knl_jrnl_fmt5(vol);
 	}
 	(void)knl_jrnl_freeze(vol, FALSE);
 	if ( !stopped ) {
-		tm_printf((UB *)"tsfs: %s: convert: %s (%d)\n", v->devnm,
-			  ( er >= E_OK ) ? "version 5" : "failed", (INT)er);
+		DLOG(FS, (UB *)"tsfs: %s: convert: %s (%d)\n", v->devnm,
+			  ( er >= E_OK ) ? "version 6" : "failed", (INT)er);
 	}
 	return er;
 }
@@ -2410,7 +2714,7 @@ EXPORT ER ts_blk_convreq( ID vol, BOOL on )
 	}
 	tk_loc_mtx(v->mtxid, TMO_FEVR);
 	was = v->sb.compat;
-	if ( on && IS_FMT5(v) ) {
+	if ( on && IS_FMT6(v) ) {
 		er = E_OBJ;			/* nothing to convert */
 	} else if ( on ) {
 		v->sb.compat |= TSFSBLK_COMPAT_CONVREQ;
@@ -2544,6 +2848,38 @@ EXPORT ER ts_ref_vol_blk( ID vol, T_TSFSBLK_SB *pk_sb )
 	return E_OK;
 }
 
+/*
+ * The blocks kept back for the system and the administrators (design
+ * 7.3.10): CNF_TSFS_RESV_PCT of the volume's blocks, at most
+ * CNF_TSFS_RESV_MAX_MB. Nothing on the medium says so; the store asks
+ * when a record grows (tsfsobj.c).
+ */
+#ifndef CNF_TSFS_RESV_PCT
+#define CNF_TSFS_RESV_PCT	5
+#endif
+#ifndef CNF_TSFS_RESV_MAX_MB
+#define CNF_TSFS_RESV_MAX_MB	1024
+#endif
+
+EXPORT ER ts_resv_blk( ID vol, UD *p_free, UD *p_resv )
+{
+	TSFSBLKVOL	*v = vol_of(vol);
+	UD		resv, cap;
+
+	if ( v == NULL || p_free == NULL || p_resv == NULL ) {
+		return E_ID;
+	}
+	tk_loc_mtx(v->mtxid, TMO_FEVR);
+	*p_free = v->sb.free_blocks;
+	resv = v->sb.total_blocks / 100 * CNF_TSFS_RESV_PCT
+	     + v->sb.total_blocks % 100 * CNF_TSFS_RESV_PCT / 100;
+	cap = (UD)CNF_TSFS_RESV_MAX_MB * 1024 * 1024 / ( ( v->sb.block_size > 0 ) ? v->sb.block_size : TSFSBLK_BLOCK_SIZE );
+	*p_resv = ( resv < cap ) ? resv : cap;
+	tk_unl_mtx(v->mtxid);
+
+	return E_OK;
+}
+
 EXPORT ID ts_vol_blk_of( CONST char *devnm )
 {
 	TSFSBLKVOL	*v;
@@ -2625,7 +2961,7 @@ EXPORT ER ts_grow_vol_blk( ID vol, UD blocks, UD *p_from, UD *p_to )
 	(void)knl_jrnl_freeze(vol, FALSE);
 	Kfree(old);
 	if ( er >= E_OK && v->sb.total_blocks != from ) {
-		tm_printf((UB *)"tsfs: %s grown from %d to %d blocks\n", v->devnm, (INT)from,
+		DLOG(FS, (UB *)"tsfs: %s grown from %d to %d blocks\n", v->devnm, (INT)from,
 			  (INT)v->sb.total_blocks);
 	}
 	return er;
@@ -2684,7 +3020,7 @@ LOCAL ER run_find( TSFSBLKVOL *v, UD n, UD from, UD to, UD want,
 		if ( er < E_OK ) {
 			return er;
 		}
-		if ( used || busy_has(v, blk) ) {
+		if ( used || held_back(v, blk) ) {
 			continue;
 		}
 		for ( k = 1; k < want && blk + k < to; k++ ) {
@@ -2692,7 +3028,7 @@ LOCAL ER run_find( TSFSBLKVOL *v, UD n, UD from, UD to, UD want,
 			if ( er < E_OK ) {
 				return er;
 			}
-			if ( used || busy_has(v, blk + k) ) {
+			if ( used || held_back(v, blk + k) ) {
 				break;
 			}
 		}
@@ -2701,7 +3037,7 @@ LOCAL ER run_find( TSFSBLKVOL *v, UD n, UD from, UD to, UD want,
 		return E_OK;
 	}
 
-	return E_NOMEM;
+	return E_LIMIT;
 }
 
 /*
@@ -2720,7 +3056,7 @@ EXPORT ER ts_alloc_ext( ID vol, UD want, UD *p_start, UD *p_count )
 	UD		start = 0, count = 0, i, n, from, lo, hi;
 	INT		h;
 	BOOL		waited = FALSE;
-	ER		er = E_NOMEM;
+	ER		er = E_LIMIT;
 
 	if ( v == NULL || p_start == NULL || p_count == NULL ) {
 		return E_ID;
@@ -2741,7 +3077,7 @@ EXPORT ER ts_alloc_ext( ID vol, UD want, UD *p_start, UD *p_count )
 	}
 	/* the hint's group from the hint on, the others whole, then the
 	   hint's group before the hint */
-	for ( i = 0; i <= v->sb.ag_count && er == E_NOMEM; i++ ) {
+	for ( i = 0; i <= v->sb.ag_count && er == E_LIMIT; i++ ) {
 		n = ( (UD)h + i ) % v->sb.ag_count;
 		lo = v->ag[n].first + ag_meta(&v->ag[n]);
 		hi = v->ag[n].first + v->ag[n].len;
@@ -2756,7 +3092,7 @@ EXPORT ER ts_alloc_ext( ID vol, UD want, UD *p_start, UD *p_count )
 		}
 		er = run_find(v, n, from, hi, want, &start, &count);
 	}
-	if ( er == E_NOMEM && v->nbusy > 0 && !waited ) {
+	if ( er == E_LIMIT && v->nbusy > 0 && !waited ) {
 		/* only runs freed by transactions not in the log yet: those
 		   closed are written now, and the search goes again */
 		waited = TRUE;
@@ -2815,7 +3151,7 @@ EXPORT ER ts_alloc_ext_at( ID vol, UD blk, UD want, UD *p_count )
 	}
 	n = ag_of(v, blk);
 	if ( n < 0 || blk < v->ag[n].first + ag_meta(&v->ag[n]) ) {
-		er = E_NOMEM;
+		er = E_LIMIT;
 		goto exit;
 	}
 	end = v->ag[n].first + v->ag[n].len;
@@ -2825,10 +3161,10 @@ EXPORT ER ts_alloc_ext_at( ID vol, UD blk, UD want, UD *p_count )
 	for ( i = 0; i < want; i++ ) {
 		er = bit_get(v, (UD)n, blk + i, &used);
 		if ( er < E_OK ) goto exit;
-		if ( used || busy_has(v, blk + i) ) break;
+		if ( used || held_back(v, blk + i) ) break;
 	}
 	if ( i == 0 ) {
-		er = E_NOMEM;			/* the block is taken */
+		er = E_LIMIT;			/* the block is taken */
 		goto exit;
 	}
 	want = i;
@@ -2898,6 +3234,9 @@ EXPORT ER ts_free_ext( ID vol, UD start, UD count )
 	v->ag[n].free += count;
 	v->ag[n].dirty = TRUE;
 	v->sb.free_blocks += count;
+	if ( v->untrimmed != NULL && (UD)n < v->untrimmed_n ) {
+		v->untrimmed[n / 8] |= (UB)( 1 << ( n % 8 ) );
+	}
 	if ( v->jrnl_on ) {
 		busy_add(v, start, count, knl_jrnl_running(vol));
 	}
@@ -2910,6 +3249,272 @@ EXPORT ER ts_free_ext( ID vol, UD start, UD count )
 	tk_unl_mtx(v->mtxid);
 
 	return er;
+}
+
+/* ---------------------------------------------------------------- telling the device what is free */
+
+/*
+ * The free runs of a volume told to its device as unused (TDN_DISCARD,
+ * design 7.3), a pass at a time rather than as each block is freed:
+ * a request for every freed run would come between the writes, and on
+ * an SD card one takes as long as an erase. A pass goes through the
+ * groups where a block was freed since the last one; after the volume
+ * is opened every group counts as such, since nothing on the medium says
+ * what was told before. The run being told is held back from the
+ * allocator meanwhile (held_back); a block freed by a transaction not in
+ * the log yet is not free for the pass either, so a block the log may
+ * still put back is never told of. The volume's lock is held only to
+ * find a run, never across a request.
+ */
+#define TRIM_SCAN	4096		/* blocks looked at in one hold of the lock */
+#define TRIM_RUN_MAX	( (UD)32768 )	/* blocks of one request at most: 128MB */
+
+/* What the device takes: the most blocks of the volume a request, and the run it forgets whole */
+LOCAL BOOL dsc_info( TSFSBLKVOL *v, UD *p_max, UD *p_gran )
+{
+	T_DEVDSCINFO	di;
+	SZ		asz = 0;
+
+	knl_memset(&di, 0, sizeof(di));
+	if ( tk_srea_dev(v->dd, TDN_DISCARD, &di, sizeof(di), &asz) < E_OK || asz < (SZ)sizeof(di)
+	  || di.maxblk < TSFSBLK_SECT_PER_BLK ) {
+		return FALSE;
+	}
+	*p_max = di.maxblk / TSFSBLK_SECT_PER_BLK;
+	if ( *p_max > TRIM_RUN_MAX ) *p_max = TRIM_RUN_MAX;
+	*p_gran = ( di.gran > TSFSBLK_SECT_PER_BLK ) ? di.gran / TSFSBLK_SECT_PER_BLK : 1;
+	return TRUE;
+}
+
+/* A pass may begin on v: not while it closes */
+LOCAL BOOL trim_take( TSFSBLKVOL *v )
+{
+	BOOL	ok;
+
+	tk_loc_mtx(tsfsblk_mtxid, TMO_FEVR);
+	ok = (BOOL)( v->used && !v->trim_stop && !v->trimming );
+	if ( ok ) v->trimming = TRUE;
+	tk_unl_mtx(tsfsblk_mtxid);
+	return ok;
+}
+
+LOCAL void trim_give( TSFSBLKVOL *v )
+{
+	__atomic_store_n(&v->trimming, FALSE, __ATOMIC_RELEASE);
+}
+
+/*
+ * The next free run of group n from *p_at, of at least minblk blocks
+ * after it is cut to whole runs of gran (the device's own), at most max:
+ * *p_start and *p_count, 0 when the group has none from there. *p_at is
+ * moved past what was looked at. Under the volume's lock.
+ */
+LOCAL ER trim_find( TSFSBLKVOL *v, UD n, UD *p_at, UD minblk, UD max, UD gran,
+		    UD *p_start, UD *p_count )
+{
+	UD	at = *p_at, end = v->ag[n].first + v->ag[n].len, look = 0, s, k, a, e;
+	BOOL	used;
+	ER	er;
+
+	*p_count = 0;
+	while ( at < end && look < TRIM_SCAN ) {
+		er = bit_get(v, n, at, &used);
+		if ( er < E_OK ) return er;
+		look++;
+		if ( used || held_back(v, at) ) {
+			at++;
+			continue;
+		}
+		s = at;
+		for ( k = 1; s + k < end && k < max; k++ ) {
+			er = bit_get(v, n, s + k, &used);
+			if ( er < E_OK ) return er;
+			if ( used || held_back(v, s + k) ) break;
+		}
+		look += k;
+		at = s + k;
+		a = ( s + gran - 1 ) / gran * gran;
+		e = ( s + k ) / gran * gran;
+		if ( e > a && e - a >= minblk ) {
+			*p_start = a;
+			*p_count = e - a;
+			break;
+		}
+	}
+	*p_at = at;
+	return E_OK;
+}
+
+EXPORT ER ts_trim_vol( ID vol, UD minblk, BOOL all, UD *p_blks )
+{
+	TSFSBLKVOL	*v = vol_of(vol);
+	T_DEVDSC	r;
+	UD		max = 0, gran = 1, n, at, start = 0, count = 0, told = 0;
+	SZ		asz;
+	BOOL		go;
+	ER		er = E_OK;
+
+	if ( p_blks != NULL ) *p_blks = 0;
+	if ( v == NULL ) {
+		return E_ID;
+	}
+	if ( !trim_take(v) ) {
+		return E_BUSY;
+	}
+	if ( !dsc_info(v, &max, &gran) ) {
+		trim_give(v);
+		return E_NOSPT;
+	}
+	if ( minblk < 1 ) minblk = 1;
+
+	/* the groups to go through: every one the first time */
+	tk_loc_mtx(v->mtxid, TMO_FEVR);
+	if ( v->untrimmed == NULL || v->untrimmed_n != v->sb.ag_count ) {
+		if ( v->untrimmed != NULL ) Kfree(v->untrimmed);
+		v->untrimmed_n = v->sb.ag_count;
+		v->untrimmed = (UB *)Kmalloc((SZ)( v->untrimmed_n + 7 ) / 8);
+		if ( v->untrimmed != NULL ) knl_memset(v->untrimmed, 0xFF, (INT)( ( v->untrimmed_n + 7 ) / 8 ));
+	}
+	er = ( v->rdonly ) ? E_RONLY : ( v->untrimmed == NULL ) ? E_NOMEM : E_OK;
+	tk_unl_mtx(v->mtxid);
+
+	for ( n = 0; er >= E_OK && n < v->untrimmed_n; n++ ) {
+		tk_loc_mtx(v->mtxid, TMO_FEVR);
+		go = (BOOL)( n < v->sb.ag_count && ( all || ( v->untrimmed[n / 8] & ( 1 << ( n % 8 ) ) ) != 0 ) );
+		/* taken off before the walk: a block freed meanwhile marks the group again */
+		if ( go ) v->untrimmed[n / 8] &= (UB)~( 1 << ( n % 8 ) );
+		at = v->ag[n].first + ag_meta(&v->ag[n]);
+		tk_unl_mtx(v->mtxid);
+
+		while ( go && er >= E_OK ) {
+			if ( __atomic_load_n(&v->trim_stop, __ATOMIC_ACQUIRE) ) {
+				er = E_DISWAI;
+				break;
+			}
+			tk_loc_mtx(v->mtxid, TMO_FEVR);
+			go = (BOOL)( !v->rdonly && at < v->ag[n].first + v->ag[n].len );
+			if ( go ) er = trim_find(v, n, &at, minblk, max, gran, &start, &count);
+			if ( go && er >= E_OK && count > 0 ) {
+				v->trim_at = start;
+				v->trim_n = count;
+			}
+			tk_unl_mtx(v->mtxid);
+			if ( !go || er < E_OK || count == 0 ) continue;
+
+			r.start = (D)( start * TSFSBLK_SECT_PER_BLK );
+			r.count = (D)( count * TSFSBLK_SECT_PER_BLK );
+			asz = 0;
+			er = tk_swri_dev(v->dd, TDN_DISCARD, &r, sizeof(r), &asz);
+			if ( er >= E_OK ) told += count;
+
+			tk_loc_mtx(v->mtxid, TMO_FEVR);
+			v->trim_n = 0;
+			tk_unl_mtx(v->mtxid);
+			if ( er == E_PAR ) er = E_NOSPT;	/* the device stopped taking it */
+		}
+	}
+	if ( er >= E_OK ) {
+		SYSTIM	t;
+
+		v->trimmed_ms = ( tk_get_otm(&t) >= E_OK ) ? ( (UD)(UW)t.hi << 32 | t.lo ) : 0;
+		if ( v->trimmed_ms == 0 ) v->trimmed_ms = 1;
+	}
+	DLOG(FS, (UB *)"tsfs: vol %d, %d blocks told unused (%d)\n", (INT)vol, (INT)told, (INT)er);
+	trim_give(v);
+	if ( p_blks != NULL ) *p_blks = told;
+	return er;
+}
+
+/*
+ * When the passes are made (design 7.3): once CNF_TSFS_TRIM_FIRST_MS
+ * after a volume is opened, which stands for the time it was off, then
+ * every CNF_TSFS_TRIM_EVERY_MS, by one task for every volume, at the
+ * lowest priority there is. The minimum run is a megabyte or the
+ * device's own run, whichever is more: shorter ones cost a request each
+ * and give the device little.
+ */
+#ifndef CNF_TSFS_TRIM_FIRST_MS
+#define CNF_TSFS_TRIM_FIRST_MS	( (UD)10 * 60 * 1000 )
+#endif
+#ifndef CNF_TSFS_TRIM_EVERY_MS
+#define CNF_TSFS_TRIM_EVERY_MS	( (UD)7 * 24 * 60 * 60 * 1000 )
+#endif
+#define TRIM_LOOK_MS		( 60 * 1000 )
+#define TRIM_MIN_BLKS		( 1024 * 1024 / TSFSBLK_BLOCK_SIZE )
+
+LOCAL ID	trim_tsk = 0;
+
+LOCAL UD otm_ms( void )
+{
+	SYSTIM	t;
+
+	return ( tk_get_otm(&t) >= E_OK ) ? ( (UD)(UW)t.hi << 32 | t.lo ) : 0;
+}
+
+LOCAL void trimmer( INT stacd, void *exinf )
+{
+	INT	i, n;
+	UD	now, due;
+
+	(void)stacd;
+	(void)exinf;
+	for ( ;; ) {
+		(void)tk_slp_tsk(TRIM_LOOK_MS);
+		n = __atomic_load_n(&tsfsblk_nvol, __ATOMIC_ACQUIRE);
+		for ( i = 0; i < n; i++ ) {
+			TSFSBLKVOL	*v = vol_slot(i + 1);
+
+			if ( v == NULL || !v->used || v->rdonly || v->opened_ms == 0 ) continue;
+			now = otm_ms();
+			due = ( v->trimmed_ms == 0 ) ? v->opened_ms + CNF_TSFS_TRIM_FIRST_MS
+						     : v->trimmed_ms + CNF_TSFS_TRIM_EVERY_MS;
+			if ( now < due ) continue;
+			if ( ts_trim_vol(v->no, TRIM_MIN_BLKS, FALSE, NULL) == E_NOSPT ) {
+				v->opened_ms = 0;	/* the device takes none: not asked again while it is open */
+			}
+		}
+	}
+}
+
+/* The volume opened: its passes counted from now, and the task made once */
+LOCAL void trim_open( TSFSBLKVOL *v )
+{
+	T_CTSK	ct;
+
+	v->opened_ms = otm_ms();
+	if ( v->opened_ms == 0 ) v->opened_ms = 1;
+	if ( __atomic_load_n(&trim_tsk, __ATOMIC_ACQUIRE) > 0 ) {
+		return;
+	}
+	tk_loc_mtx(tsfsblk_mtxid, TMO_FEVR);
+	if ( trim_tsk <= 0 ) {
+		ct.exinf = NULL;
+		ct.tskatr = TA_HLNG | TA_RNG0;
+		ct.task = (FP)trimmer;
+		ct.itskpri = CNF_MAX_TSKPRI;
+		ct.stksz = 4096;
+		trim_tsk = tk_cre_tsk(&ct);
+		if ( trim_tsk > 0 ) {
+			tk_sta_tsk(trim_tsk, 0);
+		} else {
+			trim_tsk = 0;
+		}
+	}
+	tk_unl_mtx(tsfsblk_mtxid);
+}
+
+/* The volume closing: no pass begins, and the one at work stops before the close goes on */
+LOCAL void trim_close( TSFSBLKVOL *v )
+{
+	tk_loc_mtx(tsfsblk_mtxid, TMO_FEVR);
+	v->trim_stop = TRUE;
+	tk_unl_mtx(tsfsblk_mtxid);
+	while ( __atomic_load_n(&v->trimming, __ATOMIC_ACQUIRE) ) {
+		tk_dly_tsk(10);
+	}
+	if ( v->untrimmed != NULL ) Kfree(v->untrimmed);
+	v->untrimmed = NULL;
+	v->untrimmed_n = 0;
 }
 
 /* One block is a run of one */
@@ -3423,9 +4028,14 @@ EXPORT ER ts_read_blks( ID vol, UD blk, UD n, void *buf )
 		return er;
 	}
 	/* the cache holds only what the medium has, so the medium is read
-	   whole; a committed copy the journal has not put in place yet is
-	   newer, and is taken over what was read */
-	if ( blks_read(v->dd, blk, n, buf) < E_OK ) {
+	   whole when any block is not there; a committed copy the journal has
+	   not put in place yet is newer, and is taken over what was read */
+	if ( n <= BC_RUN_MAX && bc_vol(vol) != NULL ) {
+		er = bc_run_read(v, blk, n, buf);
+	} else {
+		er = blks_read(v->dd, blk, n, buf);
+	}
+	if ( er < E_OK ) {
 		return E_IO;
 	}
 	for ( i = 0; i < n; i++ ) {
@@ -3804,6 +4414,7 @@ EXPORT ER ts_cache_blk( ID vol, T_TSFSBLK_CACHE *pk_cache )
 	pk_cache->max = BC_MAX;
 	pk_cache->hits = v->bc_hits;
 	pk_cache->misses = v->bc_misses;
+	pk_cache->shrunk = v->bc_shrunk;
 	{
 		DEVIO	*d = io_of(v->dd);
 
@@ -3989,6 +4600,31 @@ EXPORT ER ts_blk_map_put( ID vol, UD n, UW k, CONST UB *buf )
  * journal is put in place first, so that the medium holds what the
  * volume does.
  */
+/*
+ * The fields of the superblock kept for later features that are not 0:
+ * none of those features is known, so each has to be (version 6)
+ */
+LOCAL UD rsv_count( CONST T_TSFSBLK_SB *sb )
+{
+	TS_UUID	nil;
+	UD	n = 0;
+
+	knl_memset(&nil, 0, sizeof(nil));
+	n += ( sb->csum_root != 0 ) + ( sb->csum_nodes != 0 ) + ( sb->refc_root != 0 )
+	   + ( sb->refc_nodes != 0 ) + ( sb->back_root != 0 ) + ( sb->back_nodes != 0 )
+	   + ( ts_uuid_cmp(&sb->usage_uuid, &nil) != 0 ) + ( sb->resv_blocks != 0 );
+	return n;
+}
+
+LOCAL void rsv_clear( T_TSFSBLK_SB *sb )
+{
+	sb->csum_root = sb->csum_nodes = 0;
+	sb->refc_root = sb->refc_nodes = 0;
+	sb->back_root = sb->back_nodes = 0;
+	knl_memset(&sb->usage_uuid, 0, sizeof(sb->usage_uuid));
+	sb->resv_blocks = 0;
+}
+
 EXPORT ER ts_blk_inspect( ID vol, T_TSFSBLKINSP *pk )
 {
 	TSFSBLKVOL	*v = vol_of(vol);
@@ -4043,6 +4679,7 @@ EXPORT ER ts_blk_inspect( ID vol, T_TSFSBLKINSP *pk )
 	}
 	pk->error = (BOOL)( ( v->sb.state & TSFSBLK_ST_ERROR ) != 0 || v->err_kind != 0 );
 	pk->rdonly = v->rdonly;
+	pk->rsv_bad = rsv_count(&v->sb);
 	tk_unl_mtx(v->mtxid);
 	Kfree(buf);
 	return E_OK;
@@ -4101,6 +4738,11 @@ EXPORT ER ts_blk_mend( ID vol, UD *p_mended )
 	if ( v->sb.free_blocks != sum ) {
 		v->sb.free_blocks = sum;
 		v->sb_dirty = TRUE;
+	}
+	if ( rsv_count(&v->sb) > 0 ) {
+		rsv_clear(&v->sb);		/* no feature that uses them is known */
+		v->sb_dirty = TRUE;
+		mended++;
 	}
 	er = cache_flush(v);
 

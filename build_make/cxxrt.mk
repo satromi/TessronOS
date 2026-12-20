@@ -200,8 +200,9 @@ $(BROWSER_REC): $(BROWSER_BIN) $(BROWSER_STAMP)
 
 EXTRA_RECS += $(BROWSER_REC)
 
-# レコード2: Blink の版の音声の合成と認識の辞書・声・モデル(tools/browser/speech.sh が作り、
-# build.sh がプログラムの横に置く)。プログラムに入れず、話すときにだけ読む(設計書 14.4.15)
+# レコード2: Blink の版の音声の認識のモデル(tools/browser/speech.sh が作り、
+# build.sh がプログラムの横に置く)。プログラムに入れず、聞き取るときにだけ読む(設計書 14.4.15)。
+# 合成の辞書と声は音声合成の辞書の実身にある(下の TTS_REC)
 ifeq ($(BROWSER)$(BROWSER_BLINK),11)
 BROWSER_SPEECH_REC := $(UOBJ)/rec/01a0d8c4-5b20-7a10-9b31-6c2e8f4d1a57_2.bin
 $(BROWSER_SPEECH_REC): $(BROWSER_BIN)
@@ -213,6 +214,87 @@ else
 # 同じ BUILD_ID の前の Blink のビルドが $(UOBJ)/rec に残した音声のレコードは、このビルドのブラウザには無い
 SYS_VOL_EXCLUDE += 01a0d8c4-5b20-7a10-9b31-6c2e8f4d1a57_2.bin
 endif
+
+# 音声合成(設計書 6.5.9)。make TTS=1 のとき(Blink の版のブラウザを作るときも)、tools/tts/build.sh が
+# Open JTalk(MeCab を含む)、hts_engine API、Flite と呼び口(lib/libtts)を、C++ のプログラムと同じ
+# コンパイラと旗で TTS_DIR の静的ライブラリ libtts.a に建て、辞書と声を一つのレコードにする。そのレコードは
+# 実身「音声合成の辞書」(etc/def、SYSDEF_DICT_TTS)のレコード1として、システムのボリュームに載る。
+# ライブラリは C++ のプログラム(試験の TTSPROG.ELF、ブラウザ)が結ぶ。ソースはリポジトリに入れない。
+# 命令セットの基準ごとに置き場を分ける
+ifeq ($(BROWSER)$(BROWSER_BLINK),11)
+TTS := 1
+endif
+TTS_DIR ?= $(HOME)/tstts/$(ARCH_MARCH)
+TTS_LIB := $(TTS_DIR)/libtts.a
+TTS_REC := $(UOBJ)/rec/01a0d8c4-5356-7fb6-9c27-ef4051626656_1.bin
+ifeq ($(TTS),1)
+$(TTS_LIB): $(TOP)/tools/tts/build.sh $(TOP)/tools/tts/patch.py $(TOP)/tools/tts/mkrec.py $(wildcard $(TOP)/lib/libtts/*.c) \
+	    $(TOP)/include/ts/tts.h $(TOP)/include/ts/sysdef.h $(TOP)/outer_kernel/img/inflate.c
+	@echo 'TTS $@'
+	@OUT=$(TTS_DIR) CC=$(CC) CXX=$(CXX) AR=$(AR) TS_FLAGS="$(TSPOSIX_FLAGS)" $(SHARED_X) bash $(TOP)/tools/tts/build.sh
+
+$(TTS_REC): $(TTS_LIB)
+	@mkdir -p $(dir $@)
+	@cp $(TTS_DIR)/tts.rec $@
+
+EXTRA_RECS += $(TTS_REC)
+
+# 試験が起こす音声合成のプログラム(tests/uprog/ttsprog.c)。/boot に TTSPROG.ELF として載り、ktest_tts が走らせる
+TTSPROG_ELF := $(UOBJ)/ttsprog.elf
+
+$(UOBJ)/tts/ttsprog.o: $(TOP)/tests/uprog/ttsprog.c $(TOP)/include/ts/tts.h $(APP_HDRS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(TSPOSIX_CFLAGS) -Wall -c -o $@ $<
+
+$(TTSPROG_ELF): $(UOBJ)/tts/ttsprog.o $(TTS_LIB) $(CXXRT_LIB) $(PTH_LIB) $(CXXRT_LD)
+	@echo 'LD  $@'
+	@$(SHARED_S) $(call CXXRT_LINK,$@,$< $(TTS_LIB))
+
+EXTRA_BOOT_FILES += $(TTSPROG_ELF)
+else
+# 同じ BUILD_ID の前の TTS=1 のビルドが $(UOBJ)/rec に残した辞書のレコードは、このビルドには無い
+SYS_VOL_EXCLUDE += 01a0d8c4-5356-7fb6-9c27-ef4051626656_1.bin
+endif
+
+# 小物「画面読み上げ」(application/scrreader、設計書 11.34.2)のプログラム実身のレコード1。make TTS=1 の
+# ときは音声合成のライブラリと lib/libui(libtsui.a)を結んだもの、そうでないときは作り方を言うだけの
+# 小さなもの。メタデータとレコード0は etc/def に、パネルはデータボックスの実身にある
+SRDR_DIR   := $(TOP)/application/scrreader
+SRDR_REC   := $(UOBJ)/rec/01a0d8c4-5360-7a70-8d81-9fab0c1d6060_1.bin
+TTS_STAMP  := $(UOBJ)/tts.stamp
+$(shell mkdir -p $(UOBJ); [ -f $(TTS_STAMP) ] && [ "$$(cat $(TTS_STAMP))" = "$(TTS)" ] || echo "$(TTS)" > $(TTS_STAMP))
+ifeq ($(TTS),1)
+SRDR_BIN   := $(UOBJ)/scrreader.elf
+SRDR_OBJS  := $(UOBJ)/srdr/sr_main.o $(UOBJ)/srdr/sr_say.o $(UOBJ)/srdr/conf.o
+
+$(UOBJ)/srdr/%.o: $(SRDR_DIR)/%.c $(SRDR_DIR)/sr_say.h $(TOP)/include/ts/tts.h $(TOP)/include/ts/ui.h $(APP_HDRS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(TSPOSIX_CFLAGS) -Wall -c -o $@ $<
+
+$(UOBJ)/srdr/conf.o: $(TOP)/lib/libconf/conf.c $(TOP)/include/ts/conf.h $(APP_HDRS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(TSPOSIX_CFLAGS) -Wall -c -o $@ $<
+
+$(SRDR_BIN): $(SRDR_OBJS) $(TTS_LIB) $(UI_CXX_LIB) $(CXXRT_LIB) $(PTH_LIB) $(CXXRT_LD)
+	@echo 'LD  $@'
+	@$(SHARED_S) $(call CXXRT_LINK,$@,$(SRDR_OBJS) $(UI_CXX_LIB) $(TTS_LIB))
+else
+SRDR_BIN   := $(UOBJ)/scrreader_stub.elf
+endif
+
+$(UOBJ)/scrreader_stub.elf: $(APP_HDRS) $(LIBTS_SRCS) $(SRDR_DIR)/sr_stub.c $(USER_LD) $(TOP)/include/ts/svc.h
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(APP_CFLAGS) -o $@ $(LIBTS_SRCS) $(SRDR_DIR)/sr_stub.c
+
+$(SRDR_REC): $(SRDR_BIN) $(TTS_STAMP)
+	@mkdir -p $(dir $@)
+	@cp $< $@
+
+EXTRA_RECS += $(SRDR_REC)
 
 # OpenGL ES(第13章 13.6)。make GL=1 のとき、tools/mesa/build.sh が Mesa(EGL、OpenGL ES、
 # Gallium と softpipe・v3d)と移植層(lib/libgl)を GL_DIR(既定 ~/tsmesa)に一つの静的
@@ -239,7 +321,7 @@ GL_DEPS   := $(wildcard $(GL_BUILD) $(TOP)/tools/mesa/translate.py \
 GL_GROUP := -Wl,--start-group $(GL_LIB) -Wl,--end-group
 GL_LINK = $(SHARED_S) $(call CXXRT_LINK,$(1),$(2) $(GL_GROUP))
 
-# 小物「歯車」のプログラム実身のレコード1。make GL=1 のときは OpenGL ES を結んだもの、
+# 小物「歯車」のプログラム実身のレコード1。make GL=1 のときは OpenGL ES と lib/libui(libtsui.a)を結んだもの、
 # そうでないときは作り方を言うだけの小さなもの。メタデータとレコード0は etc/def にある
 GLGEARS_REC   := $(UOBJ)/rec/01a0d8c4-52e0-7a41-9b52-c6d7e8f9a0b1_1.bin
 GL_STAMP      := $(UOBJ)/gl.stamp
@@ -267,9 +349,9 @@ $(UOBJ)/gl/glprog.o: $(TOP)/tests/uprog/glprog.c $(GL_LIB) $(APP_HDRS)
 	@echo 'CC  $@'
 	@$(CC) $(GL_CFLAGS) -c -o $@ $<
 
-$(GLGEARS_BIN): $(UOBJ)/gl/glgears.o $(GL_LIB) $(CXXRT_LIB) $(PTH_LIB) $(CXXRT_LD)
+$(GLGEARS_BIN): $(UOBJ)/gl/glgears.o $(UI_CXX_LIB) $(GL_LIB) $(CXXRT_LIB) $(PTH_LIB) $(CXXRT_LD)
 	@echo 'LD  $@'
-	@$(call GL_LINK,$@,$<)
+	@$(call GL_LINK,$@,$< $(UI_CXX_LIB))
 
 $(GLPROG_ELF): $(UOBJ)/gl/glprog.o $(GL_LIB) $(CXXRT_LIB) $(PTH_LIB) $(CXXRT_LD)
 	@echo 'LD  $@'

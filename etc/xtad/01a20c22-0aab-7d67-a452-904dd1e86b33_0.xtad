@@ -1,0 +1,49 @@
+<tad version="0121" filename="SCRIPT／電卓で計算" encoding="UTF-8">
+<document>
+<docScale hunit="-120" vunit="-120"/>
+<text lang="33" bpat="0"/>
+<p><paper type="doc" length="1403" width="992" binding="0" imposition="0" top="94" bottom="94" left="108" right="85" />
+<docmargin top="94" bottom="94" left="108" right="85" />
+<font direction="0" kerning="0" pattern="1" space="0"/><font size="7.2"/>VERSION　3</p>
+<p></p>
+<p>＃電卓のウインドウの帯に貼ると、ボタンを押して 123+456 を計算する付箋</p>
+<p>＃WFIND で貼った先のウインドウを、PARTFIND でボタンを名前で引き、PARTPUSH で押す</p>
+<p></p>
+<p>VARIABLE　窓：I</p>
+<p>VARIABLE　部品：I</p>
+<p>VARIABLE　押した：I</p>
+<p></p>
+<p>PROLOGUE</p>
+<p>WFIND　窓</p>
+<p>IF　（＄ERR！＝0）</p>
+<p>　MESG　”この付箋は電卓のウインドウの帯に貼ってください”</p>
+<p>ELSE</p>
+<p>　押した＝0</p>
+<p>　CALL　押す　”C”</p>
+<p>　CALL　押す　”1”</p>
+<p>　CALL　押す　”2”</p>
+<p>　CALL　押す　”3”</p>
+<p>　CALL　押す　”+”</p>
+<p>　CALL　押す　”4”</p>
+<p>　CALL　押す　”5”</p>
+<p>　CALL　押す　”6”</p>
+<p>　CALL　押す　”=”</p>
+<p>　MESG　”電卓のボタンを％d個押しました”，押した</p>
+<p>ENDIF</p>
+<p>END</p>
+<p></p>
+<p>＃名前のボタンを1つ押す。見つからない、押せないときは何もしない</p>
+<p>FUNC　押す（名前：C［］）</p>
+<p>PARTFIND　部品，窓，名前</p>
+<p>IF　（＄ERR＝＝0）</p>
+<p>　PARTPUSH　部品</p>
+<p>　IF　（＄ERR＝＝0）</p>
+<p>　　押した＝押した＋1</p>
+<p>　ELSEIF　（＄ERR＝＝5）</p>
+<p>　　MESG　”ほかのプログラムのウインドウを操作することが許可されていません”</p>
+<p>　ENDIF</p>
+<p>ENDIF</p>
+<p>SLEEP　300</p>
+<p>END</p>
+</document>
+</tad>

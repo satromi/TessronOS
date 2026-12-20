@@ -12,6 +12,18 @@
  *	newlib's, with the POSIX and BSD limits it leaves out (design 5.8.3)
  */
 
+/*
+ * GCC's limits.h reads its syslimits.h with "...", and that one's
+ * #include_next <limits.h> for the system's limits.h then searches the
+ * whole list again and comes back here. Passed on down from here (to
+ * GCC's limits.h, which goes on to newlib's), so that newlib's is read
+ * and MB_LEN_MAX is newlib's (the most bytes of a character in the
+ * locales it has, as MB_CUR_MAX is at most) and not GCC's fallback 1.
+ */
+#if defined(__POSIX_LIMITS_H__) && defined(_GCC_NEXT_LIMITS_H)
+#include_next <limits.h>
+#endif
+
 #ifndef __POSIX_LIMITS_H__
 #define __POSIX_LIMITS_H__
 

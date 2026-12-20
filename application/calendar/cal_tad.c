@@ -520,80 +520,165 @@ LOCAL void trim( CONST UB *s, INT *p_a, INT *p_b )
 	*p_b = b;
 }
 
-/* One line "YYYY/MM/DD<tab>name" taken as a holiday */
-LOCAL BOOL hol_line( CONST UB *s, INT a, INT b, CTHOL *h )
+/*
+ * One line "YYYY/MM/DD<tab>name" taken as a holiday: its date, and where
+ * the name is in the line (*p_na, *p_nb, spaces at both ends left off).
+ * The date and the tab are looked for in the first LINE_MAX_B bytes, so
+ * that a line seen in part and whole is the same holiday or none; the
+ * name goes to the line's end, as long as it is.
+ */
+#define LINE_MAX_B	512
+
+LOCAL BOOL hol_line( CONST UB *s, INT len, CTHOL *h, INT *p_na, INT *p_nb )
 {
 	UB	date[16];
-	INT	t, da, db, na, nb, i;
+	INT	t, da, db, na, nb, i, head = ( len < LINE_MAX_B ) ? len : LINE_MAX_B;
 
-	for ( t = a; t < b && s[t] != '\t'; t++ ) ;
-	if ( t >= b ) return FALSE;
-	da = a;
+	for ( t = 0; t < head && s[t] != '\t'; t++ ) ;
+	if ( t >= head ) return FALSE;
+	da = 0;
 	db = t;
 	na = t + 1;
-	nb = b;
+	nb = head;
 	trim(s, &da, &db);
 	trim(s, &na, &nb);
 	if ( db - da != 10 || nb <= na ) return FALSE;
 	for ( i = 0; i < 10; i++ ) date[i] = s[da + i];
 	date[10] = 0;
 	if ( !ct_is_day(date, &h->y, &h->m, &h->d) ) return FALSE;
-	for ( i = 0; i < nb - na && i < CT_HOL_NAME - 1; i++ ) h->name[i] = s[na + i];
-	/* not cut in the middle of a letter */
-	while ( i > 0 && i < nb - na && ( s[na + i] & 0xC0 ) == 0x80 ) i--;
-	h->name[i] = 0;
+	/* the name to the end of the line, not only of what was looked at */
+	na = t + 1;
+	nb = len;
+	trim(s, &na, &nb);
+	*p_na = na;
+	*p_nb = nb;
 	return TRUE;
 }
 
-#define LINE_MAX_B	512
-
-EXPORT INT ct_hol_text( CONST UB *x, INT n, CTHOL *out, INT max )
+/*
+ * The next line of the text of a document, from *p_i to end: a break, a
+ * paragraph's end and a line's end each end it. Its bytes are
+ * [*p_ls, *p_le) of x, tags and entities still in them; *p_i goes past
+ * it. FALSE when no line is left.
+ */
+LOCAL BOOL next_line( CONST UB *x, INT n, INT end, INT *p_i, INT *p_ls, INT *p_le )
 {
-	UB	line[LINE_MAX_B], e[4];
-	INT	i, at, end, k = 0, ln = 0, el, len;
+	INT	i = *p_i, len;
+	UB	e[4];
 
-	at = find(x, n, 0, "<document");
-	if ( at < 0 ) return 0;
-	end = find(x, n, at, "</document>");
-	if ( end < 0 ) end = n;
-	i = tag_end(x, n, at);
-	/* the text of the document: a break, a paragraph's end, a line's end each end a line */
-	while ( i <= end && k < max ) {
-		BOOL	eol = (BOOL)( i == end );
-
-		if ( !eol && x[i] == '<' ) {
+	if ( i > end ) return FALSE;
+	*p_ls = i;
+	for ( ;; ) {
+		if ( i >= end ) {
+			*p_le = end;
+			*p_i = end + 1;
+			return TRUE;
+		}
+		if ( x[i] == '<' ) {
 			INT	te = tag_end(x, n, i);
 
 			if ( at_is(x + i, end - i, "<br") || at_is(x + i, end - i, "</p>") ) {
-				eol = TRUE;
-			} else if ( at_is(x + i, end - i, "<tab") ) {
-				if ( ln < LINE_MAX_B ) line[ln++] = '\t';
+				*p_le = i;
+				*p_i = te;
+				return TRUE;
 			}
 			i = te;
-		} else if ( !eol && ( x[i] == '\n' || x[i] == '\r' ) ) {
-			eol = TRUE;
-			i++;
-		} else if ( !eol && x[i] == '&' ) {
+		} else if ( x[i] == '\n' || x[i] == '\r' ) {
+			*p_le = i;
+			*p_i = i + 1;
+			return TRUE;
+		} else if ( x[i] == '&' ) {
 			i += entity(x, end, i, e, &len);
-			for ( el = 0; el < len && ln < LINE_MAX_B; el++ ) line[ln++] = e[el];
-		} else if ( !eol ) {
-			if ( ln < LINE_MAX_B ) line[ln++] = x[i];
+		} else {
 			i++;
 		}
-		if ( eol ) {
-			if ( ln > 0 && hol_line(line, 0, ln, &out[k]) ) k++;
-			ln = 0;
-			if ( i == end ) break;
+	}
+}
+
+/*
+ * The bytes of a line as its text has them: a <tab> a tab, an entity as
+ * its letters, any other tag nothing. Into out, at most cap of them
+ * (when out is not NULL); the length they come to whole.
+ */
+LOCAL INT line_bytes( CONST UB *x, INT n, INT ls, INT le, UB *out, INT cap )
+{
+	INT	i = ls, k = 0, el, len;
+	UB	e[4];
+
+	while ( i < le ) {
+		if ( x[i] == '<' ) {
+			INT	te = tag_end(x, n, i);
+
+			if ( at_is(x + i, le - i, "<tab") ) {
+				if ( out != NULL && k < cap ) out[k] = '\t';
+				k++;
+			}
+			i = te;
+		} else if ( x[i] == '&' ) {
+			i += entity(x, le, i, e, &len);
+			for ( el = 0; el < len; el++, k++ ) {
+				if ( out != NULL && k < cap ) out[k] = e[el];
+			}
+		} else {
+			if ( out != NULL && k < cap ) out[k] = x[i];
+			k++;
+			i++;
 		}
 	}
 	return k;
 }
 
-EXPORT INT ct_hol_month( CONST UB *x, INT n, INT y, INT m, CTHOL *out, INT max )
+/*
+ * The holidays of the 休日 object's text. With out NULL: how many there
+ * are, and in *p_room the bytes their names take. With out given: the
+ * first max of them, their names (as long as they are, each ending in 0)
+ * in the room of *p_room bytes the caller made of that count. Nothing is
+ * cut; a name the room has no place for ends the reading.
+ */
+EXPORT INT ct_hol_text( CONST UB *x, INT n, CTHOL *out, INT max, UB *room, INT *p_room )
 {
-	INT	at = 0, end, dm, a, b, k = 0, col, row, cell, d, i;
+	UB	head[LINE_MAX_B];
+	INT	at, end, k = 0, i, ls, le, need = 0, used = 0;
 
-	while ( k < max && ( at = find(x, n, at, "<document") ) >= 0 ) {
+	if ( p_room != NULL && out == NULL ) *p_room = 0;
+	at = find(x, n, 0, "<document");
+	if ( at < 0 ) return 0;
+	end = find(x, n, at, "</document>");
+	if ( end < 0 ) end = n;
+	i = tag_end(x, n, at);
+	while ( ( out == NULL || k < max ) && next_line(x, n, end, &i, &ls, &le) ) {
+		CTHOL	one;
+		INT	na, nb, hl = line_bytes(x, n, ls, le, head, LINE_MAX_B);
+
+		/* only the first LINE_MAX_B bytes are held: they decide, as hol_line looks at no more */
+		if ( hl <= 0 || !hol_line(head, ( hl < LINE_MAX_B ) ? hl : LINE_MAX_B, &one, &na, &nb) ) continue;
+		if ( out == NULL ) {
+			need += ( le - ls ) + 1;	/* what the line's bytes come to is no more than its length */
+			k++;
+			continue;
+		}
+		if ( room == NULL || p_room == NULL || used + hl + 1 > *p_room ) break;
+		(void)line_bytes(x, n, ls, le, room + used, hl);
+		(void)hol_line(room + used, hl, &out[k], &na, &nb);
+		room[used + nb] = 0;
+		out[k].name = room + used + na;
+		used += hl + 1;
+		k++;
+	}
+	if ( out == NULL && p_room != NULL ) *p_room = need;
+	return k;
+}
+
+/*
+ * The holidays a month record names in its cells, counted and read as
+ * ct_hol_text does (names in the room, as long as they are)
+ */
+EXPORT INT ct_hol_month( CONST UB *x, INT n, INT y, INT m, CTHOL *out, INT max, UB *room, INT *p_room )
+{
+	INT	at = 0, end, dm, a, b, k = 0, col, row, cell, d, need = 0, used = 0;
+
+	if ( p_room != NULL && out == NULL ) *p_room = 0;
+	while ( ( out == NULL || k < max ) && ( at = find(x, n, at, "<document") ) >= 0 ) {
 		end = find(x, n, at, "</document>");
 		if ( end < 0 ) break;
 		dm = find(x, end, at, "<docmemo");
@@ -618,18 +703,27 @@ EXPORT INT ct_hol_month( CONST UB *x, INT n, INT y, INT m, CTHOL *out, INT max )
 				d = cell - ct_wday(y, m, 1) + 1;
 				if ( col >= 0 && col < CT_COLS && row >= 0 && row < CT_ROWS
 				  && d >= 1 && d <= ct_days(y, m) && b > a ) {
-					out[k].y = y;
-					out[k].m = m;
-					out[k].d = d;
-					for ( i = 0; i < b - a && i < CT_HOL_NAME - 1; i++ ) out[k].name[i] = x[a + i];
-					while ( i > 0 && i < b - a && ( x[a + i] & 0xC0 ) == 0x80 ) i--;
-					out[k].name[i] = 0;
+					if ( out == NULL ) {
+						need += ( b - a ) + 1;
+					} else {
+						INT	i;
+
+						if ( room == NULL || p_room == NULL || used + ( b - a ) + 1 > *p_room ) break;
+						out[k].y = y;
+						out[k].m = m;
+						out[k].d = d;
+						for ( i = 0; i < b - a; i++ ) room[used + i] = x[a + i];
+						room[used + i] = 0;
+						out[k].name = room + used;
+						used += ( b - a ) + 1;
+					}
 					k++;
 				}
 			}
 		}
 		at = end + 11;
 	}
+	if ( out == NULL && p_room != NULL ) *p_room = need;
 	return k;
 }
 
@@ -910,7 +1004,7 @@ EXPORT ER ct_month_xml( CTBUF *b, INT y, INT m, INT today, CONST CTHOL *h, INT n
 				doc_head(b, left + 30, top + 2, left + CT_CELL_W - 4, top + 18, z++, 8,
 					 CT_COL_SUNDAY, "left");
 				ct_put(b, "<docmemo text=\"holiday\"/>");
-				ct_esc(b, hol, CT_HOL_NAME);
+				ct_esc(b, hol, s_len(hol));
 				ct_put(b, "\n</document>\n");
 			}
 		}
@@ -1322,9 +1416,20 @@ EXPORT INT ct_link_told( CONST T_DTANS *an, TS_UUID *p_parent, TS_UUID *p_vobjid
 	INT		at = 2 * TS_UUID_STRLEN + 1, n = 0, zoom, wrap, i = 0;
 
 	if ( t == NULL ) return -1;
-	if ( ( an->how != DT_HOW_LINK_VIEW && an->how != DT_HOW_LINK_ADD ) || !ct_uuid_parse(t, p_parent)
+	if ( ( an->how != DT_HOW_LINK_VIEW && an->how != DT_HOW_LINK_ADD && an->how != DT_HOW_LINK_KEEP )
+	  || !ct_uuid_parse(t, p_parent)
 	  || t[TS_UUID_STRLEN] != '\t' || !ct_uuid_parse(t + TS_UUID_STRLEN + 1, p_vobjid) ) return -1;
 	if ( an->how == DT_HOW_LINK_ADD ) return 0;
+	if ( an->how == DT_HOW_LINK_KEEP ) {
+		/* 起動固定 set in 管理情報: the applist the link is to have (empty: none, taken off) */
+		SZ		al = 0;
+		CONST UB	*apl = dt_tail_get(dt_ans_tail(an, (SZ)sizeof(*an) + (SZ)an->tailsz), an->tailsz,
+					       DT_TAIL_DATA, &al);
+
+		set[0].name = "applist";
+		set[0].value = ( apl != NULL && al > 0 ) ? apl : NULL;
+		return 1;
+	}
 	num_text(v->sx, told_num(t, &at));
 	num_text(v->sy, told_num(t, &at));
 	zoom = told_num(t, &at);

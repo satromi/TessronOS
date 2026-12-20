@@ -1,0 +1,30 @@
+# The question after a change of 表示の倍率 is answered with Esc: the scale before is put back
+# (Esc is 取り消し of a panel), for tools/ui_run.py. Set up as tools/tests/ui_scale.steps does
+# (window at 160,80; the page 画面 at 706,184; the pop-up 表示の倍率 at 658,455, 150% two rows
+# down, 設定 at 706,554). The key is typed a good while after the panel came up, and after a
+# press inside the panel, as a person does; the console must say that the key was the panel's.
+open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
+expect sysenv: ready
+wait 800
+win システム環境設定
+click 206 181
+wait 300
+click 706 184
+expect sysenv: screen scale 100%, 3 scales
+wait 500
+click 658 455
+wait 300
+click 658 495
+wait 300
+click 706 554
+expect drawn at 100% -> 150%, asked
+expect wm: drawn at 150% (was 100%), a view of 854 x 534
+wait 4000
+click 300 300
+wait 500
+key 29
+expect confirm: key 0x29 answers no
+expect drawn at 100% again
+expect sysenv: screen scale 100%, 3 scales
+absent drawn at 150%, kept
+absent went to window

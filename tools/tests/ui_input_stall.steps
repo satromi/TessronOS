@@ -1,0 +1,55 @@
+# 入力の振り分け (design 10.11.2), for tools/ui_run.py: with the desktop's loop stopped
+# (stall), a program running as a process goes on taking its input. 基本文章編集 runs as
+# a process on a copy of 基本文章編集 with 30 paragraphs (mkbig doc 30). With the loop
+# stopped: a press puts the caret, letters are typed, letters are picked by carrying the
+# hand across them and its menu's 文字修飾 > 太字 is chosen, its window is carried by the
+# band, and the wheel winds it. The loop goes on afterwards, and the desktop's own window
+# takes what was typed to it while it was stopped. lkstat is said before and after, for
+# the record of the waits for the window manager's lock.
+# The menu opens with the item chosen last on the pointer's row, its rows 20 apart (閉じる,
+# a line, 保存 40 below 閉じる, then 表示, 編集, 書体, 文字修飾 120 below); a menu beside
+# it opens with its first row on the row it hangs from (標準, 太字 20 below).
+mkbig doc 30
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 30
+wait 800
+lkstat
+stall
+logmark
+click 300 170
+expectsince document: drew
+logmark
+text abc
+expectsince document: key to screen
+logmark
+drag 160 170 420 170
+expectsince document: drew
+logmark
+click 300 250 1
+expectsince document: menu
+wait 400
+move 330 370
+wait 300
+move 440 370
+wait 400
+move 440 390
+wait 300
+click 440 390
+expectsince document: command style.bold
+wait 300
+win 基本文章編集
+want ok 100 100 700 500
+drag 300 110 360 150
+wait 500
+win 基本文章編集
+want ok 160 140 760 540
+logmark
+move 400 300
+wheel -3
+expectsince document: drew
+lkstat
+unstall
+sync 60
+lkstat
+absent !OACV!

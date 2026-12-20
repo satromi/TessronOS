@@ -1015,6 +1015,41 @@ LOCAL BOOL wordish( UB c )
 }
 
 /*
+ * The end of the letter that ends at j, with what goes on it: variation
+ * selectors, skin tones, tags, the keycap mark, the letters a zero width
+ * joiner joins to it and the second of a pair of regional indicators.
+ * An emoji sequence is one letter; split, the face could not draw it as
+ * the one emoji it is.
+ */
+LOCAL BOOL ri_cp( UW c )
+{
+	return (BOOL)( c >= 0x1F1E6U && c <= 0x1F1FFU );
+}
+
+LOCAL INT cluster_end( CONST UB *s, INT i, INT j, INT len )
+{
+	UW	last = utf8_at(s + i, NULL), c;
+	INT	m, nri = ri_cp(last) ? 1 : 0;
+
+	while ( j < len ) {
+		c = utf8_at(s + j, &m);
+		if ( j + m > len ) {
+			break;
+		}
+		if ( ( c >= 0xFE00U && c <= 0xFE0FU ) || ( c >= 0x1F3FBU && c <= 0x1F3FFU ) || c == 0x200DU
+		  || c == 0x20E3U || ( c >= 0xE0020U && c <= 0xE007FU ) || ( c >= 0xE0100U && c <= 0xE01EFU )
+		  || ( last == 0x200DU && c >= 0x2000U ) || ( nri == 1 && ri_cp(c) ) ) {
+			nri = ( nri == 1 && ri_cp(c) ) ? 2 : nri;
+			last = c;
+			j += m;
+			continue;
+		}
+		break;
+	}
+	return j;
+}
+
+/*
  * The things of one paragraph, each measured: letters one by one,
  * a word of Latin letters as one, a run of 結合文字 as one, and each
  * thing that is not text as one. What may end a line is marked by the
@@ -1084,6 +1119,9 @@ LOCAL INT gather( LAY *l, CONST T_TVDOC *d, CONST T_TVPARA *p, ITEM *it, INT max
 					while ( j < r->len && ( r->text[j] & 0xC0U ) == 0x80U ) {
 						j++;
 					}
+				}
+				if ( ( r->style & TV_ST_COMB ) == 0 ) {
+					j = cluster_end(r->text, i, j, r->len);
 				}
 				t->ri = ri;
 				t->off = i;

@@ -6,6 +6,7 @@ ACC	file-convert	show
 ACC	tessronos-sndmix	show
 ACC	tessronos-softkb	show
 ACC	console	show
+ACC	tessronos-codeedit	show
 ACC	btron-backup	show
 ACC	clock	show
 ACC	tray-viewer	show
@@ -23,3 +24,4 @@ ACC	disk-repair	hide
 ACC	system-install	hide
 ACC	besfc	show
 ACC	befc	show
+ACC	help-contents	show

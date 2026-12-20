@@ -21,6 +21,12 @@
 #include "check.h"
 #include "messagebuf.h"
 
+/*
+ * The largest buffer, in bytes: its sizes are kept in a W, and a size up
+ * to it is rounded up without wrapping
+ */
+#define MBF_MAXSZ	( (SZ)0x7FFFFFFF & ~(SZ)(ROUNDSIZE-1) )
+
 #if USE_MESSAGEBUFFER == 1
 
 
@@ -132,7 +138,7 @@ SYSCALL ID tk_cre_mbf( CONST T_CMBF *pk_cmbf )
 	ER	ercd;
 
 	CHECK_RSATR(pk_cmbf->mbfatr, VALID_MBFATR);
-	CHECK_PAR(pk_cmbf->bufsz >= 0);
+	CHECK_PAR(pk_cmbf->bufsz >= 0 && pk_cmbf->bufsz <= MBF_MAXSZ);
 	CHECK_PAR(pk_cmbf->maxmsz > 0);
 #if !USE_IMALLOC
 	/* TA_USERBUF must be specified if configured in no Imalloc */
@@ -222,7 +228,9 @@ SYSCALL ID tk_cre_mbf( CONST T_CMBF *pk_cmbf )
 SYSCALL ER tk_del_mbf( ID mbfid )
 {
 	MBFCB	*mbfcb;
+#if USE_IMALLOC
 	VB	*msgbuf = NULL;
+#endif
 	ER	ercd = E_OK;
 
 	CHECK_MBFID(mbfid);
@@ -236,7 +244,13 @@ SYSCALL ER tk_del_mbf( ID mbfid )
 	} else if ( knl_not_owner(mbfcb->owner) ) {
 		ercd = E_ID;
 	} else {
-		msgbuf = mbfcb->buffer;
+#if USE_IMALLOC
+		/* What to free is decided here: once the block is free again,
+		   another processor may make a buffer in it with other attributes */
+		if ( (mbfcb->mbfatr & TA_USERBUF) == 0 ) {
+			msgbuf = mbfcb->buffer;
+		}
+#endif
 
 		/* Release wait state of task (E_DLT) */
 		knl_wait_delete(&mbfcb->recv_queue);
@@ -253,7 +267,7 @@ SYSCALL ER tk_del_mbf( ID mbfid )
 	END_CRITICAL_SECTION;
 
 #if USE_IMALLOC
-	if ( msgbuf != NULL && ((mbfcb->mbfatr & TA_USERBUF) == 0 ) ) {
+	if ( msgbuf != NULL ) {
 		knl_Ifree(msgbuf);
 	}
 #endif
@@ -646,7 +660,8 @@ SYSCALL INT td_smbf_que( ID mbfid, ID list[], INT nent )
 
 	mbfcb = get_mbfcb(mbfid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&mbfcb->klk);
 	if ( mbfcb->mbfid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -658,7 +673,8 @@ SYSCALL INT td_smbf_que( ID mbfid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&mbfcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }
@@ -678,7 +694,8 @@ SYSCALL INT td_rmbf_que( ID mbfid, ID list[], INT nent )
 
 	mbfcb = get_mbfcb(mbfid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&mbfcb->klk);
 	if ( mbfcb->mbfid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -690,7 +707,8 @@ SYSCALL INT td_rmbf_que( ID mbfid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&mbfcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

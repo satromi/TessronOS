@@ -3,143 +3,71 @@
 <docScale hunit="-72" vunit="-72"/>
 <text lang="0" bpat="0"/>
 <p>
-<font size="28"><font color="#51aefb"><bold>□</bold>TADjs Desktop紹介</font></font>
+<font size="28"><font color="#51aefb"><bold>□操作説明</bold></font></font>
 </p>
 <p>
-<font size="14">TADjs Desktopは、BTRONの使用感を再現したデスクトップ環境です。<br/>
-TADjsはBTRON標準データフォーマットであるTADデータをブラウザで扱うための仕組みでしたが、よりBTRON仕様の再現度を上げたデスクトップ環境です。</font>
+<font size="18">□TessronOSの操作説明</font>
 </p>
 <p>
-BTRONでは、<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019cf904-4417-7579-8562-bea3e6add6b3" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="96" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> という概念でハイパーテキストをOS自体に組み込んでいます。<br/>
-「実身」がファイル本体で、「仮身」がリンクだと捉えてください。上記の「実身/仮身」という箱形のテキストの「仮身」をダブルクリックすると、参照先の「実身」データを開くことができます。<br/>
-そのため、フォルダ、ファイルパス、アプリといったことを気にせず、自由に「実身」の中に「仮身」を配置できますし、1つの「実身」に対して、いくらでも「仮身」を自由に配置することができます。
+TessronOSは、BTRON2仕様を継承し、μT-Kernel 3.0を中心核とした、64bit、マルチプロセッサ対応のOSです。BTRON3相当のUIと機能を搭載しています。ファイルやフォルダの代わりに「実身」と「仮身」で情報を扱い、文章、図形、表、画像を区別せずに、仮身でつないで使います。
 </p>
 <p>
-この柔軟性をElectronアプリとして再現したのが、TADjs Desktopです。<br/>
-全ての機能要素はプラグインアプリとして搭載しているため、プラグインアプリを独自に開発することでBTRONアプリを移植することも可能になっています。
+この操作説明も、仮身でつながった文章の実身の集まりです。下に並んだ仮身をダブルクリックすると、その節が開きます。閉じたこの目次は、どのウインドウでも、右ボタンで開くメニューの〈小物〉の〈操作説明〉を選ぶと、また開きます。小物箱の「操作説明」からも開けます。
 </p>
 <p>
-<font size="18">□TADjs Desktop、BTRONの操作方法</font>
+<font size="18">□はじめに</font>
 </p>
 <p>
-<font size="14">TADjs Desktopで基本となる操作があります。ちょっと特殊な操作もありますが、BTRONの操作性を再現していますのでこういうものだとご理解ください。</font>
+<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019a6c96-e262-79dd-ad10-1120c189f8ab" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="97" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 実身と仮身の考え方、新しい実身の作り方<br/>
+<link id="019ab4b4-b635-7d5c-bd9c-5c6b761ead0d_0.xtad" vobjid="019a6c96-e262-7089-b525-b1a09e8d758b" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> ウインドウの移動、メニュー、キー操作、トレー<br/>
+<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="019a6c96-e262-78ae-abd0-0fd969eb370a" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="217" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 最初のウインドウ、原紙箱、小物箱、ディスク、終了
 </p>
 <p>
-・【実身新規作成時の操作】原紙箱からドラッグする
+<font size="18">□アプリケーション</font>
 </p>
 <p>
-新規で実身を作成する際は、原紙箱のウインドウから実身を別のウインドウ（例:仮身一覧プラグインや基本文章編集プラグイン）に仮身をドラッグします。<br/>
-実身名称入力ダイアログが表示されますので、実身名称を入力して&quot;決定&quot;ボタンを押下するとドラッグ先に実身が作成されます。
+<link id="019aaf9c-0e6a-7b17-bfb6-a0f6a6067133_0.xtad" vobjid="019a6c96-e262-7a8d-9bca-13130d6d6fc1" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 文章を書く<br/>
+<link id="019aaf9d-2b0d-79e8-bbe2-5baf847986dc_0.xtad" vobjid="019a6c96-e262-7c51-8e85-3ed72b499523" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 図形を描く<br/>
+<link id="019af2ae-06b3-78a7-910a-bfb05789fd3c_0.xtad" vobjid="019a6c96-e262-7e14-9308-5a50b585f80c" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 表を作って計算する<br/>
+<link id="019aaf8c-3fb1-7c1a-b87e-748c9086b234_0.xtad" vobjid="019a6c96-e262-76ec-9c6f-b004c71d00d9" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 仮身を並べて整理する<br/>
+<link id="019baac6-663a-76cb-b3cb-ce3270898e1f_0.xtad" vobjid="019a6c96-e262-709c-b3b3-0827b79ffb42" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="77" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 予定を書き込む<br/>
+<link id="019aafbf-ec6d-7cff-918b-b7e36ed637b2_0.xtad" vobjid="019a6c96-e262-7509-b010-700eb52245b2" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> Webのページを見る<br/>
+<link id="019ab4b0-5083-7496-af93-7b89a5b7f8ee_0.xtad" vobjid="019a6c96-e262-7f9e-acd5-84652ad98ce7" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> ほかのOSのファイルやディスクと実身をやりとりする<br/>
+<link id="019aafb3-2536-74e0-8f32-52673733bf21_0.xtad" vobjid="019a6c96-e262-75ce-98a4-946e74279e41" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 書庫を作る、書庫から取り出す<br/>
+<link id="01a0d8c4-5650-7a01-8b12-3c4d5e6f5650_0.xtad" vobjid="01a0d8c4-5654-7c34-8d45-5e6f70815654" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> ソースコードなどのファイルを、ツリーと端末を並べて編集する<br/>
+<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="019a6c96-e262-7123-9236-bbf8ab978b50" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="63" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 小物メニューから起動する小物と、原紙から使うそのほかのアプリケーション
 </p>
 <p>
-・【実身複製時の操作】ダブルクリックドラッグ
+<font size="18">□文字の入力と設定</font>
 </p>
 <p>
-実身を複製したい場合は、対象の実身の仮身をダブルクリックした後にドラッグします。<br/>
-実身名称入力ダイアログが表示されますので、実身名称を入力して&quot;決定&quot;ボタンを押下するとドラッグ先に実身が複製されます。
+<link id="01a23f1c-9e18-7e29-816f-295a2a0224a6_0.xtad" vobjid="019a6c96-e262-7978-9fdc-46460ec6dc49" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 日本語の入力<br/>
+<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997_0.xtad" vobjid="019a6c96-e262-77fc-aec7-98f8d34cfad2" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> キー操作、表示など、使う人ごとの設定<br/>
+<link id="019ab372-4302-7ae6-b537-1f100ceb335b_0.xtad" vobjid="019a6c96-e262-7855-aff9-dd564ee9cabc" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 画面、書体、デバイス、アプリケーションの追加と削除、システムのバージョンアップ
 </p>
 <p>
-・【仮身複製時の操作】右クリックドラッグ（複写ドラッグ）
+<font size="18">□実身を探す、つながりを見る</font>
 </p>
 <p>
-仮身を複製したい場合は、若干特殊な操作になります。<br/>
-対象の仮身を左クリックボタンでプレスした後に右クリックボタンもプレスします。その状態でボタンを放さずにドラッグして、左クリックボタンからリリースして、最後に右クリックボタンもリリースします。<br/>
-リリースした位置に仮身が複製されます。
+<link id="019b1c1a-3ad9-7b3d-b9b9-13b190692d05_0.xtad" vobjid="019a6c96-e262-7799-b060-30d17216e2df" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="125" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 名前などで実身を探す<br/>
+<link id="019b1c1a-eb61-721f-ac6d-b7e553382800_0.xtad" vobjid="019a6c96-e262-792b-9790-ef62bb995908" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 実身のつながりを見る<br/>
+<link id="019ab4c0-8d40-7590-89a9-cde7934a6a2b_0.xtad" vobjid="019a6c96-e262-75c8-b30e-154ec5cf3ce4" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> どこからも指されなくなった実身を戻す、消す
 </p>
 <p>
-<font size="18">□プラグインアプリについて</font>
+<font size="18">□もっと使う</font>
 </p>
 <p>
-<font size="14">BTRONで基本となる、<link id="019aaf8c-3fb1-7c1a-b87e-748c9086b234_0.xtad" vobjid="019cf904-4418-7371-acae-798e807a3c29" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/> 、<link id="019aaf9c-0e6a-7b17-bfb6-a0f6a6067133" vobjid="019cf904-4418-71ce-bdab-035b2f7c100d" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019aaf9d-2b0d-79e8-bbe2-5baf847986dc" vobjid="019cf904-4418-7172-a6bd-3573ed2d58e8" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019af2ae-06b3-78a7-910a-bfb05789fd3c_0.xtad" vobjid="019cf904-4418-74e0-b1ae-1fd02f257b84" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019aafb3-2536-74e0-8f32-52673733bf21" vobjid="019cf904-4419-7fcc-b046-7991e8c82830" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>といったアプリを参考に基本的なBTRON機能をプラグインアプリとして移植しているので、BTRONの基本的な考え方を元に使えるハイパーテキストエディタになっています。</font>
+<link id="01a23f1c-9e19-7130-8e8c-90be31efc0f5_0.xtad" vobjid="019a6c96-e262-7971-8db8-697676e07bd2" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="112" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 台本で操作をまとめる、付箋で実身に機能を付ける<br/>
+<link id="019a6c9a-fbc2-76c1-b965-4ac1f7e4dcb7_0.xtad" vobjid="019a6c96-e262-7639-a398-a48d8e469704" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="63" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> BTRONの標準のデータ形式
 </p>
 <p>
-<font size="16">□アプリタイプ（原紙、小物）について</font>
+<font size="18">□困ったとき</font>
 </p>
 <p>
-<font size="14">BTRONでは、「実身/仮身」を主に扱う「原紙」タイプのアプリと、メニューから起動する「小物」タイプのアプリがあります。</font>
+<link id="01a23f1c-9e16-7029-99d8-a1c23d9eeca7_0.xtad" vobjid="019a6c96-e262-74ee-80e4-aeedce7662f7" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> 応答しないプログラムを終わらせる、消した実身を戻す、ディスクを直す
 </p>
 <p>
-・「原紙」アプリ
-</p>
-<p>
-原紙箱というアプリ（TADjs Desktopでは初期ウインドウから自動起動）から、各アプリを実行可能な属性がついた「原紙」という仮身を別の表示中の実身にドラッグして、新たな実身をコピーして作成してから使うタイプのアプリです。主にTADデータを扱うアプリは「原紙」からコピーして使います。<br/>
-現状、<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b" vobjid="019cf904-4419-72d9-9980-f308fdb0b54a" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="77" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019aaf8c-3fb1-7c1a-b87e-748c9086b234_0.xtad" vobjid="019cf904-4419-7a7e-81cd-e8cc895e43bf" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/> 、<link id="019aaf9c-0e6a-7b17-bfb6-a0f6a6067133" vobjid="019cf904-4419-7e69-8bde-d1b4bb4eb778" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019aaf9d-2b0d-79e8-bbe2-5baf847986dc" vobjid="019cf904-4419-7e4b-9e55-70547244069a" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/> 、<link id="019af2ae-06b3-78a7-910a-bfb05789fd3c_0.xtad" vobjid="019cf904-4419-7af4-9d5d-5d8edaf3f02f" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019aafb3-2536-74e0-8f32-52673733bf21" vobjid="019cf904-4419-71cc-8964-f378ce0a950f" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019aafbf-ec6d-7cff-918b-b7e36ed637b2" vobjid="019cf904-441a-788a-b0c9-a74736da171a" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="90" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019ab4b4-b635-7d5c-bd9c-5c6b761ead0d" vobjid="019cf904-441a-7a17-b995-cf0b05c522d8" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/> 、<link id="019baac6-663a-76cb-b3cb-ce3270898e1f_0.xtad" vobjid="019cf904-441a-7977-aa15-2315f50003f8" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="77" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>というアプリがあります。
-</p>
-<p>
-・「小物」アプリ
-</p>
-<p>
-右クリックメニューから「小物」を選択して起動するタイプのアプリです。<br/>
-これらのアプリは基本現状、下記があります。
-</p>
-<p>
-<link id="019ab4b0-5083-7496-af93-7b89a5b7f8ee" vobjid="019cf904-441a-74fb-83b7-5e73c23ca8ce" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/> 、<link id="019ab372-4302-7ae6-b537-1f100ceb335b" vobjid="019cf904-441a-7da7-9d7a-05e9bd709a66" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997" vobjid="019cf904-441b-7044-80ba-b9e71b93f5ab" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019ab4c0-8d40-7590-89a9-cde7934a6a2b" vobjid="019cf904-441b-72be-8bc8-66d5b1a9a1a0" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<br/>
-<link id="019b1c1a-3ad9-7b3d-b9b9-13b190692d05_0.xtad" vobjid="019cf904-441b-7a23-bb0e-0b690997f417" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="124" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>、<link id="019b1c1a-eb61-721f-ac6d-b7e553382800_0.xtad" vobjid="019cf904-441c-77f8-a038-1b0ba01d3ac0" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/><br/>
-
-</p>
-<p>
-<font size="18">□TADとは</font>
-</p>
-<p>
-<font size="14">BTRONでもう一 つ重要な概念として、標準データフォーマットである<link id="019a6c9a-fbc2-76c1-b965-4ac1f7e4dcb7_0.xtad" vobjid="019cf904-441c-7cca-9edd-896cb59ac1e4" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="62" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/> があります。実身/仮身という形でハイパーテキストを実現しているため、文章ファイル・画像ファイル・図形ファイルを分け隔てることなく統合的に扱うことができ、1つのデータを複数のアプリから使い分けることができます。</font>
-</p>
-<p>
-<font size="18">□注意点</font>
-</p>
-<p>
-<font size="14">TADjs Desktopはまだβ版なので、「実身」特に基本文章編集プラグインで編集した文章xmlTADの解釈や保存において不具合が出るケースがあります。 <br/>
-その場合、通常のテキストエディタで対象の実身の.xtadファイルを開いて、おかしな記載や連続した改段落・改行のようなxmlTADタグが無いか探して修正してください。</font>
-</p>
-<p>
-<font size="28">□BTRONユーザ向け説明</font>
-</p>
-<p>
-<font size="14">BTRON（超漢字シリーズ）で作成したデータは、BTRON書庫管理で圧縮した書庫形式のファイル（BPK）ファイルをTADjs Desktopに取り込めるようになっています。<br/>
-ちなみに、書庫以外のファイルも取 り込んで、「既存データ起動」でファイルを開けます。</font>
-</p>
-<p>
-・書庫形式（BPK）のTADファイル、通常のファイルを取り込む「ファイル取込」の使い方
-</p>
-<p>
-<link id="019ab4b0-5083-7496-af93-7b89a5b7f8ee" vobjid="019cf904-441c-7092-b45f-532dce8ce18c" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="119" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/> を参照してください。
-</p>
-<p>
-・取込済ファイル（書庫形式以外）を起動する「既存データ起動」の使い方
-</p>
-<p>
-<link id="019ab4b4-b635-7d5c-bd9c-5c6b761ead0d" vobjid="019cf904-441c-7027-84af-db5a5defb30e" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true},&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:false}}"/>を参照してください。
-</p>
-<p>
-<font size="18">□現状の制約・不具合<br/>
-</font>
-</p>
-<p>
-<font size="14">・図形TADを基本文章編集プラグインで開けない</font>
-</p>
-<p>
-図形TADは基本文章編集プラグインで開けません。理由としては、xmlTADで図形TADを＜figure＞というxmlTADタグを解釈できないためです。これは、基本文章編集プラグインが採用しているHTMLベースのリッチテキストエディタによるところなので、対策方法を検討中です。いっそのこと開き直って、文章TAD中に図形TADが出てきたら開いた仮身のように基本図形編集プラグインで描画するという方法を採用するかもしれません。<br/>
-※TADjs Desktopの各プラグインアプリで開いたウインドウ、開いた仮身はiframeというブラウザ要素で描画されているため、iframeという領域を基本文章編集プラグインのウインドウ内に出現させて、そこだけは別のプラグインで描画するということも可能です。
-</p>
-<p>
-・文章TADを基本図形編集プラグインで開けない
-</p>
-<p>
-文章TADは基本図形編集プラグインで開けません。理由として同上です。<br/>
-※ただし、仮身一覧も図形TADデータで保持しています。
-</p>
-<p>
-・アプリの起動付箋編集が画面上ではできない<br/>
-アプリの起動付箋に関する情報はxmlTADの実身管理用セグメントjson（実身の.xtadファイルと同名の.jsonファイル）に記載されていますが、画面上から編集する機能はありません。そのため、原紙箱から実身を作成した際に起動可能なプラグインアプリ以外でその実身を開きたい場合は、実身管理用セグメントjsonの&quot;applist&quot;に追加してください。
-</p>
-<p>
-・字下げがいまいちうまくいかない
-</p>
-<p>
-字下げは、文章TADでタブ書式を用いる上で重要な機能ですが、いまいち上手く動作しません。
-</p>
-<p>
-<br/>
-
+この操作説明は普通の文章の実身なので、書き込みや仮身の追加もできます。ただし、システムのバージョンアップをすると、新しいバージョンの操作説明で置き換わります。
 </p>
 </document>
 </tad>

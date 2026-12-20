@@ -200,7 +200,7 @@ char *devname( dev_t dev, mode_t type )
 	static char	buf[32];
 
 	(void)type;
-	if ( dev >= 0x500 && dev < 0x600 ) {
+	if ( dev >= 0x500 ) {
 		snprintf(buf, sizeof(buf), "pts%u", (unsigned int)( dev - 0x500 ));
 	} else {
 		snprintf(buf, sizeof(buf), "#%u", (unsigned int)dev);

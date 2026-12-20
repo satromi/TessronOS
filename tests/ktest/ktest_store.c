@@ -33,7 +33,7 @@
 #include "../../application/calendar/cal_tad.h"
 #include "../../application/desktop/desktop.h"
 
-#define ST_DOC		"019a6c96-e262-7dfd-a3bc-1e85d495d60d"	/* TADjsについて */
+#define ST_DOC		"019a6c96-e262-7dfd-a3bc-1e85d495d60d"	/* 操作説明 */
 #define ST_FIG		"019aaa4e-de25-72ad-8518-ab392b7ea301"	/* 基本図形編集サンプル */
 #define ST_X		"019a6c9b-e67e-7a35-a461-0d199550e4cf"	/* 実身/仮身 */
 #define ST_Y		"019aab65-6bbb-7566-bd9e-5f3d96485719"	/* 閉じた仮身 */
@@ -1190,6 +1190,48 @@ LOCAL void test_long_name( void )
 	Kfree(nm);
 }
 
+/*
+ * A deletion that is refused puts every count back: a copy held once (a
+ * 屑実身 whose count is its hold) that its attributes keep (OB_A_PERM)
+ * is refused, and is still held, the object it links to still counted
+ * for it; let go of the attribute, it goes. One that a record links to
+ * is not deleted (E_OBJ).
+ */
+LOCAL void test_delete_refused( void )
+{
+	TS_UUID	src, x, cp;
+	T_OBPRT	*prt;
+	INT	rx;
+
+	if ( !ready ) KT_SKIP("no store");
+	id_of(ST_FIG, &src);
+	id_of(ST_X, &x);
+	rx = om_store_refs(&x);
+	KT_ASSERT_ER(om_store_copy(&src, (CONST UB *)"copy kept", FALSE, &cp), E_OK);
+	KT_ASSERT_ER(ob_lnk_obj(&cp), E_OK);
+	KT_ASSERT_EQ(om_store_refs(&cp), 1);
+	prt = knl_ob_prt_get(&cp);
+	KT_ASSERT(prt != NULL);
+	if ( prt == NULL ) return;
+	prt->attr |= OB_A_PERM;
+	KT_ASSERT_ER(ob_set_prt(&cp, prt), E_OK);
+	KT_ASSERT_ER(om_store_delete(&cp), E_OACV);
+	KT_ASSERT_EQ(om_store_refs(&cp), 1);
+	KT_ASSERT_EQ(om_store_refs(&x), rx + 1);
+	KT_ASSERT_ER(om_store_delete_sys(&cp), E_OACV);
+	KT_ASSERT_EQ(om_store_refs(&cp), 1);
+	prt->attr &= ~(UINT)OB_A_PERM;
+	KT_ASSERT_ER(ob_set_prt(&cp, prt), E_OK);
+	Kfree(prt);
+	KT_ASSERT_ER(om_store_delete(&cp), E_OK);
+	KT_ASSERT_EQ(om_store_refs(&cp), -1);
+	KT_ASSERT_EQ(om_store_refs(&x), rx);
+	/* linked to by a record: not a 屑実身 */
+	KT_ASSERT(om_store_refs(&x) > 0);
+	KT_ASSERT_ER(om_store_delete(&x), E_OBJ);
+	KT_ASSERT_EQ(om_store_refs(&x), rx);
+}
+
 EXPORT void ktest_store( void )
 {
 	KT_RUN(test_long_name);
@@ -1198,6 +1240,7 @@ EXPORT void ktest_store( void )
 	KT_RUN(test_relink);
 	KT_RUN(test_floor);
 	KT_RUN(test_delete);
+	KT_RUN(test_delete_refused);
 	KT_RUN(test_recount);
 	KT_RUN(test_label);
 	KT_RUN(test_copy_new);

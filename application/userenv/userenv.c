@@ -12,11 +12,14 @@
  *	ユーザ環境設定: the accessory (design 16.5.23)
  *
  *	Six sheets: 〈個人属性〉 the person's name, how kana are typed, the
- *	time and how it is kept (the time server, the zone); 〈ＰＤ属性〉 the
+ *	time and how it is kept (the time server, the zone), the password
+ *	and when the screen locks (LK_LOCK*); 〈ＰＤ属性〉 the
  *	pointer; 〈キー属性〉 the keyboard; 〈表示属性〉 the sizes and times the
  *	windows are drawn with; 〈音属性〉 the buzzer and the clicks, which
  *	are sound objects of the system's sound box whose tone this sets;
- *	〈キー操作〉 which keys the edit menus answer.
+ *	〈キー操作〉 which keys the edit menus answer. 〈かな漢字変換設定〉 on
+ *	〈個人属性〉 opens a window of its own for the person's settings of
+ *	the conversion (ks_open_win).
  *
  *	A value changed is used at once -- it is an entry of the look table,
  *	set through wm_set_look, which the pointer, the keyboard and the
@@ -55,8 +58,11 @@
 #include <ts/vobjsz.h>
 #include <ts/tvvop.h>
 #include <ts/tvpage.h>
+#include <ts/udic.h>
 #include "../dtask.h"
 #include <stdlib.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 
@@ -84,6 +90,8 @@
 #define P_RTC_LABEL	16
 #define P_RTC		17		/* 内蔵時計: 1 the local time, 2 UTC */
 #define P_RTC_NOTE	18
+#define P_PW_STATE	19		/* パスワード: whether one is set */
+#define P_PW_CHANGE	20		/* 〈変更...〉 */
 
 #define PN_MAIN		1
 #define PN_WARN		10
@@ -99,6 +107,7 @@
 #define K_VOL		1
 #define K_SW		2
 #define K_SEL		3
+#define K_NUM		4		/* a number box: the value as it is typed, kept within the entry's range */
 
 typedef struct {
 	UINT		look;
@@ -155,6 +164,10 @@ LOCAL CONST LKPART lkparts[] = {
 	{ LK_CLK_BTN,	K_SW },
 	{ LK_SPEAKER,	K_SEL },
 	{ LK_EDITKEYS,	K_SEL },
+	{ LK_TRAY_LVL,	K_NUM },
+	{ LK_LOCK,	K_SW },			/* 〈個人属性〉 from here */
+	{ LK_LOCK_MIN,	K_NUM },
+	{ LK_LOCK_SLEEP,	K_SW },
 };
 #define NLK	( (INT)( sizeof(lkparts) / sizeof(lkparts[0]) ) )
 
@@ -217,7 +230,6 @@ LOCAL BOOL	closing;
 
 /* What there was when the window opened, to go back to */
 LOCAL UW	was_look[64];
-LOCAL char	was_name[80];
 LOCAL INT	was_zone;
 LOCAL char	was_zone_name[DT_ZONE_MAX];
 LOCAL char	was_ntp[80];
@@ -311,6 +323,9 @@ LOCAL void lk_show_v( CONST LKPART *l, INT v )
 	case K_SEL:
 		ui_set_value(&ui, num, choice_of(l->look, v) + 1);
 		break;
+	case K_NUM:
+		ui_set_value(&ui, num, v);
+		break;
 	}
 }
 
@@ -331,6 +346,12 @@ LOCAL void touch_parts( void )
 	ui_off(&ui, P_LOOK(LK_TCH_STEP), ui_value(&ui, P_LOOK(LK_TCH_SCR)) == 0);
 }
 
+/* The minutes before the screen locks are worked only with 自動ロック on */
+LOCAL void lock_parts( void )
+{
+	ui_off(&ui, P_LOOK(LK_LOCK_MIN), ui_value(&ui, P_LOOK(LK_LOCK)) == 0);
+}
+
 /* The parts from what is in use now */
 LOCAL void from_system( void )
 {
@@ -338,6 +359,39 @@ LOCAL void from_system( void )
 
 	for ( i = 0; i < NLK; i++ ) lk_show(&lkparts[i]);
 	touch_parts();
+	lock_parts();
+}
+
+#define NUM_SETTLE_MS	800
+
+LOCAL CONST LKPART	*num_due = NULL;	/* a number box changed, not used yet */
+LOCAL UD		num_due_at;
+
+/* The number typed into a box, kept within its entry's range, used now */
+LOCAL void num_settle( void )
+{
+	CONST LKPART	*l = num_due;
+	CONST CF_ITEM	*it;
+	INT		num, v;
+	ER		er;
+
+	if ( l == NULL ) {
+		return;
+	}
+	num_due = NULL;
+	it = cf_user_look(l->look);
+	num = P_LOOK(l->look);
+	v = ui_value(&ui, num);
+	if ( it != NULL && v < it->lo ) v = it->lo;
+	if ( it != NULL && v > it->hi ) v = it->hi;
+	ui_set_value(&ui, num, v);		/* what is used, when what was typed was out of the range */
+	er = wm_set_look(l->look, (UW)v);
+	if ( er < E_OK ) {
+		char	s[80];
+
+		snprintf(s, sizeof(s), "userenv: look %d = %d refused (%d)\n", (INT)l->look, v, (INT)er);
+		DLOG(APP, (CONST UB *)s);
+	}
 }
 
 /* A part's value into the look table, used from now on */
@@ -363,19 +417,28 @@ LOCAL void to_system( CONST LKPART *l )
 	case K_SEL:
 		v = value_of_choice(l->look, v - 1);
 		break;
+	case K_NUM:
+		/*
+		 * A number is typed a digit at a time, and each digit is a change:
+		 * it is used once no digit has come for NUM_SETTLE_MS (num_settle),
+		 * so that 20 typed over 10 does not make it 1 and 2 on the way
+		 */
+		num_due = l;
+		num_due_at = ui_now();
+		return;
 	}
 	er = wm_set_look(l->look, (UW)v);
 	if ( er < E_OK ) {
 		char	s[80];
 
 		snprintf(s, sizeof(s), "userenv: look %d = %d refused (%d)\n", (INT)l->look, v, (INT)er);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	} else if ( l->look >= LK_TCH_ON && l->look <= LK_TCH_STEP ) {
 		char	s[48];
 
 		/* a finger's settings said, for the tests that work the sheet */
 		snprintf(s, sizeof(s), "userenv: touch %d = %d\n", (INT)l->look, v);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	}
 }
 
@@ -480,7 +543,7 @@ LOCAL BOOL time_put( void )
 		if ( er == E_OACV ) {
 			/* the rest is kept; the time stays as the clock has it */
 			if ( adm != E_ABORT ) warn("時刻を設定する権限がありません。");
-			tm_putstring((CONST UB *)"userenv: the time not set: no right\n");
+			DLOG(APP, (CONST UB *)"userenv: the time not set: no right\n");
 			time_set = FALSE;
 			shown_min = -1;
 			time_show();
@@ -519,7 +582,7 @@ LOCAL void rtc_put( INT mode )
 	ER	er = dt_setrtc(mode);
 
 	snprintf(line, sizeof(line), "userenv: rtc %s (%d)\n", ( mode == DT_RTC_LOCAL ) ? "local" : "utc", (INT)er);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 	if ( er == E_OACV ) warn("内蔵時計の設定を変える権限がありません。");
 	if ( er < E_OK ) {
 		INT	was = was_rtc;
@@ -576,12 +639,10 @@ LOCAL void tones_in( void );
 LOCAL ER user_write( void )
 {
 	INT	len = 0, i;
-	char	v[16], v80[80];
+	char	v[16];
 	ER	er;
 
 	(void)rec_read(SYSROLE_CONF_USER, SYSDEF_CONF_USER, text, sizeof(text), &len);
-	(void)ui_text(&ui, P_NAME, v80, sizeof(v80));
-	len = cf_put(text, len, sizeof(text), CF_USER_NAME, 0, v80);
 	for ( i = 0; i < cf_user_nitem && len >= 0; i++ ) {
 		CONST CF_ITEM	*it = &cf_user_items[i];
 		INT		val;
@@ -627,6 +688,8 @@ LOCAL ER ntp_write( CONST char *server )
 	return er;
 }
 
+LOCAL void login_show( void );
+
 LOCAL void read_start( void )
 {
 	INT	len = 0, i, z = 0, next;
@@ -634,16 +697,14 @@ LOCAL void read_start( void )
 	T_CFNET	n;
 
 	for ( i = 0; i < cf_user_nitem && i < 64; i++ ) was_look[i] = wm_look(cf_user_items[i].look);
-	was_name[0] = 0;
 	kana_now = (INT)wm_look(LK_KANA);
 	next = ( kana_now != 0 ) ? 1 : 2;
 	if ( rec_read(SYSROLE_CONF_USER, SYSDEF_CONF_USER, text, sizeof(text), &len) >= E_OK ) {
-		if ( cf_get(text, len, CF_USER_NAME, 0, v, sizeof(v)) ) strncpy(was_name, v, sizeof(was_name) - 1);
 		/* the method for the next start, which may not be the one in use */
 		if ( cf_get(text, len, "KANA_INPUT", 0, v, sizeof(v)) ) next = ( cf_num(v, 0) != 0 ) ? 1 : 2;
 	}
 	ui_set_now(&ui, P_INPUT, next, ( kana_now != 0 ) ? 1 : 2);
-	ui_set_text(&ui, P_NAME, was_name);
+	login_show();
 	(void)dt_getsystz(&z);
 	was_zone = z;
 	if ( dt_getsyszone(was_zone_name, sizeof(was_zone_name)) < 0 ) was_zone_name[0] = 0;
@@ -768,7 +829,7 @@ LOCAL BOOL play( INT i )
 		ob_cls_obj(key);
 	}
 	snprintf(s, sizeof(s), "userenv: %s %d\n", cmd, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er >= E_OK ) return TRUE;
 	if ( er == E_NOSPT || er == E_NOEXS ) {
 		warn("音を出せる出力先がありません。");
@@ -850,17 +911,15 @@ LOCAL void tone_changed( INT id )
 
 /* ---------------------------------------------------------------- closing */
 
-LOCAL BOOL changed_any( BOOL *p_name )
+LOCAL BOOL changed_any( void )
 {
 	INT	i, zone = 0;
-	char	ntp[80], name[80];
+	char	ntp[80];
 	INT	kana_next = ( ui_value(&ui, P_INPUT) == 1 ) ? 1 : 0;
 
 	ntp_now(ntp, sizeof(ntp));
-	(void)ui_text(&ui, P_NAME, name, sizeof(name));
 	(void)ui_fields(&ui, P_ZONE, &zone, 1);
-	*p_name = (BOOL)( strcmp(was_name, name) != 0 );
-	if ( *p_name || time_set || snd_changed || strcmp(ntp, was_ntp) != 0
+	if ( time_set || snd_changed || strcmp(ntp, was_ntp) != 0
 	  || zones[zone].min != was_zone || strcmp(zones[zone].tz, was_zone_name) != 0 || kana_next != kana_now ) {
 		return TRUE;
 	}
@@ -897,14 +956,10 @@ LOCAL void undo( void )
 /* 更新して終了: kept */
 LOCAL BOOL keep( void )
 {
-	char	ntp[80], name[80];
+	char	ntp[80];
 	ER	er;
 
 	ntp_now(ntp, sizeof(ntp));
-	if ( ui_text(&ui, P_NAME, name, sizeof(name)) == 0 ) {
-		warn("使用者を指定して下さい。");
-		return FALSE;
-	}
 	if ( time_set && !time_put() ) return FALSE;
 	(void)wm_set_look(LK_KANA, ( ui_value(&ui, P_INPUT) == 1 ) ? 1 : 0);
 	er = user_write();
@@ -912,7 +967,7 @@ LOCAL BOOL keep( void )
 		ER	e = ntp_write(ntp);
 
 		if ( e == E_OACV ) {
-			tm_putstring((CONST UB *)"userenv: the time server not set: no right\n");
+			DLOG(APP, (CONST UB *)"userenv: the time server not set: no right\n");
 		} else {
 			er = e;
 		}
@@ -922,25 +977,27 @@ LOCAL BOOL keep( void )
 
 		(void)ui_ask(&ui, PN_WARN, l, 3);
 	}
-	tm_putstring((CONST UB *)"userenv: kept\n");
+	DLOG(APP, (CONST UB *)"userenv: kept\n");
 	return TRUE;
 }
 
+LOCAL BOOL ks_finish( void );
+
 LOCAL void finish( void )
 {
-	BOOL	name;
+	num_settle();				/* a number typed and not yet used is used first */
 	INT	a;
 	CONST char *l[1] = { "" };
 
-	if ( !changed_any(&name) ) {
+	if ( !ks_finish() ) return;		/* かな漢字変換設定 first: it may be taken back */
+	if ( !changed_any() ) {
 		closing = TRUE;
 		return;
 	}
-	if ( name ) l[0] = "変更した使用者名は、再起動後に有効になります。";
 	a = ui_ask(&ui, PN_FINISH, l, 1);
 	if ( a == B_UNDO ) {
 		undo();
-		tm_putstring((CONST UB *)"userenv: put back\n");
+		DLOG(APP, (CONST UB *)"userenv: put back\n");
 		closing = TRUE;
 	} else if ( a == B_KEEP && keep() ) {
 		closing = TRUE;
@@ -956,13 +1013,14 @@ LOCAL void standard( void )
 	for ( i = 0; i < NLK; i++ ) {
 		CONST LKPART	*l = &lkparts[i];
 		CONST CF_ITEM	*it = cf_user_look(l->look);
-		INT		t = ( i < 17 ) ? 2 : ( i < 25 ) ? 3 : ( i < 35 ) ? 4 : ( i < 38 ) ? 5 : 6;
+		INT		t = ( i < 17 ) ? 2 : ( i < 25 ) ? 3 : ( i < 35 ) ? 4 : ( i < 38 ) ? 5 : ( i < 40 ) ? 6 : TAG_ME;
 
 		if ( t != tag || it == NULL ) continue;
 		(void)wm_set_look(l->look, (UW)it->dflt);
 		lk_show(l);
 	}
 	touch_parts();
+	lock_parts();
 }
 
 /* ---------------------------------------------------------------- pages, their links and their 写し */
@@ -1049,13 +1107,512 @@ LOCAL ER desk_req( UINT req, CONST TS_UUID *target, UINT flags, CONST char *name
 	return dq_ask(&desk_q, &rq, an, &ui.win, 10000);
 }
 
+/*
+ * 〈個人属性〉's 使用者: the person logged in, by the name their account
+ * gives them however long, as the desktop lists the people of the
+ * system with the asker first (DT_RQ_USERS, "UUID<tab>name"). It is the
+ * account's, not a setting of this window's.
+ */
+LOCAL void login_show( void )
+{
+	T_DTANS		an;
+	CONST char	*t, *e;
+	char		*nm = NULL;
+
+	if ( desk_req(DT_RQ_USERS, NULL, 0, NULL, NULL, &an) >= E_OK ) {
+		t = (CONST char *)dq_ans_text(&desk_q, DT_TAIL_TEXT);
+		t = strchr(t, '\t');
+		if ( t != NULL ) {
+			t++;
+			e = strchr(t, '\n');
+			if ( e == NULL ) e = t + strlen(t);
+			nm = (char *)malloc((size_t)( e - t ) + 1);
+			if ( nm != NULL ) {
+				memcpy(nm, t, (size_t)( e - t ));
+				nm[e - t] = 0;
+			}
+		}
+	}
+	ui_set_text(&ui, P_NAME, ( nm != NULL ) ? nm : "");
+	free(nm);
+}
+
+/*
+ * The person's password: the desktop asks for it in a panel of its own
+ * and sets it (DT_RQ_PASSWORD), so this program never sees it; it is
+ * told only whether one is set, to show beside 〈変更...〉.
+ */
+#define PW_WAIT_MS	( 10 * 60 * 1000 )	/* a person may take a while to type them */
+
+LOCAL void pw_show( void )
+{
+	T_DTREQ	rq;
+	T_DTANS	an;
+	ER	er;
+
+	memset(&rq, 0, sizeof(rq));
+	rq.req = DT_RQ_PASSWORD;
+	rq.recno = -1;
+	rq.flags = DT_F_PW_STATE;
+	er = dq_ask(&desk_q, &rq, &an, &ui.win, 10000);
+	if ( er >= E_OK ) er = an.er;
+	ui_set_text(&ui, P_PW_STATE, ( er >= E_OK ) ? "設定済み" : ( er == E_NOEXS ) ? "未設定" : "");
+	ui_off(&ui, P_PW_CHANGE, er < E_OK && er != E_NOEXS);
+}
+
+LOCAL void pw_change( void )
+{
+	T_DTREQ	rq;
+	T_DTANS	an;
+	char	s[64];
+	ER	er;
+
+	memset(&rq, 0, sizeof(rq));
+	rq.req = DT_RQ_PASSWORD;
+	rq.recno = -1;
+	er = dq_ask(&desk_q, &rq, &an, &ui.win, PW_WAIT_MS);
+	if ( er >= E_OK ) er = an.er;
+	snprintf(s, sizeof(s), "userenv: password (%d)\n", (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	pw_show();
+}
+
+/* ---------------------------------------------------------------- かな漢字変換設定 */
+
+/*
+ * The person's settings of the conversion are lines "name<TAB>value" in
+ * record UD_REC_CONF of their user dictionary object (ts/udic.h), the
+ * names those of mozc's config.proto: the converter watches the object
+ * and gives mozc the settings again as the record is written. The window
+ * is subordinate to the main one and its notices come to the main one's
+ * channel. A value changed is written at once, so that it can be tried
+ * in a text before it is kept; closing asks, as the main window does,
+ * and 元に戻して終了 writes back what the record held when the window
+ * opened. Lines of names this program does not know are kept as they are.
+ */
+#define PN_KCONV	2
+#define PN_KFINISH	13
+#define PN_KCLEAR	14
+#define B_KCLEAR	109
+
+#define KP_PUNCT	1
+#define KP_SYMBOL	2
+#define KP_LIST		3
+#define KP_LEARN	4
+#define KP_SECRET	5
+#define KP_CLEAR	6
+#define KP_AUTO		20
+#define KP_AUTO_TOUTEN	21		/* 、 */
+#define KP_AUTO_KUTEN	22		/* 。 */
+#define KP_AUTO_QUEST	23		/* ？ */
+#define KP_AUTO_EXCL	24		/* ！ */
+#define KP_KEYMAP	31
+
+#define KK_SEL		1		/* a selector: the value is the choice less 1 */
+#define KK_SW		2		/* a switch: 0 or 1 */
+#define KK_NUM		3		/* a number box, 0 to 9 */
+#define KK_KEYMAP	4		/* session_keymap by its choice */
+#define KK_BITS		5		/* auto_conversion_key, from four switches */
+
+typedef struct {
+	CONST char	*name;		/* config.proto's name, or the converter's (list_after, roman_table) */
+	INT		part;
+	INT		kind;
+	INT		dflt;
+} KCITEM;
+
+LOCAL CONST KCITEM kcitems[] = {
+	{ "punctuation_method",			KP_PUNCT,	KK_SEL,		0 },
+	{ "symbol_method",			KP_SYMBOL,	KK_SEL,		0 },
+	{ "list_after",				KP_LIST,	KK_NUM,		2 },
+	{ "history_learning_level",		KP_LEARN,	KK_SEL,		0 },
+	{ "incognito_mode",			KP_SECRET,	KK_SW,		0 },
+	{ "use_single_kanji_conversion",	11,		KK_SW,		1 },
+	{ "use_symbol_conversion",		12,		KK_SW,		1 },
+	{ "use_emoticon_conversion",		13,		KK_SW,		1 },
+	{ "use_date_conversion",		14,		KK_SW,		1 },
+	{ "use_number_conversion",		15,		KK_SW,		1 },
+	{ "use_calculator",			16,		KK_SW,		1 },
+	{ "use_zip_code_conversion",		17,		KK_SW,		1 },
+	{ "use_t13n_conversion",		18,		KK_SW,		1 },
+	{ "use_spelling_correction",		19,		KK_SW,		1 },
+	{ "use_auto_conversion",		KP_AUTO,	KK_SW,		0 },
+	{ "auto_conversion_key",		KP_AUTO_TOUTEN,	KK_BITS,	13 },
+	{ "session_keymap",			KP_KEYMAP,	KK_KEYMAP,	2 },
+	{ "roman_table",			41,		KK_SEL,		0 },
+	{ "shift_key_mode_switch",		42,		KK_SEL,		1 },
+	{ "auto_switch_composition_mode",	43,		KK_SW,		1 },
+};
+#define NKC	( (INT)( sizeof(kcitems) / sizeof(kcitems[0]) ) )
+
+/* auto_conversion_key's bits (config.proto AutoConversionKey), by the switches KP_AUTO_TOUTEN on */
+LOCAL CONST INT	ks_bits[4] = { 2, 1, 4, 8 };
+/* session_keymap by the choice: MSIME, ATOK, KOTOERI */
+LOCAL CONST INT	ks_maps[3] = { 2, 1, 3 };
+
+LOCAL UI	ku;
+LOCAL BOOL	ks_open = FALSE;
+LOCAL char	*ks_was = NULL;		/* the record as the window opened it, NUL ended */
+LOCAL INT	ks_was_len = -1;	/* its length; -1 when there was no record */
+LOCAL BOOL	ks_due = FALSE;		/* a number typed, not yet written */
+LOCAL UD	ks_due_at;
+LOCAL char	ks_first[1024];		/* the lines the parts showed as the window opened */
+LOCAL char	ks_put_now[1024];	/* the lines there are now: ks_first, or what was written last */
+
+/*
+ * The person's dictionary object: the one in their own object in USERS
+ * (USRES_K_USERDIC), as the converter reads it -- 利用者's while nobody is
+ * logged in. The machine's, SYSDEF_DICT_USER, should USERS give none.
+ */
+LOCAL ER ks_dict( TS_UUID *u )
+{
+	if ( ob_fnd_usr(USRES_K_USERDIC, OB_USR_MAKE, u) >= E_OK ) return E_OK;
+	return ui_uuid(SYSDEF_DICT_USER, u);
+}
+
+/* The highest record number of an object, and the size of record recno (-1: none) */
+LOCAL INT ks_recs( ID key, INT recno, SZ *p_size )
+{
+	T_OBREC	r[8];
+	INT	cnt = 0, i, top = -1;
+
+	*p_size = -1;
+	if ( ob_lst_rec(key, r, 8, &cnt) >= E_OK ) {
+		for ( i = 0; i < cnt && i < 8; i++ ) {
+			if ( r[i].recno > top ) top = r[i].recno;
+			if ( r[i].recno == recno ) *p_size = (SZ)r[i].size;
+		}
+	}
+	return top;
+}
+
+/* The settings record whole, in memory of its own (free it); NULL when there is none */
+LOCAL char *ks_read( INT *p_len )
+{
+	TS_UUID	u;
+	ID	key;
+	SZ	size, asz = 0;
+	char	*t = NULL;
+
+	*p_len = -1;
+	if ( ks_dict(&u) < E_OK || ( key = ob_opn_obj(&u, OB_OP_R) ) <= 0 ) return NULL;
+	(void)ks_recs(key, UD_REC_CONF, &size);
+	if ( size >= 0 && ( t = (char *)malloc((size_t)size + 1) ) != NULL ) {
+		if ( size == 0 || ob_rea_rec(key, UD_REC_CONF, 0, t, size, &asz) < E_OK ) asz = 0;
+		if ( asz > size ) asz = size;
+		t[asz] = 0;
+		*p_len = (INT)asz;
+	}
+	ob_cls_obj(key);
+	return t;
+}
+
+/* The settings record written whole, made first when the object has none */
+LOCAL ER ks_write( CONST char *t, INT len )
+{
+	TS_UUID	u;
+	ID	key;
+	SZ	size;
+	INT	top, recno = 0;
+	ER	er = E_OK;
+
+	if ( ks_dict(&u) < E_OK ) return E_SYS;
+	key = ob_opn_obj(&u, OB_OP_R | OB_OP_WRITE | OB_OP_RECORD);
+	if ( key <= 0 ) return ( key < 0 ) ? (ER)key : E_SYS;
+	top = ks_recs(key, UD_REC_CONF, &size);
+	/* the records before it, should the object lack them, made empty as well */
+	while ( er >= E_OK && top < UD_REC_CONF ) {
+		er = ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno);
+		top = ( er >= E_OK ) ? recno : top;
+	}
+	/* replaced in one change: a cut in the power leaves the old settings or the new */
+	if ( er >= E_OK ) er = ob_rpl_rec(key, UD_REC_CONF, t, (SZ)len);
+	ob_cls_obj(key);
+	return er;
+}
+
+/* The value of name in the lines t, or dflt */
+LOCAL INT ks_get( CONST char *t, CONST char *name, INT dflt )
+{
+	size_t	n = strlen(name);
+	CONST char *p = t;
+
+	while ( p != NULL && *p != 0 ) {
+		if ( strncmp(p, name, n) == 0 && ( p[n] == '\t' || p[n] == ' ' ) ) {
+			return (INT)strtol(p + n + 1, NULL, 10);
+		}
+		p = strchr(p, '\n');
+		if ( p != NULL ) p++;
+	}
+	return dflt;
+}
+
+LOCAL CONST KCITEM *ks_known( CONST char *line, INT n )
+{
+	INT	i;
+
+	for ( i = 0; i < NKC; i++ ) {
+		if ( (INT)strlen(kcitems[i].name) == n && strncmp(kcitems[i].name, line, (size_t)n) == 0 ) return &kcitems[i];
+	}
+	return NULL;
+}
+
+/* The parts showing the settings t */
+LOCAL void ks_show( CONST char *t )
+{
+	INT	i, k, v;
+
+	for ( i = 0; i < NKC; i++ ) {
+		CONST KCITEM	*it = &kcitems[i];
+
+		v = ks_get(t, it->name, it->dflt);
+		switch ( it->kind ) {
+		case KK_SEL:
+			ui_set_value(&ku, it->part, v + 1);
+			break;
+		case KK_SW:
+			ui_set_value(&ku, it->part, v != 0);
+			break;
+		case KK_NUM:
+			ui_set_value(&ku, it->part, ( v < 0 ) ? 0 : ( v > 9 ) ? 9 : v);
+			break;
+		case KK_KEYMAP:
+			for ( k = 0; k < 3 && ks_maps[k] != v; k++ ) ;
+			ui_set_value(&ku, it->part, ( k < 3 ) ? k + 1 : 1);
+			break;
+		case KK_BITS:
+			for ( k = 0; k < 4; k++ ) ui_set_value(&ku, it->part + k, ( v & ks_bits[k] ) != 0);
+			break;
+		}
+	}
+	for ( k = 0; k < 4; k++ ) ui_off(&ku, KP_AUTO_TOUTEN + k, ui_value(&ku, KP_AUTO) == 0);
+}
+
+/* The lines the parts show, then those of the record as it was this program does not know */
+LOCAL INT ks_text( char *t, INT max )
+{
+	INT	i, k, v, len = 0;
+	CONST char *p;
+
+	for ( i = 0; i < NKC; i++ ) {
+		CONST KCITEM	*it = &kcitems[i];
+
+		v = ui_value(&ku, it->part);
+		switch ( it->kind ) {
+		case KK_SEL:
+			v = ( v < 1 ) ? 0 : v - 1;
+			break;
+		case KK_SW:
+			v = ( v != 0 );
+			break;
+		case KK_NUM:
+			v = ( v < 0 ) ? 0 : ( v > 9 ) ? 9 : v;
+			break;
+		case KK_KEYMAP:
+			v = ks_maps[( v >= 1 && v <= 3 ) ? v - 1 : 0];
+			break;
+		case KK_BITS:
+			for ( v = 0, k = 0; k < 4; k++ ) {
+				if ( ui_value(&ku, it->part + k) != 0 ) v |= ks_bits[k];
+			}
+			break;
+		}
+		len += snprintf(t + len, (size_t)( max - len ), "%s\t%d\n", it->name, v);
+		if ( len >= max ) return -1;
+	}
+	for ( p = ks_was; p != NULL && *p != 0; ) {
+		CONST char *e = strchr(p, '\n');
+		INT	n = ( e != NULL ) ? (INT)( e - p ) : (INT)strlen(p), w;
+
+		for ( w = 0; w < n && p[w] != '\t' && p[w] != ' '; w++ ) ;
+		if ( n > 0 && ks_known(p, w) == NULL ) {
+			if ( len + n + 1 >= max ) return -1;
+			memcpy(t + len, p, (size_t)n);
+			len += n;
+			t[len++] = '\n';
+		}
+		p = ( e != NULL ) ? e + 1 : p + n;
+	}
+	t[len] = 0;
+	return len;
+}
+
+/* What the parts show, written when it is not what is there */
+LOCAL void ks_put( void )
+{
+	char	t[sizeof(ks_put_now)];
+	INT	len;
+	ER	er;
+
+	ks_due = FALSE;
+	len = ks_text(t, sizeof(t));
+	if ( len < 0 || strcmp(t, ks_put_now) == 0 ) return;
+	er = ks_write(t, len);
+	if ( er >= E_OK ) {
+		strcpy(ks_put_now, t);
+	} else {
+		char	s[64];
+
+		snprintf(s, sizeof(s), "userenv: kconv settings not written (%d)\n", (INT)er);
+		DLOG(APP, (CONST UB *)s);
+	}
+}
+
+/* Whether mozc converts in this system: the button is to be worked only then */
+LOCAL void ks_state( void )
+{
+	T_DTANS	an;
+	ER	er = desk_req(DT_RQ_KCONV, NULL, 0, NULL, NULL, &an);
+
+	if ( er >= E_OK ) er = an.er;
+	ui_off(&ui, P_KANJI, er < E_OK);
+}
+
+LOCAL void ks_open_win( void )
+{
+	static UI	with;
+	INT		len, x, y;
+
+	if ( ks_open ) return;
+	free(ks_was);
+	ks_was = ks_read(&ks_was_len);
+	memset(&with, 0, sizeof(with));
+	with.port = ui.port;
+	ui_sub(&ui.win);
+	ui_icon(SYSDEF_PROG_USERENV);
+	ui_attr(UI_ATTR_MENU);
+	/* a little right of and below the main window's corner, where it is seen over the button it came from */
+	{
+		T_OBWPOS	wp;
+		SZ		asz = 0;
+
+		if ( ob_rea_rec(ui.kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
+			x = wp.left + 50;
+			y = wp.top + 50;
+		} else {
+			x = wm_new_x(230);
+			y = wm_new_y(140);
+		}
+	}
+	if ( ui_open_on(&ku, &with, SYSDEF_BOX_USERENV, PN_KCONV, x, y) < E_OK ) {
+		ui_sub(NULL);
+		DLOG(APP, (CONST UB *)"userenv: no kconv window\n");
+		return;
+	}
+	ui_sub(NULL);
+	ks_open = TRUE;
+	ks_show(( ks_was != NULL ) ? ks_was : "");
+	len = ks_text(ks_first, sizeof(ks_first));
+	if ( len < 0 ) ks_first[0] = 0;
+	strcpy(ks_put_now, ks_first);
+	DLOG(APP, (CONST UB *)"userenv: kconv window open\n");
+}
+
+LOCAL void ks_close_win( void )
+{
+	if ( ks_open ) ui_close(&ku);
+	ks_open = FALSE;
+	ks_due = FALSE;
+	free(ks_was);
+	ks_was = NULL;
+	ks_was_len = -1;
+}
+
+/* Closing the window: asked whether what was set is kept. FALSE when the person took it back */
+LOCAL BOOL ks_finish( void )
+{
+	CONST char *l[1] = { "" };
+	INT	a;
+
+	if ( !ks_open ) return TRUE;
+	if ( ks_due ) ks_put();
+	if ( strcmp(ks_put_now, ks_first) == 0 ) {
+		ks_close_win();
+		DLOG(APP, (CONST UB *)"userenv: kconv window closed\n");
+		return TRUE;
+	}
+	a = ui_ask(&ku, PN_KFINISH, l, 1);
+	if ( a == B_UNDO ) {
+		/* the record as it was; none read as the defaults, as an empty one is */
+		ER er = ks_write(( ks_was != NULL ) ? ks_was : "", ( ks_was != NULL ) ? ks_was_len : 0);
+
+		if ( er < E_OK ) warn("かな漢字変換設定を元に戻せませんでした。");
+		ks_close_win();
+		DLOG(APP, (CONST UB *)"userenv: kconv put back\n");
+		return TRUE;
+	}
+	if ( a == B_KEEP ) {
+		ks_close_win();
+		DLOG(APP, (CONST UB *)"userenv: kconv kept\n");
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* 学習の内容を消去: what mozc learnt for the person at the machine (their 学習箱) forgotten once they say so */
+LOCAL void ks_clear( void )
+{
+	CONST char *l[1] = { "" };
+	T_DTANS	an;
+	char	s[64];
+	ER	er;
+
+	if ( ui_ask(&ku, PN_KCLEAR, l, 1) != B_KCLEAR ) return;
+	er = desk_req(DT_RQ_KCONV, NULL, DT_F_KC_CLEAR, NULL, NULL, &an);
+	if ( er >= E_OK ) er = an.er;
+	snprintf(s, sizeof(s), "userenv: kconv learning cleared (%d)\n", (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	if ( er < E_OK ) {
+		CONST char *w[3] = { "学習の内容を消去できませんでした。", "", "" };
+
+		(void)ui_ask(&ku, PN_WARN, w, 3);
+	}
+}
+
+/* A notice of the window */
+LOCAL void ks_event( CONST T_OBNTM *m )
+{
+	INT	id = 0, ev = ui_event(&ku, m, &id), k;
+
+	switch ( ev ) {
+	case UI_EV_CLOSE:
+		if ( m->event == OB_E_DELETE ) ks_close_win();
+		else (void)ks_finish();
+		break;
+	case UI_EV_KEY:
+		if ( ( m->mods & ( 0x01 | 0x10 ) ) != 0 ) {
+			UB	c = wm_key_char(m->code, m->mods);
+
+			if ( c == 'e' || c == 'E' ) (void)ks_finish();
+		}
+		break;
+	case UI_EV_CHANGE:
+		if ( id == KP_AUTO ) {
+			for ( k = 0; k < 4; k++ ) ui_off(&ku, KP_AUTO_TOUTEN + k, ui_value(&ku, KP_AUTO) == 0);
+		}
+		if ( id == KP_LIST ) {
+			/* a number is typed a digit at a time: written once no digit has come for a while */
+			ks_due = TRUE;
+			ks_due_at = ui_now();
+		} else {
+			ks_put();
+		}
+		break;
+	case UI_EV_BUTTON:
+		if ( id == KP_CLEAR ) ks_clear();
+		break;
+	default:
+		break;
+	}
+}
+
 LOCAL void page_show( CONST UPAGE *pg )
 {
 	char	s[64];
 
 	ui_show_sheet(&ui, pg->tag);
 	snprintf(s, sizeof(s), "userenv: page \"%s\"\n", pg->name);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* The parts of a value not set (a 写し's), shown as lk_show shows what is set */
@@ -1123,7 +1680,7 @@ LOCAL void copy_open( CONST TS_UUID *u )
 	}
 	free(w);
 	snprintf(s, sizeof(s), "userenv: copy of \"%s\" opened, %d lines, %d differ\n", pg->copy, nl, differ);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( nl == 0 ) {
 		warn("この写しには、このページで設定できる値がありません。");
 		return;
@@ -1158,7 +1715,7 @@ LOCAL void copy_open( CONST TS_UUID *u )
 		from_system();
 		snprintf(s, sizeof(s), "userenv: copy of \"%s\" put back\n", pg->copy);
 	}
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* 写しを作る: the sheet shown, as it is now, into a new object linked from the first window */
@@ -1218,7 +1775,7 @@ LOCAL void copy_make( void )
 	}
 	er = desk_req(DT_RQ_LINK_PUT, &u, 0, name, NULL, &an);
 	snprintf(s, sizeof(s), "userenv: copy of \"%s\" made, %d lines (%d)\n", pg->copy, nl, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /*
@@ -1251,7 +1808,7 @@ LOCAL void page_link( void )
 	dq_tv_asker(&ask, &dt, &desk_q, &ui.win, NULL);
 	er = tv_page_put(&ask, &p);
 	snprintf(s, sizeof(s), "userenv: link of page \"%s\" put (%d)\n", pg->name, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er < E_OK ) warn("このページの仮身を置けませんでした。");
 }
 
@@ -1266,14 +1823,14 @@ LOCAL void page_carry( CONST T_OBNTM *m, INT tag )
 
 	if ( pg == NULL ) {
 		snprintf(s, sizeof(s), "userenv: tag %d pulled out, not a page\n", tag);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 		return;
 	}
 	page_of(pg, &p);
 	dq_tv_asker(&ask, &dt, &desk_q, &ui.win, NULL);
 	er = tv_page_pull(&ask, &ui, m, &p);
 	snprintf(s, sizeof(s), "userenv: link of page \"%s\" carried (%d)\n", pg->name, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* Opened on target (0 none, or the program object itself) with data */
@@ -1288,7 +1845,7 @@ LOCAL void opened_on( CONST TS_UUID *target, CONST char *data, BOOL up )
 
 	/* a note for the log: long data shown in part */
 	snprintf(s, sizeof(s), "userenv: opened with data \"%.100s\"\n", ( data != NULL ) ? data : "");
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( !no_uuid(target) && ( ui_uuid(SYSDEF_PROG_USERENV, &me) < E_OK || memcmp(&me, target, sizeof(me)) != 0 )
 	  && is_copy(target, page, (INT)sizeof(page)) ) {
 		copy_obj = *target;
@@ -1394,6 +1951,7 @@ LOCAL void changed( INT id )
 	if ( l != NULL ) {
 		to_system(l);
 		if ( l->look == LK_TCH_ON || l->look == LK_TCH_SCR ) touch_parts();
+		if ( l->look == LK_LOCK ) lock_parts();
 		return;
 	}
 	switch ( id ) {
@@ -1412,7 +1970,7 @@ LOCAL void changed( INT id )
 			char	line[80];
 
 			snprintf(line, sizeof(line), "userenv: zone %s\n", zones[z].tz);
-			tm_putstring((CONST UB *)line);
+			DLOG(APP, (CONST UB *)line);
 		}
 		shown_min = -1;
 		time_show();
@@ -1439,7 +1997,7 @@ int main( void )
 	ui_shows(SYSDEF_PROG_USERENV);
 	ui_attr(UI_ATTR_HIDDEN | UI_ATTR_TAGPULL);	/* filled hidden, and shown once (ui_reveal); its tags pulled out */
 	if ( ui_open(&ui, SYSDEF_BOX_USERENV, PN_MAIN, wm_new_x(180), wm_new_y(90)) < E_OK ) {
-		tm_putstring((CONST UB *)"userenv: no window\n");
+		DLOG(APP, (CONST UB *)"userenv: no window\n");
 		return 1;
 	}
 	read_start();
@@ -1461,8 +2019,10 @@ int main( void )
 		}
 	}
 	listen();
+	pw_show();
+	ks_state();
 	ui_reveal(&ui);
-	tm_putstring((CONST UB *)"userenv: ready\n");
+	DLOG(APP, (CONST UB *)"userenv: ready\n");
 	if ( copy_due ) {
 		copy_due = FALSE;
 		copy_open(&copy_obj);
@@ -1470,14 +2030,33 @@ int main( void )
 
 	while ( !closing ) {
 		/* the clock on 〈使用者〉 goes on at each second; nothing else is waited for but the notices */
-		for ( TMO tmo = ( ui_sheet(&ui) == TAG_ME ) ? ui_left(( ui_now() / 1000 + 1 ) * 1000) : TMO_FEVR;
-		      !closing && ui_wait(&ui, &m, tmo) >= E_OK; tmo = TMO_POL ) {
+		TMO	first = ( ui_sheet(&ui) == TAG_ME ) ? ui_left(( ui_now() / 1000 + 1 ) * 1000) : TMO_FEVR;
+
+		if ( num_due != NULL ) {
+			TMO	t = ui_left(num_due_at + NUM_SETTLE_MS);
+
+			if ( first == TMO_FEVR || t < first ) first = t;
+		}
+		if ( ks_due ) {
+			TMO	t = ui_left(ks_due_at + NUM_SETTLE_MS);
+
+			if ( first == TMO_FEVR || t < first ) first = t;
+		}
+		for ( TMO tmo = first; !closing && ui_wait(&ui, &m, tmo) >= E_OK; tmo = TMO_POL ) {
 			if ( told(&m) ) continue;
+			if ( ks_open && ui_mine(&ku, &m) ) {
+				ks_event(&m);
+				continue;
+			}
 			ev = ui_event(&ui, &m, &id);
 			switch ( ev ) {
 			case UI_EV_CLOSE:
-				if ( m.event == OB_E_DELETE ) closing = TRUE;
-				else finish();
+				if ( m.event == OB_E_DELETE ) {
+					ks_close_win();
+					closing = TRUE;
+				} else {
+					finish();
+				}
 				break;
 			case UI_EV_MENU:
 				menu(&m);
@@ -1496,6 +2075,8 @@ int main( void )
 				page_carry(&m, id);
 				break;
 			case UI_EV_BUTTON:
+				if ( id == P_PW_CHANGE ) pw_change();
+				if ( id == P_KANJI ) ks_open_win();
 				if ( id == P_BEEP ) (void)play(0);
 				if ( id == P_CLICK && play(1) ) {
 					(void)tk_dly_tsk(150);
@@ -1506,6 +2087,12 @@ int main( void )
 				break;
 			}
 		}
+		if ( !closing && num_due != NULL && ui_now() >= num_due_at + NUM_SETTLE_MS ) {
+			num_settle();
+		}
+		if ( !closing && ks_due && ui_now() >= ks_due_at + NUM_SETTLE_MS ) {
+			ks_put();
+		}
 		if ( !closing && ui_sheet(&ui) == TAG_ME && ui_now() / 1000 != shown_s ) {
 			shown_s = ui_now() / 1000;
 			time_show();			/* the clock goes on */
@@ -1515,7 +2102,8 @@ int main( void )
 		ob_cls_obj(told_port);
 		(void)ob_del_obj(&told_ch);
 	}
+	ks_close_win();
 	ui_close(&ui);
-	tm_putstring((CONST UB *)"userenv: closed\n");
+	DLOG(APP, (CONST UB *)"userenv: closed\n");
 	return 0;
 }

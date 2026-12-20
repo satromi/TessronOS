@@ -84,6 +84,7 @@ knl_return_inthdr:
 	ldr	x11, [x9, #PCPU_schedtsk]
 	cmp	x10, x11
 	b.ne	knl_dispatch_entry
+	LX_URET_CHK				/* a Linux program's signal (frame.h) */
 2:
 	RESTORE_EXC_FRAME_ERET
 	.size	knl_return_inthdr, . - knl_return_inthdr

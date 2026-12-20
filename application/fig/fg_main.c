@@ -38,6 +38,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <ts/sysdef.h>
 #include <ts/hid.h>
 #include <ts/look.h>
@@ -53,6 +54,7 @@
 #include <ts/docmenu.h>
 #include <ts/figtool.h>
 #include <ts/proc.h>
+#include <ts/tvshc.h>
 
 /* The program object of 基本図形編集: the icon of its windows */
 #define FG_PROG		"01a0d6d1-08d2-7344-a6e2-6cede408d684"
@@ -88,14 +90,18 @@ INT		g_zoom = 8;
 BOOL		g_show_hidden;
 
 /*
- * The first window (最初のウインドウ): the window of the cabinet the system
- * opens with (SYSDEF_CABINET), which the desktop starts as it starts.
+ * The first window (最初のウインドウ): the window of the cabinet of the
+ * person at the machine (USRES_K_CABINET in their own object in USERS),
+ * which the desktop starts as it starts and again when another logs in.
  * Closing it ends the session, asked of the desktop (DT_RQ_FIRST_CLOSE);
  * a link to what the system makes is put in it when the desktop says
  * (DT_HOW_LINK_PUT); deleting the link of a disk from it takes the disk
  * away (DT_DISK_REMOVE).
  */
 static BOOL	g_first = FALSE;
+
+/* told that the figure cannot be saved and that closing again throws the changes away */
+static BOOL	g_unsaved_close = FALSE;
 
 /* the link under the pointer when the menu was opened, for 実行 and the link's items */
 static T_VOBJ	g_link;
@@ -159,6 +165,401 @@ static void reread( void )
 	note(s);
 }
 
+/* ---------------------------------------------------------------- the content object (design 10.11.3) */
+
+/*
+ * What the window holds, kept in a content object other processes may
+ * read (g_shc, ts/shc.h): an element for each child of the <figure>, its
+ * box the union of the boxes of the shapes made from it, what is picked
+ * as the elements selected, and how the window is scrolled and zoomed.
+ * It is brought to what the program holds once after the notices that
+ * came together are acted on, so that one thing the person did is one
+ * serial and one notice to whoever watches, and at once when it is
+ * saved (ta_shc_sync).
+ */
+static T_TVSHC	*g_tvshc;
+static BOOL	shc_due = TRUE;		/* the model was made again: the record may have changed */
+static UW	shc_pick_sum;		/* what was picked when it was last written, as a sum */
+static INT	shc_pick_n = -1;
+static T_SHCVIEW shc_view_was;
+static BOOL	shc_view_set;
+
+void fg_shc_due( void )
+{
+	shc_due = TRUE;
+}
+
+/*
+ * The box and the kind of each child of the body, made once for a sync
+ * from the shapes of the model: a child's box is the union of the boxes
+ * of the shapes whose element is it or is within it, sorted by the
+ * child's address to be found by it.
+ */
+typedef struct {
+	CONST T_TADNODE	*top;
+	T_SHCRECT	r;
+	UINT		kind;
+	BOOL		own;		/* kind from a shape made from the child itself */
+} SHBOX;
+
+static SHBOX	*bx;
+static INT	nbx, bxcap;
+static BOOL	bx_made;
+
+static UINT shape_kind( UINT k )
+{
+	switch ( k ) {
+	case TV_SH_LINK:	return SHC_K_LINK;
+	case TV_SH_GROUP:	return SHC_K_GROUP;
+	case TV_SH_DOC:		return SHC_K_TEXT;
+	case TV_SH_IMAGE:
+	case TV_SH_PIXMAP:	return SHC_K_IMAGE;
+	default:		return SHC_K_SHAPE;
+	}
+}
+
+static int bx_cmp( CONST void *a, CONST void *b )
+{
+	uintptr_t	x = (uintptr_t)( (CONST SHBOX *)a )->top, y = (uintptr_t)( (CONST SHBOX *)b )->top;
+
+	return ( x < y ) ? -1 : ( x > y ) ? 1 : 0;
+}
+
+/* The box of shape s in the figure's coordinates: a joined line's where it is drawn, between its shapes */
+static void shape_rect( CONST T_TVSHAPE *s, T_SHCRECT *o )
+{
+	o->left = s->r.left;
+	o->top = s->r.top;
+	o->right = s->r.right;
+	o->bottom = s->r.bottom;
+	if ( s->kind == TV_SH_LINE && ( s->c0_shape >= 0 || s->c1_shape >= 0 ) ) {
+		INT		max = TV_OUT_PTS(s->npt), n, k;
+		T_DPPOINT	*pts = malloc(sizeof(T_DPPOINT) * (size_t)max);
+
+		n = ( pts != NULL ) ? tv_line_path(g_fig, s, pts, max) : 0;
+		for ( k = 0; k < n; k++ ) {
+			if ( k == 0 || pts[k].x < o->left ) o->left = pts[k].x;
+			if ( k == 0 || pts[k].y < o->top ) o->top = pts[k].y;
+			if ( k == 0 || pts[k].x + 1 > o->right ) o->right = pts[k].x + 1;
+			if ( k == 0 || pts[k].y + 1 > o->bottom ) o->bottom = pts[k].y + 1;
+		}
+		free(pts);
+	}
+	/* a straight line across or down has a box one pixel thick, not none */
+	if ( o->right <= o->left ) o->right = o->left + 1;
+	if ( o->bottom <= o->top ) o->bottom = o->top + 1;
+}
+
+/* Whether a line of the figure is joined to shapes: its box moves with them, its element unchanged */
+static BOOL shc_joins( void )
+{
+	INT	i;
+
+	for ( i = 0; g_fig != NULL && i < g_fig->nsh; i++ ) {
+		if ( g_fig->sh[i].kind == TV_SH_LINE && ( g_fig->sh[i].c0_shape >= 0 || g_fig->sh[i].c1_shape >= 0 ) ) {
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static void bx_make( void )
+{
+	CONST T_TADNODE	*body = tad_body(g_rec), *t;
+	T_SHCRECT	r;
+	INT		i, k, n = 0;
+
+	bx_made = TRUE;
+	nbx = 0;
+	if ( g_fig == NULL || body == NULL ) return;
+	if ( g_fig->nsh > bxcap ) {
+		SHBOX	*p = realloc(bx, sizeof(SHBOX) * (size_t)g_fig->nsh);
+
+		if ( p == NULL ) return;
+		bx = p;
+		bxcap = g_fig->nsh;
+	}
+	for ( i = 0; i < g_fig->nsh; i++ ) {
+		CONST T_TVSHAPE	*s = &g_fig->sh[i];
+
+		for ( t = s->node; t != NULL && t->parent != body; t = t->parent ) ;
+		if ( t == NULL ) continue;		/* of no child of the body: an overlay's */
+		shape_rect(s, &bx[n].r);
+		bx[n].top = t;
+		bx[n].own = (BOOL)( t == s->node );
+		bx[n].kind = bx[n].own ? shape_kind(s->kind) : SHC_K_GROUP;
+		n++;
+	}
+	qsort(bx, (size_t)n, sizeof(SHBOX), bx_cmp);
+	/* the shapes of one child made one */
+	for ( i = 0, k = -1; i < n; i++ ) {
+		if ( k >= 0 && bx[k].top == bx[i].top ) {
+			r = bx[i].r;
+			if ( r.left < bx[k].r.left ) bx[k].r.left = r.left;
+			if ( r.top < bx[k].r.top ) bx[k].r.top = r.top;
+			if ( r.right > bx[k].r.right ) bx[k].r.right = r.right;
+			if ( r.bottom > bx[k].r.bottom ) bx[k].r.bottom = r.bottom;
+			if ( bx[i].own && !bx[k].own ) {
+				bx[k].kind = bx[i].kind;
+				bx[k].own = TRUE;
+			}
+		} else {
+			bx[++k] = bx[i];
+		}
+	}
+	nbx = k + 1;
+}
+
+static BOOL shc_box( void *arg, CONST T_TADNODE *nd, UINT *p_kind, T_SHCRECT *box )
+{
+	INT	lo = 0, hi, mid;
+
+	(void)arg;
+	if ( !bx_made ) bx_make();
+	hi = nbx - 1;
+	while ( lo <= hi ) {
+		mid = ( lo + hi ) / 2;
+		if ( (uintptr_t)bx[mid].top == (uintptr_t)nd ) {
+			*p_kind = bx[mid].kind;
+			*box = bx[mid].r;
+			return TRUE;
+		}
+		if ( (uintptr_t)bx[mid].top < (uintptr_t)nd ) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	/* drawn as nothing: the paper, the kinds of line, a pattern defined */
+	*p_kind = SHC_K_SETTING;
+	return FALSE;
+}
+
+static BOOL attr_true( CONST T_TADNODE *nd, CONST char *name )
+{
+	CONST UB	*v = tad_attr(nd, name);
+
+	return (BOOL)( v != NULL && strcmp((CONST char *)v, "true") == 0 );
+}
+
+/* A link's 隠蔽 and its 固定化 or 背景化, as the element's flags */
+static void shc_link_flags( void )
+{
+	CONST T_TADNODE	*body = tad_body(g_rec), *nd;
+	CONST T_SHCELEM	*e;
+	UW		id;
+	UINT		f;
+
+	for ( nd = ( body != NULL ) ? body->first : NULL; nd != NULL; nd = nd->next ) {
+		if ( nd->kind != TAD_ND_ELEM || nd->name == NULL || strcmp((CONST char *)nd->name, "link") != 0 ) continue;
+		id = tv_shc_id(g_tvshc, nd);
+		e = ( id != 0 ) ? shc_welem(g_shc, id) : NULL;
+		if ( e == NULL || e->kind != SHC_K_LINK ) continue;
+		f = 0;
+		if ( attr_true(nd, "hidden") ) f |= SHC_E_HIDDEN;
+		if ( attr_true(nd, "fixed") || attr_true(nd, "background") ) f |= SHC_E_LOCKED;
+		if ( ( e->flags & ( SHC_E_HIDDEN | SHC_E_LOCKED ) ) != f ) (void)shc_set_kind(g_shc, id, e->kind, f);
+	}
+}
+
+static int id_cmp( CONST void *a, CONST void *b )
+{
+	UW	x = *(CONST UW *)a, y = *(CONST UW *)b;
+
+	return ( x < y ) ? -1 : ( x > y ) ? 1 : 0;
+}
+
+/*
+ * The elements of the shapes picked made the ones selected: those no
+ * longer picked let go, the others taken, so that an element whose
+ * selection did not change is not written again
+ */
+static void sel_set( void )
+{
+	UW		*want = NULL, id;
+	INT		i, n = 0, lo, hi, mid;
+	CONST T_SHCELEM	*e;
+	BOOL		in;
+
+	if ( g_npick > 0 && g_fig != NULL ) want = malloc(sizeof(UW) * (size_t)g_fig->nsh);
+	if ( want == NULL && g_npick > 0 ) {
+		/* no room to sort them: every one let go and taken again */
+		shc_sel_none(g_shc);
+		for ( i = 0; g_fig != NULL && i < g_fig->nsh && i < g_maxpick; i++ ) {
+			if ( g_pick[i] != 0 && ( id = tv_shc_id(g_tvshc, g_fig->sh[i].node) ) != 0 ) (void)shc_sel(g_shc, id, TRUE);
+		}
+		return;
+	}
+	for ( i = 0; want != NULL && i < g_fig->nsh && i < g_maxpick; i++ ) {
+		if ( g_pick[i] != 0 && ( id = tv_shc_id(g_tvshc, g_fig->sh[i].node) ) != 0 ) want[n++] = id;
+	}
+	if ( n > 1 ) qsort(want, (size_t)n, sizeof(UW), id_cmp);
+	for ( id = shc_first(g_shc); id != 0; id = shc_next(g_shc, id) ) {
+		e = shc_welem(g_shc, id);
+		if ( e == NULL || ( e->flags & SHC_E_SEL ) == 0 ) continue;
+		in = FALSE;
+		for ( lo = 0, hi = n - 1; lo <= hi && !in; ) {
+			mid = ( lo + hi ) / 2;
+			if ( want[mid] == id ) in = TRUE;
+			else if ( want[mid] < id ) lo = mid + 1;
+			else hi = mid - 1;
+		}
+		if ( !in ) (void)shc_sel(g_shc, id, FALSE);
+	}
+	for ( i = 0; i < n; i++ ) (void)shc_sel(g_shc, want[i], TRUE);
+	free(want);
+}
+
+/* What is picked now, as a sum that changes when a shape is picked or let go */
+static UW pick_sum( INT *p_n )
+{
+	UW	sum = 0;
+	INT	i, n = 0;
+
+	for ( i = 0; g_fig != NULL && i < g_fig->nsh && i < g_maxpick; i++ ) {
+		if ( g_pick[i] == 0 ) continue;
+		sum += ( (UW)i + 1U ) * 2654435761U;
+		n++;
+	}
+	*p_n = n;
+	return sum;
+}
+
+/* How the window shows the figure now, as the content object says it */
+static void view_now( T_SHCVIEW *v )
+{
+	memset(v, 0, sizeof(*v));
+	v->sx = g_sx;
+	v->sy = g_sy;
+	v->num = (UW)g_zoom;
+	v->den = 8;
+	v->w = g_w;
+	v->h = g_h;
+}
+
+/*
+ * ta_shc_sync: the content object made the same as g_rec, what is
+ * picked and the view, within the operation the caller began (ta_shc_op,
+ * ta_save). The children whose generation did not move are not written
+ * again. E_NOMEM: the elements could not be written, and the object
+ * stays as it was, to be written whole the next time; saving then
+ * writes g_rec itself.
+ */
+static ER fig_shc_sync( void )
+{
+	T_SHCVIEW	v;
+	UW		sum;
+	INT		n;
+	BOOL		renew;
+	ER		er;
+
+	if ( g_shc == NULL || g_tvshc == NULL || g_rec == NULL ) return E_NOMEM;
+	renew = shc_due;
+	bx_made = FALSE;
+	er = tv_shc_sync(g_tvshc, g_rec, shc_joins() ? TV_SHC_BOXES : 0, shc_box, NULL);
+	if ( er < E_OK ) return er;
+	shc_due = FALSE;
+	if ( renew ) shc_link_flags();
+	sum = pick_sum(&n);
+	/* a figure read again or undone is written anew, its elements with new IDs: the picks said again */
+	if ( renew || n != shc_pick_n || sum != shc_pick_sum ) {
+		sel_set();
+		shc_pick_sum = sum;
+		shc_pick_n = n;
+	}
+	view_now(&v);
+	if ( !shc_view_set || memcmp(&v, &shc_view_was, sizeof(v)) != 0 ) {
+		shc_set_view(g_shc, &v);
+		shc_view_was = v;
+		shc_view_set = TRUE;
+	}
+	return E_OK;
+}
+
+/* After the notices that came together: one operation, when the record, the picks or the view moved */
+void fg_shc_op( void )
+{
+	T_SHCVIEW	v;
+	UW		sum;
+	INT		n;
+
+	if ( g_shc == NULL || g_tvshc == NULL ) return;
+	sum = pick_sum(&n);
+	view_now(&v);
+	if ( !shc_due && n == shc_pick_n && sum == shc_pick_sum && shc_view_set
+	  && memcmp(&v, &shc_view_was, sizeof(v)) == 0 ) return;
+	(void)ta_shc_op(0);
+}
+
+/*
+ * What other processes ask of the figure (ta_shcq_run, ts/tvapp.h): the
+ * record changed as the figure's own operations change it, kept first
+ * for 取消, and the model made again
+ */
+static ER shcq_ready( void )
+{
+	/* a box takes a link put in, taken out or named, as the person does it there; nothing else */
+	if ( g_fig == NULL || ( fg_cabinet && !ta_shcq_links_only() ) ) return E_OBJ;
+	if ( fg_holding() || fgt_drawing() || fg_text_on() || fg_text_holding() ) return E_BUSY;
+	return E_OK;
+}
+
+static ER shcq_select( CONST T_TADNODE *nd, UINT how )
+{
+	UW	id = ( nd != NULL ) ? tv_shc_id(g_tvshc, nd) : 0;
+	INT	i, n = 0;
+
+	if ( how == SHC_QS_ONLY ) fg_pick_none();
+	if ( id == 0 ) return E_OK;
+	for ( i = 0; i < g_fig->nsh; i++ ) {
+		if ( tv_shc_id(g_tvshc, g_fig->sh[i].node) != id ) continue;
+		n++;
+		if ( how == SHC_QS_OFF ) {
+			if ( g_pick[i] != 0 ) {
+				g_pick[i] = 0;
+				g_npick--;
+			}
+		} else if ( g_pick[i] == 0 ) {
+			fg_pick_add(i);
+		}
+	}
+	fg_sync();
+	g_dirty = TRUE;
+	return ( n > 0 ) ? E_OK : E_NOEXS;
+}
+
+static CONST T_TASHCQ fg_shcq = { shcq_ready, fg_before, fg_after, shcq_select, fg_undo };
+
+/*
+ * The content object made for the window and filled with the figure
+ * (ta_shc_open says it in the window's OB_WR_CONTENT). Without one the
+ * program works as before, and saving writes g_rec itself.
+ */
+static void shc_open_fig( void )
+{
+	ER	er;
+
+	ta_shc_sync = fig_shc_sync;
+	er = ta_shc_open(SHC_C_FIG);
+	if ( er >= E_OK && g_shc != NULL && tv_shc_new(g_shc, &g_tvshc) < E_OK ) g_tvshc = NULL;
+	if ( g_shc == NULL || g_tvshc == NULL ) {
+		note("no content object");
+		return;
+	}
+	ta_shcq_on(&fg_shcq, g_tvshc);
+	shc_due = TRUE;
+	er = ta_shc_op(0);
+	note(( er >= E_OK ) ? "content object shown" : "content object not filled");
+}
+
+/* Before ta_end lets the content object go */
+static void shc_close_fig( void )
+{
+	ta_shc_sync = NULL;
+	if ( g_tvshc != NULL ) tv_shc_free(g_tvshc);
+	g_tvshc = NULL;
+	free(bx);
+	bx = NULL;
+	nbx = bxcap = 0;
+}
+
 /* ---------------------------------------------------------------- the window */
 
 /* 印刷: the figure's record handed to the desktop as a page, on the paper the window shows */
@@ -191,10 +592,22 @@ static void close_asked( void )
 		g_closing = TRUE;		/* the disk of the object went: what changed was handed over */
 		return;
 	}
-	/* the list of the 小物箱 or of 原紙集め: nothing of it is the object's to keep */
-	if ( g_changed && !FG_MADE && ta_save() < E_OK ) {
-		tell("保存できなかったため、ウインドウを閉じませんでした", "メモリやディスクの空きを確かめてから、もう一度閉じてください");
-		return;
+	/*
+	 * the list of the 小物箱 or of 原紙集め: nothing of it is the object's
+	 * to keep. One that cannot be saved is said why; when saving again
+	 * cannot do better (no right to write it), closing again throws the
+	 * changes away, so that the window does not stay for good
+	 */
+	if ( g_changed && !FG_MADE && !g_unsaved_close ) {
+		ER	se = ta_save();
+
+		if ( se < E_OK ) {
+			CONST char	*l1, *l2;
+
+			g_unsaved_close = ta_save_why(se, &l1, &l2);
+			tell(l1, l2);
+			return;
+		}
 	}
 	/* a cabinet's link keeps no view of its own and no zoom, as the desktop's cabinet writes it */
 	if ( fg_cabinet ) ta_link_view_back(g_sx, g_sy, 0, TAD_WRAP_NONE, NULL);
@@ -577,7 +990,6 @@ static void command( CONST char *code, INT index )
 
 static void menu( CONST T_OBNTM *m )
 {
-	TS_UUID		def;
 	T_MNSEL		sel;
 	T_DPRECT	page;
 	ID		mid;
@@ -605,10 +1017,10 @@ static void menu( CONST T_OBNTM *m )
 	}
 	none = (BOOL)( g_npick == 0 );
 	if ( fg_box != NULL && fg_box->menu_def != NULL && fg_box->menu_def[0] == 0 ) return;	/* a tool with no menu */
-	if ( ui_uuid(( fg_box != NULL && fg_box->menu_def != NULL ) ? fg_box->menu_def
-		     : FG_BASECOL ? SYSDEF_MENU_BASECOL : FG_ACCBOX ? SYSDEF_MENU_ACCBOX
-		     : fg_cabinet ? SYSDEF_MENU_CAB : SYSDEF_MENU_FIG, &def) < E_OK
-	  || mn_cre_men(&def, &mid) < E_OK ) return;
+	mid = ui_menu_make(( fg_box != NULL && fg_box->menu_def != NULL ) ? fg_box->menu_def
+			   : FG_BASECOL ? SYSDEF_MENU_BASECOL : FG_ACCBOX ? SYSDEF_MENU_ACCBOX
+			   : fg_cabinet ? SYSDEF_MENU_CAB : SYSDEF_MENU_FIG);
+	if ( mid < E_OK ) return;
 	if ( fg_cabinet ) {
 		/* what the desktop's cabinet greys (cabmenu.c): its undo is never grey */
 		for ( i = 0; i < (INT)( sizeof(cab_on_pick) / sizeof(cab_on_pick[0]) ); i++ ) {
@@ -641,8 +1053,7 @@ static void menu( CONST T_OBNTM *m )
 	note(( i > 0 ) ? "exec menu on" : "exec menu grey");	/* for the tests */
 	if ( fg_box != NULL && fg_box->menu != NULL ) fg_box->menu(mid, g_has_link ? &g_link : NULL);
 	note("menu");
-	chosen = (BOOL)( mn_pop_men(mid, g_kw, m->x, m->y, m->when, &sel) >= E_OK );
-	(void)mn_del_men(mid);
+	chosen = (BOOL)( ui_menu_run(mid, g_kw, m, &sel) >= E_OK );
 	if ( chosen ) {
 		snprintf(s, sizeof(s), "chosen %s", (char *)sel.code);
 		note(s);
@@ -964,7 +1375,10 @@ int main( void )
 	{
 		TS_UUID	cab;
 
-		g_first = (BOOL)( fg_cabinet && fg_box == NULL && ts_str_to_uuid(SYSDEF_CABINET, &cab) >= E_OK
+		/* the person's cabinet, in their own object in USERS; the machine's when USERS gives none */
+		g_first = (BOOL)( fg_cabinet && fg_box == NULL
+				  && ( ob_fnd_usr(USRES_K_CABINET, OB_USR_FIND, &cab) >= E_OK
+				    || ts_str_to_uuid(SYSDEF_CABINET, &cab) >= E_OK )
 				  && memcmp(&cab, &g_obj, sizeof(cab)) == 0 );
 		if ( g_first ) fg_link_going = first_link_going;
 	}
@@ -1002,6 +1416,7 @@ int main( void )
 	ta_paper_open();	/* opened from a link: laid on its bgcol when the figure says no colour of its own */
 	ta_watch(&g_obj);
 	ta_watch_links();
+	shc_open_fig();
 	t4 = ta_now();
 	fg_paint(FALSE);
 	if ( !fg_cabinet ) fgt_show();
@@ -1043,6 +1458,8 @@ int main( void )
 		ta_links_told();		/* what a panel's wait took the notice of is read too */
 		if ( g_move_pending ) held_moved();
 		if ( g_closing ) break;
+		fg_shc_op();		/* what the notices did, one operation of the content object */
+		(void)ta_shcq_run();	/* what other processes asked, each an operation of its own */
 		now = ta_now();
 		damaged = fg_damaged();
 		/*
@@ -1077,6 +1494,7 @@ int main( void )
 		}
 	}
 	fgt_hide();
+	shc_close_fig();
 	ta_end();
 	fg_undo_clear();
 	if ( g_fig != NULL ) tv_fig_free(g_fig);

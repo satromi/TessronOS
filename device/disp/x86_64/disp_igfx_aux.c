@@ -11,7 +11,7 @@
  *	disp_igfx_aux.c (x64 PC)
  *	The DisplayPort AUX channels of Intel's integrated graphics of the
  *	9th generation, by DDI port: native AUX reads and writes of a
- *	receiver's DPCD (docs/tessronos/06-device.md 6.10).
+ *	receiver's DPCD (docs/design/06-device.md 6.10).
  *
  *	Each DDI's AUX channel: A, B, C and D have their own (DP_AUX_CH_CTL at
  *	0x64010 + 0x100 * channel, five data registers after it); DDI E has

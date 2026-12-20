@@ -7,7 +7,8 @@ low 64 bits of the object's UUID):
      84  reference count (32)        88  placement entries (32)
      92  resource entries (32)       96  link entries (32)
     100  the next rid (32)
-    104  made, 112 updated, 120 read: 64 bit ns since 1985-01-01 UTC
+    104  made, 112 updated, 120 read: 64 bit ns since 1985-01-01 UTC,
+         unsigned (all 0 with F_FMT6)
     128  place of the metadata text  160  place of the placement table
     192  place of the resource table 224  place of the link table
     256  which 64 byte units of the inline area are taken (56 bits)
@@ -16,7 +17,22 @@ low 64 bits of the object's UUID):
     288  place of the icon
     320  version 5: the spare place, runs the object owns that no record
          and no management part does (F_SPARE while it is not empty)
+    version 6, with F_FMT6 (352 to 511 all 0 without it):
+    352  the times: made, updated, read, changed (of anything of it),
+         16 bytes each: seconds since 1985-01-01 UTC (64, signed), the
+         nanoseconds (32, below 10^9), 4 bytes 0
+    416  the generation (64): one more each time the block is written
+    424  owner, 440 group (UUIDs), 456 mode (32), 460 which of them hold
+         something (32): all 0 while no bit of 460 is known
+    464  the object's incompatible features (32, I_SPARSE)
+    468  the object's read-only features (32, none known)
+    472  kept, 40 bytes of 0
     512  the inline area, 56 units of 64 bytes
+
+An object block without F_FMT6 on a volume of version 6 is read as
+version 5 wrote it (the change of the attributes taken as the update)
+and written as version 6 the next time it is written. Volumes of
+versions 4 and 5 get no table and no F_FMT6.
 
 The reference count is the number of link table entries of the volume
 that point at the object and are not external, plus the holds.
@@ -62,7 +78,7 @@ from . import head
 from .error import TsfsError
 from .layout import (BLOCK_SIZE, HDR_SIZE, MAGIC_OBJ, MAGIC_TBL, owner_of,
                      V4_EXT_MAX, V4_MAX_LINK, V4_MAX_REC, V4_MAX_RES,
-                     V4_META_MAX)
+                     V4_META_MAX, ns_of_ts, ts_clamp, ts_of_ns)
 
 OB_UUID = 64
 OB_FLAGS = 80
@@ -82,7 +98,33 @@ OB_INLMAP = 256
 OB_PINS = 264
 OB_ICON = 288                           # the icon, a management part like the metadata
 OB_SPARE = 320                          # version 5: the spare place
+OB_TIMES = 352                          # version 6: the table of times
+OB_T_MADE = 0
+OB_T_UPDATED = 16
+OB_T_READ = 32
+OB_T_CHANGED = 48
+OB_T_SIZE = 16
+OB_T_SEC = 0
+OB_T_NSEC = 8
+OB_T_RESV = 12
+OB_GEN = 416
+OB_OWNER = 424
+OB_GROUP = 440
+OB_MODE = 456
+OB_VALID = 460
+OB_INCOMPAT = 464
+OB_ROCOMPAT = 468
+OB_CSUM = 472
+OB_RESV = 480
+OB_V6_FROM = OB_TIMES                   # the fields of version 6, to the end of the head
 OB_INLINE = 512
+
+# Which time (the order of the table)
+TM_MADE = 0
+TM_UPDATED = 1
+TM_READ = 2
+TM_CHANGED = 3
+TM_NAMES = ("made", "updated", "read", "changed")
 
 HEAD_SIZE = 512
 INLINE_BYTES = 3584
@@ -98,6 +140,10 @@ F_ORPHAN = 0x0200
 F_RELINK = 0x0400
 F_TRASH = 0x1000          # a cabinet of 隠れ屑実身 the disk repair made
 F_SPARE = 0x2000          # version 5: the spare place holds runs; on the orphan tree
+F_FMT6 = 0x4000           # version 6: the object block is of version 6
+# kept for later, never set yet: only bytes added at the end, no change
+F_APPEND = 0x0008
+F_IMMUTABLE = 0x0010
 F_DEFAULT = F_EDITABLE | F_DELETABLE | F_READABLE
 
 FORM_NONE = 0
@@ -120,6 +166,16 @@ LK_SIZE = 48
 
 REC_XTAD = 0
 REC_BIN = 1
+
+# The object's own features (OB_INCOMPAT, OB_ROCOMPAT). SPARSE: its
+# records' run trees may leave logical blocks out and have runs whose
+# count has RUN_UNWRITTEN; the check accepts it, nothing here reads or
+# writes such an object
+I_SPARSE = 0x0001
+KNOWN_OBJ_INCOMPAT = 0                  # what this code reads and writes
+CK_OBJ_INCOMPAT = I_SPARSE              # what the check knows the meaning of
+KNOWN_OBJ_ROCOMPAT = 0
+RUN_UNWRITTEN = 1 << 63                 # in the count of a run of a leaf
 
 RID_ICON = 0xFFFFFFFF
 RID_PLACE = 0x80000000
@@ -407,14 +463,20 @@ class ObjectBlock(object):
         self.owner = owner_of(obj_uuid)
         self.hdr = bytearray(hdr) if hdr is not None else bytearray(BLOCK_SIZE)
         self.v5 = vol.sb.v5
+        self.v6 = vol.sb.v6
 
     @classmethod
-    def new(cls, vol, blk, obj_uuid, when=0, flags=F_DEFAULT):
+    def new(cls, vol, blk, obj_uuid, when=(0, 0), flags=F_DEFAULT):
+        """A new object block; `when`, (seconds, nanoseconds), is each of
+        its times."""
         o = cls(vol, blk, obj_uuid)
         o.hdr[OB_UUID:OB_UUID + 16] = obj_uuid.bytes
         o.flags = flags
         o.nextrid = 1
-        o.made = o.updated = o.read = when
+        if o.v6:
+            o.to6()
+        for which in range(4):
+            o.set_time(which, when)
         return o
 
     @classmethod
@@ -431,6 +493,15 @@ class ObjectBlock(object):
         return cls(vol, blk, u, buf)
 
     def store(self):
+        """The block written. On a volume of version 6 it is written as
+        version 6 (to6), its generation one more; one with a read-only
+        feature of its own this code does not know is not written."""
+        if self.v6:
+            self.to6()
+            if self.rocompat & ~KNOWN_OBJ_ROCOMPAT:
+                raise TsfsError("object %s has read-only features 0x%x: not "
+                               "written" % (self.uuid, self.rocompat))
+            self.generation = (self.generation + 1) & 0xFFFFFFFFFFFFFFFF
         buf = head.seal(self.hdr, self.vol.sb.vol_uuid, self.vol.sb.journal_seq,
                         MAGIC_OBJ, self.blk, self.owner)
         self.vol.write_block(self.blk, buf)
@@ -452,12 +523,93 @@ class ObjectBlock(object):
     nres = _u32(OB_NRES)
     nlink = _u32(OB_NLINK)
     nextrid = _u32(OB_NEXTRID)
-    made = _u64(OB_MADE)
-    updated = _u64(OB_UPDATED)
-    read = _u64(OB_READ)
     inlmap = _u64(OB_INLMAP)
     pins = _u32(OB_PINS)
+    generation = _u64(OB_GEN)
+    valid = _u32(OB_VALID)
+    incompat = _u32(OB_INCOMPAT)
+    rocompat = _u32(OB_ROCOMPAT)
     del _u32, _u64
+
+    # ------------------------------------------------------------ times
+
+    @property
+    def is6(self):
+        """Whether the block is of version 6 (F_FMT6)."""
+        return bool(self.flags & F_FMT6)
+
+    @property
+    def sparse(self):
+        """Whether its records' run trees may have holes (I_SPARSE of a
+        block of version 6 on a volume of version 6)."""
+        return self.v6 and self.is6 and bool(self.incompat & I_SPARSE)
+
+    @staticmethod
+    def old_off(which):
+        """Where a time of versions 4 and 5 is; the change of the
+        attributes is the update."""
+        return {TM_MADE: OB_MADE, TM_READ: OB_READ}.get(which, OB_UPDATED)
+
+    def time_raw(self, which):
+        """(seconds, nanoseconds, kept) of a time of the table, as they lie."""
+        off = OB_TIMES + which * OB_T_SIZE
+        sec = struct.unpack_from("<q", self.hdr, off + OB_T_SEC)[0]
+        nsec, resv = struct.unpack_from("<II", self.hdr, off + OB_T_NSEC)
+        return sec, nsec, resv
+
+    def get_time(self, which):
+        """One of the times as (seconds, nanoseconds) since 1985-01-01
+        UTC, from the table of a block of version 6, else from the field
+        of version 5 (the change of the attributes being the update)."""
+        if self.is6:
+            sec, nsec, _resv = self.time_raw(which)
+            return sec, nsec
+        return ts_of_ns(struct.unpack_from("<Q", self.hdr,
+                                           self.old_off(which))[0])
+
+    def _set6(self, which, t):
+        off = OB_TIMES + which * OB_T_SIZE
+        struct.pack_into("<qII", self.hdr, off, t[0], t[1], 0)
+
+    def set_time(self, which, t):
+        """One of the times set, (seconds, nanoseconds): on a volume of
+        version 6 in the table (the block made one of version 6, the time
+        kept within 0001 to 9999), else in the field of version 5 there
+        is for it (none for the change), within what it holds."""
+        sec, nsec = t
+        if self.v6:
+            self.to6()
+            self._set6(which, ts_clamp((sec, nsec)))
+        elif which != TM_CHANGED:
+            ns = min(max(ns_of_ts((sec, nsec)), 0), 0xFFFFFFFFFFFFFFFF)
+            struct.pack_into("<Q", self.hdr, self.old_off(which), ns)
+
+    def times(self):
+        """The four times: made, updated, read, changed."""
+        return [self.get_time(w) for w in range(4)]
+
+    def to6(self):
+        """A block of version 5 made one of version 6 in memory: its three
+        times into the table, the change of the attributes taken as the
+        update, the fields of version 5 and everything from OB_TIMES made
+        0, and F_FMT6. Nothing else of the block moves."""
+        if self.is6:
+            return
+        t = self.times()
+        self.hdr[OB_MADE:OB_META] = bytes(OB_META - OB_MADE)
+        self.hdr[OB_V6_FROM:HEAD_SIZE] = bytes(HEAD_SIZE - OB_V6_FROM)
+        for which in range(4):
+            self._set6(which, t[which])
+        self.flags = self.flags | F_FMT6
+
+    made = property(lambda self: self.get_time(TM_MADE),
+                    lambda self, t: self.set_time(TM_MADE, t))
+    updated = property(lambda self: self.get_time(TM_UPDATED),
+                       lambda self, t: self.set_time(TM_UPDATED, t))
+    read = property(lambda self: self.get_time(TM_READ),
+                    lambda self, t: self.set_time(TM_READ, t))
+    changed = property(lambda self: self.get_time(TM_CHANGED),
+                       lambda self, t: self.set_time(TM_CHANGED, t))
 
     @property
     def refcnt_signed(self):
@@ -535,9 +687,13 @@ class ObjectBlock(object):
             return []
         return self._xt_table(pl.a, "index", check)
 
-    def _treen(self, blk, want_level, nodes, check, depth):
+    def _treen(self, blk, want_level, nodes, check, depth, holes=False):
         """The runs below a node of a run tree, its first logical block
-        and the blocks below it checked against what its parent says."""
+        and the blocks below it checked against what its parent says.
+        With holes (a record of an I_SPARSE object) a child may start
+        past the first block its entry names, and a leaf's counts lose
+        RUN_UNWRITTEN (taken, read as zeros); a child still ends where
+        its entry does."""
         if depth > XN_MAX_LEVEL:
             raise TsfsError("the run tree of %s is deeper than %d levels"
                            % (self.uuid, XN_MAX_LEVEL))
@@ -553,10 +709,22 @@ class ObjectBlock(object):
         if n == 0:
             raise TsfsError("run tree node %d of %s is empty" % (blk, self.uuid))
         if level == 0:
+            if holes:
+                return [(l, p, c & ~RUN_UNWRITTEN) for (l, p, c) in ents]
             return list(ents)
         runs = []
         for (first, child, blocks) in ents:
-            got = self._treen(child, level - 1, nodes, check, depth + 1)
+            got = self._treen(child, level - 1, nodes, check, depth + 1, holes)
+            if holes:
+                end = got[-1][0] + got[-1][2] if got else first
+                if (got and got[0][0] < first) or end != first + blocks:
+                    raise TsfsError("run tree node %d of %s: the child %d holds "
+                                   "blocks %d to %d, the index says %d+%d"
+                                   % (blk, self.uuid, child,
+                                      got[0][0] if got else first, end,
+                                      first, blocks))
+                runs += got
+                continue
             if got and got[0][0] != first:
                 raise TsfsError("run tree node %d of %s: a child %d starts at "
                                "block %d, the index says %d"
@@ -575,10 +743,10 @@ class ObjectBlock(object):
             return 0
         return self._node(pl.a, "node", lambda b, w: None)[1]
 
-    def extents(self, pl, check=None, nodes=None):
+    def extents(self, pl, check=None, nodes=None, holes=False):
         """The runs (first block within the part, block, blocks) of a part
         kept in runs, in order. `nodes`, when given, gets the blocks of
-        the tree."""
+        the tree. `holes`: a run tree may leave blocks out (_treen)."""
         if pl.form == FORM_RUN:
             return [(0, pl.a, pl.b)] if pl.b > 0 else []
         if pl.form == FORM_TREE:
@@ -586,7 +754,7 @@ class ObjectBlock(object):
                 nodes.append(pl.a)
             return self._xt_table(pl.a, "leaf", check)
         if pl.form == FORM_TREEN:
-            return self._treen(pl.a, None, nodes, check, 0)
+            return self._treen(pl.a, None, nodes, check, 0, holes)
         if pl.form != FORM_TREE2:
             return []
         if nodes is not None:

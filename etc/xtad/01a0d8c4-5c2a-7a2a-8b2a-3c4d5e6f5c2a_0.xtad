@@ -1,0 +1,66 @@
+<tad version="1.0" encoding="UTF-8" filename="回覧の受付">
+<document>
+<p>// 回覧の受付</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>お回し「回覧の見本」の最初の手順で動く台本です。回す書類の終わりに</p>
+<p>//<tab/>「回覧の受付: 日時(文字数)」の段落を書き足し、受け付けた日時と文字数を</p>
+<p>//<tab/>手順の結果として返します。結果はお回しのウインドウの記録に残ります。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・「回覧の見本」を開いて〈始める〉を押すと、お回しマネージャがこの台本の</p>
+<p>//<tab/>　関数 accept を動かします。書類は「回覧の見本」の1つ目の仮身です。</p>
+<p>//<tab/>・ほかのお回しで使うときは、そのお回しのウインドウにこの台本の仮身を</p>
+<p>//<tab/>　ドロップし、経路の手順の「fn」を "accept" にします。</p>
+<p>//<tab/>・この台本の仮身を直接ダブルクリックすると、使い方を知らせるだけです。</p>
+<p>//</p>
+<p>// 必要な権限: read、edit(書類がウインドウで開いているとき、その中身に書き足す)</p>
+<p>//<tab/>お回しの手順は、お回しを始めた利用者の権限で、尋ねずに動きます。</p>
+<p>//<tab/>書き換えるのは、お回しが回している書類だけです。書類が開いていれば、</p>
+<p>//<tab/>そのウインドウの中身に段落を足すので、編集中の内容と食い違わず、</p>
+<p>//<tab/>〈取消〉で取り消せます。閉じていれば、書類のレコードに書きます。</p>
+<p></p>
+<p>import { tell } from 'btron:desk';</p>
+<p>import { find } from 'btron:win';</p>
+<p>import { save, saved } from 'btron:route';</p>
+<p></p>
+<p>const pad = (n) =&gt; String(n).padStart(2, '0');</p>
+<p></p>
+<p>export async function accept(doc) {</p>
+<p><tab/>// やり直されたときは、前に書き足した段落を二重に書かない</p>
+<p><tab/>if (saved &amp;&amp; saved.stamped) return saved.result;</p>
+<p><tab/>const now = new Date();</p>
+<p><tab/>const when = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;</p>
+<p><tab/>const xml = doc.read(0);</p>
+<p><tab/>const end = xml.lastIndexOf('&lt;/document&gt;');</p>
+<p><tab/>if (end &lt; 0) throw new TaclError(`「${doc.name}」は文章ではありません`);</p>
+<p><tab/>const letters = xml.slice(0, end).replace(/&lt;[^&gt;]*&gt;/g, '').replace(/\s/g, '');</p>
+<p><tab/>const count = Array.from(letters).length;</p>
+<p><tab/>const line = `&lt;p&gt;回覧の受付: ${when}(${count} 文字)&lt;/p&gt;\n`;</p>
+<p><tab/>try {</p>
+<p><tab/><tab/>doc.write(0, xml.slice(0, end) + line + xml.slice(end));</p>
+<p><tab/>} catch (e) {</p>
+<p><tab/><tab/>// 開いている書類は、ウインドウのプログラムに書き足してもらう</p>
+<p><tab/><tab/>if (!(e instanceof BusyError)) throw e;</p>
+<p><tab/><tab/>const w = await find({ shows: doc });</p>
+<p><tab/><tab/>const c = w === null ? null : w.content();</p>
+<p><tab/><tab/>if (c === null) throw e;</p>
+<p><tab/><tab/>try {</p>
+<p><tab/><tab/><tab/>await c.insert(line.trim());</p>
+<p><tab/><tab/>} finally {</p>
+<p><tab/><tab/><tab/>c.close();</p>
+<p><tab/><tab/>}</p>
+<p><tab/>}</p>
+<p><tab/>const result = { 受付: when, 文字数: count };</p>
+<p><tab/>save({ stamped: true, result });</p>
+<p><tab/>return result;</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>await tell('この台本は、お回し「回覧の見本」の手順で動きます。',</p>
+<p><tab/><tab/>   '「回覧の見本」を開いて〈始める〉を押してください。',</p>
+<p><tab/><tab/>   '書類の終わりに受付の日時を書き足します。');</p>
+<p><tab/>return null;</p>
+<p>}</p>
+</document>
+</tad>

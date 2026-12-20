@@ -2,5 +2,6 @@
 <document>
 <p>ネットワーク設定</p>
 <p>このマシンのネットワークの設定(自ホストの名前とアドレス、DNSサーバ、ドメイン名、ゲートウェイ、サブネットマスク)を見て変える小物。設定はネットワークの設定の実身に書き、すぐに有効になる。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-52b5-71c5-8698-79fc7ff20139" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

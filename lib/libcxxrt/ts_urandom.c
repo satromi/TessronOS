@@ -50,6 +50,9 @@ typedef struct {
 } RND_FSTAT;
 
 IMPORT ER	fs_stat( CONST char *path, RND_FSTAT *st );
+/* A path a restricted process was refused, said on the console (ts_syscalls.c) */
+IMPORT void	ts_sbx_path_refused( const char *what, const char *path, INT er );
+IMPORT void	ts_sbx_path_ends( const char *what, const char *path );
 
 #define RND_IFMT	0xF000
 #define RND_IFCHR	0x2000		/* FS_IFCHR */
@@ -94,6 +97,7 @@ int getentropy( void *buf, size_t len )
 int ts_rnd_open( const char *path )
 {
 	int	i;
+	ER	er;
 
 	RND_FSTAT	f;
 
@@ -101,7 +105,10 @@ int ts_rnd_open( const char *path )
 		return -2;
 	}
 	/* the name as the tree of objects has it: dev's device of characters */
-	if ( fs_stat(path, &f) < 0 || ( f.mode & RND_IFMT ) != RND_IFCHR ) {
+	ts_sbx_path_ends("open", path);
+	er = fs_stat(path, &f);
+	if ( er < 0 ) ts_sbx_path_refused("open", path, er);
+	if ( er < 0 || ( f.mode & RND_IFMT ) != RND_IFCHR ) {
 		errno = ENOENT;
 		return -1;
 	}

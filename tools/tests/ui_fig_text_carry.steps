@@ -4,7 +4,7 @@
 # (its window 100,100 800x600), the text pressed twice to edit it and its letters picked. Then,
 # each from a figure as it was read:
 #   1. 速いドラッグ: pressed on the letters picked, the hand straight out of the window in one
-#      move to 1000,500, onto the document TADjsについて that the desktop opened at the start,
+#      move to 1000,500, onto the document 操作説明 that the desktop opened at the start,
 #      the button let go at once. No move in the window is heard before the hand goes out
 #      (OB_E_LEAVE): the process follows the move out first, so it is a carry and not a click.
 #      The letters go to the document as one line (document: letters dropped) and leave the text.
@@ -19,7 +19,7 @@
 mkbig fig 30 4 1; its box from 210,247 to 330,287 on the screen) is opened with the process,
 # the text pressed twice to edit it and "AB" picked. Then, each from a figure as it was read:
 #   1. 速いドラッグ: pressed on the letters picked, the hand straight out of the window in one
-#      move onto the document TADjsについて that the desktop opened at the start, the button let
+#      move onto the document 操作説明 that the desktop opened at the start, the button let
 #      go at once. No move in the window is heard before the hand goes out (OB_E_LEAVE): the
 #      process follows the move out first, so it is a carry and not a click. The letters go
 #      to the document as one line (document: letters dropped) and leave the text.

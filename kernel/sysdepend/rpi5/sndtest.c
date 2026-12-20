@@ -9,7 +9,7 @@
 
 /*
  *	sndtest.c (Raspberry Pi 5)
- *	Checks on the board of the sound QEMU does not have (docs/tessronos/
+ *	Checks on the board of the sound QEMU does not have (docs/design/
  *	06-device.md 6.5): the I2S's clock and pace, the HDMI sockets, the
  *	USB audio functions, and moving the stream between them.
  *

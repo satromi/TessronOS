@@ -130,7 +130,6 @@ IMPORT void fe_invert( T_FGED *e );
 #define FE_AR_MULTI_V	3
 #define FE_AR_GAP	5		/* 詰める: the room left between two */
 #define FE_AR_ROOM	10		/* between columns, and rows with neither */
-#define FE_AR_COLS_MAX	64
 
 typedef struct {
 	T_DPRECT	r;

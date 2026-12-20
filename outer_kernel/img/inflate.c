@@ -364,7 +364,14 @@ LOCAL ER block_stored( INF *z )
 
 /* ---------------------------------------------------------------- the call */
 
-EXPORT INT ts_inflate( CONST UB *in, SZ in_len, UB *out, SZ out_len )
+/*
+ * The same, and how many bytes of in the stream took (*p_used): where
+ * what follows it begins -- the trailer of a gzip member, and the next
+ * member after it. E_LIMIT when the stream unpacks to more than out_len,
+ * so that the caller may try again with more room up to a bound of its
+ * own; any other fault is E_PAR.
+ */
+EXPORT INT ts_inflate_at( CONST UB *in, SZ in_len, UB *out, SZ out_len, SZ *p_used )
 {
 	INF	z;
 	ER	er = E_OK;
@@ -392,14 +399,24 @@ EXPORT INT ts_inflate( CONST UB *in, SZ in_len, UB *out, SZ out_len )
 		default:	return E_PAR;	/* the reserved kind */
 		}
 		if ( er < E_OK ) {
-			return er;
+			return ( z.over ) ? E_LIMIT : er;
 		}
 		if ( last ) {
 			break;
 		}
 	}
+	if ( p_used != NULL ) {
+		*p_used = z.in_at;		/* the bits left of the last byte are its padding */
+	}
 
 	return (INT)z.out_at;
+}
+
+EXPORT INT ts_inflate( CONST UB *in, SZ in_len, UB *out, SZ out_len )
+{
+	INT	r = ts_inflate_at(in, in_len, out, out_len, NULL);
+
+	return ( r == E_LIMIT ) ? E_PAR : r;
 }
 
 /*

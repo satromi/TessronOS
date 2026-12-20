@@ -9,7 +9,7 @@
 
 /*
  *	ktest_gl.c
- *	The GPU for processes and OpenGL ES (docs/tessronos/13-gpu.md 13.5,
+ *	The GPU for processes and OpenGL ES (docs/design/13-gpu.md 13.5,
  *	13.6), through two programs started as processes:
  *
  *	/boot/GPPROG.ELF (tests/uprog/gpprog.c, always built) reaches SVC
@@ -47,6 +47,7 @@
 #include "../../device/gpu/v3d/v3d.h"
 
 IMPORT UD knl_pf_free_count( INT zone );
+IMPORT UD knl_wm_kept_pages( void );
 #if TS_NETSTACK_NETBSD
 IMPORT UD knl_rump_pages( void );
 #endif
@@ -57,30 +58,41 @@ IMPORT UD knl_rump_pages( void );
 #define GL_TMO		600000		/* ms: softpipe under TCG */
 
 IMPORT BOOL knl_pt_reclaim( void );
+IMPORT UW knl_pt_kernel_tables( void );
 
 /*
- * The free pages, the network stack's own counted as free (its pools grow
- * now and then for nothing the test did), once the page tables taken out
- * of spaces before are given back (knl_pt_reclaim gives them back only
- * when every other processor has been seen past them)
+ * The free pages, once the page tables taken out of spaces before are
+ * given back (knl_pt_reclaim gives them back only when every other
+ * processor has been seen past them), with these counted as free:
+ *   the network stack's own (its pools grow now and then for nothing
+ *   the test did);
+ *   the window layer's kept between screens (the ground, the room of
+ *   the spread: the first screen built makes them, and they stay after
+ *   its windows have gone);
+ *   the page tables of the kernel's space, which it keeps for good: the
+ *   first mapping in a part of its variable area not used before (the
+ *   ground, a window's pixels, a BO mapped) makes one.
  */
 LOCAL UD pages_free( void )
 {
 	INT	i;
-#if TS_NETSTACK_NETBSD
-	UD	r, f;
-#endif
+	UD	k, f, r = 0;
+	UW	t;
 
 	for ( i = 0; i < 50 && knl_pt_reclaim(); i++ ) tk_dly_tsk(20);
-#if TS_NETSTACK_NETBSD
 	do {
+#if TS_NETSTACK_NETBSD
 		r = knl_rump_pages();
-		f = knl_pf_free_count(-1);
-	} while ( knl_rump_pages() != r );
-	return f + r;
-#else
-	return knl_pf_free_count(-1);
 #endif
+		k = knl_wm_kept_pages();
+		t = knl_pt_kernel_tables();
+		f = knl_pf_free_count(-1);
+	} while (
+#if TS_NETSTACK_NETBSD
+		  knl_rump_pages() != r ||
+#endif
+		  knl_wm_kept_pages() != k || knl_pt_kernel_tables() != t );
+	return f + r + k + t;
 }
 
 /*
@@ -100,7 +112,8 @@ LOCAL UD pages_settled( UD before )
 		if ( now == before ) break;
 		tk_dly_tsk(100);
 	}
-	tm_printf((UB*)"  free pages %d -> %d, after %d ms\n", (INT)before, (INT)now, t * 100);
+	tm_printf((UB*)"  free pages %d -> %d, after %d ms (the window layer keeps %d, the kernel's space has %d page tables)\n",
+		  (INT)before, (INT)now, t * 100, (INT)knl_wm_kept_pages(), (INT)knl_pt_kernel_tables());
 	return now;
 }
 
@@ -683,6 +696,9 @@ LOCAL void gl_speed( void )	{ gl_mode("speed"); }
 /* The driver v3d chosen and its screen made, against the DRM shim's pretended V3D */
 LOCAL void gl_v3dpath( void )	{ gl_mode("v3dpath"); }
 
+/* The DRM shim's descriptors and synchronisation objects past their old sizes, up to its range */
+LOCAL void gl_drmfds( void )	{ gl_mode("drmfds"); }
+
 /* A triangle; and the pages of the run all come back */
 LOCAL void gl_tri( void )
 {
@@ -716,5 +732,6 @@ EXPORT void ktest_gl( void )
 	KT_RUN(gl_fbo);
 	KT_RUN(gl_win);
 	KT_RUN(gl_v3dpath);
+	KT_RUN(gl_drmfds);
 	KT_RUN(gl_speed);
 }

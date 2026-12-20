@@ -45,6 +45,7 @@
 #include <ts/sysdef.h>
 #include "obj/obj.h"
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define ID_TRASH	"trash-real-objects"
 #define ID_SEARCH	"real-object-search"
@@ -78,6 +79,7 @@ typedef struct {
 	TS_UUID	ch;
 	UB	*prog;			/* the program's id, whole (Kmalloc) */
 	BOOL	tail;			/* it asked in the form of now: told with a tail */
+	ID	pid;			/* the process that asked */
 } TOLD;
 
 LOCAL TOLD	*told;
@@ -108,7 +110,7 @@ LOCAL ER tool_listen( CONST T_DTREQ *rq, ID asker )
 		TS_UUID	cab;
 		INT	wid;
 
-		if ( ts_str_to_uuid(SYSDEF_CABINET, &cab) < E_OK || ( wid = wm_obj_showing(&cab) ) <= 0
+		if ( !dt_first_obj(&cab) || ( wid = wm_obj_showing(&cab) ) <= 0
 		  || wm_obj_maker(wid) != asker ) {
 			return E_PAR;
 		}
@@ -118,6 +120,7 @@ LOCAL ER tool_listen( CONST T_DTREQ *rq, ID asker )
 	for ( i = 0; i < ntold; i++ ) {
 		if ( ts_uuid_cmp(&told[i].ch, &u) == 0 ) {
 			told[i].tail = dt_rq_tailed();	/* told as it asks now */
+			told[i].pid = asker;
 			return E_OK;
 		}
 	}
@@ -142,6 +145,7 @@ LOCAL ER tool_listen( CONST T_DTREQ *rq, ID asker )
 	told[ntold].ch = u;
 	knl_memcpy(told[ntold].prog, name, nl + 1);
 	told[ntold].tail = dt_rq_tailed();
+	told[ntold].pid = asker;
 	ntold++;
 	return E_OK;
 }
@@ -235,6 +239,54 @@ EXPORT BOOL dt_prog_tell_text( CONST char *prog, UINT how, CONST TS_UUID *into, 
 EXPORT BOOL dt_prog_tell( CONST char *prog, UINT how, CONST TS_UUID *into )
 {
 	return dt_prog_tell_text(prog, how, into, NULL);
+}
+
+/* Every channel the process pid asked to be told on, told how, into the object; FALSE: none heard */
+EXPORT BOOL dt_pid_tell( ID pid, UINT how, CONST TS_UUID *into )
+{
+	T_DTANS	an;
+	INT	i = 0;
+	BOOL	heard = FALSE, gone;
+
+	if ( pid <= 0 ) {
+		return FALSE;
+	}
+	knl_memset(&an, 0, sizeof(an));
+	an.er = E_OK;
+	an.how = how;
+	if ( into != NULL ) an.into = *into;
+	while ( i < ntold ) {
+		if ( told[i].pid != pid ) {
+			i++;
+			continue;
+		}
+		if ( dt_tell_words(&told[i].ch, &an, told[i].tail, NULL, -1, NULL, 0, &gone) >= E_OK ) {
+			heard = TRUE;
+		}
+		if ( gone ) {
+			told_drop(i);
+			continue;
+		}
+		i++;
+	}
+	return heard;
+}
+
+/*
+ * The window that shows obj, 0 none. When it shows it as one of the
+ * other objects it has open (OB_WR_ALSO), not as the one its metadata
+ * names, its program is told which (DT_HOW_AGAIN into obj), so that it
+ * shows that one: the window is the object's as much as a window of its
+ * own would be (design 10.4.11)
+ */
+EXPORT INT dt_obj_showing_tell( CONST TS_UUID *obj )
+{
+	INT	wid = wm_obj_showing(obj);
+
+	if ( wid > 0 && wm_obj_showing_main(obj) != wid ) {
+		(void)dt_pid_tell(wm_obj_maker(wid), DT_HOW_AGAIN, obj);
+	}
+	return wid;
 }
 
 LOCAL BOOL tool_heard( CONST char *prog )
@@ -442,7 +494,7 @@ LOCAL ER wl_req( CONST T_DTREQ *rq, T_DTANS *an, ID asker )
 	if ( ( rq->flags & DT_F_OPEN ) != 0 ) {
 		T_VOBJ	v = { .recno = 0 };
 
-		if ( ( wid = wm_obj_showing(&rq->target) ) > 0 ) {
+		if ( ( wid = dt_obj_showing_tell(&rq->target) ) > 0 ) {
 			wm_raise(wid);
 			(void)wm_focus(wid);
 			wm_update();
@@ -578,7 +630,7 @@ LOCAL ER recount_req( T_DTANS *an )
 	(void)dt_ans_num(an, total);
 	(void)dt_ans_cat(an, (CONST UB *)"\t", 1);
 	(void)dt_ans_num(an, changed);
-	tm_printf((UB *)"desktop: counts made again, %d objects, %d put right\n", total, changed);
+	DLOG(APP, (UB *)"desktop: counts made again, %d objects, %d put right\n", total, changed);
 	return E_OK;
 }
 

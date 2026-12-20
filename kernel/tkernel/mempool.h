@@ -21,20 +21,20 @@
 
 /*
  * Variable size memory pool control block
- *	'areaque' connects memory blocks in address ascending order
- *	'freeque' connects memory blocks in size increasing order
- *
- *  Order of members must not be changed because a part of members
- *  are used with casting to IMACB.
+ *	'imacb' holds the pool's size (memsz) and its two queues:
+ *	areaque connects memory blocks in address ascending order,
+ *	freeque connects memory blocks in size increasing order.
+ *	The functions of memory.c that search and register the free
+ *	areas take it as it is (&mplcb->imacb); it is a member of its
+ *	own type rather than members laid out to match IMACB, whose
+ *	padding differs with the width of a pointer.
  */
 typedef struct memorypool_control_block {
 	QUEUE	wait_queue;	/* Memory pool wait queue */
 	ID	mplid;		/* Variable size memory pool ID */
 	void	*exinf;		/* Extended information */
 	ATR	mplatr;		/* Memory pool attribute */
-	W	mplsz;		/* Whole memory pool size */
-	QUEUE	areaque;	/* Queue connecting all blocks */
-	QUEUE	freeque;	/* Queue connecting free blocks */
+	IMACB	imacb;		/* size of the whole pool, the queues of all and of free blocks */
 	QUEUE	areaque_end;	/* the last element of areaque */
 	void	*mempool;	/* Top address of memory pool */
 #if USE_OBJECT_NAME
@@ -54,10 +54,10 @@ IMPORT QUEUE knl_free_mplcb;	/* FreeQue */
  */
 Inline W knl_MaxFreeSize( MPLCB *mplcb )
 {
-	if ( isQueEmpty(&mplcb->freeque) ) {
+	if ( isQueEmpty(&mplcb->imacb.freeque) ) {
 		return 0;
 	}
-	return FreeSize(mplcb->freeque.prev);
+	return FreeSize(mplcb->imacb.freeque.prev);
 }
 
 /*

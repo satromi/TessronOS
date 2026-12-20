@@ -1,6 +1,6 @@
 
 # make LCD=dpi35: Waveshare の 3.5inch DPI LCD(640×480、RGB666)
-# (docs/tessronos/03-platform.md 3.6.7)。ファームウェアが DPI で画面を出す。値は
+# (docs/design/03-platform.md 3.6.7)。ファームウェアが DPI で画面を出す。値は
 # Waveshare の wiki の Buster の設定のもの(wiki の hdmi_timings は、今のファームウェアで
 # DPI に使う dpi_timings にした)。dtoverlay=dpi18 は Linux のピンの設定なので要らない。
 # DPI は GPIO 0〜9、12〜17、20〜25 を使い、ヘッダの UART0 の GPIO 14、15 もその中に

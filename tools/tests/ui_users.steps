@@ -1,0 +1,78 @@
+# システム環境設定's 〈ユーザ管理〉 (design 8.7.8, 11-desktop.md), for tools/ui_run.py: the person
+# logged in as ui_run starts the machine (ktest, the first user, of the administrators' group)
+# opens the tag as a link whose applist names the page "users" opens it. 〈追加...〉 puts up the desktop's panel, where the name and
+# the first password twice are typed (Tab to the next box, Enter agrees, Enter puts away what
+# the desktop tells); the new person chosen in the list is made an administrator with the switch and taken
+# out again; deleted, the desktop asks first whether what they own goes too, kept unless the switch
+# is on. The last administrator cannot be taken out: the kernel refuses it (E_LIMIT), told in
+# the desktop's panel. The parts stand in the window's work area as the panel's definition
+# places them: the list at 12,64 (a row 17 high, the first at 76), 〈追加...〉 at 520,76,
+# the switch 管理者権限 at 520,125 (turned on or off where it is clicked), 〈削除...〉 at 520,188.
+# A refused switch is set back as the list is read again.
+logmark
+openapp 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42 {"tessronos-sysenv":{"name":"システム環境設定","data":"users"}}
+expectsincein 30 sysenv: page "users"
+expectsincein 30 sysenv: users 1 (administrator 1, 0)
+wait 800
+win システム環境設定
+shot users_tab
+# 追加: the desktop's panel; the name, then the password twice
+logmark
+clickin 520 76 0 システム環境設定
+expectsincein 20 TessronOS desktop: panel up
+text kt7
+key 2b
+text kt7-pw
+key 2b
+text kt7-pw
+wait 300
+shot users_make
+key 28
+expectsincein 60 desktop: 〈ユーザ管理〉: a user made (0)
+expectsincein 20 TessronOS desktop: panel up
+key 28
+expectsincein 20 sysenv: users 2 (administrator 1, 0)
+wait 500
+shot users_made
+# the new person chosen, made an administrator, and taken out again
+clickin 100 93 0 システム環境設定
+wait 300
+logmark
+clickin 520 125 0 システム環境設定
+expectsincein 20 desktop: 〈ユーザ管理〉: administrator given (0)
+expectsincein 20 sysenv: users 2 (administrator 1, 0)
+wait 300
+logmark
+clickin 520 125 0 システム環境設定
+expectsincein 20 desktop: 〈ユーザ管理〉: administrator taken (0)
+expectsincein 20 sysenv: users 2 (administrator 1, 0)
+wait 300
+# deleted, what they own kept (the switch left off)
+logmark
+clickin 520 188 0 システム環境設定
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+shot users_drop
+key 28
+expectsincein 30 desktop: 〈ユーザ管理〉: a user taken away (0)
+expectsince usres: a person taken away: 0 objects of theirs deleted
+expectsincein 20 TessronOS desktop: panel up
+key 28
+expectsincein 20 sysenv: users 1 (administrator 1, 0)
+wait 300
+# the last administrator (ktest, the person here) is not taken out
+clickin 100 76 0 システム環境設定
+wait 300
+logmark
+clickin 520 125 0 システム環境設定
+expectsincein 20 desktop: 〈ユーザ管理〉: administrator taken (-
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+shot users_last
+key 28
+expectsincein 20 sysenv: users 1 (administrator 1, 0)
+wait 300
+shot users_last_back
+absent !OACV!
+absent !EXCEPTION!
+absent !STACK!

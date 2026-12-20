@@ -37,8 +37,8 @@
 #include <ts/part.h>
 #include <ts/conf.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
-#define RES_MAX		32		/* faces, or pictures, in one box */
 
 LOCAL CONST char font_box_id[] = SYSDEF_FONT_BOX;
 LOCAL CONST char wall_box_id[] = SYSDEF_WALL_BOX;
@@ -88,15 +88,37 @@ LOCAL BOOL box_of( CONST char *id, TS_UUID *p_u )
 }
 
 /* What a box links to */
-LOCAL INT box_links( CONST char *id, TS_UUID *ids, INT max )
+/*
+ * Every link of a box, in a table of its own (*p_ids, Kfree it; NULL
+ * when there are none): how many. Asked how many first, then given room
+ * for them, and asked again when more came meanwhile. E_NOMEM: no room.
+ */
+LOCAL INT box_links( CONST char *id, TS_UUID **p_ids )
 {
-	TS_UUID	u;
-	INT	n = 0;
+	TS_UUID	u, *ids;
+	INT	n = 0, all = 0;
 
-	if ( !box_of(id, &u) || ob_lst_lnk(&u, NULL, ids, max, &n) < E_OK ) {
+	*p_ids = NULL;
+	if ( !box_of(id, &u) || ob_lst_lnk(&u, NULL, NULL, 0, &n) < E_OK || n <= 0 ) {
 		return 0;
 	}
-	return ( n > max ) ? max : n;
+	for ( ;; ) {
+		ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)n);
+		if ( ids == NULL ) {
+			return E_NOMEM;
+		}
+		if ( ob_lst_lnk(&u, NULL, ids, n, &all) < E_OK ) {
+			Kfree(ids);
+			return 0;
+		}
+		if ( all <= n ) {
+			break;
+		}
+		Kfree(ids);
+		n = all;
+	}
+	*p_ids = ids;
+	return all;
 }
 
 /* The first of the names that the box has a link of: the one most wanted there is */
@@ -126,13 +148,16 @@ LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
 /* ---------------------------------------------------------------- what a face is registered as */
 
 /*
- * A face object's resource DT_FONT_RES says what each of its faces is
- * registered as: {"faces":[{"index":0,"name":…,"use":…,"family":…,
- * "class":"6050","attr":"0010","base":…}, …]}. A face it does not name
- * is its file's first face (index 0), used, as the file says it is.
+ * What each face of a face object is registered as, in JSON:
+ * [{"index":0,"name":…,"use":…,"family":…,"class":"6050","attr":"0010",
+ * "base":…}, …]. The system's own face objects carry their defaults in
+ * their metadata (tessronos.font.faces, an array of that form); what a
+ * person sets is the object's resource DT_FONT_RES, {"faces":[…]}. A face
+ * is as the metadata says, with what the resource has for the same index
+ * in place of it, member by member: a member the resource leaves out, or
+ * gives as an empty string, keeps the metadata's value. A face neither
+ * names is its file's first face (index 0), used, as the file says it is.
  */
-#define FACE_MAX	8		/* faces of one object kept track of */
-
 typedef struct {
 	INT	index;
 	BOOL	use;
@@ -141,6 +166,19 @@ typedef struct {
 	UB	family[FN_NAME_MAX];
 	UB	base[FN_NAME_MAX];
 } FACESET;
+
+/* The settings of an object's faces, as many as it registers: a table that grows */
+typedef struct {
+	FACESET	*f;
+	INT	n, cap;
+} FACES;
+
+LOCAL void faces_free( FACES *t )
+{
+	if ( t->f != NULL ) Kfree(t->f);
+	t->f = NULL;
+	t->n = t->cap = 0;
+}
 
 /* Four hexadecimal digits, as the settings write them */
 LOCAL UINT hex_of( CONST UB *s )
@@ -175,26 +213,104 @@ LOCAL void face_read( CONST T_JSON *o, FACESET *fs )
 	if ( js_get_str(o, "attr", h, sizeof(h)) > 0 ) fs->attr = hex_of(h);
 }
 
-/* What an object's faces are registered as: how many it says */
-LOCAL INT faces_of( CONST TS_UUID *u, FACESET *fs, INT max )
+/* A string member put over what fs has, when the JSON object has it and it is not empty */
+LOCAL void str_over( CONST T_JSON *o, CONST char *name, UB *to, INT max )
+{
+	UB	t[FN_NAME_MAX];
+
+	if ( js_get_str(o, name, t, sizeof(t)) > 0 ) {
+		knl_memset(to, 0, (SZ)max);
+		knl_memcpy(to, t, (SZ)( ( max < (INT)sizeof(t) ) ? max : (INT)sizeof(t) ));
+		to[max - 1] = 0;
+	}
+}
+
+/* The members a face's JSON object has, put over the settings fs has already */
+LOCAL void face_over( CONST T_JSON *o, FACESET *fs )
+{
+	T_JSON	v;
+	UB	h[16];
+
+	if ( js_get(o, "use", &v) >= E_OK ) fs->use = js_bool(&v, fs->use);
+	str_over(o, "name", fs->name, sizeof(fs->name));
+	str_over(o, "family", fs->family, sizeof(fs->family));
+	str_over(o, "base", fs->base, sizeof(fs->base));
+	if ( js_get_str(o, "class", h, sizeof(h)) > 0 ) fs->cls = hex_of(h);
+	if ( js_get_str(o, "attr", h, sizeof(h)) > 0 ) fs->attr = hex_of(h);
+}
+
+/* Room for one face more in t: FALSE when there is not the memory */
+LOCAL BOOL faces_room( FACES *t )
+{
+	FACESET	*nf;
+	INT	cap;
+
+	if ( t->n < t->cap ) {
+		return TRUE;
+	}
+	cap = ( t->cap > 0 ) ? t->cap * 2 : 8;
+	nf = (FACESET *)Kmalloc(sizeof(FACESET) * (SZ)cap);
+	if ( nf == NULL ) {
+		DLOG(APP, (UB *)"desktop: no memory for the settings of %d faces\n", cap);
+		return FALSE;
+	}
+	if ( t->f != NULL ) {
+		knl_memcpy(nf, t->f, sizeof(FACESET) * (SZ)t->n);
+		Kfree(t->f);
+	}
+	t->f = nf;
+	t->cap = cap;
+	return TRUE;
+}
+
+LOCAL FACESET *face_in( FACES *t, INT index );
+
+/* Each face of a JSON array put over the settings t has for its index */
+LOCAL void faces_over( CONST T_JSON *list, FACES *t )
+{
+	T_JSON	it;
+	FACESET	*f;
+	INT	index;
+
+	for ( it.s = NULL; js_next(list, &it); ) {
+		index = (INT)js_get_num(&it, "index", 0);
+		if ( index < 0 || index >= 64 ) continue;
+		f = face_in(t, index);
+		if ( f == NULL ) break;
+		face_over(&it, f);
+	}
+}
+
+/*
+ * What an object's faces are registered as, every one it says, into t
+ * (empty first): the metadata's defaults, the resource's settings over
+ * them. How many.
+ */
+LOCAL INT faces_of( CONST TS_UUID *u, FACES *t )
 {
 	UB	*raw;
 	SZ	size = 0;
-	T_JSON	root, list, it;
-	INT	n = 0;
+	T_JSON	root, list, v;
 
-	raw = om_obj_res(u, (CONST UB *)DT_FONT_RES, &size);
-	if ( raw == NULL ) {
-		return 0;
-	}
-	if ( js_parse(raw, (INT)size, &root) >= E_OK && js_get(&root, "faces", &list) >= E_OK ) {
-		for ( it.s = NULL; n < max && js_next(&list, &it); ) {
-			face_read(&it, &fs[n]);
-			if ( fs[n].index >= 0 && fs[n].index < 64 ) n++;
+	t->f = NULL;
+	t->n = t->cap = 0;
+	raw = om_obj_meta(u, &size);
+	if ( raw != NULL ) {
+		if ( js_parse(raw, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &v) >= E_OK
+		  && js_get(&v, "font", &list) >= E_OK && js_get(&list, "faces", &v) >= E_OK ) {
+			faces_over(&v, t);
 		}
+		Kfree(raw);
 	}
-	Kfree(raw);
-	return n;
+	size = 0;
+	raw = om_obj_res(u, (CONST UB *)DT_FONT_RES, &size);
+	if ( raw != NULL ) {
+		if ( js_parse(raw, (INT)size, &root) >= E_OK && js_get(&root, "faces", &list) >= E_OK ) {
+			faces_over(&list, t);
+		}
+		Kfree(raw);
+	}
+	return t->n;
 }
 
 /* Bytes added to a buffer, as far as there is room; where it ends */
@@ -281,21 +397,21 @@ LOCAL ER faces_put( CONST TS_UUID *u, CONST FACESET *fs, INT n )
 	return er;
 }
 
-/* The settings of face 'index' among n, added when they are not there; NULL no room */
-LOCAL FACESET *face_in( FACESET *fs, INT *p_n, INT index )
+/* The settings of face 'index' in t, added when they are not there; NULL no memory */
+LOCAL FACESET *face_in( FACES *t, INT index )
 {
 	INT	i;
 
-	for ( i = 0; i < *p_n; i++ ) {
-		if ( fs[i].index == index ) return &fs[i];
+	for ( i = 0; i < t->n; i++ ) {
+		if ( t->f[i].index == index ) return &t->f[i];
 	}
-	if ( *p_n >= FACE_MAX ) {
+	if ( !faces_room(t) ) {
 		return NULL;
 	}
-	knl_memset(&fs[*p_n], 0, sizeof(fs[0]));
-	fs[*p_n].index = index;
-	fs[*p_n].use = TRUE;
-	return &fs[( *p_n )++];
+	knl_memset(&t->f[t->n], 0, sizeof(t->f[0]));
+	t->f[t->n].index = index;
+	t->f[t->n].use = TRUE;
+	return &t->f[t->n++];
 }
 
 /* ---------------------------------------------------------------- the faces opened */
@@ -370,31 +486,31 @@ LOCAL BOOL in_list( CONST TS_UUID *u, CONST TS_UUID *ids, INT n )
  */
 EXPORT INT dt_res_faces( void )
 {
-	TS_UUID	*ids, sys;
+	TS_UUID	*ids = NULL, sys;
+	FACES	ft;
 	FACESET	*fs;
 	ID	fid, pick = 0;
 	INT	n, i, k, nf, opened = 0;
 	BOOL	have_sys, is_sys = FALSE;
 	char	idb[TS_UUID_STRLEN + 1];
 
-	ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * RES_MAX);
-	fs = (FACESET *)Kmalloc(sizeof(FACESET) * FACE_MAX);
-	if ( ids == NULL || fs == NULL ) {
-		if ( ids != NULL ) Kfree(ids);
-		if ( fs != NULL ) Kfree(fs);
-		return 0;
-	}
 	have_sys = knl_conf_link_get(knl_sys_id(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, idb), CF_ROLE_FACE, &sys);
 	if ( !have_sys && box_pick(font_box_id, system_face, &sys) ) {
 		have_sys = TRUE;
 		(void)knl_conf_link_put(knl_sys_id(SYSROLE_CONF_DEV, SYSDEF_CONF_DEV, idb), CF_ROLE_FACE, &sys,
 					"システムの書体：");
 	}
-	n = box_links(font_box_id, ids, RES_MAX);
+	/* every face object the box links to */
+	n = box_links(font_box_id, &ids);
+	if ( n < 0 ) {
+		DLOG(APP, (UB *)"desktop: no memory for the faces of the box: none taken in\n");
+		return 0;
+	}
 	for ( i = 0; i < n; i++ ) {
 		BOOL	this_sys = (BOOL)( have_sys && same_uuid(&ids[i], &sys) );
 
-		nf = faces_of(&ids[i], fs, FACE_MAX);
+		nf = faces_of(&ids[i], &ft);
+		fs = ft.f;
 		for ( k = 0; k < ( ( nf > 0 ) ? nf : 1 ); k++ ) {
 			INT	index = ( nf > 0 ) ? fs[k].index : 0;
 
@@ -414,6 +530,7 @@ EXPORT INT dt_res_faces( void )
 				pick = fid;		/* any face rather than none */
 			}
 		}
+		faces_free(&ft);
 	}
 	/* what has gone from the box is not used any more */
 	for ( k = 0; k < dt_nfaces; k++ ) {
@@ -427,8 +544,7 @@ EXPORT INT dt_res_faces( void )
 			}
 		}
 	}
-	Kfree(fs);
-	Kfree(ids);
+	if ( ids != NULL ) Kfree(ids);
 	if ( pick > 0 && pick != fn_system() ) {
 		fn_set_size(pick, 14);
 		fn_set_system(pick);
@@ -483,9 +599,10 @@ LOCAL ER del_font_obj( CONST TS_UUID *u )
 /* One face's settings, as the request's text says them, into the object's resource */
 LOCAL ER face_set( CONST TS_UUID *u, INT index, CONST UB *text )
 {
-	FACESET	*fs, *f, got;
+	FACES	ft;
+	FACESET	*f, got;
 	T_JSON	o;
-	INT	n, len = 0;
+	INT	len = 0;
 	ER	er;
 
 	while ( text[len] != 0 ) len++;
@@ -497,19 +614,15 @@ LOCAL ER face_set( CONST TS_UUID *u, INT index, CONST UB *text )
 	}
 	face_read(&o, &got);
 	got.index = index;
-	fs = (FACESET *)Kmalloc(sizeof(FACESET) * FACE_MAX);
-	if ( fs == NULL ) {
+	(void)faces_of(u, &ft);
+	f = face_in(&ft, index);
+	if ( f == NULL ) {
+		faces_free(&ft);
 		return E_NOMEM;
 	}
-	n = faces_of(u, fs, FACE_MAX);
-	f = face_in(fs, &n, index);
-	if ( f == NULL ) {
-		Kfree(fs);
-		return E_LIMIT;
-	}
 	*f = got;
-	er = faces_put(u, fs, n);
-	Kfree(fs);
+	er = faces_put(u, ft.f, ft.n);
+	faces_free(&ft);
 	return er;
 }
 
@@ -536,15 +649,16 @@ LOCAL void same_out( CONST TS_UUID *u, ID fid )
 		(void)om_obj_link_del(&box, &gone);
 		faces_off(&gone);
 		(void)del_font_obj(&gone);
-		tm_printf((UB *)"desktop: font replaced\n");
+		DLOG(APP, (UB *)"desktop: font replaced\n");
 	}
 }
 
-/* The settings an object's faces are drawn with now, for a copy to carry */
-LOCAL INT faces_now( CONST TS_UUID *u, FACESET *fs )
+/* The settings an object's faces are drawn with now, for a copy to carry, into t: how many */
+LOCAL INT faces_now( CONST TS_UUID *u, FACES *t )
 {
-	INT	n = faces_of(u, fs, FACE_MAX), k;
+	INT	k;
 
+	(void)faces_of(u, t);
 	for ( k = 0; k < dt_nfaces; k++ ) {
 		T_FNREG	r;
 		FACESET	*f;
@@ -552,7 +666,7 @@ LOCAL INT faces_now( CONST TS_UUID *u, FACESET *fs )
 		if ( !same_uuid(&dt_faces[k].obj, u) || fn_get_reg(dt_faces[k].fid, &r) < E_OK ) {
 			continue;
 		}
-		f = face_in(fs, &n, dt_faces[k].index);
+		f = face_in(t, dt_faces[k].index);
 		if ( f == NULL ) {
 			continue;
 		}
@@ -561,7 +675,7 @@ LOCAL INT faces_now( CONST TS_UUID *u, FACESET *fs )
 		}
 		f->use = (BOOL)( r.use != FN_USE_OFF );
 	}
-	return n;
+	return t->n;
 }
 
 /*
@@ -580,7 +694,6 @@ LOCAL ER font_save( CONST T_DTREQ *rq, T_DTANS *an )
 	T_OBCRE		c;
 	T_WMPANEL	*def;
 	T_WMPART	*pt;
-	FACESET		*fs;
 	TS_UUID		top, nu;
 	UB		name[WM_LABEL_MAX], *own, *lab;	/* name: what the box gives back */
 	CONST UB	*use;
@@ -603,7 +716,7 @@ LOCAL ER font_save( CONST T_DTREQ *rq, T_DTANS *an )
 		}
 	}
 	h = 128 + 26 * m;
-	def = dt_pn_new(w, h);
+	def = dt_pn_new(DT_PNL_FONT, w, h);
 	if ( def == NULL || m == 0 ) {
 		wm_panel_free(def);
 		Kfree(to);
@@ -657,18 +770,18 @@ LOCAL ER font_save( CONST T_DTREQ *rq, T_DTANS *an )
 	c.vol = (CONST char *)to[pick];
 	er = ob_cpy_obj(&rq->target, &c, &nu);
 	if ( er >= E_OK ) {
-		fs = (FACESET *)Kmalloc(sizeof(FACESET) * FACE_MAX);
-		if ( fs != NULL ) {
-			INT	nf = faces_now(&rq->target, fs);
+		{
+			FACES	ft;
+			INT	nf = faces_now(&rq->target, &ft);
 
-			if ( nf > 0 ) (void)faces_put(&nu, fs, nf);
-			Kfree(fs);
+			if ( nf > 0 ) (void)faces_put(&nu, ft.f, nf);
+			faces_free(&ft);
 		}
 		if ( !dt_disk_top((CONST char *)to[pick], &top) || dt_place_in(&top, &nu, use) < E_OK ) {
 			dt_place_on_desktop(&nu, use);
 		}
 		an->into = nu;
-		tm_printf((UB *)"desktop: font saved \"%s\" on %s\n", (CONST char *)use,
+		DLOG(APP, (UB *)"desktop: font saved \"%s\" on %s\n", (CONST char *)use,
 			  (CONST char *)to[pick]);
 	}
 	Kfree(to);
@@ -772,7 +885,7 @@ EXPORT ER dt_font_req( CONST T_DTREQ *rq, T_DTANS *an )
 			(void)dt_res_faces();
 		}
 		an->into = u;
-		tm_printf((UB *)"desktop: font registered \"%s\"%s\n", (CONST char *)rn,
+		DLOG(APP, (UB *)"desktop: font registered \"%s\"%s\n", (CONST char *)rn,
 			  ( ( rq->flags & DT_F_FONT_UPDATE ) != 0 ) ? " (update)" : "");
 		Kfree(rn);
 		break;
@@ -783,26 +896,22 @@ EXPORT ER dt_font_req( CONST T_DTREQ *rq, T_DTANS *an )
 		break;
 	case DT_RQ_FONT_USE:
 	{
-		FACESET	*fs, *f;
-		INT	n;
+		FACES	ft;
+		FACESET	*f;
 
 		if ( ( rq->flags & DT_F_FONT_OFF ) != 0 && system_obj(&sysu) && same_uuid(&sysu, &rq->target)
 		  && index == 0 ) {
 			return E_RONLY;
 		}
-		fs = (FACESET *)Kmalloc(sizeof(FACESET) * FACE_MAX);
-		if ( fs == NULL ) {
-			return E_NOMEM;
-		}
-		n = faces_of(&rq->target, fs, FACE_MAX);
-		f = face_in(fs, &n, index);
+		(void)faces_of(&rq->target, &ft);
+		f = face_in(&ft, index);
 		if ( f != NULL ) {
 			f->use = (BOOL)( ( rq->flags & DT_F_FONT_OFF ) == 0 );
-			er = faces_put(&rq->target, fs, n);
+			er = faces_put(&rq->target, ft.f, ft.n);
 		} else {
-			er = E_LIMIT;
+			er = E_NOMEM;
 		}
-		Kfree(fs);
+		faces_free(&ft);
 		if ( er >= E_OK ) (void)dt_res_faces();
 		break;
 	}
@@ -815,7 +924,7 @@ EXPORT ER dt_font_req( CONST T_DTREQ *rq, T_DTANS *an )
 			faces_off(&rq->target);
 			er = del_font_obj(&rq->target);
 			(void)dt_res_faces();
-			tm_printf((UB *)"desktop: font deleted (%d)\n", (INT)er);
+			DLOG(APP, (UB *)"desktop: font deleted (%d)\n", (INT)er);
 		}
 		break;
 	case DT_RQ_FONT_SAVE:

@@ -1,0 +1,32 @@
+# ユーザ環境設定's キー操作: トレーの段の数 (design 10.9, 11.6), for tools/ui_run.py with the kernel of
+# make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 build. The number box is
+# the system's part (<number>); what is typed in is the tray's once no digit has come for 0.8 s (wm_set_look, LK_TRAY_LVL), and
+# 元に戻して終了 puts back the ten it had. The window is at 180,90: the number box at 400,445; Ctrl+E
+# closes, and 元に戻して終了 of the question that comes is at 658,440.
+openapp 01a0d8c4-52b7-7c63-8e83-4f9a012c3d53 {"tessronos-userenv":{"data":"editkeys"}}
+expect userenv: page "editkeys"
+wait 1200
+win ユーザ環境設定
+shot ue_tray_before
+logmark
+click 400 445
+wait 200
+key 2a
+wait 150
+key 2a
+wait 150
+key 2a
+wait 150
+text 20
+key 28
+expectsince tray: 20 levels kept
+wait 300
+shot ue_tray_20
+logmark
+key 08 01
+wait 800
+shot ue_tray_ask
+click 658 440
+expectsince tray: 10 levels kept
+wait 500
+absent !OACV!

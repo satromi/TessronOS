@@ -30,7 +30,7 @@
  *	another interface of the same device was put into the boot protocol;
  *	or its reports show it, the boot protocol's three bytes, or those
  *	padded with zeros to the length of the descriptor's report. It is
- *	then read as the boot protocol's mouse, and the console says why.
+ *	then read as the boot protocol's mouse, and the log (DLOG USB) says why.
  *
  *	A pen or a touch screen (the digitizer page) says it touches with
  *	Tip Switch rather than a button. A touch screen's report carries
@@ -82,6 +82,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/hid.h>
 #include <ts/keymap.h>
 #include <ts/disp.h>
@@ -99,7 +100,7 @@
 #define HID_ITEMS_MAX	1024		/* fields of one Input item looked at */
 #define HID_BITS_MAX	0x10000		/* Report Size and Count taken at most */
 #define HID_PUSH_MAX	4		/* global states a descriptor may push */
-#define HID_SHOW_REPORTS 12		/* a pointer's first reports shown on the console */
+#define HID_SHOW_REPORTS 12		/* a pointer's first reports shown in the log (DLOG USB) */
 #define HID_SHOW_DG	64		/* and a pen's or a touch screen's */
 #define HID_TAP		256		/* events kept for those who look */
 #define HID_BOOT_VOTES	3		/* padded boot reports that decide it is one */
@@ -126,7 +127,7 @@
 #define USAGE_PAGE_KEYBOARD	0x07
 #define USAGE_PAGE_LED		0x08
 
-/* The applications a descriptor's collections are named by, for the console */
+/* The applications a descriptor's collections are named by, for the log (DLOG USB) */
 #define APP_POINTER		0x10001
 #define APP_MOUSE		0x10002
 #define APP_KEYBOARD		0x10006
@@ -262,7 +263,7 @@ typedef struct {
 	INT	rid, off, size, count;
 	INT	lmin, lmax;
 	BOOL	range;
-	UW	umin;
+	UW	umin, umax;
 	INT	nus;
 	UW	us[16];
 } CCARRAY;
@@ -311,6 +312,7 @@ typedef struct HIDDEV HIDDEV;
 
 struct HIDDEV {
 	BOOL	used;
+	BOOL	taken;		/* given to an interface being set up, not used yet (hid_take) */
 	UINT	id;		/* the interface's number while it is there, from 1 */
 	UD	reports;	/* reports taken off it */
 	USBDEV	*dev;
@@ -378,16 +380,44 @@ LOCAL UB		hid_tch[HID_RING];	/* TCH_*: a touch screen's, shaped as touches are *
 LOCAL INT		hid_px[HID_RING];	/* and its view pixels in 100 mm of that screen (touch_px) */
 LOCAL UINT		hid_head = 0, hid_tail = 0;
 LOCAL ID		hid_mtxid = 0;
+
 /*
- * What the reader waits on: one event flag for both reasons it wakes, so
- * one wait sees either. The events themselves are counted by the ring
- * under hid_mtxid alone; the bits only say "look again", and are cleared
- * by the wait that sees them (TWF_BITCLR), so a bit set before the wait
- * is not lost and one already looked at does not keep it awake.
+ * The devices' entries and what their reports change -- the keys held,
+ * the pointer, the touches -- under a lock of the input layer's own
+ * (hid_dev_mtx, a mutex with priority inheritance): the USB streams'
+ * reports, the keyboards and pointers that come another way (the PC's
+ * i8042, HID over I2C, a touch screen on I2C, a Bluetooth device) and
+ * what is put in (knl_hid_inject) take it, and none of them the USB
+ * manager's lock, so that a USB device slow to answer does not hold up
+ * the keyboard on another bus. It is taken after the USB manager's when
+ * both are (a USB stream's report), never the other way round, and is
+ * not held across a transfer. Its holding is counted as one of the
+ * kernel's locks of the task (knl_klock_hold).
+ */
+LOCAL ID		hid_dev_mtx = 0;
+
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
+
+LOCAL void dlock( void )
+{
+	(void)tk_loc_mtx(hid_dev_mtx, TMO_FEVR);
+	knl_klock_hold(1);
+}
+
+LOCAL void dunlock( void )
+{
+	knl_klock_hold(-1);
+	(void)tk_unl_mtx(hid_dev_mtx);
+}
+/*
+ * What the reader waits on: one event flag, set when an event is put in
+ * the ring. The events themselves are counted by the ring under
+ * hid_mtxid alone; the bit only says "look again", and is cleared by the
+ * wait that sees it (TWF_BITCLR), so a bit set before the wait is not
+ * lost and one already looked at does not keep it awake.
  */
 LOCAL ID		hid_flgid = 0;
 #define HID_FLG_REPORT	0x01U		/* an event put in the ring */
-#define HID_FLG_WAKE	0x02U		/* ts_hid_wake: the reader to return */
 
 LOCAL INT		ptr_x = 0, ptr_y = 0;
 LOCAL UINT		ptr_buttons = 0;
@@ -777,7 +807,7 @@ LOCAL INT get_field( CONST UB *r, INT len, CONST HIDFIELD *f )
 	for ( i = 0; i < f->size; i++ ) {
 		INT	bit = f->off + i;
 
-		if ( (bit >> 3) >= len ) {
+		if ( bit < 0 || (bit >> 3) >= len ) {
 			break;
 		}
 		if ( (r[bit >> 3] & (1 << (bit & 7))) != 0 ) {
@@ -920,7 +950,7 @@ LOCAL BOOL boot_padded( HIDDEV *d, CONST UB *r, INT len )
 	}
 	boot_mouse(d);
 	d->boot = TRUE;
-	USB_LOG("usb: hid: %d sends the boot protocol's reports padded to %d bytes "
+	DLOG(USB, (UB *)"usb: hid: %d sends the boot protocol's reports padded to %d bytes "
 		"(%d moves wider than a byte, report %d): read as those\n",
 		(INT)d->id, len, d->votes, (INT)d->reports);
 
@@ -936,7 +966,7 @@ LOCAL BOOL ptr_decode( HIDDEV *d, CONST UB *r, INT len, PTRIN *o )
 	if ( boot_shaped(d, r, len) ) {
 		boot_mouse(d);
 		d->boot = TRUE;
-		USB_LOG("usb: hid: %d sends the boot protocol's reports: read as those\n", (INT)d->id);
+		DLOG(USB, (UB *)"usb: hid: %d sends the boot protocol's reports: read as those\n", (INT)d->id);
 	}
 	held = boot_padded(d, r, len);
 	if ( d->report_id != 0 ) {
@@ -1156,6 +1186,56 @@ LOCAL void cc_note( UINT *now, INT *p_n, UINT key )
 
 LOCAL INT get_field( CONST UB *r, INT len, CONST HIDFIELD *f );
 
+/*
+ * The usage a value of an array names, FALSE for none. The value's
+ * place among the usages is taken as a 64-bit difference from Logical
+ * Minimum, so that a descriptor's extreme minimum (-2^31) cannot make
+ * it negative, and it must fall inside the usages the array lists.
+ */
+LOCAL BOOL arr_usage( CONST CCARRAY *a, INT v, UW *p_u )
+{
+	D	at;
+
+	if ( v < a->lmin || v > a->lmax ) {
+		return FALSE;
+	}
+	at = (D)v - (D)a->lmin;
+	if ( a->range ) {
+		if ( a->umax < a->umin || at > (D)( a->umax - a->umin ) ) return FALSE;
+		*p_u = a->umin + (UW)at;
+		return TRUE;
+	}
+	if ( at >= (D)a->nus ) {
+		return FALSE;
+	}
+	*p_u = a->us[at];
+	return TRUE;
+}
+
+#ifdef USE_KTEST
+/*
+ * For the tests: the usage value v names in an array of Logical Minimum
+ * lmin to Maximum lmax, its usages umin to umax (range) or the nus
+ * usages umin, umin + 1, ...; -1 for none.
+ */
+EXPORT D knl_hid_arr_usage( INT lmin, INT lmax, BOOL range, UW umin, UW umax, INT nus, INT v )
+{
+	CCARRAY	a;
+	UW	u = 0;
+	INT	i;
+
+	knl_memset(&a, 0, sizeof(a));
+	a.lmin = lmin;
+	a.lmax = lmax;
+	a.range = range;
+	a.umin = umin;
+	a.umax = umax;
+	a.nus = ( nus < 0 ) ? 0 : ( nus > 16 ) ? 16 : nus;
+	for ( i = 0; i < a.nus; i++ ) a.us[i] = umin + (UW)i;
+	return arr_usage(&a, v, &u) ? (D)u : -1;
+}
+#endif
+
 /* The keys down in a report of ID rid, r being what comes after the ID */
 LOCAL INT cc_scan( CONST HIDCC *c, INT rid, CONST UB *r, INT len, UINT *now )
 {
@@ -1178,19 +1258,12 @@ LOCAL INT cc_scan( CONST HIDCC *c, INT rid, CONST UB *r, INT len, UINT *now )
 		f.size = a->size;
 		f.sgn = ( a->lmin < 0 );
 		for ( k = 0; k < a->count; k++ ) {
-			INT	v;
+			UW	u;
 
 			f.off = a->off + k * a->size;
-			v = get_field(r, len, &f);
-			if ( v < a->lmin || v > a->lmax ) {
-				continue;	/* out of range: no key in this place */
-			}
-			v -= a->lmin;
-			if ( a->range ) {
-				cc_note(now, &n, cc_key(a->umin + (UW)v));
-			} else if ( v < a->nus ) {
-				cc_note(now, &n, cc_key(a->us[v]));
-			}
+			if ( arr_usage(a, get_field(r, len, &f), &u) ) {
+				cc_note(now, &n, cc_key(u));
+			}		/* else out of range: no key in this place */
 		}
 	}
 	return n;
@@ -1338,19 +1411,12 @@ LOCAL BOOL kb_report( HIDDEV *d, CONST UB *r, INT len )
 		f.size = a->size;
 		f.sgn = ( a->lmin < 0 );
 		for ( k = 0; k < a->count; k++ ) {
-			INT	v;
+			UW	u;
 
 			f.off = a->off + k * a->size;
-			v = get_field(r, len, &f);
-			if ( v < a->lmin || v > a->lmax ) {
-				continue;	/* out of range: no key in this place */
-			}
-			v -= a->lmin;
-			if ( a->range ) {
-				jam = kb_usage(a->umin + (UW)v, &mods, keys, &n) || jam;
-			} else if ( v < a->nus ) {
-				jam = kb_usage(a->us[v], &mods, keys, &n) || jam;
-			}
+			if ( arr_usage(a, get_field(r, len, &f), &u) ) {
+				jam = kb_usage(u, &mods, keys, &n) || jam;
+			}		/* else out of range: no key in this place */
 		}
 		f.sgn = FALSE;
 	}
@@ -1528,7 +1594,7 @@ LOCAL void dg_touch_out( HIDDEV *d, DGAPP *a, BOOL on, INT rx, INT ry, UB tch )
 	}
 	if ( a->shown < HID_SHOW_REPORTS && ( on != ( d->buttons != 0 ) ) ) {
 		a->shown++;
-		USB_LOG("usb: hid: %d touch: %s, contact %d at %d,%d (%d,%d on the screen)\n",
+		DLOG(USB, (UB *)"usb: hid: %d touch: %s, contact %d at %d,%d (%d,%d on the screen)\n",
 			(INT)d->id, on ? "down" : ( tch == TCH_CANCEL ? "gone, not a touch"
 						 : tch == TCH_MULTI ? "cut, another finger" : "up" ),
 			a->prim, rx, ry, ptr_x, ptr_y);
@@ -2097,6 +2163,7 @@ LOCAL INT hid_parse( CONST UB *dsc, INT n, HIDPARSE *ps )
 					ka->lmax = g.lmax;
 					ka->range = range;
 					ka->umin = umin;
+					ka->umax = umax;
 					ka->nus = nus;
 					for ( m = 0; m < nus; m++ ) ka->us[m] = usages[m];
 				}
@@ -2129,6 +2196,7 @@ LOCAL INT hid_parse( CONST UB *dsc, INT n, HIDPARSE *ps )
 					ca->lmax = g.lmax;
 					ca->range = range;
 					ca->umin = umin;
+					ca->umax = umax;
 					ca->nus = nus;
 					for ( m = 0; m < nus; m++ ) ca->us[m] = usages[m];
 				}
@@ -2457,35 +2525,36 @@ LOCAL INT dg_mode_report( HIDPARSE *ps, UB *buf, INT max, INT *p_rid )
 	return len;
 }
 
-/* A descriptor shown on the console, sixteen bytes a line, to tell later what the device declares */
+/* A descriptor shown in the log (DLOG USB), sixteen bytes a line, to tell later what the device declares */
 LOCAL void show_desc( INT ifno, CONST UB *rd, INT n )
 {
 	char	line[8 + 3 * 16 + 8];
 	INT	i, k, m;
 
-	USB_LOG("usb: hid: interface %d report descriptor, %d bytes:\n", ifno, n);
+	if ( !DLOG_ON(USB) ) return;
+	DLOG(USB, (UB *)"usb: hid: interface %d report descriptor, %d bytes:\n", ifno, n);
 	for ( i = 0; i < n; i += 16 ) {
 		m = tm_sprintf((UB *)line, (UB *)"  %04x:", i);
 		for ( k = i; k < n && k < i + 16; k++ ) {
 			m += tm_sprintf((UB *)line + m, (UB *)" %02x", (INT)rd[k]);
 		}
-		USB_LOG("%s\n", line);
+		DLOG(USB, (UB *)"%s\n", line);
 	}
 }
 
-/* Where a pen's or a touch screen's report says what, for the console */
+/* Where a pen's or a touch screen's report says what, for the log (DLOG USB) */
 LOCAL void show_dg( CONST HIDDEV *h, CONST HIDPARSE *ps )
 {
 	INT	k, i;
 
 	for ( i = 0; i < ps->napps; i++ ) {
-		USB_LOG("usb: hid: interface %d application %d: usage %x\n", (INT)h->ifno, i, (INT)ps->apps[i]);
+		DLOG(USB, (UB *)"usb: hid: interface %d application %d: usage %x\n", (INT)h->ifno, i, (INT)ps->apps[i]);
 	}
 	for ( k = 0; h->dg != NULL && k < h->dg->n; k++ ) {
 		CONST DGAPP	*a = &h->dg->a[k];
 		CONST DGSLOT	*s = &a->s[0];
 
-		USB_LOG("usb: hid: interface %d %s, report id %d, %d contacts a report; contact 0: tip bit %d, "
+		DLOG(USB, (UB *)"usb: hid: interface %d %s, report id %d, %d contacts a report; contact 0: tip bit %d, "
 			"in range bit %d, confidence bit %d, id bit %d size %d, x bit %d size %d range %d..%d, "
 			"y bit %d size %d range %d..%d; count bit %d size %d; barrel bit %d, eraser bit %d, invert bit %d\n",
 			(INT)h->ifno, a->kind == DGK_PEN ? "pen" : "touch screen", a->rid, a->nslot,
@@ -2498,7 +2567,7 @@ LOCAL void show_dg( CONST HIDDEV *h, CONST HIDPARSE *ps )
 	}
 }
 
-/* An application collection's usage as a word, for the console */
+/* An application collection's usage as a word, for the log (DLOG USB) */
 LOCAL CONST char *app_name( UW u )
 {
 	switch ( u ) {
@@ -2527,6 +2596,7 @@ LOCAL void show_roles( CONST HIDDEV *h, CONST HIDPARSE *ps, CONST HIDKB *kbs, IN
 	char	line[96 * 8 + 48];
 	INT	i, k, m;
 
+	if ( !DLOG_ON(USB) ) return;
 	m = tm_sprintf((UB *)line, (UB *)"usb: hid: interface %d roles:", (INT)h->ifno);
 	for ( i = 0; i < ps->napps; i++ ) {
 		CONST char	*nm = app_name(ps->apps[i]);
@@ -2568,7 +2638,7 @@ LOCAL void show_roles( CONST HIDDEV *h, CONST HIDPARSE *ps, CONST HIDKB *kbs, IN
 			break;
 		}
 	}
-	USB_LOG("%s\n", line);
+	DLOG(USB, (UB *)"%s\n", line);
 }
 
 /*
@@ -2660,7 +2730,7 @@ LOCAL BOOL hid_read_desc( HIDDEV *h, CONST UB *rd, INT n, BOOL wacom, UB *mode, 
 		if ( cc->nvar + cc->narr > 0 ) {
 			INT	m = 0;
 
-			USB_LOG("usb: hid: interface %d consumer keys: %d a bit each, %d arrays%s\n",
+			DLOG(USB, (UB *)"usb: hid: interface %d consumer keys: %d a bit each, %d arrays%s\n",
 				h->ifno, cc->nvar, cc->narr, found ? "" : ", and nothing else");
 			h->keys_only = !ptr;
 			for ( k = 0; k < cc->nvar; k++ ) {
@@ -2841,7 +2911,7 @@ EXPORT BOOL knl_hid_probe_dg( CONST UB *dsc, INT n, BOOL wacom, INT *info, UB *m
 /* ---------------------------------------------------------------- streams */
 
 /*
- * A pointer's first reports as they came, for the console; a pen's or a
+ * A pointer's first reports as they came, for the log (DLOG USB); a pen's or a
  * touch screen's whole, and more of them, so that one touch, one hold
  * and one stroke can be read back.
  */
@@ -2850,14 +2920,14 @@ LOCAL void show_report( CONST HIDDEV *d, CONST UB *r, INT len )
 	char	line[3 * HID_REPORT_MAX + 48];
 	INT	k, m, most = ( d->dg != NULL ) ? HID_REPORT_MAX : 24;
 
-	if ( d->is_kbd || d->reports >= (UD)( d->dg != NULL ? HID_SHOW_DG : HID_SHOW_REPORTS ) ) {
+	if ( !DLOG_ON(USB) || d->is_kbd || d->reports >= (UD)( d->dg != NULL ? HID_SHOW_DG : HID_SHOW_REPORTS ) ) {
 		return;
 	}
 	m = tm_sprintf((UB *)line, (UB *)"usb: hid: %d report %d:", (INT)d->id, (INT)d->reports + 1);
 	for ( k = 0; k < len && k < most; k++ ) {
 		m += tm_sprintf((UB *)line + m, (UB *)" %02x", (INT)r[k]);
 	}
-	USB_LOG("%s\n", line);
+	DLOG(USB, (UB *)"%s\n", line);
 }
 
 LOCAL void hid_xfer( void *ctx, DMABUF *b, INT off, INT len, INT err )
@@ -2873,22 +2943,26 @@ LOCAL void hid_xfer( void *ctx, DMABUF *b, INT off, INT len, INT err )
 	}
 	knl_memset(r, 0, sizeof(r));
 	knl_dmabuf_read(b, off, r, len);
-	show_report(d, r, len);
-	if ( d->is_kbd ) {
-		kbd_report(d, r);
-	} else {
-		hid_route(d, r, len);
+	dlock();
+	if ( d->used ) {
+		show_report(d, r, len);
+		if ( d->is_kbd ) {
+			kbd_report(d, r);
+		} else {
+			hid_route(d, r, len);
+		}
+		/* counted once its events are out: whoever sees the count finds them there */
+		hid_count.reports++;
+		d->reports++;
 	}
-	/* counted once its events are out: whoever sees the count finds them there */
-	hid_count.reports++;
-	d->reports++;
+	dunlock();
 }
 
 /*
  * Keyboards and pointers that come another way than USB (the PC's
  * i8042, HID over I2C, a touch screen's controller on I2C): a slot of
- * their own, fed reports as a USB interface's are, by the caller
- * holding the USB manager's lock as the USB streams do. A keyboard's report is the boot protocol's eight
+ * their own, fed reports as a USB interface's are, under the input
+ * layer's lock (dlock), which these take themselves. A keyboard's report is the boot protocol's eight
  * bytes; a pointer's as its report descriptor rd says (NULL: the boot
  * protocol's mouse). Answers the slot's handle (from 1), or an error.
  */
@@ -2896,10 +2970,13 @@ LOCAL HIDDEV *hid_slot( void );
 
 LOCAL INT ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name, UB *mode, INT *p_mlen, INT *p_mrid )
 {
-	HIDDEV	*h = hid_slot();
+	HIDDEV	*h;
 	INT	i;
 
+	dlock();
+	h = hid_slot();
 	if ( h == NULL ) {
+		dunlock();
 		return E_NOMEM;
 	}
 	i = h->slot;
@@ -2920,7 +2997,9 @@ LOCAL INT ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name, UB *mod
 	} else {
 		hid_count.pointers++;
 	}
-	return h->slot + 1;
+	i = h->slot + 1;
+	dunlock();
+	return i;
 }
 
 EXPORT INT knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name )
@@ -2954,8 +3033,10 @@ EXPORT void knl_hid_ext_detach( INT hd )
 	if ( hd < 1 || hd > HID_N ) {
 		return;
 	}
+	dlock();
 	d = HID_AT(hd - 1);
 	if ( !d->used || d->dev != NULL ) {
+		dunlock();
 		return;
 	}
 	cc_let_go(d);
@@ -2981,6 +3062,7 @@ EXPORT void knl_hid_ext_detach( INT hd )
 	}
 	d->used = FALSE;
 	dg_forget(d);
+	dunlock();
 }
 
 /* The name of a device that is not on USB, by its id (T_HIDINFO.id); FALSE when it is on USB */
@@ -3002,25 +3084,26 @@ EXPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len )
 {
 	HIDDEV	*d;
 
-	if ( hd < 1 || hd > HID_N ) {
+	if ( hd < 1 || hd > HID_N || len <= 0 ) {
 		return;
 	}
+	dlock();
 	d = HID_AT(hd - 1);
-	if ( !d->used || d->dev != NULL || len <= 0 ) {
-		return;
-	}
-	show_report(d, r, len);
-	if ( d->is_kbd ) {
-		UB	k[8];
+	if ( d->used && d->dev == NULL ) {
+		show_report(d, r, len);
+		if ( d->is_kbd ) {
+			UB	k[8];
 
-		knl_memset(k, 0, sizeof(k));
-		knl_memcpy(k, r, ( len < 8 ) ? len : 8);
-		kbd_report(d, k);
-	} else {
-		ptr_report(d, r, len);
+			knl_memset(k, 0, sizeof(k));
+			knl_memcpy(k, r, ( len < 8 ) ? len : 8);
+			kbd_report(d, k);
+		} else {
+			ptr_report(d, r, len);
+		}
+		hid_count.reports++;
+		d->reports++;
 	}
-	hid_count.reports++;
-	d->reports++;
+	dunlock();
 }
 
 /*
@@ -3032,7 +3115,7 @@ EXPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len )
  * touch screen's frame are (dg_contact, dg_frame): the first finger is
  * the pointer and its main button, its touch shaped into a click, a
  * drag or a hold (touch_shape). A place runs 0..xmax and 0..ymax across
- * the screen. The caller holds the USB manager's lock, as for
+ * the screen. The input layer's lock is taken here, as by
  * knl_hid_ext_report. Answers the handle (from 1), or an error.
  */
 EXPORT INT knl_hid_mt_attach( CONST UB *name, INT xmax, INT ymax )
@@ -3049,8 +3132,10 @@ EXPORT INT knl_hid_mt_attach( CONST UB *name, INT xmax, INT ymax )
 	if ( dg == NULL ) {
 		return E_NOMEM;
 	}
+	dlock();
 	h = hid_slot();
 	if ( h == NULL ) {
+		dunlock();
 		Kfree(dg);
 		return E_NOMEM;
 	}
@@ -3075,7 +3160,9 @@ EXPORT INT knl_hid_mt_attach( CONST UB *name, INT xmax, INT ymax )
 	h->id = ++hid_next_id;
 	h->used = TRUE;
 	hid_count.pointers++;
-	return h->slot + 1;
+	i = h->slot + 1;
+	dunlock();
+	return i;
 }
 
 LOCAL DGAPP *mt_app( INT hd, HIDDEV **p_d );
@@ -3088,11 +3175,15 @@ LOCAL DGAPP *mt_app( INT hd, HIDDEV **p_d );
 EXPORT ER knl_hid_mt_size( INT hd, INT diag10 )
 {
 	HIDDEV	*d;
-	DGAPP	*a = mt_app(hd, &d);
+	DGAPP	*a;
 
-	if ( a == NULL ) return E_ID;
-	a->diag10 = ( diag10 > 0 ) ? diag10 : 0;
-	return E_OK;
+	dlock();
+	a = mt_app(hd, &d);
+	if ( a != NULL ) {
+		a->diag10 = ( diag10 > 0 ) ? diag10 : 0;
+	}
+	dunlock();
+	return ( a != NULL ) ? E_OK : E_ID;
 }
 
 LOCAL DGAPP *mt_app( INT hd, HIDDEV **p_d )
@@ -3114,24 +3205,30 @@ LOCAL DGAPP *mt_app( INT hd, HIDDEV **p_d )
 EXPORT void knl_hid_mt_contact( INT hd, INT id, INT x, INT y )
 {
 	HIDDEV	*d;
-	DGAPP	*a = mt_app(hd, &d);
+	DGAPP	*a;
 
+	dlock();
+	a = mt_app(hd, &d);
 	if ( a != NULL ) {
 		dg_contact(a, id, TRUE, TRUE, x, y);
 	}
+	dunlock();
 }
 
 /* The frame is all in */
 EXPORT void knl_hid_mt_sync( INT hd )
 {
 	HIDDEV	*d;
-	DGAPP	*a = mt_app(hd, &d);
+	DGAPP	*a;
 
+	dlock();
+	a = mt_app(hd, &d);
 	if ( a != NULL ) {
 		dg_frame(d, a);
 		hid_count.reports++;
 		d->reports++;
 	}
+	dunlock();
 }
 
 /* ---------------------------------------------------------------- attach */
@@ -3154,6 +3251,30 @@ EXPORT void knl_hid_leave( CONST UB *product )
 	hid_leave_name[i] = 0;
 }
 #endif
+
+/*
+ * An entry for an interface being set up: cleared and marked taken under
+ * the input layer's lock, so that a device coming another way meanwhile
+ * does not take it too; it is used once set up (used), or let go (taken
+ * FALSE)
+ */
+LOCAL HIDDEV *hid_take( void )
+{
+	HIDDEV	*h;
+	INT	slot;
+
+	dlock();
+	h = hid_slot();
+	if ( h != NULL ) {
+		slot = h->slot;		/* the entry's place stays */
+		dg_forget(h);
+		knl_memset(h, 0, sizeof(*h));
+		h->slot = slot;
+		h->taken = TRUE;
+	}
+	dunlock();
+	return h;
+}
 
 EXPORT BOOL knl_hid_match( USBDEV *dev )
 {
@@ -3184,7 +3305,7 @@ LOCAL HIDDEV *hid_slot( void )
 	INT	i, cap;
 
 	for ( i = 0; i < HID_N; i++ ) {
-		if ( !HID_AT(i)->used ) {
+		if ( !HID_AT(i)->used && !HID_AT(i)->taken ) {
 			return HID_AT(i);
 		}
 	}
@@ -3248,7 +3369,7 @@ LOCAL CONST char *proto_name( INT p )
  * Then it is asked again. When the last answer is the boot protocol,
  * whatever it was told, its reports are read as that; with no answer,
  * as its descriptor says, while its reports are watched (boot_padded).
- * What it said goes to the console.
+ * What it said goes to the log (DLOG USB).
  */
 LOCAL void want_report_protocol( USBDEV *dev, HIDDEV *h, INT ifno )
 {
@@ -3257,7 +3378,7 @@ LOCAL void want_report_protocol( USBDEV *dev, HIDDEV *h, INT ifno )
 
 	before = get_protocol(dev, ifno);
 	if ( before == 1 ) {
-		USB_LOG("usb: hid: interface %d says the report protocol\n", ifno);
+		DLOG(USB, (UB *)"usb: hid: interface %d says the report protocol\n", ifno);
 		return;
 	}
 	er = knl_usb_control(dev, HID_RT_OUT, HID_SET_PROTOCOL, 1, (UH)ifno, NULL, 0, NULL);
@@ -3266,7 +3387,7 @@ LOCAL void want_report_protocol( USBDEV *dev, HIDDEV *h, INT ifno )
 		boot_mouse(h);
 		h->boot = TRUE;
 	}
-	USB_LOG("usb: hid: interface %d says %s; set report protocol (%d); then says %s%s\n",
+	DLOG(USB, (UB *)"usb: hid: interface %d says %s; set report protocol (%d); then says %s%s\n",
 		ifno, proto_name(before), (INT)er, proto_name(after),
 		h->boot ? ": read as the boot protocol" : "");
 }
@@ -3275,7 +3396,7 @@ LOCAL void want_report_protocol( USBDEV *dev, HIDDEV *h, INT ifno )
  * A pen or a touch screen put into the mode it is read in: the feature
  * report dg_mode_report made, sent with SET_REPORT (HID 1.11 7.2.2). A
  * device that stalls it is read as it is; what it answered goes to the
- * console.
+ * log (DLOG USB).
  */
 LOCAL void set_mode( USBDEV *dev, INT ifno, UB *rep, INT len, INT rid )
 {
@@ -3289,7 +3410,7 @@ LOCAL void set_mode( USBDEV *dev, INT ifno, UB *rep, INT len, INT rid )
 	for ( k = 0; k < len && k < 16; k++ ) {
 		m += tm_sprintf((UB *)line + m, (UB *)" %02x", (INT)rep[k]);
 	}
-	USB_LOG("usb: hid: interface %d input mode: feature report %d (%d bytes:%s) set (%d)\n",
+	DLOG(USB, (UB *)"usb: hid: interface %d input mode: feature report %d (%d bytes:%s) set (%d)\n",
 		ifno, rid, len, line, (INT)er);
 }
 
@@ -3309,7 +3430,7 @@ LOCAL void kb_lamps( USBDEV *dev, INT ifno, CONST HIDKB *kb )
 	if ( kb->orid != 0 ) rep[0] = (UB)kb->orid;
 	er = knl_usb_control(dev, HID_RT_OUT, HID_SET_REPORT, (UH)( ( HID_REPORT_OUTPUT << 8 ) | kb->orid ),
 			     (UH)ifno, rep, (UH)kb->olen, NULL);
-	USB_LOG("usb: hid: interface %d lamps: output report %d (%d bytes) set (%d)\n",
+	DLOG(USB, (UB *)"usb: hid: interface %d lamps: output report %d (%d bytes) set (%d)\n",
 		ifno, kb->orid, kb->olen, (INT)er);
 }
 
@@ -3319,33 +3440,34 @@ LOCAL void kb_lamps( USBDEV *dev, INT ifno, CONST HIDKB *kb )
  * before the interface is read, so that none of its reports comes
  * before they are there.
  */
+LOCAL HIDDEV *hid_take( void );
+
 LOCAL void kb_peers( USBDEV *dev, HIDDEV *h, CONST HIDKB *kbs, INT nkb )
 {
 	HIDDEV	**tail = &h->peer;
 	INT	k;
 
 	for ( k = 0; k < nkb; k++ ) {
-		HIDDEV	*s = hid_slot();
+		HIDDEV	*s = hid_take();
 		HIDKB	*kb = (HIDKB *)Kmalloc(sizeof(HIDKB));
-		INT	slot;
 
 		if ( s == NULL || kb == NULL ) {
 			if ( kb != NULL ) Kfree(kb);
-			USB_LOG("usb: hid: interface %d: no room for the keyboard of report %d\n",
+			if ( s != NULL ) s->taken = FALSE;
+			DLOG(USB, (UB *)"usb: hid: interface %d: no room for the keyboard of report %d\n",
 				h->ifno, kbs[k].rid);
 			continue;
 		}
-		slot = s->slot;
-		dg_forget(s);
-		knl_memset(s, 0, sizeof(*s));
-		s->slot = slot;
 		*kb = kbs[k];
 		s->kb = kb;
 		s->dev = dev;
 		s->ifno = h->ifno;
 		s->feed = h;
+		dlock();
 		s->id = ++hid_next_id;
 		s->used = TRUE;
+		s->taken = FALSE;
+		dunlock();
 		*tail = s;
 		tail = &s->peer;
 	}
@@ -3383,25 +3505,18 @@ LOCAL ER hid_interface( USBDEV *dev, UB *id, UB *end )
 	if ( epd == NULL ) {
 		return E_NOEXS;
 	}
-	h = hid_slot();
+	h = hid_take();
 	if ( h == NULL ) {
 		return E_NOMEM;
 	}
-	{
-		INT	slot = h->slot;		/* the entry's place stays */
-
-		dg_forget(h);
-		knl_memset(h, 0, sizeof(*h));
-		h->slot = slot;
-		h->ifno = ifno;
-	}
+	h->ifno = ifno;
 
 	if ( sub == 1 && proto == HID_PROTO_KBD ) {
 		h->is_kbd = TRUE;
 		er = knl_usb_control(dev, HID_RT_OUT, HID_SET_PROTOCOL, 0, (UH)ifno,
 				     NULL, 0, NULL);
 		if ( er < E_OK ) {
-			USB_LOG("usb: hid: interface %d: set protocol boot failed (%d)\n", ifno, (INT)er);
+			DLOG(USB, (UB *)"usb: hid: interface %d: set protocol boot failed (%d)\n", ifno, (INT)er);
 		}
 	} else {
 		BOOL	found = FALSE;
@@ -3441,6 +3556,7 @@ LOCAL ER hid_interface( USBDEV *dev, UB *id, UB *end )
 		if ( !found || ( h->keys_only && sub == 1 && proto == HID_PROTO_MOUSE ) ) {
 			if ( !( sub == 1 && proto == HID_PROTO_MOUSE ) ) {
 				if ( kbs != NULL ) Kfree(kbs);
+				h->taken = FALSE;
 				return E_NOSPT;	/* neither a keyboard nor a pointer */
 			}
 			nkb = 0;
@@ -3472,8 +3588,11 @@ LOCAL ER hid_interface( USBDEV *dev, UB *id, UB *end )
 
 	h->dev = dev;
 	h->ifno = ifno;
+	dlock();
 	h->id = ++hid_next_id;
 	h->used = TRUE;
+	h->taken = FALSE;
+	dunlock();
 	/*
 	 * Its keyboards of the report protocol: an interface of nothing
 	 * else is the first of them itself; each other, or each beside a
@@ -3508,6 +3627,7 @@ LOCAL ER hid_interface( USBDEV *dev, UB *id, UB *end )
 	}
 	er = dev->hc->ops->stream_open(dev->hc, dev, &ep, xfer, hid_xfer, h, &h->pipe);
 	if ( er < E_OK ) {
+		dlock();
 		for ( s = h->peer; s != NULL; ) {
 			HIDDEV	*next = s->peer;
 
@@ -3517,25 +3637,28 @@ LOCAL ER hid_interface( USBDEV *dev, UB *id, UB *end )
 		}
 		h->peer = NULL;
 		h->used = FALSE;
+		dunlock();
 		return er;
 	}
+	dlock();
 	if ( h->is_kbd || h->keys_only ) {
 		hid_count.keyboards++;
 	} else {
 		hid_count.pointers++;
 	}
-	USB_LOG("usb: hid: %s on interface %d, endpoint %02x, %s\n",
+	dunlock();
+	DLOG(USB, (UB *)"usb: hid: %s on interface %d, endpoint %02x, %s\n",
 		( h->is_kbd || h->keys_only ) ? "keyboard" : "pointer", ifno, (INT)ep.addr,
 		h->is_kbd ? "boot protocol" : h->kb != NULL ? "report protocol" : h->keys_only ? "consumer keys"
 		: ( h->x.rel ? "relative" : "absolute" ));
 	for ( s = h->peer; s != NULL; s = s->peer ) {
 		hid_count.keyboards++;
-		USB_LOG("usb: hid: keyboard on interface %d, endpoint %02x, report %d, beside %d, as %d\n",
+		DLOG(USB, (UB *)"usb: hid: keyboard on interface %d, endpoint %02x, report %d, beside %d, as %d\n",
 			ifno, (INT)ep.addr, s->kb->rid, (INT)h->id, (INT)s->id);
 	}
 	if ( !h->is_kbd && !h->keys_only ) {
 		/* where its report says what, as read from its descriptor */
-		USB_LOG("usb: hid: %d %s, descriptor %d bytes, report id %d, report %d bytes, "
+		DLOG(USB, (UB *)"usb: hid: %d %s, descriptor %d bytes, report id %d, report %d bytes, "
 			"packet %d, read %d, interval %d; "
 			"x bit %d size %d%s%s, y bit %d size %d, %d buttons at bit %d, wheel bit %d size %d, "
 			"range %d..%d\n",
@@ -3574,9 +3697,11 @@ LOCAL void recheck_protocol( USBDEV *dev )
 			continue;
 		}
 		if ( get_protocol(dev, h->ifno) == 0 ) {
+			dlock();
 			boot_mouse(h);
 			h->boot = TRUE;
-			USB_LOG("usb: hid: %d says the boot protocol after interface %d was put into it: "
+			dunlock();
+			DLOG(USB, (UB *)"usb: hid: %d says the boot protocol after interface %d was put into it: "
 				"read as the boot protocol\n", (INT)h->id, HID_AT(k)->ifno);
 		}
 	}
@@ -3628,6 +3753,7 @@ EXPORT void knl_hid_detach( USBDEV *dev )
 			h->pipe = NULL;
 		}
 	}
+	dlock();
 	for ( i = 0; i < HID_N; i++ ) {
 		HIDDEV	*h = HID_AT(i);
 
@@ -3675,6 +3801,7 @@ EXPORT void knl_hid_detach( USBDEV *dev )
 		h->used = FALSE;
 		dg_forget(h);
 	}
+	dunlock();
 	dev->hid = NULL;
 }
 
@@ -3744,6 +3871,7 @@ LOCAL void sh_emit( CONST T_HIDEV *ev )
 
 	if ( next == sh_oh ) {
 		sh_oh = ( sh_oh + 1 ) % SH_OUT;	/* the oldest goes, as in the ring */
+		hid_count.dropped++;
 	}
 	sh_out[sh_ot] = *ev;
 	sh_out_px[sh_ot] = sh_px;
@@ -4615,22 +4743,6 @@ EXPORT UW knl_hid_read_late( void )
 	return ms;
 }
 
-/*
- * The reader woken without an event: its ts_hid_read answers E_TMOUT at
- * once, as if its time were up. The desktop's loop waits for input here,
- * and a request of a program's that has come is as much to be answered.
- */
-LOCAL volatile BOOL	hid_woken = FALSE;
-
-EXPORT void ts_hid_wake( void )
-{
-	if ( !hid_ready ) {
-		return;
-	}
-	__atomic_store_n(&hid_woken, TRUE, __ATOMIC_RELEASE);
-	tk_set_flg(hid_flgid, HID_FLG_WAKE);	/* after the mark: the woken wait finds it */
-}
-
 EXPORT ER ts_hid_read( T_HIDEV *ev, TMO tmout )
 {
 	T_HIDEV	raw;
@@ -4649,8 +4761,15 @@ EXPORT ER ts_hid_read( T_HIDEV *ev, TMO tmout )
 	for ( ;; ) {
 		TMO	wait;
 
-		/* what came and what is due, through the attributes */
-		while ( ring_take(&raw, &inj, &tch, &px) ) {
+		/*
+		 * What came and what is due, through the attributes: as much as
+		 * what is shaped has room for. One event shaped may let out the
+		 * characters waiting for a thumb with it (SH_WAIT) and a few of
+		 * its own; the rest waits in the ring, where a reader that falls
+		 * behind loses the oldest only once the ring is full, rather than
+		 * the shaped events being pushed out by a ring drained at once.
+		 */
+		while ( ( sh_oh - sh_ot - 1 + SH_OUT ) % SH_OUT > SH_WAIT + 4 && ring_take(&raw, &inj, &tch, &px) ) {
 			UD	late = now_ns() - raw.when;
 
 			if ( !inj && late / 1000000ULL > hid_late_ms ) hid_late_ms = (UW)( late / 1000000ULL );
@@ -4675,9 +4794,6 @@ EXPORT ER ts_hid_read( T_HIDEV *ev, TMO tmout )
 		if ( tmout == TMO_POL ) {
 			return E_TMOUT;
 		}
-		if ( __atomic_exchange_n(&hid_woken, FALSE, __ATOMIC_ACQ_REL) ) {
-			return E_TMOUT;		/* woken: what woke it is the caller's to look at */
-		}
 		/* wait for the next report, or until something is due */
 		due = shape_due();
 		if ( tmout == TMO_FEVR ) {
@@ -4692,15 +4808,14 @@ EXPORT ER ts_hid_read( T_HIDEV *ev, TMO tmout )
 			wait = (TMO)( ( until - now ) / 1000000ULL ) + 1;
 		}
 		/*
-		 * Either bit wakes it, and is cleared by this wait: the ring and
-		 * hid_woken are looked at again above. A bit set for an event
-		 * already taken costs one more look, never a wait that does not
-		 * wait.
+		 * The bit wakes it, and is cleared by this wait: the ring is
+		 * looked at again above. A bit set for an event already taken
+		 * costs one more look, never a wait that does not wait.
 		 */
 		{
 			UINT	ptn = 0;
 
-			(void)tk_wai_flg(hid_flgid, HID_FLG_REPORT | HID_FLG_WAKE, TWF_ORW | TWF_BITCLR, &ptn, wait);
+			(void)tk_wai_flg(hid_flgid, HID_FLG_REPORT, TWF_ORW | TWF_BITCLR, &ptn, wait);
 		}
 	}
 }
@@ -4754,6 +4869,15 @@ EXPORT BOOL ts_hid_press_waiting( void )
 			   || ( hid_ring[i].type == HID_EV_KEY_DOWN && hid_ring[i].code < 0xE0 ) );
 	}
 	tk_unl_mtx(hid_mtxid);
+	/* taken from the ring and shaped, not yet handed to the reader: still waiting */
+	{
+		INT	o = __atomic_load_n(&sh_oh, __ATOMIC_ACQUIRE), t = __atomic_load_n(&sh_ot, __ATOMIC_ACQUIRE);
+
+		for ( ; o != t && !yes; o = ( o + 1 ) % SH_OUT ) {
+			yes = (BOOL)( sh_out[o].type == HID_EV_BTN_DOWN
+				   || ( sh_out[o].type == HID_EV_KEY_DOWN && sh_out[o].code < 0xE0 ) );
+		}
+	}
 
 	return yes;
 }
@@ -4779,6 +4903,7 @@ EXPORT ER knl_hid_inject( UINT src, CONST T_HIDEV *ev )
 	if ( e.when == 0 ) {
 		e.when = now_ns();
 	}
+	dlock();
 	/* what a device's report would have changed: where the pointer is, which buttons are down */
 	if ( e.type == HID_EV_MOVE ) {
 		ptr_x = e.x;
@@ -4796,6 +4921,7 @@ EXPORT ER knl_hid_inject( UINT src, CONST T_HIDEV *ev )
 		ptr_injected = TRUE;
 	}
 	ring_put_as(&e, TRUE, src, TCH_NO, 0);
+	dunlock();
 
 	return E_OK;
 }
@@ -4938,11 +5064,13 @@ EXPORT void knl_hid_screen_changed( void )
 	BOOL		had = (BOOL)( scr_n > 0 );
 
 	if ( ts_disp_ref != NULL && ts_disp_ref(&spec) >= E_OK ) {
+		dlock();
 		screens_take(&spec);
 		if ( ( had || scr_n > 0 ) && knl_disp_follow != NULL ) {
 			(void)knl_disp_follow(&ptr_x, &ptr_y, NULL);
 		}
 		ptr_keep_on();
+		dunlock();
 	}
 }
 
@@ -4973,11 +5101,13 @@ EXPORT INT knl_hid_init( void )
 	cmtx.exinf = NULL;
 	cmtx.mtxatr = TA_TFIFO;
 	hid_mtxid = tk_cre_mtx(&cmtx);
+	cmtx.mtxatr = TA_INHERIT;
+	hid_dev_mtx = tk_cre_mtx(&cmtx);
 	cflg.exinf = NULL;
 	cflg.flgatr = TA_TFIFO | TA_WMUL;
 	cflg.iflgptn = 0;
 	hid_flgid = tk_cre_flg(&cflg);
-	if ( hid_mtxid <= 0 || hid_flgid <= 0 ) {
+	if ( hid_mtxid <= 0 || hid_dev_mtx <= 0 || hid_flgid <= 0 ) {
 		return E_LIMIT;
 	}
 	hid_ready = TRUE;

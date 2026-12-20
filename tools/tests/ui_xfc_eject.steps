@@ -1,0 +1,60 @@
+# ファイル変換 (design 17.17) letting a USB disk go, for tools/ui_run.py
+# --vols DIR, DIR made by tools/tests/mkvoldisk.py: vold.img (a FAT16
+# volume on the whole disk, uda) plugged into the hub. 〈マウント〉 puts
+# it at /media/uda; its file list opened and closed says it is still
+# mounted there (fs_ref_dev: held); opened again, 〈取り外し〉 in the file
+# list (Ctrl+D) closes it and takes /media/uda off too, and only then
+# says the medium may be pulled out (released). Mounted once more and
+# ファイル変換 quit: the disk it mounted is taken off, and what came of
+# it stays on the message line (quit:).
+hmp drive_add 0 if=none,id=uvd,file=$VOLS/vold.img,format=raw
+hmp device_add usb-storage,drive=uvd,id=uvdd,bus=xhci.0
+wait 3000
+open 01a0d8c4-52b1-7c21-9a31-4f5e6d7c8b91
+expect xfconv: ready
+wait 500
+win ファイル変換
+shot xfce_media
+# uda chosen and mounted (Ctrl+M): at /media/uda, and remembered as this program's
+click 200 144
+wait 300
+key 10 1
+expect xfconv: mounted /media/uda
+wait 300
+# its file list opened, then closed (Ctrl+E): the disk is still mounted there
+dclick 200 144
+expect xfconv: window uda
+wait 500
+win uda
+shot xfce_files
+key 08 1
+expect xfconv: closed disk uda
+expect xfconv: held uda at /media/uda vol 0 file 0 own 0
+wait 500
+shot xfce_held
+# opened again: 取り外し in the file list's menu (Ctrl+D) takes /media/uda off too
+logmark
+click 200 144
+dclick 200 144
+expectsince xfconv: window uda
+wait 500
+win uda
+key 07 1
+expectsince xfconv: unmounted uda
+expectsince xfconv: released uda
+wait 500
+shot xfce_released
+# mounted once more, and ファイル変換 quit (Ctrl+E in its own window): taken off at the end, told on the message line
+click 200 144
+wait 300
+key 10 1
+expectsince xfconv: mounted /media/uda
+wait 300
+logmark
+key 08 1
+expectsince xfconv: unmounted uda
+expectsince xfconv: quit: uda を取り外しました。媒体を取り出せます
+expectsince xfconv: closed
+wait 800
+shot xfce_quit
+absent !OACV!

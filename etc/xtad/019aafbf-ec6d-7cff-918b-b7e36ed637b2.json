@@ -1,23 +1,23 @@
 {
-  "name": "URL仮身",
+  "name": "ブラウザ",
   "relationship": [],
   "linktype": false,
   "makeDate": "2025-11-23T07:09:55.529Z",
-  "updateDate": "2025-11-23T08:11:18.939Z",
-  "accessDate": "2025-11-24T07:21:11.592Z",
+  "updateDate": "2026-12-04T12:38:10.000Z",
+  "accessDate": "2026-12-04T12:38:10.000Z",
   "periodDate": null,
   "refCount": 1,
   "editable": true,
   "deletable": true,
   "readable": true,
-  "maker": "TRON User",
+  "maker": "TessronOS",
   "window": {
     "pos": {
-      "x": 100,
-      "y": 100
+      "x": 120,
+      "y": 90
     },
-    "width": 767,
-    "height": 423,
+    "width": 720,
+    "height": 520,
     "minWidth": 200,
     "minHeight": 200,
     "resizable": true,
@@ -36,10 +36,6 @@
     "basic-text-editor": {
       "name": "基本文章編集",
       "defaultOpen": true
-    },
-    "virtual-object-list": {
-      "name": "仮身一覧",
-      "defaultOpen": false
     }
   },
   "realId": "019aafbf-ec6d-7cff-918b-b7e36ed637b2",

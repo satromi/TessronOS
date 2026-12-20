@@ -1453,11 +1453,22 @@ EXPORT void fe_arrange_lay( T_FEARBOX *b, INT n, CONST T_FEARLAY *o )
 		return;
 	}
 	if ( o->column == FE_AR_MULTI_H || o->column == FE_AR_MULTI_V ) {
-		INT	colw[FE_AR_COLS_MAX], coll[FE_AR_COLS_MAX];
+		INT	colw_small[64], coll_small[64], *colw = colw_small, *coll = coll_small;
 
+		/* more columns than boxes have none to put in: each box then has a column of its own */
 		cols = ( o->columns > 0 ) ? o->columns : 2;
-		if ( cols > FE_AR_COLS_MAX ) {
-			cols = FE_AR_COLS_MAX;
+		if ( cols > n ) {
+			cols = n;
+		}
+		if ( cols > 64 ) {
+			colw = (INT *)Kmalloc(sizeof(INT) * 2 * (SZ)cols);
+			if ( colw != NULL ) {
+				coll = colw + cols;
+			} else {
+				/* no memory: the 64 columns the room on hand takes */
+				colw = colw_small;
+				cols = 64;
+			}
 		}
 		per = ( n + cols - 1 ) / cols;
 		for ( k = 0; k < cols; k++ ) {
@@ -1497,6 +1508,9 @@ EXPORT void fe_arrange_lay( T_FEARBOX *b, INT n, CONST T_FEARLAY *o )
 				ar_across(&b[i], FE_AR_LEFT, coll[c], coll[c]);
 				ar_down(&b[i], ( i % per == 0 ) ? o->top : ar_foot(&b[i - 1]) + gap);
 			}
+		}
+		if ( colw != colw_small ) {
+			Kfree(colw);
 		}
 		return;
 	}

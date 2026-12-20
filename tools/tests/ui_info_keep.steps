@@ -1,0 +1,182 @@
+# 起動固定 (design 11.3), for tools/ui_run.py: set in 管理情報 for a link of the
+# first window (仮身一覧, a process), and what a double click and 実行 open with then.
+# 仮身サンプル names 仮身一覧 (the one it opens with) and 基本図形編集. 実行's list
+# underlines the one a double click opens it with. With 起動固定 on, the link keeps to
+# the one chosen in 付箋指定, and 実行 with another does not change it; off, a double
+# click opens with the one run last. The link is at 80,99 of BTRON; the menu opens with
+# the item chosen last on the pointer's row (閉じる at first), its rows 20 apart.
+# 管理情報 opens with its work area at 50,68: 付箋指定 at 262,93, 起動固定 at 90,377,
+# 適用 at 460,473. 操作説明, opened by itself as the system starts, is open: its 実行
+# is grey, as for any object open already. 仮身サンプル opens at 0,227 in front, and is
+# closed by its band chosen (400,238) and Ctrl+E.
+wait 1000
+logmark
+click 80 72 1
+menu m0 open 30
+expectsince cabinet: exec menu grey
+key 29
+wait 300
+# 実行 of 仮身サンプル: 仮身一覧 underlined (the pointer on 基本図形編集, below it)
+click 80 99
+wait 300
+logmark
+click 80 99 1
+menu m1 open 30
+expectsince cabinet: exec now 0
+move 100 359
+wait 150
+move 160 359
+wait 300
+move 200 359
+wait 600
+move 210 379
+wait 300
+shot k_exec0
+key 29
+wait 300
+key 29
+wait 300
+# 実身操作 > 管理情報: 起動固定 can be set, and is off
+logmark
+click 80 99 1
+menu m2 open 30
+move 100 259
+wait 150
+move 160 259
+wait 300
+move 200 259
+wait 400
+move 210 319
+wait 150
+click 210 319
+expectsince info: keep off
+expectsince info: opened 仮身サンプルの管理情報
+win 仮身サンプルの管理情報
+wait 1500
+click 262 93
+wait 600
+shot k_tab_off
+# turned on and applied: the link fixed to 仮身一覧, the one chosen in 付箋指定
+click 90 377
+wait 400
+shot k_switch_on
+logmark
+click 460 473
+expectsince info: keep set on
+expectsince info: keep on told (0)
+expectsince cabinet: link applist told: kept as said
+expectsince info: closed
+wait 1000
+# 実行 with 基本図形編集: the link keeps to 仮身一覧, still underlined. The menu, opening
+# with 実身操作 on the pointer's row, is held to the top of the screen: 実身操作 at 171,
+# 実行 at 271, its list at 271 and 291
+logmark
+click 80 99 1
+menu m3 open 30
+expectsince cabinet: exec now 0
+move 100 271
+wait 150
+move 160 271
+wait 300
+move 200 271
+wait 600
+move 210 291
+wait 300
+shot k_exec_on
+pixel 190 278 000000
+click 210 291
+expectsince cabinet: exec 仮身サンプル basic-figure-editor (0)
+expectsince figure: content object shown
+wait 1500
+click 400 238
+wait 400
+key 08 01
+wait 1500
+hidden h1 仮身サンプル
+# a double click opens it with 仮身一覧, which it keeps to
+logmark
+dclick 80 99
+expectsince cabinet: content object shown
+wait 1500
+click 400 238
+wait 400
+key 08 01
+wait 1500
+hidden h2 仮身サンプル
+# 実身操作 > 管理情報 (231 in the menu held to the top): 起動固定 on; turned off and applied
+logmark
+click 80 99 1
+menu m4 open 30
+move 100 171
+wait 150
+move 160 171
+wait 300
+move 200 171
+wait 400
+move 210 231
+wait 150
+click 210 231
+expectsince info: keep on
+expectsince info: opened 仮身サンプルの管理情報
+wait 1500
+click 262 93
+wait 600
+click 90 377
+wait 400
+shot k_switch_off
+logmark
+click 460 473
+expectsince info: keep set off
+expectsince info: keep off told (0)
+expectsince cabinet: link applist told: kept as said
+expectsince info: closed
+wait 1000
+# 実行 with 基本図形編集: run last, it is the one the link opens with from now
+logmark
+click 80 99 1
+menu m5 open 30
+move 100 271
+wait 150
+move 160 271
+wait 300
+move 200 271
+wait 600
+move 210 291
+wait 300
+click 210 291
+expectsince cabinet: exec 仮身サンプル basic-figure-editor (0)
+expectsince figure: content object shown
+wait 1500
+click 400 238
+wait 400
+key 08 01
+wait 1500
+hidden h3 仮身サンプル
+# 実行 underlines 基本図形編集 now (the pointer on 仮身一覧, above it)
+logmark
+click 80 99 1
+menu m6 open 30
+expectsince cabinet: exec now 1
+move 100 271
+wait 150
+move 160 271
+wait 300
+move 200 271
+wait 600
+shot k_exec_off
+pixel 190 298 000000
+key 29
+wait 300
+key 29
+wait 300
+# and a double click opens it with 基本図形編集
+logmark
+dclick 80 99
+expectsince figure: content object shown
+wait 1500
+click 400 238
+wait 400
+key 08 01
+wait 1500
+hidden h4 仮身サンプル
+absent !OACV!

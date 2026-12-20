@@ -32,6 +32,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
 #include "btint.h"
@@ -171,7 +172,7 @@ LOCAL BAP *bap_of( BTC *c, PEER *p )
 	(void)c;
 	if ( p->bap == NULL ) {
 		p->bap = Kcalloc(1, sizeof(BAP));
-		if ( p->bap == NULL ) tm_printf((UB *)"bt: \"%s\": no room for its LE Audio services\n", p->name);
+		if ( p->bap == NULL ) DLOG(BT, (UB *)"bt: \"%s\": no room for its LE Audio services\n", p->name);
 	}
 	return (BAP *)p->bap;
 }
@@ -371,7 +372,7 @@ LOCAL void value_in( BAP *b, CHR *h, CONST UB *v, INT n )
 			LEASE	*na = (LEASE *)Kmalloc(sizeof(LEASE) * (SZ)cap);
 
 			if ( na == NULL ) {
-				tm_printf((UB *)"bt: \"%s\": no room for its sink ASE %d\n", d->p->name, d->nase + 1);
+				DLOG(BT, (UB *)"bt: \"%s\": no room for its sink ASE %d\n", d->p->name, d->nase + 1);
 				break;
 			}
 			if ( d->nase > 0 ) knl_memcpy(na, d->ase, (INT)( sizeof(LEASE) * (SZ)d->nase ));
@@ -488,11 +489,11 @@ LOCAL void bap_ready( BAP *b )
 	b->step = B_READY;
 	b->due = 0;
 	d->ready = (BOOL)( d->lc3 && d->nase > 0 && d->cp != 0 && ( d->durs & 0x02 ) != 0 );
-	tm_printf((UB *)"bt: \"%s\": LE Audio sink: LC3 %d, frequencies %04x, durations %02x, channels %02x, %d to %d bytes, %d a SDU; locations %08x; %d ASEs; set %d of %d; volume %d\n",
+	DLOG(BT, (UB *)"bt: \"%s\": LE Audio sink: LC3 %d, frequencies %04x, durations %02x, channels %02x, %d to %d bytes, %d a SDU; locations %08x; %d ASEs; set %d of %d; volume %d\n",
 		  d->p->name, d->lc3, d->freqs, d->durs, d->chans, d->oct_min, d->oct_max, d->frames_max,
 		  d->sink_loc, d->nase, d->rank, d->in_set ? d->set_size : 1, d->vol);
 	if ( !d->ready ) {
-		tm_printf((UB *)"bt: \"%s\": no sink of LC3 in 10 ms frames this end can drive\n", d->p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": no sink of LC3 in 10 ms frames this end can drive\n", d->p->name);
 		return;
 	}
 	knl_btlea_dev_ready(b->c, d);
@@ -563,7 +564,7 @@ LOCAL void answer( BAP *b, CONST UB *f, INT n )
 					CHR	*nc = (CHR *)Kmalloc(sizeof(CHR) * (SZ)cap);
 
 					if ( nc == NULL ) {
-						tm_printf((UB *)"bt: \"%s\": no room for its characteristic %d\n", b->d.p->name, b->nchr + 1);
+						DLOG(BT, (UB *)"bt: \"%s\": no room for its characteristic %d\n", b->d.p->name, b->nchr + 1);
 						continue;
 					}
 					if ( b->nchr > 0 ) knl_memcpy(nc, b->chr, (INT)( sizeof(CHR) * (SZ)b->nchr ));
@@ -628,7 +629,7 @@ LOCAL void answer( BAP *b, CONST UB *f, INT n )
 
 			if ( m < 0 || b->vlen + m > VAL_MAX ) {
 				/* longer than an attribute's value can be: the device is wrong, the value not used */
-				tm_printf((UB *)"bt: \"%s\": characteristic %04x longer than %d bytes, not used\n", b->d.p->name, h->uuid, VAL_MAX);
+				DLOG(BT, (UB *)"bt: \"%s\": characteristic %04x longer than %d bytes, not used\n", b->d.p->name, h->uuid, VAL_MAX);
 				b->vlen = 0;
 				b->cur++;
 				next_read(b);
@@ -647,7 +648,7 @@ LOCAL void answer( BAP *b, CONST UB *f, INT n )
 		} else if ( op == ATT_ERROR && n >= 5 && f[4] == ATT_E_NOT_LONG && b->vlen > 0 ) {
 			value_in(b, h, b->val, b->vlen);
 		} else if ( op == ATT_ERROR && n >= 5 ) {
-			tm_printf((UB *)"bt: \"%s\": characteristic %04x not read, error %02x\n", b->d.p->name, h->uuid, f[4]);
+			DLOG(BT, (UB *)"bt: \"%s\": characteristic %04x not read, error %02x\n", b->d.p->name, h->uuid, f[4]);
 		}
 		b->cur++;
 		next_read(b);
@@ -655,7 +656,7 @@ LOCAL void answer( BAP *b, CONST UB *f, INT n )
 	}
 	case B_CCC:
 		if ( op == ATT_ERROR && n >= 5 ) {
-			tm_printf((UB *)"bt: \"%s\": notifications of %04x refused, error %02x\n", b->d.p->name, b->chr[b->cur].uuid, f[4]);
+			DLOG(BT, (UB *)"bt: \"%s\": notifications of %04x refused, error %02x\n", b->d.p->name, b->chr[b->cur].uuid, f[4]);
 		}
 		b->cur++;
 		next_ccc(b);
@@ -675,7 +676,7 @@ LOCAL void answer( BAP *b, CONST UB *f, INT n )
 				ask_handle(b, ATT_READ_REQ, h->val, NULL, 0);
 			}
 		} else if ( op == ATT_ERROR && n >= 5 ) {
-			tm_printf((UB *)"bt: \"%s\": volume not set, error %02x\n", b->d.p->name, f[4]);
+			DLOG(BT, (UB *)"bt: \"%s\": volume not set, error %02x\n", b->d.p->name, f[4]);
 		} else {
 			b->vol_again = FALSE;
 		}
@@ -776,14 +777,14 @@ EXPORT BOOL knl_btbap_start( BTC *c, PEER *p, UH mtu )
 
 	if ( b == NULL || !c->has_cis || b->svc_first[NS_PACS] == 0 || b->svc_first[NS_ASCS] == 0 ) return FALSE;
 	if ( mtu < CP_LEN_MAX + 3 ) {
-		tm_printf((UB *)"bt: \"%s\": LE Audio, but an ATT MTU of %d is too short for it\n", p->name, mtu);
+		DLOG(BT, (UB *)"bt: \"%s\": LE Audio, but an ATT MTU of %d is too short for it\n", p->name, mtu);
 		return FALSE;
 	}
 	b->used = TRUE;
 	b->c = c;
 	b->mtu = mtu;
 	b->d.p = p;
-	tm_printf((UB *)"bt: \"%s\": LE Audio: PACS, ASCS%s%s\n", p->name,
+	DLOG(BT, (UB *)"bt: \"%s\": LE Audio: PACS, ASCS%s%s\n", p->name,
 		  b->svc_first[NS_CSIS] != 0 ? ", CSIS" : "", b->svc_first[NS_VCS] != 0 ? ", VCS" : "");
 	b->si = 0;
 	b->next = 0;
@@ -888,7 +889,7 @@ EXPORT void knl_btbap_tick( BTC *c )
 		UB	r[3];
 
 		if ( b == NULL || !b->used || b->c != c || b->due == 0 || (W)( now - b->due ) < 0 ) continue;
-		tm_printf((UB *)"bt: \"%s\": its LE Audio services did not answer, step %d\n", b->d.p->name, b->step);
+		DLOG(BT, (UB *)"bt: \"%s\": its LE Audio services did not answer, step %d\n", b->d.p->name, b->step);
 		b->due = 0;
 		put16(r, b->d.p->handle);
 		r[2] = HCI_REMOTE_USER_ENDED;

@@ -1,0 +1,17 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集のメニュー">
+<document>
+<p>コード編集のメニュー</p>
+<p>コード編集のウインドウと端末のメニュー。保存と編集、タブを閉じる、表示、文字コード、改行、端末のアドレスを開く。メニューの定義。</p>
+</document>
+<menu>
+<include><link id="01a0d889-45e7-7a0c-adb9-ddf2d690ef56_0.xtad" vobjid="01a0d8c4-5625-7f56-8a67-8192a3b45625"/></include>
+<item>保存<link id="01a0d889-45ed-7774-81e6-53a2d63223c7_0.xtad" vobjid="01a0d8c4-5644-7e45-8f56-708192a35644"/></item>
+<item>編集<link id="01a0d889-5640-7a01-8b12-3c4d5e6f5640_0.xtad" vobjid="01a0d8c4-5641-7b12-8c23-4d5e6f705641"/></item>
+<item code="closetab">タブを閉じる</item>
+<item>表示<link id="01a0d889-5622-7c23-8d34-5e6f70815622_0.xtad" vobjid="01a0d8c4-5626-7a67-8b78-92a3b4c55626"/></item>
+<item>文字コード<link id="01a0d889-5645-7c45-8d56-6f7081925645_0.xtad" vobjid="01a0d8c4-5648-7f78-8a89-92a3b4c55648"/></item>
+<item>改行<link id="01a0d889-5646-7d56-8e67-708192a35646_0.xtad" vobjid="01a0d8c4-5649-7a89-8b9a-a3b4c5d65649"/></item>
+<item code="openlink">開く</item>
+<include><link id="01a0d889-46bd-7f9c-8bad-e3f4a5b6c789_0.xtad" vobjid="01a0d8c4-5627-7b78-8c89-a3b4c5d65627"/></include>
+</menu>
+</tad>

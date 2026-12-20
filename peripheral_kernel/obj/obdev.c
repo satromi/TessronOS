@@ -29,7 +29,9 @@
  *	/media and the device's name, and the mount shows in the object's
  *	attributes (tessronos.mount) from the file layer's table, told with
  *	OB_E_CHANGE when it comes and goes. When a medium or a device goes,
- *	the mounts on it go with it.
+ *	the mounts on it go with it. A removable medium's blocks are the
+ *	person's whose session was the active one when it came (seat_*), so
+ *	only they mount it: the other persons logged in do not.
  *
  *	A key that may only read the attributes -- enough to be told of
  *	what happens to the device -- does not open the device: only one
@@ -65,7 +67,9 @@
 #include <ts/ser.h>
 #include <ts/blk.h>
 #include <ts/fs.h>
+#include <ts/proc.h>
 #include "obj.h"
+#include <ts/dlog.h>
 
 #define OBD_FIRST	64		/* entries the table of the devices starts with; it doubles when full */
 #define OBD_HND_FIRST	64		/* and the table of the devices open through their objects */
@@ -90,6 +94,7 @@ typedef struct {
 	void	*ctx;
 	BOOL	fixed;			/* its UUID is a fixed one, not the box's */
 	UH	irqcpu;			/* the processor its interrupts go to, 0 the system's choice */
+	TS_UUID	seat;			/* a removable medium's: the person it is given to, zero none yet (seat_*) */
 } OBDENT;
 
 typedef struct {
@@ -150,11 +155,15 @@ LOCAL BOOL dev_is_camera( CONST UB *name )
 	return (BOOL)( tk_ref_dev(name, &rd) >= E_OK && TDK_KIND(rd.devatr) == TDK_CAMERA_KIND );
 }
 
+IMPORT BOOL knl_ser_console( CONST UB *devnm ) __attribute__((weak));
+
+/* A serial port everyone may talk on: not the console's, which is the administrators' alone */
 LOCAL BOOL dev_is_serial( CONST UB *name )
 {
 	T_RDEV	rd;
 
-	return (BOOL)( tk_ref_dev(name, &rd) >= E_OK && TDK_KIND(rd.devatr) == TDK_SERIAL );
+	return (BOOL)( tk_ref_dev(name, &rd) >= E_OK && TDK_KIND(rd.devatr) == TDK_SERIAL
+		       && ( knl_ser_console == NULL || !knl_ser_console(name) ) );
 }
 
 /*
@@ -244,6 +253,9 @@ LOCAL void dev_post( CONST TS_UUID *u, UINT event )
 {
 	knl_ob_post(u, -1, event, NULL);
 	knl_ob_post_as(&ob_uuid_devlist, u, -1, event, NULL);
+	if ( ( event & ( OB_E_ATTACH | OB_E_DETACH ) ) != 0 ) {
+		knl_objfs_dev_kick();		/* dev made again (objfs.c), told with no notice to lose */
+	}
 }
 
 LOCAL INT ent_by_name( CONST UB *name )
@@ -330,7 +342,7 @@ LOCAL void box_load( ID vol )
 			}
 			name = (UB *)Kmalloc((SZ)len + 1);	/* never longer than the text it is in */
 			if ( name == NULL ) {
-				tm_printf((UB *)"obdev: no memory for a name of the device box\n");
+				DLOG(OB, (UB *)"obdev: no memory for a name of the device box\n");
 				break;
 			}
 			if ( knl_oj_str(j, len, knl_oj_member(j, len, e, "name"), name, len + 1) < 0
@@ -570,20 +582,180 @@ LOCAL void revoke( CONST UB *devnm )
 	}
 }
 
+/* ---------------------------------------------------------------- whose a removable medium is */
+
+/*
+ * A removable medium (a USB disk, "uda", and its partitions, "uda0") is
+ * given to the person whose session is the active one when it comes
+ * (design 8.7.8, U-9): its blocks are theirs to read and write, and the
+ * other persons see only what it is (obd_prot). One that comes while
+ * nobody's session is active (the screens of the login and the lock,
+ * the start) is given to the next person whose session is made the
+ * active one, and so is one whose person logged out: it stays in the
+ * machine as though put in again. A switch does not take a medium from
+ * the person it was given to, so that another person at the machine
+ * does not read what someone left in it.
+ */
+LOCAL BOOL seat_medium( CONST UB *name )
+{
+	return (BOOL)( name != NULL && name[0] == 'u' && name[1] == 'd' );
+}
+
+LOCAL BOOL seat_zero( CONST TS_UUID *u )
+{
+	return (BOOL)( u->d.hi == 0 && u->d.lo == 0 );
+}
+
+/*
+ * A device on the USB bus, as obusb.c adds it ("usb" and where it is):
+ * given to a person as a medium is, so that a program opens it raw
+ * (us_opn_dev) only for the person it was given to -- the person at the
+ * machine when it came, as logind gives a seat's devices to its active
+ * session -- and not for the other persons logged in
+ */
+LOCAL BOOL seat_raw( CONST UB *name )
+{
+	return (BOOL)( name != NULL && name[0] == 'u' && name[1] == 's' && name[2] == 'b' );
+}
+
+/* An entry given to a person: a medium of the device management's, or a device on the USB bus */
+LOCAL BOOL seat_ent( INT i )
+{
+	return (BOOL)( OBD(i).ops == NULL ? seat_medium(OBD(i).name) : seat_raw(OBD(i).name) );
+}
+
+/* The owner of the active session, FALSE while it is the system's */
+LOCAL BOOL seat_front( TS_UUID *u )
+{
+	ID		sid = knl_ses_front();
+	CONST T_OBCRD	*c = ( sid > OB_SES_SYSTEM ) ? knl_ses_crd(sid) : NULL;
+
+	if ( c == NULL || ts_uuid_cmp(&c->user, &ob_user_system) == 0 ) {
+		knl_memset(u, 0, sizeof(*u));
+		return FALSE;
+	}
+	*u = c->user;
+	return TRUE;
+}
+
+/* The media given to nobody yet given to user. Under the lock. */
+LOCAL void seat_fill( CONST TS_UUID *user )
+{
+	INT	i;
+
+	for ( i = 0; i < obd_hi; i++ ) {
+		if ( OBD(i).used && OBD(i).seen && seat_ent(i) && seat_zero(&OBD(i).seat) ) {
+			OBD(i).seat = *user;
+		}
+	}
+}
+
+/*
+ * The sessions changed (knl_ses_hook): a person made the active one is
+ * given the media nobody has; the media of one logging out are given
+ * nobody, and to the person at the machine if there is one. What they
+ * mounted of them goes with them (knl_fs_media_end): the next person
+ * mounts the medium again as their own, as though it were put in again.
+ */
+LOCAL void seat_ses( UINT ev, ID sid, ID other, CONST TS_UUID *user )
+{
+	TS_UUID	front, *gu = NULL;
+	UB	(*gn)[OBD_NAME] = NULL;
+	INT	i, ng = 0;
+
+	(void)sid;
+	(void)other;
+	if ( obd_mtx <= 0 || user == NULL ) {
+		return;
+	}
+	if ( ev == OB_SES_EV_SWITCH ) {
+		if ( ts_uuid_cmp(user, &ob_user_system) == 0 ) return;
+		LOCK();
+		seat_fill(user);
+		UNLOCK();
+	} else if ( ev == OB_SES_EV_END ) {
+		BOOL	has = seat_front(&front);
+
+		LOCK();
+		/* the names and objects of the person's media, taken off once out of the lock */
+		gn = ( obd_hi > 0 ) ? (UB (*)[OBD_NAME])Kmalloc((SZ)obd_hi * OBD_NAME) : NULL;
+		gu = ( obd_hi > 0 ) ? (TS_UUID *)Kmalloc((SZ)obd_hi * (SZ)sizeof(TS_UUID)) : NULL;
+		for ( i = 0; i < obd_hi; i++ ) {
+			if ( OBD(i).used && ts_uuid_cmp(&OBD(i).seat, user) == 0 ) {
+				knl_memset(&OBD(i).seat, 0, sizeof(OBD(i).seat));
+				if ( gn != NULL && gu != NULL && OBD(i).ops == NULL ) {
+					(void)knl_ob_name_put(OBD(i).name, -1, gn[ng], OBD_NAME, NULL);
+					gu[ng++] = OBD(i).uuid;
+				}
+			}
+		}
+		if ( has && ts_uuid_cmp(&front, user) != 0 ) seat_fill(&front);
+		UNLOCK();
+		for ( i = 0; i < ng; i++ ) {
+			if ( knl_fs_media_end((CONST char *)gn[i], user) > 0 ) {
+				dev_post(&gu[i], OB_E_CHANGE);
+			}
+		}
+		if ( gn != NULL ) Kfree(gn);
+		if ( gu != NULL ) Kfree(gu);
+	}
+}
+
+/*
+ * The media under devnm (the disk and its partitions) come, given to
+ * whom *front names (nobody when it is zero), or gone. Under the lock.
+ */
+LOCAL void seat_put( CONST UB *devnm, CONST TS_UUID *front, BOOL in )
+{
+	INT	i;
+
+	if ( !seat_medium(devnm) ) {
+		return;
+	}
+	for ( i = 0; i < obd_hi; i++ ) {
+		if ( OBD(i).used && OBD(i).ops == NULL && name_under(OBD(i).name, devnm) ) {
+			if ( in ) {
+				OBD(i).seat = *front;
+			} else {
+				knl_memset(&OBD(i).seat, 0, sizeof(OBD(i).seat));
+			}
+		}
+	}
+}
+
+/* The person a medium is given to, *p (zero none); FALSE for a device that is not one */
+LOCAL BOOL seat_of( CONST TS_UUID *uuid, TS_UUID *p )
+{
+	INT	i;
+	BOOL	is = FALSE;
+
+	knl_memset(p, 0, sizeof(*p));
+	LOCK();
+	i = ent_by_uuid(uuid);
+	if ( i >= 0 && OBD(i).ops == NULL && seat_medium(OBD(i).name) ) {
+		*p = OBD(i).seat;
+		is = TRUE;
+	}
+	UNLOCK();
+	return is;
+}
+
 EXPORT void knl_obdev_media( CONST UB *devnm, BOOL in )
 {
-	TS_UUID	u;
+	TS_UUID	u, front;
 	INT	e;
 
 	if ( obd_mtx <= 0 || devnm == NULL ) {
 		return;
 	}
+	(void)seat_front(&front);
 	LOCK();
 	e = ent_by_name(devnm);
 	if ( e < 0 ) {
 		refresh();			/* one this manager has not met yet */
 		e = ent_by_name(devnm);
 	}
+	seat_put(devnm, &front, in);
 	if ( e >= 0 ) {
 		u = OBD(e).uuid;
 	}
@@ -607,10 +779,12 @@ EXPORT void knl_obdev_changed( void )
 	BOOL	*was;
 	CHG	*c;
 	INT	i, k, n = 0;
+	TS_UUID	front;
 
 	if ( obd_mtx <= 0 ) {
 		return;
 	}
+	(void)seat_front(&front);
 	LOCK();
 	/* as many as there are before, and after (refresh makes new entries) */
 	was = (BOOL *)Kmalloc(sizeof(BOOL) * (SZ)( obd_hi + 1 ));
@@ -633,6 +807,14 @@ EXPORT void knl_obdev_changed( void )
 		BOOL	now = ( OBD(i).used && OBD(i).seen );
 
 		if ( now != ( i < k && was[i] ) ) {
+			if ( OBD(i).ops == NULL && seat_medium(OBD(i).name) ) {
+				/* a medium come is the person's at the machine; one gone, nobody's */
+				if ( now ) {
+					OBD(i).seat = front;
+				} else {
+					knl_memset(&OBD(i).seat, 0, sizeof(OBD(i).seat));
+				}
+			}
 			c[n].u = OBD(i).uuid;
 			c[n].ev = now ? OB_E_ATTACH : OB_E_DETACH;
 			c[n].ent = i;
@@ -875,6 +1057,30 @@ EXPORT ER knl_obdev_uuid( CONST UB *devnm, TS_UUID *p_uuid )
 	return ( e >= 0 ) ? E_OK : E_NOEXS;
 }
 
+EXPORT ER knl_obdev_disk_name( CONST TS_UUID *u, UB *name, INT max )
+{
+	UB	nm[OBD_NAME + 1];
+	T_RDEV	rd;
+	INT	e;
+
+	if ( obd_mtx <= 0 || u == NULL || name == NULL || max <= 0 || is_clock(u) || is_list(u) || is_system(u) ) {
+		return E_NOEXS;
+	}
+	nm[0] = 0;
+	LOCK();
+	e = ent_by_uuid(u);
+	if ( e >= 0 && OBD(e).ops == NULL ) {
+		(void)knl_ob_name_put(OBD(e).name, -1, nm, sizeof(nm), NULL);	/* a T-Kernel device's */
+	} else {
+		e = -1;			/* one added by name is no disk */
+	}
+	UNLOCK();
+	if ( e < 0 || tk_ref_dev(nm, &rd) < E_OK || rd.blksz <= 1 || ( TDK_KIND(rd.devatr) & 0xFFF0U ) != TDK_DISK ) {
+		return E_NOEXS;
+	}
+	return knl_ob_name_put(nm, -1, name, max, NULL);
+}
+
 /* ---------------------------------------------------------------- devices added by name */
 
 /* A UUID without the clock (version 4): the device box keeps it all the same */
@@ -890,7 +1096,7 @@ LOCAL ER random_uuid( TS_UUID *u )
 EXPORT ER knl_obdev_add( CONST UB *name, CONST TS_UUID *fixed, CONST T_OBDVOPS *ops, void *ctx,
 			 TS_UUID *p_uuid )
 {
-	TS_UUID	u;
+	TS_UUID	u, front;
 	BOOL	fresh = FALSE, was;
 	INT	e;
 	ID	vol;
@@ -898,6 +1104,7 @@ EXPORT ER knl_obdev_add( CONST UB *name, CONST TS_UUID *fixed, CONST T_OBDVOPS *
 	if ( obd_mtx <= 0 || name == NULL || name[0] == 0 || ops == NULL ) {
 		return E_PAR;
 	}
+	(void)seat_front(&front);		/* zero while nobody is at the machine */
 	LOCK();
 	e = ent_by_name(name);
 	if ( e >= 0 && OBD(e).ops == NULL && OBD(e).seen ) {
@@ -924,6 +1131,9 @@ EXPORT ER knl_obdev_add( CONST UB *name, CONST TS_UUID *fixed, CONST T_OBDVOPS *
 	OBD(e).ops = ops;
 	OBD(e).ctx = ctx;
 	OBD(e).seen = TRUE;
+	if ( !was && seat_raw(name) ) {
+		OBD(e).seat = front;		/* come now: the person at the machine's */
+	}
 	u = OBD(e).uuid;
 	if ( fresh && fixed == NULL && obd_loaded && ( vol = knl_obfile_first_vol() ) > 0 ) {
 		box_save(vol);
@@ -1117,7 +1327,7 @@ LOCAL void obe_start( void )
 	ct.stksz = 8 * 1024;
 	tid = tk_cre_tsk(&ct);
 	if ( tid <= 0 || tk_sta_tsk(tid, 0) < E_OK ) {
-		tm_printf((UB *)"TessronOS: no task to tell what comes in (%d)\n", tid);
+		DLOG(OB, (UB *)"TessronOS: no task to tell what comes in (%d)\n", tid);
 	}
 	/* the console's log, told on the system object (obsys.c) */
 	(void)knl_ob_edge_add(&knl_tm_log_edge, &ob_uuid_system, NULL, OB_SYS_LOG, NULL);
@@ -1338,38 +1548,68 @@ EXPORT BOOL knl_obdev_medium_person( CONST UB *name )
 	}
 	Kfree(ref);
 	Kfree(vp);
+	if ( free ) {
+		/* the person's: the one it was given to, who asks (the session the desktop works for) */
+		TS_UUID		seat, u;
+		INT		e;
+		ID		pid = ts_get_pid();
+		CONST T_OBCRD	*crd = ( pid > 0 ) ? knl_ob_crd_of(pid) : knl_ses_crd(knl_ses_of(0));
+
+		knl_memset(&seat, 0, sizeof(seat));
+		LOCK();
+		e = ent_by_name(name);
+		if ( e >= 0 ) seat = OBD(e).seat;
+		UNLOCK();
+		u = ( crd != NULL ) ? crd->user : ob_user_system;
+		free = (BOOL)( !seat_zero(&seat) && ts_uuid_cmp(&seat, &u) == 0 );
+	}
 	return free;
 }
 
 LOCAL ER obd_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 {
 	CONST T_OBDVOPS	*ops = NULL;
+	void	*ctx = NULL;
 	INT	i;
 	BOOL	open = FALSE, medium = FALSE;
 	UB	name[OBD_NAME];
 	T_OBPRT	*prt;
+	TS_UUID	who, seat;
 
 	name[0] = 0;
+	knl_memset(&seat, 0, sizeof(seat));
 	if ( !is_clock(uuid) && !is_list(uuid) && !is_system(uuid) ) {
 		LOCK();
 		i = ent_by_uuid(uuid);
 		if ( i >= 0 ) {
 			ops = OBD(i).ops;
+			ctx = OBD(i).ctx;
 			if ( ops == NULL ) {
 				(void)knl_ob_name_put(OBD(i).name, -1, name, OBD_NAME, NULL);	/* a T-Kernel device's */
+			} else if ( seat_raw(OBD(i).name) ) {
+				seat = OBD(i).seat;
 			}
 		}
 		UNLOCK();
 		if ( ops != NULL ) {
+			BOOL	seated = (BOOL)!seat_zero(&seat);
+
 			/* added by name: the mode it gives, and the record only x reaches */
-			prt = knl_ob_prt_new(0, ( ops->xrec > 0 ) ? 1 : 0);
+			prt = knl_ob_prt_new(seated ? 1 : 0, ( ops->xrec > 0 ) ? 1 : 0);
 			if ( prt == NULL ) {
 				return E_NOMEM;
 			}
-			prt->owner = ob_user_system;
+			/* the system's, or the user's it was made for */
+			prt->owner = ( ops->owner != NULL && ops->owner(ctx, &who) >= E_OK ) ? who : ob_user_system;
 			prt->group = ob_group_admin;
 			prt->mode = ops->mode;
 			prt->attr = OB_A_PERM;
+			if ( seated ) {
+				/* a device on the USB bus: the person it was given to works it (seat_raw) */
+				prt->acl[0].kind = OB_ACE_USER;
+				prt->acl[0].who = seat;
+				prt->acl[0].ops = OB_OP_R | OB_OP_WRITE | OB_OP_ATRRD;
+			}
 			if ( ops->xrec > 0 ) {
 				OB_PRT_RMASK(prt)[0].recno = ops->xrec;
 				OB_PRT_RMASK(prt)[0].ops = ops->xops | OB_OP_EXEC;
@@ -1379,10 +1619,11 @@ LOCAL ER obd_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 		}
 		/* what a program plays sound, talks on a line or takes pictures with is everyone's */
 		open = ( i >= 0 && ( dev_is_sound(name) || dev_is_serial(name) || dev_is_camera(name) ) );
-		/* a medium of the person's: read and written by the ordinary users too */
+		/* a medium of the person's: read and written by the person it is given to (seat_*) */
 		medium = ( i >= 0 && !open && medium_free(name) );
+		if ( medium ) (void)seat_of(uuid, &seat);
 	}
-	prt = knl_ob_prt_new(1, 0);
+	prt = knl_ob_prt_new(( medium && !seat_zero(&seat) ) ? 2 : 1, 0);
 	if ( prt == NULL ) {
 		return E_NOMEM;
 	}
@@ -1399,12 +1640,18 @@ LOCAL ER obd_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 	} else {
 		/*
 		 * What a device is -- its size, where it is mounted -- is the
-		 * ordinary users' to look at; a medium of the person's is
-		 * theirs to read and write as well
+		 * ordinary users' to look at; a medium of the person's is the
+		 * person's it was given to to read and write as well, and
+		 * nobody's while it is given to nobody yet
 		 */
 		prt->acl[0].kind = OB_ACE_GROUP;
 		prt->acl[0].who = ob_group_users;
-		prt->acl[0].ops = medium ? ( OB_OP_R | OB_OP_WRITE ) : OB_OP_ATRRD;
+		prt->acl[0].ops = OB_OP_ATRRD;
+		if ( medium && !seat_zero(&seat) ) {
+			prt->acl[1].kind = OB_ACE_USER;
+			prt->acl[1].who = seat;
+			prt->acl[1].ops = OB_OP_R | OB_OP_WRITE | OB_OP_ATRRD;
+		}
 	}
 
 	return E_OK;
@@ -1491,12 +1738,26 @@ LOCAL OBDHND *hnd_of( INT h )
 LOCAL ER obd_close( INT h )
 {
 	OBDHND	*o = hnd_of(h);
+	CONST T_OBDVOPS	*vops;
+	void	*vctx;
+	UD	pos;
+	BOOL	tell;
 
 	if ( o == NULL ) {
 		return E_ID;
 	}
 	if ( o->dd > 0 ) tk_cls_dev(o->dd, 0);
+	/* what the device keeps for the key (its word pos) let go, while the device is still the one added */
+	vops = o->vops;
+	vctx = o->vctx;
+	pos = o->pos;
+	LOCK();
+	tell = ( vops != NULL && vops->closed != NULL && added_there(o) );
+	UNLOCK();
 	o->used = FALSE;
+	if ( tell ) {
+		vops->closed(vctx, &pos);
+	}
 
 	return E_OK;
 }
@@ -2397,7 +2658,13 @@ EXPORT ER fs_attach_dev( ID devkey, CONST char *fimpnm, UINT flags )
 			return EX_NOTSUP;	/* no fimp mounts this kind */
 		}
 	}
-	er = knl_fs_attach_media(fimpnm, (CONST char *)name, flags);
+	{
+		/* the mount is the asker's: theirs and the administrators' to reach by its path */
+		ID	pid = ts_get_pid();
+
+		er = knl_fs_attach_media(fimpnm, (CONST char *)name, flags,
+					 ( pid > 0 ) ? &knl_ob_crd_of(pid)->user : NULL);
+	}
 	if ( er >= EX_OK ) {
 		dev_post(&u, OB_E_CHANGE);
 	}
@@ -2467,6 +2734,31 @@ EXPORT ER fs_detach_dev( ID devkey )
 	return er;
 }
 
+/*
+ * How the disk's volume is in use: told to any key of the disk, as its
+ * attributes tell the mount to any who may read them
+ */
+EXPORT ER knl_fs_ref_dev_as( ID devkey, T_FSRDEV *pk, ID owner )
+{
+	UB	name[OBD_NAME];
+	TS_UUID	u;
+	ER	er;
+
+	if ( pk == NULL ) {
+		return EX_INVAL;
+	}
+	er = disk_of_key(devkey, 0, name, &u);
+	if ( er < EX_OK ) {
+		return er;
+	}
+	return knl_fs_use_of((CONST char *)name, owner, pk);
+}
+
+EXPORT ER fs_ref_dev( ID devkey, T_FSRDEV *pk )
+{
+	return knl_fs_ref_dev_as(devkey, pk, 0);
+}
+
 LOCAL ER obd_refnam( CONST TS_UUID *uuid, UB *buf, SZ size, SZ *p_asize )
 {
 	INT	i;
@@ -2497,7 +2789,8 @@ LOCAL CONST T_OBMGR obd_mgr = {
 	NULL,			/* nothing to wait for */
 	NULL,			/* nothing comes in to wait for (ob_rea_tmo) */
 	NULL,
-	obd_refnam
+	obd_refnam,
+	NULL			/* nothing written after the end (O_APPEND) */
 };
 
 EXPORT ER knl_obdev_init( void )
@@ -2526,6 +2819,7 @@ EXPORT void knl_obdev_start( void )
 	if ( obd_mtx <= 0 ) {
 		return;
 	}
+	(void)knl_ses_hook(seat_ses);		/* the media follow the person at the machine */
 	obe_start();
 	knl_obrand_start();
 	knl_obdisp_start();

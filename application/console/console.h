@@ -28,8 +28,11 @@
 #include <ts/sysdef.h>
 #include "../lterm/lterm.h"
 
-#define CON_LINE_MAX	512		/* bytes of the line typed */
-#define CON_ARGS_MAX	32		/* words of a line */
+/*
+ * The line typed, its words and the way down to the place have no bound
+ * but the memory: the line is in room held for it and made twice as large
+ * as it fills, the words and the way are counted before they are made.
+ */
 
 /* What goes out to the console (and so comes back into the window) */
 IMPORT void say( CONST char *s );
@@ -83,10 +86,10 @@ IMPORT ER   box_prog_named( CONST TS_UUID *u, UB **p_pname );
 
 /*
  * The names of the links that start with `pre`, in the place or (cmd)
- * in the place and bin: how many there are, the first copied to
- * one and the part they all share copied to common.
+ * in the place and bin: how many there are, and *p_common the path to
+ * the box and the part they all share, quoted, in the line's memory.
  */
-IMPORT INT  box_complete( CONST UB *pre, BOOL cmd, UB *common, INT cmax, BOOL list );
+IMPORT INT  box_complete( CONST UB *pre, BOOL cmd, UB **p_common, BOOL list );
 
 /* A name as it is typed: '\' before a space, a '/', a '"' or a '\' */
 IMPORT INT  box_quote( CONST UB *name, UB *out, INT max );

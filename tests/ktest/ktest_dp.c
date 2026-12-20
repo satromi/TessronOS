@@ -646,6 +646,116 @@ LOCAL void test_seed( void )
 	wipe(0x00000000U);
 }
 
+/*
+ * A target smaller than the frame its owner set: nothing is written
+ * past the target, whatever is drawn. A window's frame one pixel wider
+ * than a row of its surface once wrote the pixel after the surface's
+ * last one, onto a page that was not there. Each kind of drawing is
+ * tried, unscaled and at 150%, with words on both sides of the target
+ * that must stay as they were.
+ */
+#define TB_W	16
+#define TB_H	8
+#define TB_G	64
+#define TB_MARK	0xDEADBEEFU
+
+LOCAL UW	tb_buf[TB_G + TB_W * TB_H + TB_G];
+
+LOCAL BOOL tb_guards_kept( void )
+{
+	INT	i;
+
+	for ( i = 0; i < TB_G; i++ ) {
+		if ( tb_buf[i] != TB_MARK || tb_buf[TB_G + TB_W * TB_H + i] != TB_MARK ) {
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+LOCAL void tb_draw_all( INT g )
+{
+	T_DPRECT	r;
+	T_DPPAT		pat;
+	UB		bits[4 * 12], cov[24 * 12];
+	UW		px[32 * 16];
+	INT		i;
+
+	for ( i = 0; i < (INT)sizeof(bits); i++ ) bits[i] = 0xFF;
+	for ( i = 0; i < (INT)sizeof(cov); i++ ) cov[i] = 0xFF;
+	for ( i = 0; i < 32 * 16; i++ ) px[i] = 0x00102030U;
+
+	r.left = -10;  r.top = -10;  r.right = 40;  r.bottom = 30;
+	KT_ASSERT_ER(dp_fill_rect(g, &r, 0x00010101U), E_OK);
+	/* one wider and one taller than the target: the frame of the fault */
+	r.left = 0;  r.top = 0;  r.right = TB_W + 1;  r.bottom = TB_H + 1;
+	KT_ASSERT_ER(dp_frame_rect(g, &r, 0x00020202U, 1), E_OK);
+	r.left = -3;  r.top = -3;  r.right = TB_W + 5;  r.bottom = TB_H + 5;
+	dp_pat_tone(&pat, 4, 0x00030303U, 0x00040404U);
+	KT_ASSERT_ER(dp_frame_rect_pat(g, &r, &pat, 4), E_OK);
+	KT_ASSERT_ER(dp_line(g, -20, TB_H - 1, 40, TB_H - 1, 0x00050505U), E_OK);
+	KT_ASSERT_ER(dp_line(g, TB_W, -5, TB_W, 20, 0x00060606U), E_OK);
+	KT_ASSERT_ER(dp_line(g, -4, -4, 30, 30, 0x00070707U), E_OK);
+	KT_ASSERT_ER(dp_put_pixel(g, TB_W, TB_H - 1, 0x00080808U), E_OK);
+	KT_ASSERT_ER(dp_put_pixel(g, 0, TB_H, 0x00080808U), E_OK);
+	KT_ASSERT_ER(dp_put_pixel(g, -1, 0, 0x00080808U), E_OK);
+	KT_ASSERT_ER(dp_put_mono(g, TB_W - 6, TB_H - 4, bits, 4, 32, 12, 0x00090909U), E_OK);
+	KT_ASSERT_ER(dp_put_gray(g, TB_W - 6, TB_H - 4, cov, 24, 24, 12, 0x000A0A0AU), E_OK);
+	KT_ASSERT_ER(dp_put_argb(g, -4, -4, px, 32, 32, 16, 0), E_OK);
+	r.left = 0;  r.top = 0;  r.right = TB_W;  r.bottom = TB_H;
+	KT_ASSERT_ER(dp_copy_rect(g, &r, TB_W / 2, TB_H / 2), E_OK);
+	KT_ASSERT_ER(dp_copy_rect(g, &r, -TB_W / 2, -TB_H / 2), E_OK);
+	r.left = -8;  r.top = -8;  r.right = TB_W + 8;  r.bottom = TB_H + 8;
+	KT_ASSERT_ER(dp_fill_round(g, &r, 6, 6, &pat), E_OK);
+	KT_ASSERT_ER(dp_fill_oval(g, &r, &pat), E_OK);
+}
+
+LOCAL void test_target_bound( void )
+{
+	T_DPRECT	f, v;
+	INT		g, i;
+
+	if ( !have_dp ) KT_SKIP("no drawing");
+
+	for ( i = 0; i < TB_G + TB_W * TB_H + TB_G; i++ ) tb_buf[i] = TB_MARK;
+	for ( i = 0; i < TB_W * TB_H; i++ ) tb_buf[TB_G + i] = 0;
+	g = dp_open();
+	KT_ASSERT(g >= 1);
+
+	/* a target with no rows is refused */
+	KT_ASSERT_ER(dp_set_target(g, &tb_buf[TB_G], TB_W * 4, 0, 100, 100), E_PAR);
+	KT_ASSERT_ER(dp_set_target(g, &tb_buf[TB_G], TB_W * 4, TB_H, 100, 100), E_OK);
+	KT_ASSERT_ER(dp_set_origin(g, 100, 100), E_OK);
+	f.left = 80;  f.top = 80;  f.right = 160;  f.bottom = 140;
+	KT_ASSERT_ER(dp_set_frame(g, &f), E_OK);
+	v.left = -50;  v.top = -50;  v.right = 100;  v.bottom = 100;
+	KT_ASSERT_ER(dp_set_visible(g, &v), E_OK);
+
+	/* what may be touched is the target, not the frame */
+	KT_ASSERT_ER(dp_clip_rect(g, &v), E_OK);
+	KT_ASSERT_EQ(v.left, 0);
+	KT_ASSERT_EQ(v.top, 0);
+	KT_ASSERT_EQ(v.right, TB_W);
+	KT_ASSERT_EQ(v.bottom, TB_H);
+
+	tb_draw_all(g);
+	KT_ASSERT(tb_guards_kept());
+	/* and the target's own last pixel is drawn */
+	KT_ASSERT(tb_buf[TB_G + TB_W * TB_H - 1] != 0);
+
+	/* at 150%: the view pixels whose target pixels all lie inside it */
+	for ( i = 0; i < TB_W * TB_H; i++ ) tb_buf[TB_G + i] = 0;
+	KT_ASSERT_ER(dp_set_scale(g, 150), E_OK);
+	KT_ASSERT_ER(dp_clip_rect(g, &v), E_OK);
+	KT_ASSERT_EQ(v.right, disp_view_of(TB_W, 150));
+	KT_ASSERT_EQ(v.bottom, disp_view_of(TB_H, 150));
+	tb_draw_all(g);
+	KT_ASSERT(tb_guards_kept());
+	KT_ASSERT(tb_buf[TB_G + TB_W - 1] != 0);
+
+	KT_ASSERT_ER(dp_close(g), E_OK);
+}
+
 EXPORT void ktest_dp( void )
 {
 	KT_RUN(test_open);
@@ -665,4 +775,5 @@ EXPORT void ktest_dp( void )
 	KT_RUN(test_sector);
 	KT_RUN(test_wide_line);
 	KT_RUN(test_seed);
+	KT_RUN(test_target_bound);
 }

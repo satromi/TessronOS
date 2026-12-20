@@ -2,5 +2,6 @@
 <document>
 <p>かな入力練習</p>
 <p>かな入力のタイピング練習。次に打つキーをキーボードの図に示す。問題文の段落を文節ごとに打ち、TRONかな配列、薙刀式などのかな入力配列、JISかな、ローマ字で練習できる。速度、正誤率、左右率、シフト率、移動距離を表示する。プロセスとして動くアプリ。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-52f0-7d1f-9286-669daa6a116b" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

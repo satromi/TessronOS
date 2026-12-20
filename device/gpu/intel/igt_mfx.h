@@ -13,7 +13,7 @@
  *	generation (MFX, VLD mode, the short format: the engine reads the
  *	slices' headers itself). Built from a job of the decoder object
  *	(include/ts/h264dec.h) and the GPU addresses of the surfaces and the
- *	buffers (docs/tessronos/13-gpu.md 13.12). Plain C with no calls of
+ *	buffers (docs/design/13-gpu.md 13.12). Plain C with no calls of
  *	the kernel's, so that the host test (tools/x64/mesa/test_igt_mfx.c)
  *	builds it as it is and sets each command against Mesa's packing of
  *	the same command.

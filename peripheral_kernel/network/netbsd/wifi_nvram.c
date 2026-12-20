@@ -46,6 +46,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/tad.h>
 #include "tstdlib.h"
 
@@ -75,7 +76,7 @@ LOCAL BOOL nv_put( NV *nv, UB c )
 		cap = ( nv->pcap > 0 ) ? nv->pcap * 2 : WIFI_NV_PARA;
 		p = (UB *)Krealloc(nv->para, (size_t)cap);
 		if ( p == NULL ) {
-			tm_printf((UB *)"wifi: nvram: no memory for a paragraph of %d bytes\n", (INT)cap);
+			DLOG(WIFI, (UB *)"wifi: nvram: no memory for a paragraph of %d bytes\n", (INT)cap);
 			nv->nomem = TRUE;
 			return FALSE;
 		}
@@ -121,7 +122,7 @@ LOCAL void nv_line( NV *nv, CONST UB *s, CONST UB *e )
 	/* what is put in ln is never longer than the line it comes from */
 	ln = (UB *)Kmalloc((size_t)( e - s ) + 1);
 	if ( ln == NULL ) {
-		tm_printf((UB *)"wifi: nvram: no memory for a line of %d bytes\n", (INT)( e - s ));
+		DLOG(WIFI, (UB *)"wifi: nvram: no memory for a line of %d bytes\n", (INT)( e - s ));
 		nv->nomem = TRUE;
 		return;
 	}
@@ -177,7 +178,7 @@ LOCAL void nv_line( NV *nv, CONST UB *s, CONST UB *e )
 		/* said as it was written */
 		for ( n = 0; s0 + n < e; n++ ) ln[n] = s0[n];
 		ln[n] = '\0';
-		tm_printf((UB *)"wifi: nvram: \"%s\" is not a setting (%s): left out\n", ln,
+		DLOG(WIFI, (UB *)"wifi: nvram: \"%s\" is not a setting (%s): left out\n", ln,
 			  bad ? "not ASCII" : "no '='");
 		Kfree(ln);
 		return;

@@ -40,6 +40,19 @@ IMPORT INT  tm_putstring( const UB *buff );
  * byte still kept. Answers how many bytes were given.
  */
 IMPORT INT  tm_log_read( UD *p_pos, UB *buf, INT max );
+
+/*
+ * Whose each byte of what went to the console is (design 8.7.8): a tag
+ * kept with it, 0 for the kernel's own, else the serial of the session
+ * of the process that wrote it (knl_ses_tag). tm_putstring_tag and
+ * tm_putchar_tag write under a tag; tm_log_read_tag reads, as
+ * tm_log_read does, only the bytes of that tag (TM_LOG_ALL: every
+ * byte), *p_pos moved past those it passed over too.
+ */
+#define TM_LOG_ALL	0
+IMPORT INT  tm_putstring_tag( UW tag, const UB *buff );
+IMPORT INT  tm_putchar_tag( UW tag, INT c );
+IMPORT INT  tm_log_read_tag( UD *p_pos, UB *buf, INT max, UW tag );
 IMPORT void tm_com_set_base( UBINT base );	/* move the console to another PL011 */
 IMPORT INT  tm_printf( const UB *format, ... );
 IMPORT INT  tm_sprintf( UB *str, const UB *format, ... );

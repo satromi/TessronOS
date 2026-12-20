@@ -10,7 +10,7 @@
 /*
  *	h264dec.h
  *	The H.264 decoder of Intel's integrated graphics (the video engine
- *	of the 9th generation, docs/tessronos/13-gpu.md 13.12) as a device
+ *	of the 9th generation, docs/design/13-gpu.md 13.12) as a device
  *	object (design 6.7): "動画の復号器", of the subtype OB_S_VIDEODEC,
  *	its attribute device.kind "h264" (the Raspberry Pi 5's is "hevc",
  *	include/ts/hevc.h).

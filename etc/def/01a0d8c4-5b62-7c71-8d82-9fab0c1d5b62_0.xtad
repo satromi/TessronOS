@@ -1,0 +1,22 @@
+<tad version="1.0" encoding="UTF-8" filename="文字種の変換のデータボックス">
+<document>
+<p>文字種の変換のデータボックス</p>
+<p>文字種の変換の、文字数を知らせるパネル(パネル1)、選んだ仮身が指す実身ごとの文字数と合計を知らせるパネル(パネル2)と、変換の進み具合と〈中止〉のパネル(パネル7)の定義。どれも対象のウインドウの従属ウインドウとして、その上に出る。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,320,112" title="文字数を数える">
+<text num="1" x="24" y="40"> </text>
+<button num="101" rect="208,72,296,98" answer="ok" emph="true">了解</button>
+</panel>
+<panel num="2" rect="0,0,420,260" title="文字数を数える">
+<text num="1" x="16" y="30"> </text>
+<list num="2" rect="16,40,404,212" cols="0,80"></list>
+<button num="101" rect="308,222,396,248" answer="ok" emph="true">了解</button>
+</panel>
+<panel num="7" rect="0,0,400,112" title="文字種の変換">
+<text num="1" x="24" y="40"> </text>
+<text num="2" x="24" y="62"> </text>
+<button num="101" rect="288,72,376,98" answer="cancel">中止</button>
+</panel>
+</databox>
+</tad>

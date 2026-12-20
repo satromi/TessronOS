@@ -771,7 +771,8 @@ LOCAL CONST T_OBMGR obk_mgr = {
 	NULL,			/* nothing to wait for */
 	NULL,			/* nothing comes in to wait for (ob_rea_tmo) */
 	NULL,
-	obk_refnam
+	obk_refnam,
+	NULL			/* nothing written after the end (O_APPEND) */
 };
 
 /*

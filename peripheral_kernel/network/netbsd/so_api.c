@@ -35,6 +35,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "tstdlib.h"
 #include "rumpglue.h"
 #include "so_nb.h"
@@ -142,12 +143,41 @@ IMPORT void	knl_so_netchg( void );
 /* ---------------------------------------------------------------- errors */
 
 /*
+ * The errno value (sodef.h's numbers) of the last so_ call of each task,
+ * as errno is each thread's own: an error code says less (ECONNREFUSED
+ * and ECONNRESET are both E_IO), and the Linux layer answers errno. The
+ * calls that set it clear it as they start (ERR_CLR), so that a value of
+ * a call before is never read as this one's; 0 when the call went well
+ * or failed before the stack was asked.
+ */
+LOCAL UB	so_err[NUM_TSKID];
+
+LOCAL void err_put( INT e )
+{
+	ID	t = tk_get_tid();
+
+	if ( t > 0 && t <= NUM_TSKID ) {
+		so_err[t - 1] = (UB)( ( e > 0 && e < 256 ) ? e : 0 );
+	}
+}
+
+#define ERR_CLR()	err_put(0)
+
+EXPORT INT knl_so_errno( void )
+{
+	ID	t = tk_get_tid();
+
+	return ( t > 0 && t <= NUM_TSKID ) ? (INT)so_err[t - 1] : 0;
+}
+
+/*
  * What BSD reports as errno becomes the nearest error code. Anything not
  * named here is a fault of the call itself rather than of the network,
  * so it comes out as E_SYS. The numbers are those of sodef.h.
  */
 EXPORT ER knl_so_errcode( INT e )
 {
+	err_put(e);
 	switch ( e ) {
 	case 0:			return E_OK;
 	case EINVAL:		return E_PAR;
@@ -515,10 +545,10 @@ LOCAL void said_full( ID owner )
 	}
 	if ( l != NULL ) Kfree(l);
 	if ( owner > 0 ) {
-		tm_printf((UB *)"net: all %d sockets are in use for the processes (%d more kept for the kernel): the kernel %d%s\n",
+		DLOG(NET, (UB *)"net: all %d sockets are in use for the processes (%d more kept for the kernel): the kernel %d%s\n",
 			  so_sysmax - SO_KERNEL_RESERVE, SO_KERNEL_RESERVE, kern, line);
 	} else {
-		tm_printf((UB *)"net: all %d sockets are in use: the kernel %d%s\n", so_sysmax, kern, line);
+		DLOG(NET, (UB *)"net: all %d sockets are in use: the kernel %d%s\n", so_sysmax, kern, line);
 	}
 }
 
@@ -527,7 +557,7 @@ LOCAL void said_limit( ID owner, INT lim )
 	static UD	last;
 
 	if ( say_now(&last) ) {
-		tm_printf((UB *)"net: pid %d holds the %d sockets its limit allows\n", (INT)owner, lim);
+		DLOG(NET, (UB *)"net: pid %d holds the %d sockets its limit allows\n", (INT)owner, lim);
 	}
 }
 
@@ -680,7 +710,7 @@ EXPORT void knl_so_prc_end( ID pid )
 	}
 	n = own_count(pid);
 	if ( n > 0 ) {
-		tm_printf((UB *)"net: pid %d ended with %d sockets that could not be closed\n", (INT)pid, n);
+		DLOG(NET, (UB *)"net: pid %d ended with %d sockets that could not be closed\n", (INT)pid, n);
 	}
 }
 
@@ -817,6 +847,7 @@ EXPORT INT knl_so_socket_as( INT domain, INT type, INT protocol, ID owner )
 	D	a[3], fd;
 	INT	af, e, s;
 
+	ERR_CLR();
 	if ( !so_started ) {
 		return E_OBJ;
 	}
@@ -843,6 +874,7 @@ EXPORT INT knl_so_accept_as( INT s, struct sockaddr *addr, socklen_t *addrlen, I
 	D		a[3], fd;
 	INT		e, ns;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -881,6 +913,7 @@ EXPORT ER so_close( INT s )
 	UINT	imask;
 	INT	fd;
 
+	ERR_CLR();
 	if ( so_fd(s) < 0 ) {
 		return E_ID;
 	}
@@ -899,8 +932,26 @@ EXPORT ER so_close( INT s )
 	if ( fd < 0 ) {
 		return E_ID;
 	}
+	(void)rump_tsnet_upcall(fd, NULL, NULL);	/* nothing told of it from here on */
 	nb_close(fd);
 	return E_OK;
+}
+
+/*
+ * fn(arg) called at every change of socket s (data come, room to send,
+ * connected, gone, an error, a connection to accept), from inside the
+ * stack with the socket's lock held: fn only wakes who waits, and
+ * neither waits nor calls into the stack. fn NULL stops it; so does
+ * so_close. Once either returns, fn is not called for s any more.
+ */
+EXPORT ER knl_so_watch( INT s, void (*fn)( void *arg ), void *arg )
+{
+	INT	fd = so_fd(s);
+
+	if ( fd < 0 ) {
+		return E_ID;
+	}
+	return knl_so_nb_er(rump_tsnet_upcall(fd, fn, arg));
 }
 
 /* bind and connect: the address in, nothing out */
@@ -910,6 +961,7 @@ LOCAL ER addr_call( INT num, INT s, CONST struct sockaddr *name, socklen_t namel
 	D	a[3];
 	ER	er;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -941,6 +993,7 @@ EXPORT ER so_listen( INT s, INT backlog )
 {
 	D	a[2];
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -953,6 +1006,7 @@ EXPORT ER so_shutdown( INT s, INT how )
 {
 	D	a[2];
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -969,6 +1023,7 @@ EXPORT INT so_sendto( INT s, CONST void *data, SZ size, INT flags,
 	INT	e;
 	ER	er;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -997,6 +1052,7 @@ EXPORT INT so_recvfrom( INT s, void *mem, SZ size, INT flags,
 	D	a[6], n;
 	INT	e;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1059,6 +1115,7 @@ EXPORT INT so_sendmsg( INT s, CONST struct msghdr *msg, INT flags )
 	INT		e;
 	ER		er;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1093,6 +1150,7 @@ EXPORT INT so_recvmsg( INT s, struct msghdr *msg, INT flags )
 	D		a[3], n;
 	INT		e;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1445,6 +1503,7 @@ EXPORT ER so_getsockopt( INT s, INT level, INT optname,
 	D	a[5];
 	INT	nl, nn, e;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1494,6 +1553,7 @@ EXPORT ER so_setsockopt( INT s, INT level, INT optname,
 	D	a[5];
 	INT	nl, nn, e;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1554,6 +1614,7 @@ LOCAL ER name_call( INT num, INT s, struct sockaddr *name, socklen_t *namelen )
 	D	a[3];
 	INT	e;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1588,6 +1649,7 @@ EXPORT ER so_ioctl( INT s, INT cmd, void *argp )
 {
 	D	a[3];
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1615,6 +1677,7 @@ EXPORT ER so_fcntl( INT s, INT cmd, INT val )
 	D	a[3], r;
 	INT	e;
 
+	ERR_CLR();
 	a[0] = so_fd(s);
 	if ( a[0] < 0 ) {
 		return E_ID;
@@ -1910,7 +1973,7 @@ EXPORT INT knl_so_addrs6_all( T_SOIF6 **p_list )
 		cap = n + 4;
 		l = (T_SOIF6 *)Kmalloc(sizeof(T_SOIF6) * (size_t)cap);
 		if ( l == NULL ) {
-			tm_printf((UB *)"net: no memory for the %d IPv6 addresses of the interface\n", n);
+			DLOG(NET, (UB *)"net: no memory for the %d IPv6 addresses of the interface\n", n);
 			return E_NOMEM;
 		}
 	}
@@ -2053,7 +2116,7 @@ LOCAL ER sort_addrs( T_SOADDR *l, INT n, CONST SOURCES *src )
 	}
 	r = (RANK *)Kmalloc(sizeof(RANK) * (size_t)n);
 	if ( r == NULL ) {
-		tm_printf((UB *)"net: no memory to put %d addresses in order\n", n);
+		DLOG(NET, (UB *)"net: no memory to put %d addresses in order\n", n);
 		return E_NOMEM;
 	}
 	for ( i = 0; i < n; i++ ) {
@@ -2600,7 +2663,7 @@ EXPORT void knl_so_nb_ifdns( CONST UW *dns, INT n )
 	if ( n > 0 ) {
 		l = (UW *)Kmalloc(sizeof(UW) * (size_t)n);
 		if ( l == NULL ) {
-			tm_printf((UB *)"net: no memory for the %d name servers the interface came with\n", n);
+			DLOG(NET, (UB *)"net: no memory for the %d name servers the interface came with\n", n);
 			return;
 		}
 		for ( i = 0; i < n; i++ ) {
@@ -2810,7 +2873,7 @@ EXPORT ER so_setip6( UINT mode, CONST UB *addr, INT plen, CONST UB *gw )
 	}
 	e = rump_tsnet_ip6on(SO_IFNAME, how != SO_IP6_OFF);
 	if ( e != 0 ) {
-		tm_printf((UB *)"net: IPv6 not turned %s (%d)\n", ( how != SO_IP6_OFF ) ? "on" : "off", e);
+		DLOG(NET, (UB *)"net: IPv6 not turned %s (%d)\n", ( how != SO_IP6_OFF ) ? "on" : "off", e);
 	}
 	ip6_mode = mode;
 	knl_memset(ip6_gw, 0, 16);
@@ -2892,7 +2955,7 @@ EXPORT ER so_setdomain( CONST char *domain )
 
 	for ( i = 0; domain != NULL && domain[i] != '\0'; i++ ) {
 		if ( i >= SO_HOST_MAX ) {
-			tm_printf((UB *)"net: the domain is longer than %d bytes\n", SO_HOST_MAX);
+			DLOG(NET, (UB *)"net: the domain is longer than %d bytes\n", SO_HOST_MAX);
 			return E_PAR;
 		}
 	}
@@ -2936,7 +2999,7 @@ LOCAL void nb_nofile( void )
 	e = nb_call(NB_SYS_getrlimit, a, 2, NULL);
 	if ( e != 0 ) {
 		so_sysmax = NB_OPEN_MAX - NB_FD_SPARE;
-		tm_printf((UB *)"net: the stack's limit on descriptors not read (%d): %d sockets\n", e, so_sysmax);
+		DLOG(NET, (UB *)"net: the stack's limit on descriptors not read (%d): %d sockets\n", e, so_sysmax);
 		return;
 	}
 	was = rl[0];
@@ -2947,7 +3010,7 @@ LOCAL void nb_nofile( void )
 	       : (UD)SO_KERNEL_RESERVE + SO_BLK;
 	so_sysmax = ( have < (UD)SO_NUM_CEIL ) ? (INT)have : SO_NUM_CEIL;
 	knl_so_prc_first(&cur, &max);
-	tm_printf((UB *)"net: %d sockets at most, %d of them kept for the kernel, %d a process may hold (%d at most);"
+	DLOG(NET, (UB *)"net: %d sockets at most, %d of them kept for the kernel, %d a process may hold (%d at most);"
 		  " the stack's descriptors %d (was %d, the most %d)%s\n",
 		  so_sysmax, SO_KERNEL_RESERVE, cur, max,
 		  (INT)( ( e == 0 ) ? rl[0] : was ), (INT)was, (INT)rl[1],
@@ -2980,8 +3043,9 @@ EXPORT ER so_main( void )
 	nb_nofile();
 
 	knl_so_nb_card = ( rump_tsnet_ifindex(SO_IFNAME) > 0 );
-	tm_printf((UB *)"net: the NetBSD stack is up%s\n", knl_so_nb_card ? "" : " (no card: the loopback interface only)");
+	DLOG(NET, (UB *)"net: the NetBSD stack is up%s\n", knl_so_nb_card ? "" : " (no card: the loopback interface only)");
 	so_started = TRUE;
+	(void)knl_so_etc_start();	/* /etc/resolv.conf and hosts (so_etc.c) */
 #ifdef USE_WG
 	{
 		IMPORT void knl_wg_start( void );
@@ -3122,4 +3186,51 @@ EXPORT INT knl_so_tcp_stats( UD *v, INT n )
 		v[i] = st[i];
 	}
 	return (INT)( len / sizeof(UD) );
+}
+
+/* ---------------------------------------------------------------- for so_info.c */
+
+/* Whether the stack is up */
+EXPORT BOOL knl_so_nb_up( void )
+{
+	return so_started;
+}
+
+/* A system call of the rump kernel, as nb_call: 0 or NetBSD's errno */
+EXPORT INT knl_so_nb_call( INT num, D *args, INT nargs, D *rv )
+{
+	return nb_call(num, args, nargs, rv);
+}
+
+/* The rump kernel's descriptor of socket s, -1 for none */
+EXPORT INT knl_so_nb_fd( INT s )
+{
+	return so_fd(s);
+}
+
+/*
+ * The sockets open: their numbers and owners into nums and owners, up to
+ * max of them; how many there are, more than max when they did not fit
+ */
+EXPORT INT knl_so_nb_list( INT *nums, ID *owners, INT max )
+{
+	SO_BLOCK	*b;
+	UINT		imask;
+	INT		i, j, n = 0;
+
+	ISpinLock(&so_lock, &imask);
+	for ( i = 0; i < so_nblk; i++ ) {
+		b = so_blk[i];
+		if ( b == NULL || b->used == 0 ) continue;
+		for ( j = 0; j < SO_BLK; j++ ) {
+			if ( b->e[j].fdp1 == 0 ) continue;
+			if ( n < max ) {
+				nums[n] = i * SO_BLK + j;
+				owners[n] = b->e[j].owner;
+			}
+			n++;
+		}
+	}
+	ISpinUnlock(&so_lock, &imask);
+	return n;
 }

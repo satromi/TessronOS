@@ -28,6 +28,11 @@
  *	is reached only by a key handed on (ob_dup_key). It goes by itself
  *	when nothing holds it any more -- no key open, no process it is
  *	mapped into, no link -- as an anonymous memory file does on Linux.
+ *	Made with OB_F_GLOBAL as well, it is found by its name while it is
+ *	held, and goes the same way: what the processes that map it share
+ *	(the speech synthesis's dictionary inflated, lib/libtts) is kept as
+ *	long as one of them maps it, as a file's pages are kept in the
+ *	page cache while they are mapped.
  */
 
 #include <sys/machine.h>
@@ -37,6 +42,8 @@
 #include "sysman/pfalloc.h"
 #include "sysman/space.h"
 #include "obj.h"
+
+IMPORT UD knl_pf_free_want( UD want );	/* sysman/pfalloc.c: free pages, what a cache keeps given back first */
 
 /*
  * The table of objects grows by OBM_GROW as it fills, up to OBM_MAX.
@@ -48,7 +55,7 @@
 #define OBM_MAX		65536
 #define OBM_GROW	256
 #define OBM_HASH	1024		/* chains of objects, by UUID */
-#define OBM_REC_MAX	16		/* records of one */
+#define OBM_REC_FIRST	4		/* room for records an object starts with; doubled as it fills */
 
 /*
  * The most one record holds: 2GB, the largest region Chromium makes
@@ -106,7 +113,8 @@ typedef struct {
 	UB	*icon;			/* its icon, or NULL */
 	SZ	iconlen;
 	INT	nrec;
-	OBMREC	rec[OBM_REC_MAX];
+	INT	reccap;			/* room in rec */
+	OBMREC	*rec;			/* its records, moved as the room grows (always under the lock) */
 	INT	refcnt;
 	INT	opens;
 	BOOL	doomed;			/* deleted while open: goes at the last close */
@@ -243,8 +251,8 @@ LOCAL ER rec_pages( OBMREC *r, UD npg )
 	if ( npg > PAGES(OBM_REC_BIG) ) {
 		return E_LIMIT;
 	}
-	freec = knl_pf_free_count(-1);
 	keep = knl_pf_total_count(-1) / OBM_KEEP_DIV;
+	freec = knl_pf_free_want(npg - had + keep);
 	if ( npg - had > freec || freec - ( npg - had ) < keep ) {
 		return E_NOMEM;
 	}
@@ -403,6 +411,7 @@ LOCAL void obj_free( INT i )
 	for ( r = 0; r < o->nrec; r++ ) {
 		rec_free(&o->rec[r]);
 	}
+	if ( o->rec != NULL ) Kfree(o->rec);
 	hash_del(i);
 	if ( o->meta != NULL ) Kfree(o->meta);
 	if ( o->icon != NULL ) Kfree(o->icon);
@@ -547,6 +556,7 @@ LOCAL ER obm_setprot( CONST TS_UUID *uuid, CONST T_OBPRT *prt )
 
 LOCAL void obj_drop_new( OBMOBJ *o )
 {
+	if ( o->rec != NULL ) Kfree(o->rec);
 	if ( o->meta != NULL ) Kfree(o->meta);
 	if ( o->icon != NULL ) Kfree(o->icon);
 	if ( o->prt != NULL ) Kfree(o->prt);
@@ -563,9 +573,6 @@ LOCAL ER obm_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 
 	if ( global && ( c->name == NULL || c->name[0] == 0 ) ) {
 		return E_PAR;			/* a global name needs a name */
-	}
-	if ( global && ( c->flags & OB_F_TRANSIENT ) != 0 ) {
-		return E_PAR;			/* one found by its name is not one without */
 	}
 	o = (OBMOBJ *)Kmalloc(sizeof(OBMOBJ));
 	if ( o == NULL ) {
@@ -770,6 +777,40 @@ LOCAL ER obm_wri( INT h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize
 	return er;
 }
 
+/* After the record's end, taken under the lock the write is made in */
+LOCAL ER obm_wre( INT h, INT recno, CONST void *buf, SZ size, SZ *p_asize, UD *p_end )
+{
+	OBMOBJ	*o;
+	OBMREC	*r;
+	UD	off = 0;
+	ER	er = E_OK;
+
+	LOCK();
+	o = obj_of(h);
+	if ( o == NULL || recno < 0 || recno >= o->nrec ) {
+		er = ( o == NULL ) ? E_ID : E_NOEXS;
+	} else if ( size < 0 ) {
+		er = E_PAR;
+	} else {
+		r = &o->rec[recno];
+		off = r->size;
+		if ( off + (UD)size > OBM_REC_BIG ) {
+			er = E_LIMIT;
+		} else {
+			er = rec_resize(r, off + (UD)size);
+			if ( er >= E_OK && size > 0 ) {
+				rec_copy(r, off, (void *)buf, (UD)size, TRUE);
+			}
+		}
+	}
+	UNLOCK();
+	if ( er >= E_OK ) {
+		if ( p_asize != NULL ) *p_asize = size;
+		if ( p_end != NULL ) *p_end = off + (UD)size;
+	}
+	return er;
+}
+
 LOCAL ER obm_apd( INT h, UINT rt, UINT sub, INT *p_recno )
 {
 	OBMOBJ	*o;
@@ -780,9 +821,22 @@ LOCAL ER obm_apd( INT h, UINT rt, UINT sub, INT *p_recno )
 	o = obj_of(h);
 	if ( o == NULL ) {
 		er = E_ID;
-	} else if ( o->nrec >= OBM_REC_MAX ) {
-		er = E_LIMIT;
-	} else {
+	} else if ( o->nrec == o->reccap ) {
+		INT	ncap = ( o->reccap < OBM_REC_FIRST ) ? OBM_REC_FIRST : o->reccap * 2;
+		OBMREC	*nr = (OBMREC *)Kmalloc(sizeof(OBMREC) * (SZ)ncap);
+
+		if ( nr == NULL ) {
+			er = E_NOMEM;
+		} else {
+			if ( o->rec != NULL ) {
+				knl_memcpy(nr, o->rec, (INT)sizeof(OBMREC) * o->nrec);
+				Kfree(o->rec);
+			}
+			o->rec = nr;
+			o->reccap = ncap;
+		}
+	}
+	if ( er >= E_OK && o != NULL ) {
 		n = o->nrec++;
 		knl_memset(&o->rec[n], 0, sizeof(OBMREC));
 		o->rec[n].rt = rt;
@@ -1244,6 +1298,83 @@ EXPORT INT knl_obmem_stat( UD *p_pages, UD *p_mapped, ID pid, UD *p_pid_pages )
 	return n;
 }
 
+/* ---------------------------------------------------------------- the kernel's own */
+
+/*
+ * Memory the kernel holds for a layer of its own: an object without a
+ * name with one record of size bytes, open for the kernel (its key is
+ * the handle returned, above 0), gone when the kernel closes it and no
+ * process has it mapped any more. The Linux layer's MAP_SHARED memory is
+ * such an object (lx/lx_shm.c): the same pages, at the same address of
+ * the shared window, in every process that maps it.
+ */
+EXPORT INT knl_obmem_kref_new( UD size )
+{
+	T_OBCRE	c;
+	T_OBPRT	prt;
+	TS_UUID	u;
+	INT	h, recno;
+	ER	er;
+
+	if ( obm_mtx <= 0 || size == 0 || size > OBM_REC_BIG ) {
+		return E_PAR;
+	}
+	knl_memset(&c, 0, sizeof(c));
+	c.flags = OB_F_TRANSIENT | OB_F_VOLATILE;
+	knl_memset(&prt, 0, sizeof(prt));
+	prt.mode = 0600;
+	er = obm_create(&c, &prt, &u);
+	if ( er < E_OK ) {
+		return er;
+	}
+	h = obm_open(&u, 0);
+	if ( h < E_OK ) {
+		return h;
+	}
+	er = obm_apd(h, 0, 0, &recno);
+	if ( er >= E_OK ) {
+		er = obm_trn(h, recno, size);
+	}
+	if ( er < E_OK ) {
+		(void)obm_close(h);
+		return er;
+	}
+	return h;
+}
+
+EXPORT void knl_obmem_kref_drop( INT h )
+{
+	(void)obm_close(h);
+}
+
+/* The record mapped into process pid, writable or not: its address in the shared window */
+EXPORT ER knl_obmem_kref_map( INT h, ID pid, BOOL write, UBINT *p_va )
+{
+	T_OBMAP	m;
+	ER	er;
+
+	knl_memset(&m, 0, sizeof(m));
+	m.flags = write ? OB_M_WRITE : 0;
+	er = obm_map(h, 0, -pid, &m);
+	if ( er >= E_OK && p_va != NULL ) {
+		*p_va = (UBINT)m.addr;
+	}
+	return er;
+}
+
+EXPORT ER knl_obmem_kref_unmap( INT h, ID pid )
+{
+	return obm_unm(h, 0, -pid);
+}
+
+/* n bytes at off of the record to buf of the kernel's (in FALSE) or from it */
+EXPORT ER knl_obmem_kref_rw( INT h, UD off, void *buf, SZ n, BOOL in )
+{
+	SZ	a;
+
+	return in ? obm_wri(h, 0, (D)off, buf, n, &a, FALSE) : obm_rea(h, 0, (D)off, buf, n, &a, FALSE);
+}
+
 LOCAL CONST T_OBMGR obm_mgr = {
 	OB_T_STORAGE, OB_S_MEMORY, "memory",
 	obm_find, obm_ref, obm_prot, obm_setprot, obm_create, obm_remove,
@@ -1256,7 +1387,8 @@ LOCAL CONST T_OBMGR obm_mgr = {
 	NULL,			/* nothing to wait for */
 	NULL,			/* nothing comes in to wait for (ob_rea_tmo) */
 	NULL,
-	obm_refnam
+	obm_refnam,
+	obm_wre
 };
 
 EXPORT ER knl_obmem_init( void )

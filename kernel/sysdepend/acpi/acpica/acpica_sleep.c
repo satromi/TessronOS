@@ -18,8 +18,7 @@
  *	  SLP_EN; on waking SCI_EN, \_BFS-less prepare, then \_WAK;
  *	- low power S0 idle: the device's _DSM (screen off, entry, exit,
  *	  screen on) and its list of constraints, said for the records;
- *	- the lid's and the power button's wake (_PRW, _DSW or _PSW);
- *	- the RTC's alarm as a fixed event, for sleeping a set time.
+ *	- the lid's and the power button's wake (_PRW, _DSW or _PSW).
  *
  *	Built with the interpreter by tools/x64/acpica/build.sh.
  */
@@ -52,7 +51,6 @@ static int		lps0_amd = 0;
 static ACPI_HANDLE	lps0_dev = NULL;
 static UINT64		lps0_fns = 0;
 static int		lps0_looked = 0;
-static void		(*rtc_fn)( void ) = NULL;
 
 static void say( const char *f, ... )
 {
@@ -62,7 +60,7 @@ static void say( const char *f, ... )
 	va_start(ap, f);
 	(void)vsnprintf(b, sizeof(b), f, ap);
 	va_end(ap);
-	knl_acpi_os_puts(b);
+	knl_acpi_os_dlog(b);
 }
 
 static ACPI_STATUS found_one( ACPI_HANDLE h, UINT32 Level, void *Context, void **ReturnValue )
@@ -342,31 +340,4 @@ void knl_acpica_s3_leave( void )
 	s = AcpiLeaveSleepState(ACPI_STATE_S3);
 	(void)AcpiSetFirmwareWakingVector(0, 0);
 	say("acpi: sleep: \\_WAK: %s\n", AcpiFormatException(s));
-}
-
-static UINT32 rtc_event( void *Context )
-{
-	(void)AcpiClearEvent(ACPI_EVENT_RTC);
-	(void)AcpiDisableEvent(ACPI_EVENT_RTC, 0);
-	if ( rtc_fn != NULL ) (*rtc_fn)();
-	return ACPI_INTERRUPT_HANDLED;
-}
-
-/* The RTC's alarm as a wake (fn from the interrupt) or, with fn NULL, no more */
-void knl_acpica_rtc_event( void (*fn)( void ) )
-{
-	static int	installed = 0;
-
-	if ( !knl_acpica_ready() ) return;
-	if ( fn == NULL ) {
-		(void)AcpiDisableEvent(ACPI_EVENT_RTC, 0);
-		rtc_fn = NULL;
-		return;
-	}
-	rtc_fn = fn;
-	if ( !installed ) {
-		installed = ACPI_SUCCESS(AcpiInstallFixedEventHandler(ACPI_EVENT_RTC, rtc_event, NULL));
-	}
-	(void)AcpiClearEvent(ACPI_EVENT_RTC);
-	(void)AcpiEnableEvent(ACPI_EVENT_RTC, 0);
 }

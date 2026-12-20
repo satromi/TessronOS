@@ -22,7 +22,6 @@
 /* Set Object Name in .exinf for DEBUG */
 #define OBJNAME_DMMBF	"DEvt"		/* Event notification mbf */
 #define OBJNAME_DMSEM	"DMSy"		/* semaphore of synchronous control */
-#define OBJNAME_DMLOCK	"DMLk"		/* Multi-lock for Dev.Mgr. */
 
 IMPORT	T_IDEV		knl_DefaultIDev;
 

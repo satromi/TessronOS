@@ -44,6 +44,121 @@ extern "C" {
 #define DT_F_AUTO	0x0010
 
 /*
+ * DT_RQ_OPEN with DT_F_UNSEEN in flags: the object opened for the asking
+ * process to work it unseen (VOPEN ...:1 of マイクロスクリプト): the
+ * window its program opens on it is kept off the screen and does not
+ * take the keys (wm_obj_unseen of ts/wm.h). An object open already is
+ * left where it is, not brought forward.
+ */
+#define DT_F_UNSEEN	0x0040
+
+/*
+ * A script stuck on a window (スクリプトの付箋, docs/design/11-desktop.md
+ * 11.34.1): what the desktop gives マイクロスクリプト as its start-up
+ * argument when a script's link is let go on another window's band, or
+ * 〈実行〉's 付箋として貼る picks the window: the script's object and
+ * the window it is stuck on. A start with the figure's UUID alone is the
+ * script run in a window of its own, as before.
+ */
+#define DT_STICK_MAGIC	"MSSTICK1"
+typedef struct {
+	UB	magic[8];		/* DT_STICK_MAGIC, no nought */
+	TS_UUID	script;			/* the figure the script is */
+	TS_UUID	win;			/* the window it is stuck on */
+} T_DTSTICK;
+
+/*
+ * The same, with the link that was carried onto the band or chosen for
+ * 付箋として貼る: the object whose record holds it and its vobjid, for
+ * TACL to keep the leave the person gives the script in that link's
+ * 付箋 (docs/design/11-desktop.md 11.35.3). A program that reads only
+ * a T_DTSTICK reads its head as before.
+ */
+#define DT_STICK_LINK	"MSLINK01"
+typedef struct {
+	T_DTSTICK s;
+	UB	magic[8];		/* DT_STICK_LINK, no nought */
+	TS_UUID	parent;			/* the object whose record holds the link */
+	TS_UUID	vobjid;			/* the link there */
+} T_DTSTICKL;
+
+/*
+ * A function of 〈機能〉 chosen (docs/design/10-display.md 10.11.4):
+ * what the desktop gives the program that declared it as its start-up
+ * argument -- the window it was chosen on, the call made there (record
+ * OB_WR_FCALL of the window) and the function's code. A program whose
+ * metadata says "once" and that runs already, with a channel named with
+ * DT_RQ_TELL, is told DT_HOW_FUNC there instead: text the window's UUID
+ * (as ts_uuid_text writes it), the call and the code, split by tabs.
+ */
+#define DT_FUNC_MAGIC	"TSFUNC01"
+#define DT_FUNC_CODE_MAX 32		/* as OB_FN_CODE_MAX of ts/ob.h */
+typedef struct {
+	UB	magic[8];		/* DT_FUNC_MAGIC, no nought */
+	TS_UUID	win;			/* the window's object */
+	INT	call;			/* the call's number (T_OBWFCALL.call) */
+	UB	code[DT_FUNC_CODE_MAX];	/* the function's code, ending in a nought */
+	/*
+	 * Added after the fields above, which keep their places: a program
+	 * built before reads the start-up argument as long as its own
+	 * structure, and one built now that is given the shorter one (as
+	 * far as code) takes the call as of the whole content. DT_HOW_FUNC
+	 * says the two after the code, split by tabs, in the same way.
+	 */
+	UINT	target;			/* what it works on, OB_FN_T_* of ts/ob.h */
+	INT	nobj;			/* OB_FN_T_OBJS: the real objects whose keys follow (T_DTFNKEYS) */
+} T_DTFUNC;
+#define DT_FUNC_SIZE_OLD ( 8 + 16 + 4 + DT_FUNC_CODE_MAX )	/* the start-up argument as far as code */
+#define DT_HOW_FUNC	18
+
+/*
+ * A function of a TACL script the person keeps on 〈機能〉 (a link to the
+ * script in record 0 of their 機能の設定, SYSDEF_CONF_FUNC): tacl is
+ * started with T_DTFUNC as for a function of its own, and after it the
+ * script, the object whose record holds the link that keeps it, and the
+ * link, so that the script runs with the leave that link's 付箋 keeps
+ */
+#define DT_FUNC_SCRIPT	"TSFNSCR1"
+typedef struct {
+	T_DTFUNC f;
+	UB	magic[8];		/* DT_FUNC_SCRIPT, no nought */
+	TS_UUID	script;
+	TS_UUID	holder;
+	TS_UUID	vobjid;
+} T_DTFUNCS;
+
+/*
+ * The keys of the real objects a call of OB_FN_T_OBJS works on, given
+ * to the process that took the call once it has taken it: each a key of
+ * its own (ob_dup_key, as ts_chan_give of tsposix/tschan.h hands them),
+ * told in process messages (ts_snd_msg) of type DT_FN_MSG from the
+ * kernel (T_TSMSG.from 0), DT_FN_MSG_OBJS objects in each, in order
+ * (first, n). An object no window shows has its record 0 read through
+ * key (to write it as well, kept from others' opening, OB_O_EXCL, when
+ * the function changes the content); one a window shows has that
+ * window's content object (ckey, to read) and, for a function that
+ * changes it, its queue of requests (qkey, to write; 0 when it takes
+ * none). The process closes them when the call ends. At most
+ * DT_FN_OBJS_MAX objects are taken for one call.
+ */
+#define DT_FN_MSG	0x00004E46	/* "FN" */
+#define DT_FN_OBJS_MAX	32
+#define DT_FN_MSG_OBJS	7
+typedef struct {
+	TS_UUID	obj;			/* the real object */
+	UINT	kind;			/* what it holds, SHC_C_* of ts/shc.h */
+	ID	key;			/* its record 0; 0 when a window shows it */
+	ID	ckey;			/* the content object of the window that shows it, 0 none */
+	ID	qkey;			/* that content's queue of requests, 0 none */
+} T_DTFNOBJ;
+typedef struct {
+	INT	call;			/* the call (T_OBWFCALL.call) */
+	INT	first;			/* the place of obj[0] among the call's objects, from 0 */
+	INT	n;			/* in obj */
+	T_DTFNOBJ obj[DT_FN_MSG_OBJS];
+} T_DTFNKEYS;
+
+/*
  * The first window (最初のウインドウ, the cabinet BTRON the system opens
  * with) is a window of 仮身一覧, a process, which the desktop starts as
  * it starts and starts again when it ended while the session goes on.
@@ -113,13 +228,33 @@ extern "C" {
  * even when the system has the same version or a newer one. The answer
  * is E_OK with the program in into and how (DT_HOW_*), E_LIMIT when the
  * package is not newer than what the system has, E_OBJ when it is not
- * a package, E_PAR for a program of the desktop's own. DT_RQ_REMOVE:
+ * a package, E_PAR for a program of the desktop's own, E_ILUSE when
+ * it would write over an object of the system it did not bring (dtpkg.c,
+ * design 18.12). DT_RQ_REMOVE:
  * target is the program object.
+ *
+ * A package of a tree ("kind": "tree", design 12.1.1) is installed and
+ * deleted in steps when the request has DT_F_PKG_STEPS in flags, so
+ * that the desktop answers other requests meanwhile: DT_RQ_INSTALL
+ * answers once it is checked, the administrator asked and the top made
+ * ready, with into the top, how DT_HOW_NEW or DT_HOW_UPDATED as it will
+ * be, flags the steps left (0 when nothing is left: an application's
+ * package, installed whole), and text "NAME<tab>VERSION<tab>VERSION
+ * THERE<tab>ARCH" (the version there empty for a new one) -- text that
+ * an answer E_LIMIT, E_NOSPT and the rest carry as well when the package
+ * is a tree's. DT_RQ_REMOVE of a tree's top (one "/" links to, whose
+ * record 1 is its package.json) answers with flags the steps left.
+ * DT_RQ_INSTALL with recno DT_PKG_STEP then does the next steps, as many
+ * as take a moment: how is the steps done, flags the steps there are;
+ * when they are all done it is over. Only the process that began it;
+ * E_BUSY when another install or delete of a tree is under way.
  */
 #define DT_RQ_INSTALL	5
 #define DT_RQ_REMOVE	6
 #define DT_HOW_NEW	1		/* a program the system did not have */
 #define DT_HOW_UPDATED	2		/* one it had, now the package's */
+#define DT_F_PKG_STEPS	0x0010		/* a tree's install or delete done in steps */
+#define DT_PKG_STEP	2		/* DT_RQ_INSTALL's recno: the next steps */
 
 /*
  * The system updated from its package (.tpk with "kind": "system",
@@ -282,6 +417,106 @@ extern "C" {
 #define DT_RQ_ADMIN	22
 
 /*
+ * Watching and working the parts of other programs' windows allowed
+ * (docs/design/10-display.md 10.11.1). The kernel asks it, in the
+ * task of a process whose program says it would (tessronos.program.peek)
+ * and has no answer kept, the first time the process asks for the
+ * notices of another program's window or works one of its parts. The
+ * desktop asks the person in a panel over a window of its own, keeps the
+ * answer in the person's own object in USRES (tessronos.peek and the
+ * program's UUID: each person's answer is their own) and answers E_OK
+ * when it was allowed, E_OACV when not (also when the program does not
+ * say it would). An answer kept is answered without asking.
+ */
+#define DT_RQ_PEEK	90
+/*
+ * The answer kept for the program object target taken back (システム環境設定's
+ * 〈バージョン〉, the detail of a program): the person is asked again the
+ * next time one of its processes watches or works another program's
+ * window. The asker's own answer alone is taken back, which is all a
+ * person, an administrator among them, may take back. E_NOEXS when the
+ * asker kept no answer.
+ */
+#define DT_RQ_PEEK_OFF	91
+
+/*
+ * The password of the user the asking process acts as changed
+ * (ユーザ環境設定's 〈個人属性〉, design 8.7.6): never another user's,
+ * whatever the process names. The desktop asks the person in a panel over the
+ * asking program's window win, its parts alone told the keys while it is
+ * up (wm_obj_quiet), and checks and sets the password itself -- the
+ * process never sees what is typed. A user with no password yet is
+ * asked for the new one typed twice; one with a password, for the one
+ * now above those. The answer is E_OK when it was set, E_ABORT when the
+ * panel was put away, E_OACV when the password now was typed wrong
+ * three times (the administrator's tries), E_PAR when the process acts
+ * as the system, which has no password. What came of it is told by the
+ * desktop's own panels. With DT_F_PW_STATE in flags nothing is asked:
+ * E_OK when the user has a password, E_NOEXS when not -- never anything
+ * of the password itself.
+ */
+#define DT_RQ_PASSWORD	92
+#define DT_F_PW_STATE	0x0010
+
+/*
+ * かな漢字変換 asked of (ユーザ環境設定's かな漢字変換設定): with no flags,
+ * whether mozc converts in this system -- E_OK when it is built in
+ * (up, or still starting), E_NOSPT when not, which has nothing to set.
+ * With DT_F_KC_CLEAR, what mozc has learnt from the conversions forgotten
+ * (kc_learn_clear): E_OK, E_BUSY when the asker is not the person at the
+ * machine whom mozc learns for, or E_NOSPT when mozc is not converting.
+ * The learning is each person's (their 学習箱 in USRES): only the asker's
+ * own is forgotten.
+ */
+#define DT_RQ_KCONV	93
+#define DT_F_KC_CLEAR	0x0010
+
+/*
+ * The people of the system, for a program that lets its person pick
+ * one (お回し's steps): a line each, "UUID<tab>name", the asker first,
+ * the others in the order the system keeps its accounts. The answer is
+ * read whole however long it is. A person's UUID is what the system's
+ * rights name them by; the programs that show the list to a script give
+ * it the names alone.
+ */
+#define DT_RQ_USERS	94
+
+/*
+ * The persons' accounts managed (システム環境設定's 〈ユーザ管理〉, design
+ * 8.7.8). recno says what is asked:
+ *   DT_ACC_LIST   the accounts, read by anyone: the first line
+ *                 "admin<tab>1" when the asker is a person of the
+ *                 administrators' group ("0" when not), then a line each,
+ *                 "UUID<tab>A<tab>L<tab>S<tab>name", A 1 for one of the
+ *                 administrators' group, L 1 for one with a session, S 1
+ *                 for the asker; read whole however long
+ *   DT_ACC_MAKE   a person's account made: the desktop asks the name, the
+ *                 first password (twice) and whether of the
+ *                 administrators' group in a panel of its own, so that
+ *                 no process sees the password
+ *   DT_ACC_ADMIN  target made one of the administrators' group, or taken
+ *                 out of it with DT_F_ACC_OFF
+ *   DT_ACC_DROP   target's account taken away, the desktop asking first
+ *                 whether what the person owns is deleted too (kept
+ *                 unless the person says so)
+ *   DT_ACC_LOGOUT target's sessions logged out of, as ほかの利用者をログアウト
+ *                 does it: the administrator's password asked for, the
+ *                 person told that what is not saved is lost
+ * All but DT_ACC_LIST are an administrator's alone: the desktop answers
+ * E_OACV to anyone else, whatever the program shows. E_LIMIT: the last
+ * person of the administrators' group taken out or away; E_BUSY: target
+ * has a session (logged out first); E_ABORT: the panel put away. What
+ * came of it is told in the desktop's own panels.
+ */
+#define DT_RQ_ACCOUNT	95
+#define DT_ACC_LIST	0
+#define DT_ACC_MAKE	1
+#define DT_ACC_ADMIN	2
+#define DT_ACC_DROP	3
+#define DT_ACC_LOGOUT	4
+#define DT_F_ACC_OFF	0x0010
+
+/*
  * 通知 (design 11.28): a notice a process shows the person, in a small
  * window of the desktop's at the screen's top right that does not take
  * the keys. text is the title, a line feed, then what it says (UTF-8);
@@ -311,7 +546,10 @@ extern "C" {
  * The faces of the 書体箱 (システム環境設定's 書体 sheet, design 10.3).
  * A face object is one whose data record is a font file (OpenType,
  * TrueType, or a collection of them); what each of its faces is
- * registered as is the JSON of its resource DT_FONT_RES. recno is the
+ * registered as is the JSON of its resource DT_FONT_RES, over the
+ * defaults its metadata may carry at DT_FONT_META (an array of faces of
+ * the same form, as the system's own face objects have): a member the
+ * resource leaves out or gives empty keeps the metadata's. recno is the
  * face of the file (0 the first), text one face's settings as that
  * JSON's members are written:
  *   {"name":"詳細名","use":true,"family":"…","class":"6050","attr":"0010","base":"…"}
@@ -350,6 +588,7 @@ extern "C" {
 #define DT_F_FONT_OFF	0x0080
 #define DT_F_FONT_DONE	0x0100
 #define DT_FONT_RES	"_0_font.json"
+#define DT_FONT_META	"tessronos.font.faces"
 
 /*
  * 画面サイズ (システム環境設定): the screen set now, while the desktop
@@ -396,8 +635,9 @@ extern "C" {
  * its kind. DT_RQ_APPS asks
  * for the entry at recno (0 up) of target's list: the answer's how is
  * how many there are, text the entry's program id, a tab and its name
- * (UTF-8), and flags DT_F_KIND for one offered for the object's kind;
- * E_NOEXS past the last. DT_RQ_EXEC with DT_F_KIND opens the object with
+ * (UTF-8), and flags DT_F_KIND for one offered for the object's kind and
+ * DT_F_DEFAULT for the one a double click opens it with (underlined in
+ * 実行, MN_NOW); E_NOEXS past the last. DT_RQ_EXEC with DT_F_KIND opens the object with
  * such a one and leaves the program it opens with as it is. For an
  * object open already (in any window, or in one being started on it) the
  * list is empty -- how 0, E_NOEXS, flags DT_F_OPEN -- and 実行 is grey:
@@ -605,6 +845,24 @@ extern "C" {
 #define DT_HOW_LINK_LOOK 16
 
 /*
+ * 起動固定 of a link of a program's window, set in 管理情報 (11.3): the
+ * program asks DT_RQ_INFO with DT_F_LINK, its text as DT_RQ_OPEN's with
+ * DT_F_LINK (the object whose record holds the link, its vobjid, the
+ * program's channel, a line feed). When 管理情報 fixes the link to the
+ * program it opens with, or lets it go (DT_RQ_INFO_KEEP), that channel is
+ * told, as a T_DTANS:
+ *   DT_HOW_LINK_KEEP	into the object the link points at; text the
+ *			object holding the link, a tab, its vobjid; the data
+ *			part (DT_TAIL_DATA) the applist the link is to have
+ *			from now, as its applist attribute says it (empty:
+ *			the link has none). The program writes it into the
+ *			link, and the record is to be saved
+ * then the channel is told OB_E_CHANGE on record 0. A program that asked
+ * in the older form (no tail) is not told, and 起動固定 cannot be set.
+ */
+#define DT_HOW_LINK_KEEP 24
+
+/*
  * DT_RQ_LET_GO: what was carried within the asking program's window was
  * let go outside it, at (grab_x, grab_y) on the screen, and only links
  * may leave a window. Over another program's window that shows an
@@ -681,11 +939,13 @@ extern "C" {
  *			the place of the one it opens with (-1 none), then
  *			each program after a line feed, its id, a tab and its
  *			name
- *   DT_RQ_INFO_KEEP	起動アプリの固定 of the link, fixed with DT_F_KEEP in
- *			flags or let go without, in the window it was chosen
- *			in. The answer's flags say DT_F_LOCKABLE when it can be
- *			(that window still open and not sealed, a program the
- *			link opens with) and DT_F_KEEP when it is fixed; with
+ *   DT_RQ_INFO_KEEP	起動固定 of the link, fixed with DT_F_KEEP in flags
+ *			or let go without, in the window it was chosen in: the
+ *			program holding it is told DT_HOW_LINK_KEEP. The
+ *			answer's flags say DT_F_LOCKABLE when it can be (the
+ *			link was named with DT_F_LINK and that program still
+ *			runs, and there is a program it opens with, of its
+ *			applist or of its kind) and DT_F_KEEP when it is fixed; with
  *			DT_F_ASK nothing is changed, and look.w, look.h are
  *			where that window's outer corner stands on the screen
  *			(-1 when it is gone), for 管理情報's window to stand
@@ -694,6 +954,34 @@ extern "C" {
 #define DT_RQ_INFO_APPS	70
 #define DT_RQ_INFO_KEEP	71
 #define DT_F_INFO	0x40000000
+
+/*
+ * The data part of DT_RQ_APPS with DT_F_INFO's answer (DT_TAIL_DATA) is
+ * the entry's 固有データ in the object's applist, when it has one, and
+ * DT_RQ_INFO_APPS takes a third field on a program's line, after a tab:
+ * its 固有データ, which may not hold a tab or a line feed (none: the
+ * entry has none).
+ *
+ *   DT_RQ_INFO_LINK	the applist of the link 管理情報 was started on made
+ *			the data part (DT_TAIL_DATA; empty: none), as
+ *			DT_RQ_INFO_KEEP gives it one: the program holding the
+ *			link is told DT_HOW_LINK_KEEP, or, with none running,
+ *			the desktop writes it into the record and saves it.
+ *			E_NOEXS when the record holds no such link
+ */
+#define DT_RQ_INFO_LINK	72
+
+/*
+ * DT_RQ_TACL_SEAL: what tacl (docs/design/11-desktop.md 11.35.3)
+ * asks when the person gave a script leave, to be kept in the 付箋 of
+ * the link it was run from: text is the object whose record holds the
+ * link, a tab and its vobjid; the data part (DT_TAIL_DATA) the 固有データ
+ * of the link's tacl entry from now, name (DT_TAIL_NAME) the entry's
+ * name when the link has none yet. Written into the link as for
+ * DT_RQ_INFO_LINK. Only a process of tacl is answered (E_PAR for any
+ * other); E_NOEXS when the record holds no such link
+ */
+#define DT_RQ_TACL_SEAL	73
 #define DT_F_DEFAULT	0x20000000
 
 /*
@@ -897,9 +1185,78 @@ extern "C" {
 #define DT_SI_L_RUN	1		/* what is under way */
 #define DT_SI_L_RESULT	2		/* what came of it */
 #define DT_SI_ROWS	16		/* lines at most of any of them */
+/*
+ * The bytes of one of those lines and of a disk's or a partition's row,
+ * with the 0: a device's name, a GPT partition's name (36 UTF-16 letters,
+ * 108 bytes of UTF-8 at most), sizes and numbers, and the words around
+ * them, which are the system's own. What they are made of is that long,
+ * so a line is never cut.
+ */
+#define DT_SI_LINE_MAX	320
 #define DT_F_SI_BEST	0x8000000
 #define DT_F_SI_RUN	0x10000000
 #define DT_F_SI_OVER	0x80000000
+
+/*
+ * イメージ書込み (application/mediawr, a process; design 11.39): an image
+ * -- an object of the file's form, its bytes in record 1 -- written over
+ * the whole of a medium put in (a USB disk, an SD card), read back and
+ * compared by SHA-256. The media, the plan and the writing are the
+ * kernel's (application/mediawr/mediawr.c). recno says what (DT_MW_*):
+ *   DT_MW_DISK		the medium at grab_x (0 up): how is how many, text its
+ *			device name, a tab and its row (product, size, the
+ *			partitions); DT_F_MW_BUSY when a volume of it is
+ *			attached or mounted. The list is made again when
+ *			grab_x is 0. The disk the system runs from is never
+ *			listed, nor are internal disks. E_NOEXS past the last
+ *   DT_MW_PART		line grab_y of the partitions of the medium at
+ *			grab_x: how is how many, text the row
+ *   DT_MW_IMAGE	target looked at as an image: how is 0 when it can be
+ *			written, text its name, a tab and its size in words;
+ *			else why not, in text. E_OACV when the asker may not
+ *			read it
+ *   DT_MW_PLAN		the image target written over the medium the name
+ *			names, looked at: how is 0 when it can be, and the
+ *			plan is kept, look.w the lines of what is asked before
+ *			it is done; else why not, said in text
+ *   DT_MW_LINE		line grab_y of what grab_x says (DT_MW_L_*): how is
+ *			how many lines there are
+ *   DT_MW_RUN		the plan kept done, in a task of the desktop's, which
+ *			runs to its end whatever the program does. An
+ *			administrator's: a process that is not one is asked the
+ *			password for, as DT_RQ_ADMIN asks. E_BUSY while one
+ *			runs, E_OBJ when no plan is kept
+ *   DT_MW_STATE	how it goes: how the step (DT_MW_ST_*), look.h the
+ *			percent of it, DT_F_MW_RUN while it runs, DT_F_MW_OVER
+ *			once it is over, with look.w what it ended with (below
+ *			0 an error), DT_F_MW_STOPPED when it was stopped and
+ *			DT_F_MW_DIFF when what was read back differs
+ *   DT_MW_STOP		the writing stopped at the next piece: E_OBJ when none
+ *			runs
+ */
+#define DT_RQ_MEDIAWR	81
+#define DT_MW_DISK	0
+#define DT_MW_PART	1
+#define DT_MW_IMAGE	2
+#define DT_MW_PLAN	3
+#define DT_MW_LINE	4
+#define DT_MW_RUN	5
+#define DT_MW_STATE	6
+#define DT_MW_STOP	7
+#define DT_MW_L_ASK	0		/* what is asked before the plan is done */
+#define DT_MW_L_RUN	1		/* what is under way */
+#define DT_MW_L_RESULT	2		/* what came of it */
+#define DT_MW_ROWS	16		/* lines at most of any of them */
+#define DT_MW_LINE_MAX	320		/* bytes of a line or a row, with the nought */
+#define DT_MW_ST_CHECK	0		/* the medium opened and looked at again */
+#define DT_MW_ST_WRITE	1		/* the image written */
+#define DT_MW_ST_VERIFY	2		/* the medium read back */
+#define DT_F_MW_BUSY	0x4000000
+#define DT_F_MW_RUN	0x10000000
+#define DT_F_MW_STOPPED	0x20000000
+#define DT_F_MW_DIFF	0x40000000
+#define DT_F_MW_OVER	0x80000000
+
 #define DT_DISK_LIST	0
 #define DT_DISK_ATTACH	1
 #define DT_DISK_DETACH	2

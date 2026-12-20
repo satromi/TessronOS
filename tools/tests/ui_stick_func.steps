@@ -1,0 +1,103 @@
+# 〈機能〉 of スクリプトの付箋 (docs/design/11-desktop.md 11.34.1, 10-display.md 10.11.4), for
+# tools/ui_run.py: the sample 選んだ文字を数える付箋 stuck on a document of 基本文章編集 by
+# letting its link go on the band of the document's window. The script puts the item
+# 選んだ文字を数える on that window (FUNCADD); the first asks whether マイクロスクリプト may work
+# other programs' windows, and 〈許可〉 is pressed. The first paragraph is selected from its
+# second letter to its end; 〈機能〉 -> 選んだ文字を数える is told to the script (OB_E_FUNC),
+# which takes the call, reads the letters selected (FUNCTEXT) and says how many. Closing the
+# 付箋 takes the item off: 〈機能〉 is not in the menu any more.
+# 基本文章編集 opens at 100,100 to 700,500, its band at y 113.
+waitwin 原紙箱
+click 1000 48
+wait 300
+xml <tad version="1.0" encoding="UTF-8"><figure>
+xml <link id="01a20c22-0aab-7789-86e7-fde11459d679_0.xtad" vobjid="01a20c22-0aab-7000-8000-00000000f002"
+xml vobjleft="20" vobjtop="20" vobjright="200" vobjbottom="39" height="19" chsz="14" frcol="#000000"
+xml chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true"/>
+xml </figure></tad>
+xmlopen 付箋の試験
+waitwin 付箋の試験
+wait 1500
+win 付箋の試験
+mkbig doc 1
+xml <tad version="1.0" encoding="UTF-8"><document>
+xml <p>ＡＢＣ１２３ｘｙｚ</p>
+xml <p>ＦＵＬＬ</p>
+xml </document></tad>
+xmlbig
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 2
+wait 800
+shot sf_opened
+# 付箋の試験 moved below the document, so that its link and the document's band are both seen
+drag 400 73 400 560
+wait 800
+win 付箋の試験
+shot sf_moved
+logmark
+linkdrag 付箋の試験 選んだ文字を数える付箋 400 113
+expectsince desktop: script stuck on window
+waitwin 選んだ文字を数える付箋
+wait 1500
+shot sf_ask
+# the first item put asks: 〈許可〉
+click 854 439
+expectsincein 20 microscript: item 選んだ文字を数える put (0)
+expectsince に「選んだ文字を数える」を出しました
+wait 500
+# the first paragraph from after its first letter (Ａ) to its end
+drag 128 141 240 141
+wait 300
+shot sf_selected
+logmark
+click 300 200 1
+expectsince document: menu
+wait 800
+move 310 400
+wait 600
+shot sf_menu
+# 〈機能〉 -> 選んだ文字を数える: told to the script, taken, the letters read and counted
+move 460 460
+wait 300
+click 460 460
+expectsincein 20 microscript: call 1 of 選んだ文字を数える told
+expectsince microscript: call 1 taken (0)
+expectsince 選んだ文字は8文字です
+expectsince microscript: call 1 ended (0)
+wait 500
+shot sf_counted
+# the item grey while the call goes on is usable again: chosen a second time
+logmark
+click 300 200 1
+expectsince document: menu
+wait 800
+# the menu opens with what was chosen last (機能) under the pointer
+move 330 211
+wait 600
+shot sf_menu2
+move 460 271
+wait 300
+click 460 271
+expectsincein 20 microscript: call 2 of 選んだ文字を数える told
+expectsince microscript: call 2 taken (0)
+expectsince 選んだ文字は8文字です
+expectsince microscript: call 2 ended (0)
+# taken off: the 付箋's window closed (Ctrl+E), the script stops, its item goes
+logmark
+click 470 80
+wait 300
+key 08 01
+expectsincein 20 microscript: items of 機能 taken off
+hidden h1 選んだ文字を数える付箋
+wait 500
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 3 機能の設定...
+wait 800
+move 330 211
+wait 600
+shot sf_gone
+key 29
+absent !OACV!

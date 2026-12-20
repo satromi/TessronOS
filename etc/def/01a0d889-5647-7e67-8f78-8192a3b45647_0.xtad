@@ -1,0 +1,11 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集のタブの幅">
+<document>
+<p>コード編集のタブの幅</p>
+<p>コード編集のメニューの〈表示〉の〈タブの幅〉。タブが進む桁の数。メニューの定義。</p>
+</document>
+<menu>
+<item code="tab2">2</item>
+<item code="tab4">4</item>
+<item code="tab8">8</item>
+</menu>
+</tad>

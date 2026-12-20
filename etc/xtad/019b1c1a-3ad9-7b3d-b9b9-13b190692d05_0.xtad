@@ -3,40 +3,62 @@
 <docScale hunit="-72" vunit="-72"/>
 <text lang="0" bpat="0"/>
 <p>
-<font size="28"><font color="#51aefb"><font color="#51aefb"><bold>□実身/仮身検索</bold></font></font></font>
+<font size="28"><font color="#51aefb"><bold>□実身/仮身検索</bold></font></font>
 </p>
 <p>
-<font size="14">実身/仮身検索は、選択した仮身を起点に、実身名称・実身の全文検索で検索できる機能です。</font>
+<font size="18">□実身/仮身検索とは</font>
 </p>
 <p>
-<font size="18">□使い方</font>
+実身/仮身検索は、実身の名前、続柄、本文の文字、日付を条件にして実身を探し、見つかった実身の仮身を一覧にするシステムの道具です。どの箱にしまったか分からなくなった実身を探すときに使います(<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019b1c1a-3ad9-7601-91c1-db76025b9ca8" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="97" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>)。
 </p>
 <p>
-1-1.仮身一覧プラグイン等で、仮身を一つ選択する。
+<font size="18">□検索を始める</font>
 </p>
 <p>
-1-2.右クリックメニューで「実身操作」、「実身/仮身選択」を選択する。
+仮身の上で右ボタンのメニューを開き、〈実身操作〉の〈実身/仮身検索〉を選びます。プログラム箱の実身/仮身検索から起動することもできます。
 </p>
 <p>
-<font size="14">2.ウインドウが開くので、文字列・日付のタブのどちらかを選択する。</font>
+最初に条件のパネルが出ます。
 </p>
 <p>
-2-A-1.【文字列】検索文字列を入力し、検索対象、正規表現（うまく機能しない不具合があるかも）、検索深さを設定し、検索ボタンを押下する。
+・検索文字列:探す文字列を入れます。かな漢字変換で入力できます。<br/>
+・検索対象:実身名、続柄、本文、全てから選びます。本文とは、実身の文章の文字と、その中の仮身の続柄です。<br/>
+・日付:日付で絞り込むときは、作成日、更新日、参照日のどれかと、その期間を指定します。絞り込まないときは「なし」にします。
 </p>
 <p>
-2-A-2.【日付】検索文字列を入力し、検索対象、正規表現（うまく機能しない不具合があるかも）、日付FROM、日付TO、対象、検索深さを設定し、検索ボタンを押下する。<br/>
-※日付FROM、日付TOはどちらかでも良い
+パネルで検索を始めると、読むことのできるすべての実身が調べられます。英字の大文字と小文字は区別しません。
 </p>
 <p>
-3.検索結果ウインドウに検索結果が表示される。仮身をダブルクリックすると対象の実身を開くことができる。また、仮身をドラッグ、仮身をクリップボードへコピーすると仮身をコピーすることができる。
+<font size="18">□検索の結果</font>
 </p>
 <p>
-<br/>
-
+見つかった実身の仮身が新しいウインドウに並びます。ウインドウの題名は「検索結果「文字列」 n件」のようになります。何も見つからなかったときは「該当する実身はありませんでした。」と知らされ、ウインドウは開きません。条件のパネルを取り消したときも、ウインドウは開きません。
 </p>
 <p>
-<br/>
-
+結果のウインドウでは、次のことができます。
+</p>
+<p>
+・仮身をダブルクリックすると、その実身が開きます。<br/>
+・仮身をほかのウインドウへ運んで離すと、そこに仮身が置かれます。結果の一覧からは消えません。<br/>
+・仮身を選んで〈編集〉の〈トレーへ複写〉(Ctrl+C)を選ぶと、仮身がトレーに複写されます。ほかのウインドウでトレーから複写できます。<br/>
+・仮身の右ボタンのメニューの〈仮身操作〉〈実身操作〉〈実行〉も使えます。
+</p>
+<p>
+<font size="18">□検索し直す</font>
+</p>
+<p>
+・メニューの〈再検索〉を選ぶと、条件のパネルが前の条件のまま出て、条件を変えて探し直せます。<br/>
+・〈表示〉の〈再表示〉を選ぶと、同じ条件で探し直します。実身を作ったり名前を変えたりしたあとに使います。<br/>
+・〈表示〉の〈全画面表示〉(Ctrl+L)で、ウインドウを画面いっぱいに広げます。
+</p>
+<p>
+実身/仮身検索のウインドウは1つだけ開きます。開いているときにもう一度起動すると、そのウインドウが前に出て、条件のパネルが出ます。
+</p>
+<p>
+<font size="18">□関連</font>
+</p>
+<p>
+実身どうしのつながりをたどって見るときは<link id="019b1c1a-eb61-721f-ac6d-b7e553382800_0.xtad" vobjid="019b1c1a-3ad9-7b68-b60f-efc41701a8e7" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="147" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を、どこからも指されなくなった実身を探すときは<link id="019ab4c0-8d40-7590-89a9-cde7934a6a2b_0.xtad" vobjid="019b1c1a-3ad9-7b1b-8caf-84cc20fa688b" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を使います。
 </p>
 </document>
 </tad>

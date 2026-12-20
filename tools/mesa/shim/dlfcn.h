@@ -11,7 +11,7 @@
  *	dlfcn.h
  *	Loading shared objects at run time, which a TessronOS process does
  *	not do: OpenGL ES and its drivers are linked into the program
- *	(docs/tessronos/13-gpu.md 13.6.2). lib/libgl/gl_os.c answers that
+ *	(docs/design/13-gpu.md 13.6.2). lib/libgl/gl_os.c answers that
  *	nothing can be opened and no symbol found, and the callers in Mesa
  *	fall back on what is linked in.
  */

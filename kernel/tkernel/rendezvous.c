@@ -618,7 +618,8 @@ SYSCALL INT td_cal_que( ID porid, ID list[], INT nent )
 
 	porcb = get_porcb(porid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_POR();
 	if ( porcb->porid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -630,7 +631,8 @@ SYSCALL INT td_cal_que( ID porid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNPOR();
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }
@@ -650,7 +652,8 @@ SYSCALL INT td_acp_que( ID porid, ID list[], INT nent )
 
 	porcb = get_porcb(porid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_POR();
 	if ( porcb->porid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -662,7 +665,8 @@ SYSCALL INT td_acp_que( ID porid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNPOR();
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

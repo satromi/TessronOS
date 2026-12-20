@@ -93,9 +93,6 @@ struct task_control_block {
 	RUNPRC	runprc;		/* Processor holding the register context (0: none), dispatch.S */
 	UW	sch_round;	/* the scheduler's pass that last chose it (smp.c): one look, however many processors */
 
-	BOOL	klockwait:1;	/* TRUE at wait kernel lock */
-	BOOL	klocked:1;	/* TRUE at hold kernel lock */
-
 	CONST WSPEC *wspec;	/* Wait specification */
 	ID	wid;		/* Wait object ID */
 	INT	wupcnt;		/* Number of wakeup requests queuing */
@@ -148,6 +145,25 @@ struct task_control_block {
 	volatile INT	svcdepth;
 	INT	svcin;
 	INT	svcdma;
+
+	/*
+	 * The operations of the object layer the task is in the middle of,
+	 * each holding a handle (obname.c, OBTAKE: on the task's own stack,
+	 * the innermost first). A task stopped where it stands cannot give
+	 * them back itself; whoever stopped it has them given back from
+	 * here (knl_ob_tsk_stopped) before the task is deleted. Empty again
+	 * as the task is made or started.
+	 */
+	void	*obtake;
+
+	/*
+	 * Its starting frame is yet to be built (knl_dormant_context): a
+	 * task made dormant by stopping it keeps its stack as it stood, so
+	 * that the links of the calls it was stopped in (obtake) are read
+	 * there after it stopped; the frame is built when it is started, or
+	 * when its registers are set or read while it is dormant.
+	 */
+	BOOL	ctxdue;
 
 	/*
 	 * The time the task has run, in counts of the system counter

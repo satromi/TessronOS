@@ -1,4 +1,6 @@
-# 基本文章編集のかな漢字変換 (design 11.3), for tools/ui_run.py: the desktop's own and the
+# 基本文章編集のかな漢字変換 (design 11.3), for tools/ui_run.py on a build with make MOZC=1
+# (the record wanted is what the editor writes with mozc converting; without it the keys
+# write another record, of 5561 bytes): the desktop's own and the
 # process show the same composition and write the same record. Two copies of 基本文章編集 with
 # 30 paragraphs (mkbig doc 30) are given the same keys, one in the desktop's text editor
 # (docproc kernel) and one in the text editor running as a process (pdoc): the caret put in

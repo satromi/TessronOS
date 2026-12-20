@@ -25,9 +25,12 @@
  *	kana and then the mark. With romaji the letters are judged against
  *	every way the next kana may be spelt.
  *
- *	Nothing here makes a system call or takes memory, and no floating
- *	point is used: the program (kp_main.c) and the kernel's test both
- *	link it. The time is the caller's, in milliseconds.
+ *	Nothing here makes a system call, and no floating point is used: the
+ *	program (kp_main.c) and the kernel's test both link it. Memory is
+ *	taken only through the caller's 'more' (as realloc: a size of 0
+ *	lets it go), so that the questions, their text and the words of the
+ *	longest are as many and as long as the record has them. The time is
+ *	the caller's, in milliseconds.
  */
 
 #ifndef __KP_ENG_H__
@@ -37,13 +40,7 @@
 #include <tk/errno.h>
 #include <ts/kbmap.h>
 
-#define KP_Q_MAX	512		/* questions an object may hold */
-#define KP_POOL		( 64 * 1024 )	/* bytes of their text */
 #define KP_PICK		10		/* questions one practice takes */
-#define KP_QCP		512		/* letters of one question */
-#define KP_PH_MAX	64		/* phrases of a question */
-#define KP_SEG_MAX	256		/* words of a question, with or without a reading */
-#define KP_IN_MAX	1024		/* letters typed for a question */
 #define KP_LOOK_MAX	8		/* keys shown ahead */
 #define KP_REV_MAX	( KB_MAP_MAX * 3 )
 
@@ -103,25 +100,34 @@ typedef struct {
 } KPSCORE;
 
 typedef struct {
-	/* the questions */
-	UB		pool[KP_POOL];
-	INT		pool_n;
-	INT		q_at[KP_Q_MAX], q_len[KP_Q_MAX];
-	INT		nq;
-	INT		pick[KP_Q_MAX];		/* the questions of the practice, in order */
+	/* memory: as realloc, a size of 0 letting it go */
+	void		*(*more)( void *p, SZ size );
+	BOOL		nomem;			/* memory ran out: questions left out */
+
+	/* the questions, as many as the record has: the tables double as they fill */
+	UB		*pool;			/* their text */
+	INT		pool_n, pool_max;
+	INT		*q_at, *q_len;
+	INT		nq, q_max;
+	INT		*pick;			/* the questions of the practice, in order (q_max of them) */
 	INT		npick;
 	INT		pick_count;		/* how many a practice takes */
 
-	/* the question shown */
+	/*
+	 * The question shown. Its tables are made for the letters of the
+	 * longest question when the questions are read (l_max): a word, a
+	 * phrase and a letter typed each take one letter at least.
+	 */
 	INT		cq;
-	UH		q[KP_QCP];
+	UH		*q;
 	INT		nqcp;
-	KPSEG		seg[KP_SEG_MAX];
+	KPSEG		*seg;
 	INT		nseg;
-	KPPHRASE	ph[KP_PH_MAX];
+	KPPHRASE	*ph;
 	INT		nph;
-	UH		in[KP_IN_MAX];
+	UH		*in;
 	INT		nin;
+	INT		l_max;
 	INT		cph, cch;		/* the phrase, and the letter of its reading */
 
 	/* how it is typed */
@@ -151,9 +157,17 @@ typedef struct {
 
 /* ---------------------------------------------------------------- the questions */
 
-IMPORT void kp_init( KPENG *e );
+/* An engine that holds nothing, taking memory through more */
+IMPORT void kp_init( KPENG *e, void *(*more)( void *p, SZ size ) );
 
-/* The paragraphs of xmlTAD as the questions; how many (one, こんにちは, when there are none) */
+/* What it holds let go; kp_init makes it ready again */
+IMPORT void kp_end( KPENG *e );
+
+/*
+ * The paragraphs of xmlTAD as the questions, every one of them; how many
+ * (one, こんにちは, when there are none). When memory runs out, the
+ * questions read till then (nomem set), or none.
+ */
 IMPORT INT  kp_questions( KPENG *e, CONST UB *xtad, INT len );
 
 /* The kana layout, or romaji (map NULL); taken as it is, not copied */

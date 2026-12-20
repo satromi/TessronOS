@@ -531,6 +531,7 @@ LOCAL void test_gpubo( void )
 	T_OBCRE		c;
 	T_OBGBMAKE	mk;
 	TS_UUID		u;
+	ID		k = 0;
 
 	knl_memset(&mk, 0, sizeof(mk));
 	mk.name = 0x7FFF01;				/* no such name */
@@ -540,8 +541,20 @@ LOCAL void test_gpubo( void )
 	c.arg = &mk;
 	c.argsz = sizeof(mk);
 	KT_ASSERT_ER(ob_cre_obj(&c, &u), E_ID);
+	/* with no name (ob_cre_key) the same; its T_OBGBMAKE is the only thing it may be given */
+	KT_ASSERT_ER(ob_cre_key(&c, OB_OP_R, &k, &u), E_ID);
 	c.argsz = 0;
 	KT_ASSERT_ER(ob_cre_obj(&c, &u), E_PAR);
+	KT_ASSERT_ER(ob_cre_key(&c, OB_OP_R, &k, &u), E_PAR);
+	c.argsz = sizeof(mk);
+	c.arg = NULL;
+	KT_ASSERT_ER(ob_cre_key(&c, OB_OP_R, &k, &u), E_PAR);
+	c.arg = &mk;
+	c.flags = OB_F_TRANSIENT;
+	KT_ASSERT_ER(ob_cre_key(&c, OB_OP_R, &k, &u), E_PAR);
+	c.flags = 0;
+	c.name = (CONST UB *)"bo";
+	KT_ASSERT_ER(ob_cre_key(&c, OB_OP_R, &k, &u), E_PAR);
 }
 
 /* Two processes over socketpair, SCM_RIGHTS and epoll; their ends gone with them */

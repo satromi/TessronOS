@@ -77,6 +77,7 @@
 #include <ts/sysdef.h>
 #include <ts/proc.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define DK_WAIT_FIRST	16		/* records waiting for their disk: room made first, doubled when full */
 #define DK_PATH		FS_PATH_MAX	/* bytes of a volume's path: as long as a volume keeps one */
@@ -126,9 +127,18 @@ typedef struct {
 #define dk_name(p)	( ( (p) != NULL ) ? (CONST char *)(p) : "実身" )
 
 /*
- * The table grows and is never let go: a pointer into it (rescue_do
- * holds one while a panel is up) stays good when it is grown meanwhile.
+ * The table grows and the one before is not let go while the desktop
+ * runs: a pointer into it (rescue_do holds one while a panel is up)
+ * stays good when it is grown meanwhile. Each table names the one
+ * before, so that all of them are let go when the desktop lets go of
+ * what it holds (dt_disk_release).
  */
+typedef struct dkwtab {
+	struct dkwtab	*before;
+	DKWIN		e[];
+} DKWTAB;
+
+LOCAL DKWTAB	*dk_wtab = NULL;	/* the newest; dk_win is its entries */
 LOCAL DKWIN	*dk_win;
 LOCAL INT	dk_nwin = 0;
 LOCAL INT	dk_wcap = 0;		/* entries dk_win has room for */
@@ -192,7 +202,7 @@ LOCAL UB *text_cat3( CONST char *a, CONST char *b, CONST char *c )
 	UB	*t = (UB *)Kmalloc(na + nb + nc + 1);
 
 	if ( t == NULL ) {
-		tm_printf((UB *)"disk: a text of %d bytes not made: no memory\n", (INT)( na + nb + nc ));
+		DLOG(APP, (UB *)"disk: a text of %d bytes not made: no memory\n", (INT)( na + nb + nc ));
 		return NULL;
 	}
 	knl_memcpy(t, a, (INT)na);
@@ -244,7 +254,7 @@ LOCAL void keep_vol( CONST TS_UUID *vuuid, CONST TS_UUID *top, BOOL keep )
 	ER	er = knl_obdev_vols_put(vuuid, top, keep);
 
 	(void)ts_uuid_to_str(vuuid, us, sizeof(us));
-	tm_printf((UB *)"disk: %s %s (%d)\n", keep ? "remember" : "forget", us, (INT)er);
+	DLOG(APP, (UB *)"disk: %s %s (%d)\n", keep ? "remember" : "forget", us, (INT)er);
 }
 
 /*
@@ -287,7 +297,7 @@ LOCAL INT kept_at( CONST TS_UUID *vu, INT n, CONST TS_UUID *vuuid )
 
 /* ---------------------------------------------------------------- the first window's links */
 
-/* Whether the first window holds a link to the object, as its record is saved */
+/* Whether the first window of the person at the machine holds a link to the object, as its record is saved */
 LOCAL BOOL on_desktop( CONST TS_UUID *u )
 {
 	TS_UUID	cab;
@@ -299,7 +309,7 @@ LOCAL BOOL on_desktop( CONST TS_UUID *u )
 	BOOL	hit = FALSE;
 
 	/* as stored: the record is the first window's program's, which writes it itself */
-	if ( ts_str_to_uuid(SYSDEF_CABINET, &cab) < E_OK || ( x = om_obj_record(&cab, 0, &size) ) == NULL ) {
+	if ( !dt_first_obj(&cab) || ( x = om_obj_record(&cab, 0, &size) ) == NULL ) {
 		return FALSE;
 	}
 	if ( tad_parse(x, size, NULL, &rec) < E_OK ) rec = NULL;
@@ -334,13 +344,17 @@ LOCAL void foreign_top( CONST char *dev, CONST TS_UUID *top )
 	UB	*nm;
 	ER	er = E_NOEXS;
 
-	/* that machine's first window, by its alias: this system's first window has its UUID */
+	/*
+	 * that machine's first window, by its alias: the machine's cabinet,
+	 * which every system volume has (its persons' own are in its USERS
+	 * under identities of their own)
+	 */
 	if ( ts_str_to_uuid(SYSDEF_CABINET, &cab) >= E_OK && knl_obfile_alias(dev, &cab, &a) >= E_OK ) {
 		nm = knl_ob_name(&a, NULL, NULL);
 		er = dt_place_in(top, &a, ( nm != NULL ) ? nm : (CONST UB *)"初期ウインドウ");
 		if ( nm != NULL ) Kfree(nm);
 	}
-	tm_printf((UB *)"disk: another machine's system: its first window put in the top (%d)\n", (INT)er);
+	DLOG(APP, (UB *)"disk: another machine's system: its first window put in the top (%d)\n", (INT)er);
 }
 
 /*
@@ -367,13 +381,13 @@ LOCAL ER attach_dev( CONST char *dev, BOOL place, BOOL made, UB **p_name )
 
 	er = ob_att_vol(dev, TSFS_STORE_BLK);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"disk: attach %s failed %d\n", dev, (INT)er);
+		DLOG(APP, (UB *)"disk: attach %s failed %d\n", dev, (INT)er);
 		return er;
 	}
 	if ( made ) {
-		er = knl_obfile_top_prot(dev, knl_ob_session_crd());
+		er = knl_obfile_top_prot(dev, knl_ses_crd(knl_ses_of(0)));	/* the owner of the session asked for */
 		if ( er < E_OK ) {
-			tm_printf((UB *)"disk: the top of %s not given the person's protection (%d)\n", dev, (INT)er);
+			DLOG(APP, (UB *)"disk: the top of %s not given the person's protection (%d)\n", dev, (INT)er);
 		}
 	}
 	ref = (T_OBFVREF *)Kmalloc(sizeof(T_OBFVREF));
@@ -397,7 +411,7 @@ LOCAL ER attach_dev( CONST char *dev, BOOL place, BOOL made, UB **p_name )
 			er = knl_obfile_set_top(dev, &top);
 		}
 		if ( er < E_OK ) {
-			tm_printf((UB *)"disk: no top object on %s (%d)\n", dev, (INT)er);
+			DLOG(APP, (UB *)"disk: no top object on %s (%d)\n", dev, (INT)er);
 			knl_memset(&top, 0, sizeof(top));
 		} else if ( ref->foreign ) {
 			foreign_top(dev, &top);
@@ -423,7 +437,7 @@ LOCAL ER attach_dev( CONST char *dev, BOOL place, BOOL made, UB **p_name )
 		char	us[TS_UUID_STRLEN + 1];
 
 		(void)ts_uuid_to_str(&top, us, sizeof(us));
-		tm_printf((UB *)"disk: attached %s \"%s\" top %s\n", dev, (CONST char *)name, us);
+		DLOG(APP, (UB *)"disk: attached %s \"%s\" top %s\n", dev, (CONST char *)name, us);
 	}
 	if ( p_name != NULL ) {
 		*p_name = name;
@@ -461,7 +475,7 @@ LOCAL void links_name_vol( T_TAD *doc, CONST TS_UUID *vuuid )
 		}
 		v->tvol = *vuuid;
 		if ( tad_lnk_set(doc, v) < E_OK ) {
-			tm_printf((UB *)"desktop: the link \"%s\" was not told its volume\n", TAD_VS(v->vname));
+			DLOG(APP, (UB *)"desktop: the link \"%s\" was not told its volume\n", TAD_VS(v->vname));
 		}
 	}
 	tad_vobj_clear(v);
@@ -601,7 +615,7 @@ LOCAL void wait_done( void )
 				er = om_store_save(&w->id, w->recno);
 			}
 		}
-		tm_printf((UB *)"disk: kept changes of %s saved (%d)\n", dk_name(w->name), (INT)er);
+		DLOG(APP, (UB *)"disk: kept changes of %s saved (%d)\n", dk_name(w->name), (INT)er);
 		msg = dt_cat("「", dk_name(w->name), ( er >= E_OK ) ? "」の変更を保存しました"
 							 : "」の変更を保存できませんでした", NULL);
 		(void)wm_msg_put(( msg != NULL ) ? (CONST char *)msg
@@ -690,9 +704,9 @@ LOCAL void rescue( DTWIN *host, CONST TS_UUID *id, UINT body, CONST TS_UUID *vuu
 			m++;
 		}
 	}
-	tm_printf((UB *)"disk: %s has changes not saved; %d volumes to save to\n", (CONST char *)name, m);
+	DLOG(APP, (UB *)"disk: %s has changes not saved; %d volumes to save to\n", (CONST char *)name, m);
 	h = 120 + 26 * ( m + 2 );
-	def = dt_pn_new(w, h);
+	def = dt_pn_new(DT_PNL_RESCUE, w, h);
 	if ( def == NULL || f == NULL ) {
 		wm_panel_free(def);
 		goto keep;
@@ -738,13 +752,13 @@ LOCAL void rescue( DTWIN *host, CONST TS_UUID *id, UINT body, CONST TS_UUID *vuu
 	dt_pn_done(f, pid);
 	wm_update();
 	if ( pick == m + 1 ) {
-		tm_printf((UB *)"disk: changes of %s thrown away\n", (CONST char *)name);
+		DLOG(APP, (UB *)"disk: changes of %s thrown away\n", (CONST char *)name);
 		Kfree(xml);
 		goto out;
 	}
 	if ( pick >= 0 && pick < m ) {
 		er = save_to((CONST char *)to[pick], name, body, xml, size, &nid);
-		tm_printf((UB *)"disk: changes of %s saved to %s (%d)\n", (CONST char *)name,
+		DLOG(APP, (UB *)"disk: changes of %s saved to %s (%d)\n", (CONST char *)name,
 			  (CONST char *)to[pick], (INT)er);
 		if ( er >= E_OK ) {
 			msg = dt_cat("「", dk_name(name), "」を別の実身として保存しました", NULL);
@@ -758,13 +772,13 @@ LOCAL void rescue( DTWIN *host, CONST TS_UUID *id, UINT body, CONST TS_UUID *vuu
     keep:
 	/* cancelled, or not written: kept for the disk, rather than lost */
 	if ( wait_put(vuuid, id, 0, xml, size, name) ) {
-		tm_printf((UB *)"disk: changes of %s kept for the disk\n", dk_name(name));
+		DLOG(APP, (UB *)"disk: changes of %s kept for the disk\n", dk_name(name));
 		msg = dt_cat("「", dk_name(name), "」の変更は、ディスクを挿し直したときに保存します", NULL);
 		(void)wm_msg_put(( msg != NULL ) ? (CONST char *)msg : "変更は、ディスクを挿し直したときに保存します");
 		if ( msg != NULL ) Kfree(msg);
 	} else {
 		/* no memory to keep them: said, not lost without a word */
-		tm_printf((UB *)"disk: changes of %s cannot be kept: no memory\n", dk_name(name));
+		DLOG(APP, (UB *)"disk: changes of %s cannot be kept: no memory\n", dk_name(name));
 		msg = dt_cat("「", dk_name(name), "」の変更は、メモリが足りないため保存できませんでした", NULL);
 		(void)wm_msg_put(( msg != NULL ) ? (CONST char *)msg : "変更は、メモリが足りないため保存できませんでした");
 		if ( msg != NULL ) Kfree(msg);
@@ -782,23 +796,54 @@ LOCAL void rescue( DTWIN *host, CONST TS_UUID *id, UINT body, CONST TS_UUID *vuu
  * state among it -- is kept where it can be read off the screen until
  * the disk is back and the files are written.
  */
-#define CL_LINES	40
-#define CL_MAX		( 1024 + CL_LINES * ( 200 * 6 + 8 ) )
 #define CL_LINE_H	20		/* a line of the 14 dot letters, in the page */
 #define CL_W		1800		/* the box of the text: the longest line, unwrapped */
 
 IMPORT UD	knl_bootlog_head( void );
 IMPORT void	knl_bootlog_tail( UD until, INT lines, void (*out)( CONST UB *s, INT n ) );
 
+/*
+ * Every line the console's log holds, each whole, the newest at the top:
+ * the page grows as the lines are put in it. cl_lost: there was not the
+ * memory for all of it, which the page then says at its end.
+ */
 LOCAL UB	*cl_xml;
-LOCAL INT	cl_at;
-LOCAL UB	(*cl_text)[200];	/* the lines as the console said them, the oldest first */
-LOCAL INT	cl_len[CL_LINES + 2];
-LOCAL INT	cl_n;
+LOCAL INT	cl_at, cl_cap;
+LOCAL BOOL	cl_lost;
+LOCAL UB	**cl_text;		/* the lines as the console said them, the oldest first */
+LOCAL INT	*cl_len;
+LOCAL INT	cl_n, cl_room;
+
+/* Room for k more bytes of the page: FALSE (and cl_lost) when there is not the memory */
+LOCAL BOOL cl_grow( INT k )
+{
+	UB	*nb;
+	INT	cap;
+
+	if ( cl_at + k < cl_cap ) return TRUE;
+	for ( cap = ( cl_cap > 0 ) ? cl_cap * 2 : 4096; cap <= cl_at + k; cap *= 2 ) ;
+	nb = (UB *)Kmalloc((SZ)cap);
+	if ( nb == NULL ) {
+		cl_lost = TRUE;
+		return FALSE;
+	}
+	if ( cl_xml != NULL ) {
+		knl_memcpy(nb, cl_xml, (SZ)cl_at);
+		Kfree(cl_xml);
+	}
+	cl_xml = nb;
+	cl_cap = cap;
+	return TRUE;
+}
 
 LOCAL void cl_put( CONST char *s )
 {
-	while ( *s != 0 && cl_at < CL_MAX - 1 ) cl_xml[cl_at++] = (UB)*s++;
+	INT	n = (INT)knl_strlen(s);
+
+	if ( cl_grow(n) ) {
+		knl_memcpy(cl_xml + cl_at, s, (SZ)n);
+		cl_at += n;
+	}
 }
 
 LOCAL void cl_num( INT v )
@@ -810,7 +855,8 @@ LOCAL void cl_num( INT v )
 		t[k++] = (char)( '0' + v % 10 );
 		v /= 10;
 	} while ( v > 0 && k < 11 );
-	while ( k > 0 && cl_at < CL_MAX - 1 ) cl_xml[cl_at++] = (UB)t[--k];
+	if ( !cl_grow(k) ) return;
+	while ( k > 0 ) cl_xml[cl_at++] = (UB)t[--k];
 }
 
 /*
@@ -824,9 +870,10 @@ LOCAL void cl_para( CONST UB *s, INT n )
 	INT	i, k, len;
 
 	cl_put("<p>");
-	for ( i = 0; i < n && cl_at < CL_MAX - 16; i++ ) {
+	for ( i = 0; i < n; i++ ) {
 		UB	c = s[i];
 
+		if ( !cl_grow(8) ) return;	/* a letter, or what it is written as, at most */
 		if ( c >= 0x80 ) {
 			len = ( c >= 0xf0 && c < 0xf8 ) ? 4 : ( c >= 0xe0 ) ? 3 : ( c >= 0xc2 && c < 0xe0 ) ? 2 : 0;
 			for ( k = 1; len > 0 && k < len; k++ ) {
@@ -856,13 +903,37 @@ LOCAL void cl_para( CONST UB *s, INT n )
 /* A line of the console kept, to be written out the newest first */
 LOCAL void cl_line( CONST UB *s, INT n )
 {
-	INT	i;
+	UB	*l;
 
-	if ( cl_n >= CL_LINES + 2 ) {
+	if ( cl_n >= cl_room ) {
+		INT	room = ( cl_room > 0 ) ? cl_room * 2 : 64;
+		UB	**nt = (UB **)Kmalloc(sizeof(UB *) * (SZ)room);
+		INT	*nl = (INT *)Kmalloc(sizeof(INT) * (SZ)room);
+
+		if ( nt == NULL || nl == NULL ) {
+			if ( nt != NULL ) Kfree(nt);
+			if ( nl != NULL ) Kfree(nl);
+			cl_lost = TRUE;
+			return;
+		}
+		if ( cl_n > 0 ) {
+			knl_memcpy(nt, cl_text, sizeof(UB *) * (SZ)cl_n);
+			knl_memcpy(nl, cl_len, sizeof(INT) * (SZ)cl_n);
+		}
+		if ( cl_text != NULL ) Kfree(cl_text);
+		if ( cl_len != NULL ) Kfree(cl_len);
+		cl_text = nt;
+		cl_len = nl;
+		cl_room = room;
+	}
+	l = (UB *)Kmalloc((SZ)( n > 0 ? n : 1 ));
+	if ( l == NULL ) {
+		cl_lost = TRUE;
 		return;
 	}
-	for ( i = 0; i < n && i < 200; i++ ) cl_text[cl_n][i] = s[i];
-	cl_len[cl_n++] = i;
+	knl_memcpy(l, s, (SZ)n);
+	cl_text[cl_n] = l;
+	cl_len[cl_n++] = n;
 }
 
 /* The window of the console's lines: the page made of them, drawn as a figure's */
@@ -921,16 +992,13 @@ LOCAL void show_console( void )
 	T_TAD		*rec = NULL;
 	INT		i;
 
-	cl_xml = (UB *)Kmalloc(CL_MAX);
-	cl_text = Kmalloc(sizeof(*cl_text) * ( CL_LINES + 2 ));
-	if ( cl_xml == NULL || cl_text == NULL ) {
-		if ( cl_xml != NULL ) Kfree(cl_xml);
-		if ( cl_text != NULL ) Kfree(cl_text);
-		return;
-	}
-	cl_n = 0;
-	cl_at = 0;
-	knl_bootlog_tail(knl_bootlog_head(), CL_LINES, cl_line);
+	cl_xml = NULL;
+	cl_at = cl_cap = 0;
+	cl_text = NULL;
+	cl_len = NULL;
+	cl_n = cl_room = 0;
+	cl_lost = FALSE;
+	knl_bootlog_tail(knl_bootlog_head(), -1, cl_line);	/* every line the log holds */
 	/*
 	 * A page of the desktop's is a figure: the lines are a piece of text
 	 * in it, in a box as wide as the longest line and as tall as the lines
@@ -949,17 +1017,24 @@ LOCAL void show_console( void )
 	       "<font size=\"14\" face=\"sans-serif\" color=\"#000000\"/>");
 	for ( i = cl_n - 1; i >= 0; i-- ) {
 		cl_para(cl_text[i], cl_len[i]);	/* the newest at the top, where a photograph sees it */
+		Kfree(cl_text[i]);
 	}
-	Kfree(cl_text);
+	if ( cl_text != NULL ) Kfree(cl_text);
+	if ( cl_len != NULL ) Kfree(cl_len);
 	cl_text = NULL;
+	cl_len = NULL;
+	if ( cl_lost ) {
+		cl_lost = FALSE;
+		cl_put("<p>（メモリが足りないため、ここから先の行を表示できません）</p>");
+	}
 	cl_put("</document></figure></tad>");
-	if ( tad_parse(cl_xml, (SZ)cl_at, NULL, &rec) < E_OK ) {
+	if ( cl_lost || cl_xml == NULL || tad_parse(cl_xml, (SZ)cl_at, NULL, &rec) < E_OK ) {
 		rec = NULL;
 	}
-	Kfree(cl_xml);
+	if ( cl_xml != NULL ) Kfree(cl_xml);
 	cl_xml = NULL;
 	if ( rec == NULL ) {
-		tm_printf((UB *)"disk: the console's lines not shown\n");
+		DLOG(APP, (UB *)"disk: the console's lines not shown\n");
 		return;
 	}
 	o.left = wm_new_x(40);		/* from the corner of the screen new windows open on */
@@ -984,10 +1059,10 @@ LOCAL CONST char *keep_first( CONST TS_UUID *vuuid )
 
 	if ( sys ) {
 		dk_sysgone = TRUE;
-		tm_printf((UB *)"disk: the system volume went\n");
+		DLOG(APP, (UB *)"disk: the system volume went\n");
 		return "システムのディスクが取り外されました。同じディスクを挿し直すと元に戻ります";
 	}
-	tm_printf((UB *)"disk: the first window's volume went\n");
+	DLOG(APP, (UB *)"disk: the first window's volume went\n");
 	return "初期ウィンドウのディスクが取り外されました。挿し直すと元に戻ります";
 }
 
@@ -1007,7 +1082,7 @@ LOCAL void close_lost_parts( void )
 		  || !d->own->lost(d) ) {
 			continue;
 		}
-		tm_printf((UB *)"disk: closed window of %s\n", ( d->name != NULL ) ? (CONST char *)d->name : "");
+		DLOG(APP, (UB *)"disk: closed window of %s\n", ( d->name != NULL ) ? (CONST char *)d->name : "");
 		dt_close(d);
 		(void)wm_msg_put("ディスクが取り外されたため、ウインドウを閉じました");
 	}
@@ -1021,7 +1096,7 @@ LOCAL void win_gone( DKWIN *e )
 	if ( !e->asked ) {
 		return;
 	}
-	tm_printf((UB *)"disk: closed window of %s\n", dk_name(e->name));
+	DLOG(APP, (UB *)"disk: closed window of %s\n", dk_name(e->name));
 	msg = dt_cat("ディスクが取り外されたため、", dk_name(e->name), "のウインドウを閉じました", NULL);
 	(void)wm_msg_put(( msg != NULL ) ? (CONST char *)msg : "ディスクが取り外されたため、ウインドウを閉じました");
 	if ( msg != NULL ) Kfree(msg);
@@ -1060,7 +1135,7 @@ LOCAL void close_gone( void )
 			continue;
 		}
 		e->asked = TRUE;
-		tm_printf((UB *)"disk: window of %s asked to close\n", dk_name(e->name));
+		DLOG(APP, (UB *)"disk: window of %s asked to close\n", dk_name(e->name));
 		(void)wm_obj_close_window(e->wid);
 	}
 	if ( said != NULL ) {
@@ -1098,16 +1173,18 @@ LOCAL void note_windows( BOOL all )
 		Kfree(wids);
 	}
 	if ( n > dk_wcap ) {
-		DKWIN	*nt = (DKWIN *)Kmalloc(sizeof(DKWIN) * (SZ)n);
+		DKWTAB	*nt = (DKWTAB *)Kmalloc(sizeof(DKWTAB) + sizeof(DKWIN) * (SZ)n);
 
 		if ( nt == NULL ) {
 			Kfree(wids);
 			return;
 		}
 		if ( dk_nwin > 0 ) {
-			knl_memcpy(nt, dk_win, sizeof(DKWIN) * (SZ)dk_nwin);
+			knl_memcpy(nt->e, dk_win, sizeof(DKWIN) * (SZ)dk_nwin);
 		}
-		dk_win = nt;			/* the one before kept: see dk_win */
+		nt->before = dk_wtab;		/* the one before kept: see dk_win */
+		dk_wtab = nt;
+		dk_win = nt->e;
 		dk_wcap = n;
 	}
 	was = (DKWIN *)Kmalloc(sizeof(DKWIN) * (SZ)( dk_nwin + 1 ));
@@ -1213,7 +1290,7 @@ LOCAL ER rescue_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	(void)om_store_delete(&tmp);
 	if ( xml == NULL || tad_parse(xml, size, NULL, &rec) < E_OK ) {
 		if ( xml != NULL ) Kfree(xml);
-		tm_printf((UB *)"disk: changes of %s cannot be kept\n", dk_name(e->name));
+		DLOG(APP, (UB *)"disk: changes of %s cannot be kept\n", dk_name(e->name));
 		return E_IO;
 	}
 	Kfree(xml);
@@ -1271,7 +1348,7 @@ LOCAL void look_disks( void )
 		}
 		for ( k = 0; dev[k] != 0 && k < OB_DV_NAME - 1; k++ ) path[k] = (UB)dev[k];
 		path[k] = 0;
-		tm_printf((UB *)"disk: %s is back\n", (CONST char *)path);
+		DLOG(APP, (UB *)"disk: %s is back\n", (CONST char *)path);
 		(void)attach_dev((CONST char *)path, FALSE, FALSE, NULL);
 	}
 	wait_done();
@@ -1287,7 +1364,7 @@ LOCAL void first_back( void )
 {
 	if ( dk_sysgone && dk_has_sysvu && knl_obfile_vuuid_on(&dk_sysvu) ) {
 		dk_sysgone = FALSE;
-		tm_printf((UB *)"disk: the system volume is back\n");
+		DLOG(APP, (UB *)"disk: the system volume is back\n");
 		(void)wm_msg_put("ディスクが挿し直され、元に戻りました");
 	}
 }
@@ -1320,7 +1397,7 @@ EXPORT void dt_disk_poll( void )
 		om_store_recheck();
 		first_back();
 		note_windows(TRUE);
-		tm_printf((UB *)"disk: volumes changed\n");
+		DLOG(APP, (UB *)"disk: volumes changed\n");
 		dt_draw_all();
 		wm_update();
 		return;
@@ -1370,16 +1447,21 @@ LOCAL CONST T_VOBJ *req_link( CONST T_DTREQ *rq, T_VOBJ *v )
  */
 LOCAL ER as_admin( CONST T_DTREQ *rq, ID pid, CONST char *what )
 {
+	TS_UUID	proc;
 	ER	er;
 
 	if ( pid <= 0 || knl_ob_pid_admin(pid) ) {
 		return E_OK;
 	}
+	/* the process that asked, by its UUID: its number may be another's once the panel is put away */
+	if ( knl_prc_uuid(pid, &proc, NULL) < E_OK ) {
+		return E_NOEXS;
+	}
 	er = dt_admin_ask(pid, (CONST UB *)what, &rq->win);
 	if ( er >= E_OK ) {
-		er = knl_ob_adm_give(pid, 0);
+		er = knl_ob_adm_give_to(pid, &proc, 0);
 	}
-	tm_printf((UB *)"disk: the administrator for %s (%d)\n", what, (INT)er);
+	DLOG(APP, (UB *)"disk: the administrator for %s (%d)\n", what, (INT)er);
 	return er;
 }
 
@@ -1495,7 +1577,7 @@ LOCAL void connect_list( CONST T_VOBJ *v )
 	}
 	cl_n = m;
 	cl_pick = ( at < 0 ) ? 0 : at;
-	tm_printf((UB *)"disk: connect offers %d\n", m);
+	DLOG(APP, (UB *)"disk: connect offers %d\n", m);
 }
 
 LOCAL ER connect_row( CONST T_DTREQ *rq, T_DTANS *an )
@@ -1540,18 +1622,18 @@ LOCAL ER connect_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	er = knl_fs_probe((CONST char *)dev, pr);
 	kind = pr->kind;
 	Kfree(pr);
-	tm_printf((UB *)"disk: connect %s\n", dev);
+	DLOG(APP, (UB *)"disk: connect %s\n", dev);
 	if ( er < E_OK ) {
 		return E_NOEXS;
 	}
 	if ( kind == FS_KIND_FAT12 || kind == FS_KIND_FAT16 || kind == FS_KIND_FAT32
 	  || kind == FS_KIND_EXFAT || kind == FS_KIND_NTFS || kind == FS_KIND_BTRON ) {
 		/* files, not objects: ファイル変換 reads them */
-		tm_printf((UB *)"disk: %s is files, not objects\n", dev);
+		DLOG(APP, (UB *)"disk: %s is files, not objects\n", dev);
 		return E_NOSPT;
 	}
 	if ( kind != FS_KIND_TSFS ) {
-		tm_printf((UB *)"disk: %s is of a kind not handled\n", dev);
+		DLOG(APP, (UB *)"disk: %s is of a kind not handled\n", dev);
 		return E_PAR;
 	}
 	/* a USB medium the system uses nothing of is the person's to attach (design 8.7.1) */
@@ -1561,11 +1643,11 @@ LOCAL ER connect_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 			return er;
 		}
 	} else {
-		tm_printf((UB *)"disk: %s is the person's medium\n", dev);
+		DLOG(APP, (UB *)"disk: %s is the person's medium\n", dev);
 	}
 	er = attach_dev((CONST char *)dev, TRUE, FALSE, &name);
 	if ( er == E_OBJ ) {
-		tm_printf((UB *)"disk: %s is attached already\n", dev);
+		DLOG(APP, (UB *)"disk: %s is attached already\n", dev);
 	}
 	if ( er >= E_OK && name != NULL ) {
 		(void)dt_ans_cat(an, (CONST UB *)(CONST char *)name, -1);
@@ -1608,13 +1690,13 @@ LOCAL ER detach_held( CONST char *path, UINT *p_how )
 		}
 		if ( wids != NULL ) Kfree(wids);
 		if ( shown ) {
-			tm_printf((UB *)"disk: detach %s refused: a window is open\n", path);
+			DLOG(APP, (UB *)"disk: detach %s refused: a window is open\n", path);
 			*p_how = DT_HOW_DISK_WIN;
 			return E_BUSY;
 		}
 	}
 	if ( knl_ob_chk_busy(path) ) {
-		tm_printf((UB *)"disk: detach %s refused: being checked\n", path);
+		DLOG(APP, (UB *)"disk: detach %s refused: being checked\n", path);
 		*p_how = DT_HOW_DISK_CHECK;
 		return E_BUSY;
 	}
@@ -1635,15 +1717,15 @@ LOCAL ER detach_vol( CONST char *path, UINT *p_how )
 	}
 	er = ob_det_vol(path);
 	if ( er == E_BUSY ) {
-		tm_printf((UB *)"disk: detach %s refused: in use\n", path);
+		DLOG(APP, (UB *)"disk: detach %s refused: in use\n", path);
 		*p_how = knl_ob_chk_busy(path) ? DT_HOW_DISK_CHECK : DT_HOW_DISK_PROG;
 		return er;
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"disk: detach %s failed %d\n", path, (INT)er);
+		DLOG(APP, (UB *)"disk: detach %s failed %d\n", path, (INT)er);
 		return er;
 	}
-	tm_printf((UB *)"disk: detached %s\n", path);
+	DLOG(APP, (UB *)"disk: detached %s\n", path);
 	om_store_recheck();
 	dk_volser = knl_obfile_serial();
 	note_windows(TRUE);
@@ -1752,7 +1834,7 @@ EXPORT BOOL dt_disk_on_delete( DTWIN *d, CONST T_VOBJ *v )
 			Kfree(msg);
 		}
 		if ( name != NULL ) Kfree(name);
-		tm_printf((UB *)"disk: removed %s\n", (CONST char *)path);
+		DLOG(APP, (UB *)"disk: removed %s\n", (CONST char *)path);
 		return TRUE;
 	}
 	/* the link of a disk not attached now: forgotten as well */
@@ -1761,7 +1843,7 @@ EXPORT BOOL dt_disk_on_delete( DTWIN *d, CONST T_VOBJ *v )
 		if ( ts_uuid_cmp(&kt[i], &v->target) == 0
 		  || ( !zero_uuid(&v->tvol) && ts_uuid_cmp(&kv[i], &v->tvol) == 0 ) ) {
 			keep_vol(&kv[i], NULL, FALSE);
-			tm_printf((UB *)"disk: removed a disk not attached\n");
+			DLOG(APP, (UB *)"disk: removed a disk not attached\n");
 			break;
 		}
 	}
@@ -1810,7 +1892,7 @@ LOCAL ER status_do( CONST T_DTREQ *rq, T_DTANS *an )
 	}
 	total = vol.blocks * vol.bsize;
 	used = ( vol.blocks - vol.bfree ) * vol.bsize;
-	tm_printf((UB *)"disk: status \"%s\" blocks %d free %d objects %d garbage %d\n",
+	DLOG(APP, (UB *)"disk: status \"%s\" blocks %d free %d objects %d garbage %d\n",
 		  ( name != NULL ) ? (CONST char *)name : "", (INT)vol.blocks, (INT)vol.bfree, vol.nobj, gc);
 	if ( name != NULL ) {
 		(void)dt_ans_cat(an, (CONST UB *)(CONST char *)name, -1);
@@ -1975,7 +2057,7 @@ LOCAL void free_list( void )
 		if ( g != NULL ) Kfree(g);
 	}
 	Kfree(names);
-	tm_printf((UB *)"disk: create offers %d\n", fl_n);
+	DLOG(APP, (UB *)"disk: create offers %d\n", fl_n);
 }
 
 LOCAL ER free_row( CONST T_DTREQ *rq, T_DTANS *an )
@@ -2037,21 +2119,21 @@ LOCAL ER create_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	}
 	if ( g != NULL ) Kfree(g);
 	if ( !found ) {
-		tm_printf((UB *)"disk: create %s: no such free stretch\n", disk);
+		DLOG(APP, (UB *)"disk: create %s: no such free stretch\n", disk);
 		return E_NOEXS;
 	}
 	if ( mb < 0 || (UD)mb * 2048 > last - first + 1 || ( mb > 0 && mb < DK_MIN_MB ) ) {
-		tm_printf((UB *)"disk: create %s refused: %d MB\n", disk, (INT)mb);
+		DLOG(APP, (UB *)"disk: create %s refused: %d MB\n", disk, (INT)mb);
 		return E_PAR;
 	}
 	er = as_admin(rq, pid, "区画の作成");
 	if ( er < E_OK ) {
-		tm_printf((UB *)"disk: create %s refused: not the administrator\n", disk);
+		DLOG(APP, (UB *)"disk: create %s refused: not the administrator\n", disk);
 		return er;
 	}
 	label = ( ln > 0 ) ? (UB *)Kmalloc((SZ)ln + 1) : text_cat3("ディスク", "", "");
 	if ( label == NULL ) {
-		tm_printf((UB *)"disk: create %s: no memory for the label of %d bytes\n", disk, ln);
+		DLOG(APP, (UB *)"disk: create %s: no memory for the label of %d bytes\n", disk, ln);
 		return E_NOMEM;
 	}
 	if ( ln > 0 ) {
@@ -2059,7 +2141,7 @@ LOCAL ER create_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 		label[ln] = 0;
 	}
 	er = knl_tsfs_part_make((CONST char *)disk, first, (UD)mb << 20, (CONST char *)label, part, sizeof(part));
-	tm_printf((UB *)"disk: created %s %d MB \"%s\" (%d)\n", part,
+	DLOG(APP, (UB *)"disk: created %s %d MB \"%s\" (%d)\n", part,
 		  (INT)( ( mb > 0 ) ? mb : (D)( ( last - first + 1 ) / 2048 ) ), (CONST char *)label, (INT)er);
 	Kfree(label);
 	if ( er < E_OK ) {
@@ -2117,7 +2199,7 @@ LOCAL ER grow_room( CONST T_VOBJ *v, UB *path, T_OBFVREF *ref, UD *p_cur, UD *p_
 		return E_NOSPT;
 	}
 	if ( knl_gpt_part((CONST char *)path, &gp) < E_OK || !gp.tsfs ) {
-		tm_printf((UB *)"disk: grow %s: not a partition of a GPT\n", path);
+		DLOG(APP, (UB *)"disk: grow %s: not a partition of a GPT\n", path);
 		return E_OBJ;
 	}
 	*p_cur = ( gp.last - gp.first + 1 ) * 512;
@@ -2145,7 +2227,7 @@ LOCAL ER grow_ask( CONST T_DTREQ *rq, T_DTANS *an )
 		return E_NOMEM;
 	}
 	if ( er == E_OK || er == E_LIMIT ) {
-		tm_printf((UB *)"disk: grow %s offers %d MB to %d MB\n", path, (INT)( cur >> 20 ), (INT)( most >> 20 ));
+		DLOG(APP, (UB *)"disk: grow %s offers %d MB to %d MB\n", path, (INT)( cur >> 20 ), (INT)( most >> 20 ));
 	}
 	(void)dt_ans_cat(an, (CONST UB *)(CONST char *)name, -1);
 	Kfree(name);
@@ -2183,7 +2265,7 @@ LOCAL ER form_ask( CONST T_DTREQ *rq, T_DTANS *an )
 	if ( name == NULL ) {
 		return E_NOMEM;
 	}
-	tm_printf((UB *)"disk: form %s is of version %d%s\n", path, f, req ? ", to be converted" : "");
+	DLOG(APP, (UB *)"disk: form %s is of version %d%s\n", path, f, req ? ", to be converted" : "");
 	(void)dt_ans_cat(an, (CONST UB *)(CONST char *)name, -1);
 	Kfree(name);
 	(void)dt_ans_cat(an, (CONST UB *)"\t", 1);
@@ -2213,22 +2295,22 @@ LOCAL ER grow_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	}
 	bytes = (UD)mb << 20;
 	if ( mb < 0 || bytes <= cur || bytes > most ) {
-		tm_printf((UB *)"disk: grow %s refused: %d MB\n", path, (INT)mb);
+		DLOG(APP, (UB *)"disk: grow %s refused: %d MB\n", path, (INT)mb);
 		return E_PAR;
 	}
 	er = as_admin(rq, pid, "ディスクの拡張");
 	if ( er < E_OK ) {
-		tm_printf((UB *)"disk: grow %s refused: not the administrator\n", path);
+		DLOG(APP, (UB *)"disk: grow %s refused: not the administrator\n", path);
 		return er;
 	}
 	if ( !knl_ob_chk_hold((CONST char *)path, TRUE) ) {
-		tm_printf((UB *)"disk: grow %s refused: being checked\n", path);
+		DLOG(APP, (UB *)"disk: grow %s refused: being checked\n", path);
 		an->how = DT_HOW_DISK_CHECK;
 		return E_BUSY;
 	}
 	er = knl_tsfs_part_grow((CONST char *)path, bytes, &from, &to);
 	(void)knl_ob_chk_hold((CONST char *)path, FALSE);
-	tm_printf((UB *)"disk: grown %s %d MB -> %d MB (%d)\n", path, (INT)( from >> 20 ), (INT)( to >> 20 ), (INT)er);
+	DLOG(APP, (UB *)"disk: grown %s %d MB -> %d MB (%d)\n", path, (INT)( from >> 20 ), (INT)( to >> 20 ), (INT)er);
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -2306,7 +2388,7 @@ LOCAL ER log_do( CONST T_DTREQ *rq, ID pid )
 		om_store_forget(&u);
 	}
 	Kfree(x);
-	tm_printf((UB *)"disk: the record of ディスク修復 written (%d)\n", (INT)er);
+	DLOG(APP, (UB *)"disk: the record of ディスク修復 written (%d)\n", (INT)er);
 	return er;
 }
 
@@ -2374,7 +2456,7 @@ EXPORT void dt_disk_menu( DTWIN *d, CONST char *code, CONST T_VOBJ *v )
 	if ( v != NULL ) {
 		a.target = v->target;
 	}
-	tm_printf((UB *)"disk: %s asked of the program\n", code);
+	DLOG(APP, (UB *)"disk: %s asked of the program\n", code);
 	(void)dt_prog_run_arg(d, p, &a, sizeof(a));
 }
 
@@ -2449,11 +2531,11 @@ LOCAL void cnv_boot( void )
 		Kfree(t);
 	}
 	if ( name != NULL ) Kfree(name);
-	tm_printf((UB *)"disk: the conversion at start of %s shown: state %d, %d found, %d ms\n",
+	DLOG(APP, (UB *)"disk: the conversion at start of %s shown: state %d, %d found, %d ms\n",
 		  dev, (INT)r.state, r.ck.problems, (INT)r.total_ms);
 	if ( r.state == TSFSCNV_S_DAMAGE && ob_chk_boot_result(NULL, 0, NULL, NULL, 0) <= 0
 	  && ts_str_to_uuid(SYSDEF_PROG_DISKFIX, &u) >= E_OK && ( p = dt_prog_of(&u) ) != NULL ) {
-		tm_printf((UB *)"disk: the check before the conversion shown by its program\n");
+		DLOG(APP, (UB *)"disk: the check before the conversion shown by its program\n");
 		(void)dt_prog_run(NULL, p, NULL);
 	}
 }
@@ -2473,7 +2555,7 @@ EXPORT void dt_fix_boot( void )
 	if ( ts_str_to_uuid(SYSDEF_PROG_DISKFIX, &u) < E_OK || ( p = dt_prog_of(&u) ) == NULL ) {
 		return;
 	}
-	tm_printf((UB *)"disk: the repair at start shown by its program\n");
+	DLOG(APP, (UB *)"disk: the repair at start shown by its program\n");
 	(void)dt_prog_run(NULL, p, NULL);
 }
 
@@ -2518,7 +2600,7 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 		d = dt_first_win();
 	}
 	if ( !zero_uuid(&v->tmach) && ( knl_obfile_machine(&mine) < E_OK || ts_uuid_cmp(&mine, &v->tmach) != 0 ) ) {
-		tm_printf((UB *)"disk: absent: another machine's\n");
+		DLOG(APP, (UB *)"disk: absent: another machine's\n");
 		dt_tell(d, "ほかのマシンの実身です。", "このマシンからは開けません");
 		return TRUE;
 	}
@@ -2583,7 +2665,7 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 				      ( v->vname_len > 0 ) ? (CONST char *)v->vname : "", NULL);
 		}
 		msg = ( name != NULL ) ? dt_cat("ボリューム「", (CONST char *)name, "」が接続されていません", NULL) : NULL;
-		tm_printf((UB *)"disk: absent: volume \"%s\" not attached\n",
+		DLOG(APP, (UB *)"disk: absent: volume \"%s\" not attached\n",
 			  ( name != NULL ) ? (CONST char *)name : "?");
 		dt_tell(d, ( msg != NULL ) ? (CONST char *)msg : "ボリュームが接続されていません",
 			"ディスク操作の接続で接続してください");	/* the panel's line shows what fits */
@@ -2591,7 +2673,40 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 		if ( msg != NULL ) Kfree(msg);
 		return TRUE;
 	}
-	tm_printf((UB *)"disk: absent: not found\n");
+	DLOG(APP, (UB *)"disk: absent: not found\n");
 	dt_tell(d, "実身が見つかりません。", "そのボリュームが接続されていないか、実身が削除されています");
 	return TRUE;
+}
+
+/*
+ * What this file's variables alone point at, let go as 強制終了 starts
+ * the desktop again (desktop.h): the windows looked at with their names
+ * and every table they were kept in, the records kept until their disks
+ * came back (lost with the desktop, as the person was told), and the
+ * lists of the connect panel.
+ */
+EXPORT void dt_disk_release( void )
+{
+	DKWTAB	*t, *before;
+	INT	i;
+
+	for ( i = 0; i < dk_nwin; i++ ) {
+		if ( dk_win[i].name != NULL ) Kfree(dk_win[i].name);
+	}
+	for ( t = dk_wtab; t != NULL; t = before ) {
+		before = t->before;
+		Kfree(t);
+	}
+	dk_wtab = NULL;
+	dk_win = NULL;
+	dk_nwin = dk_wcap = 0;
+	for ( i = 0; i < dk_nwait; i++ ) {
+		if ( !dk_wait[i].used ) continue;
+		if ( dk_wait[i].xml != NULL ) Kfree(dk_wait[i].xml);
+		if ( dk_wait[i].name != NULL ) Kfree(dk_wait[i].name);
+	}
+	if ( dk_wait != NULL ) Kfree(dk_wait);
+	dk_wait = NULL;
+	dk_nwait = 0;
+	connect_forget();
 }

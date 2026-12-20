@@ -33,6 +33,8 @@
 
 #include "mc.h"
 #include <ts/json.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- state */
 
@@ -48,12 +50,12 @@ INT	g_screen = SCR_CARD;
 INT	g_cur;
 INT	g_field = -1;
 BOOL	g_link_on;
-UB	*g_cond[MC_FIELD_MAX];
-UB	g_out[OUT_MAX];
+UB	**g_cond;
+INT	g_ncond;
 char	g_meta_none[1];
 char	*g_meta = g_meta_none;
-MCFIELD	g_dsf[MC_FIELD_MAX + 1];
-INT	g_dsfrom[MC_FIELD_MAX + 1];
+MCFIELD	*g_dsf;
+INT	*g_dsfrom;
 INT	g_dsn;
 UB	*g_dslayout;
 INT	g_dslayoutlen;
@@ -65,6 +67,32 @@ static INT	g_cx = 100, g_cy = 80;	/* where the card window stood when it opened 
 extern BOOL card_undo( void );
 extern void card_undo_forget( void );
 
+BOOL cond_room( INT n )
+{
+	INT	m = ( g_ncond > 0 ) ? g_ncond : 16, k;
+	UB	**c;
+
+	if ( n <= g_ncond ) return TRUE;
+	while ( m < n ) m *= 2;
+	c = realloc(g_cond, sizeof(UB *) * (size_t)m);
+	if ( c == NULL ) return FALSE;
+	for ( k = g_ncond; k < m; k++ ) c[k] = NULL;
+	g_cond = c;
+	g_ncond = m;
+	return TRUE;
+}
+
+/* What is written goes in memory made larger as it fills: the caller frees b->p */
+static void *out_more( void *p, SZ size )
+{
+	return realloc(p, (size_t)size);
+}
+
+void out_open( CTBUF *b, INT first )
+{
+	ct_buf_grow(b, first, out_more);
+}
+
 /* ---------------------------------------------------------------- saying things */
 
 void note( CONST char *s )
@@ -72,7 +100,7 @@ void note( CONST char *s )
 	char	line[300];
 
 	snprintf(line, sizeof(line), "mcard: %s\n", s);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 void say( CONST char *s )
@@ -323,7 +351,12 @@ static void search( INT how )
 	char	s[96];
 
 	ed_commit();
-	if ( was == NULL ) return;
+	/* a condition for every field, NULL those not written */
+	if ( was == NULL || !cond_room(g_db.nf) ) {
+		free(was);
+		warn("検索できません。", "メモリが足りません。");
+		return;
+	}
 	for ( i = 0; i < g_db.n; i++ ) was[i] = g_db.c[i]->found;
 	n = mc_search(&g_db, (CONST UB *CONST *)g_cond, how, &at);
 	if ( n < 0 ) {
@@ -379,10 +412,6 @@ static void card_add( BOOL dup )
 	char	s[48];
 
 	ed_commit();
-	if ( g_db.n >= MC_CARD_MAX ) {
-		warn("これ以上カードを追加できません。", NULL);
-		return;
-	}
 	c = dup ? mc_card_dup(&g_db, i, at) : mc_card_new(&g_db, at);
 	if ( c == NULL ) {
 		warn("カードを追加できません。", "メモリが足りません。");
@@ -482,11 +511,13 @@ static void close_asked( void )
 	}
 	a = dlg_close();
 	if ( a == DLG_SAVE ) {
-		if ( save() >= E_OK ) {
+		ER	er = save();
+
+		if ( er >= E_OK ) {
 			note("saved");
 			g_closing = TRUE;
 		} else {
-			say("保存できませんでした");
+			say(( er == E_LIMIT ) ? "ディスクの空きが足りないため、保存できませんでした" : "保存できませんでした");
 		}
 	} else if ( a == DLG_DROP ) {
 		note("not saved");
@@ -500,11 +531,13 @@ void command( CONST char *code, INT index )
 {
 	if ( strcmp(code, "close") == 0 ) close_asked();
 	else if ( strcmp(code, "save") == 0 ) {
-		if ( save() >= E_OK ) {
+		ER	er = save();
+
+		if ( er >= E_OK ) {
 			note("saved");
 			say("保存しました");
 		} else {
-			say("保存できませんでした");
+			say(( er == E_LIMIT ) ? "ディスクの空きが足りないため、保存できませんでした" : "保存できませんでした");
 		}
 	} else if ( strcmp(code, "save.new") == 0 ) dlg_export();
 	else if ( strcmp(code, "list") == 0 ) {
@@ -559,7 +592,7 @@ void command( CONST char *code, INT index )
 		INT	k;
 
 		ed_cancel();
-		for ( k = 0; k < MC_FIELD_MAX; k++ ) {
+		for ( k = 0; k < g_ncond; k++ ) {
 			free(g_cond[k]);
 			g_cond[k] = NULL;
 		}
@@ -654,6 +687,8 @@ void event( CONST T_OBNTM *m )
 {
 	MCWIN	*w = NULL;
 
+	if ( print_event(m) ) return;		/* 印刷 answered */
+	if ( links_event(m) ) return;		/* what the desktop told of a link of the cards */
 	if ( card_bar_event(m) ) return;
 	if ( g_cw.open && memcmp(&m->uuid, &g_cw.win, sizeof(TS_UUID)) == 0 ) w = &g_cw;
 	else if ( g_lw.open && memcmp(&m->uuid, &g_lw.win, sizeof(TS_UUID)) == 0 ) w = &g_lw;
@@ -741,6 +776,7 @@ int main( void )
 		(void)ob_del_obj(&g_ch);
 		return 3;
 	}
+	links_channel();
 	if ( g_db.nf == 0 ) card_screen(SCR_DESIGN);	/* a new database: the cards are designed first */
 	snprintf(s, sizeof(s), "ready %s fields %d cards %d", title, g_db.nf, g_db.n);
 	note(s);
@@ -748,15 +784,24 @@ int main( void )
 	redraw_all();
 
 	while ( !g_closing ) {
-		for ( TMO tmo = TMO_FEVR; !g_closing && ob_rea_tmo(g_port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK; tmo = TMO_POL ) event(&m);
+		for ( TMO tmo = TMO_FEVR; !g_closing && ob_rea_tmo(g_port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK; tmo = TMO_POL ) {
+			event(&m);
+			card_bar_place();	/* before the next notice is read: a number typed after it is worked on the box then */
+		}
+		(void)print_event(NULL);
 		if ( !g_closing && ( g_cw.dirty || g_lw.dirty ) ) redraw_all();
 	}
+	prints_drop();
 	ed_end();
 	list_close();
 	win_free(&g_cw);
+	links_channel_close();
 	ob_cls_obj(g_port);
 	(void)ob_del_obj(&g_ch);
-	for ( k = 0; k < MC_FIELD_MAX; k++ ) free(g_cond[k]);
+	for ( k = 0; k < g_ncond; k++ ) free(g_cond[k]);
+	free(g_cond);
+	free(g_dsf);
+	free(g_dsfrom);
 	mc_clear(&g_db);
 	(void)wm_msg_put(NULL);
 	note("closed");

@@ -33,6 +33,7 @@
 #include <ts/xf.h>
 #include <ts/json.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 
 /* bytes read or written at a time: a write of a record is made durable
    when it returns, so the fewer they are the less the medium waits (design 7.3) */
@@ -287,10 +288,14 @@ LOCAL void put_time( BUF *w, D t )
 /* ---------------------------------------------------------------- taking in */
 
 /* "tessronos.file": what the file was */
-LOCAL void put_file( BUF *w, CONST T_XFSRC *src, CONST char *type, UD size )
+LOCAL void put_file( BUF *w, CONST T_XFSRC *src, CONST char *type, UD size, CONST UB *link )
 {
 	put(w, "{\"name\":\"");
 	put_json(w, src->filename, slen(src->filename));
+	if ( link != NULL ) {
+		put(w, "\",\"link\":\"");	/* a symbolic link: where it leads (objfs follows it) */
+		put_json(w, link, slen(link));
+	}
 	put(w, "\",\"mediatype\":\"");
 	put(w, type);
 	put(w, "\",\"size\":");
@@ -311,8 +316,95 @@ LOCAL void put_file( BUF *w, CONST T_XFSRC *src, CONST char *type, UD size )
  * and "tessronos.file". The size is written again once the whole file has
  * been read (meta_again).
  */
+/*
+ * What an ELF program is for, from its first bytes: the architecture by
+ * e_machine ("aarch64", "x86_64"), and its ABI -- "tessronos-1" when a
+ * note of type NT_TESSRONOS_ABI named "TessronOS" is in it (the brand
+ * every program the system builds carries, etc/linker), "linux" when
+ * there is none (design 5.10.2). The note is the image's first, so it is
+ * within the first bytes read; one past them is not looked for.
+ */
+#define EM_AARCH64_	183
+#define EM_X86_64_	62
+#define PT_NOTE_	4
+#define NT_TESSRONOS_ABI 1
+
+LOCAL UD rd_le( CONST UB *p, INT n )
+{
+	UD	v = 0;
+
+	while ( n-- > 0 ) v = ( v << 8 ) | p[n];
+	return v;
+}
+
+LOCAL void elf_brand( CONST UB *h, INT n, CONST char **p_arch, CONST char **p_abi )
+{
+	UD	phoff, off, end, nsz, dsz, typ;
+	INT	phent, phnum, i;
+	UINT	mach;
+
+	*p_arch = "";
+	*p_abi = "linux";
+	if ( h == NULL || n < 64 || h[4] != 2 || h[5] != 1 ) return;	/* ELFCLASS64, little endian */
+	mach = (UINT)rd_le(h + 18, 2);
+	*p_arch = ( mach == EM_AARCH64_ ) ? "aarch64" : ( mach == EM_X86_64_ ) ? "x86_64" : "";
+	phoff = rd_le(h + 32, 8);
+	phent = (INT)rd_le(h + 54, 2);
+	phnum = (INT)rd_le(h + 56, 2);
+	if ( phent < 56 ) return;
+	for ( i = 0; i < phnum && phoff + (UD)( i + 1 ) * (UD)phent <= (UD)n; i++ ) {
+		CONST UB *ph = h + phoff + (UD)i * (UD)phent;
+
+		if ( rd_le(ph, 4) != PT_NOTE_ ) continue;
+		off = rd_le(ph + 8, 8);
+		end = off + rd_le(ph + 32, 8);
+		if ( end > (UD)n || end < off ) continue;
+		while ( off + 12 <= end ) {
+			nsz = rd_le(h + off, 4);
+			dsz = rd_le(h + off + 4, 4);
+			typ = rd_le(h + off + 8, 4);
+			if ( nsz > end || dsz > end ) break;
+			if ( typ == NT_TESSRONOS_ABI && nsz == 10 && off + 12 + 10 <= end ) {
+				CONST char	*nm = "TessronOS";
+				INT		k;
+
+				for ( k = 0; k < 10 && h[off + 12 + (UD)k] == (UB)nm[k]; k++ ) ;
+				if ( k == 10 ) {
+					*p_abi = "tessronos-1";
+					return;
+				}
+			}
+			off += 12 + ( ( nsz + 3 ) & ~(UD)3 ) + ( ( dsz + 3 ) & ~(UD)3 );
+		}
+	}
+}
+
+/*
+ * The value of "tessronos.exec" for a file's bytes, record 1, from their
+ * first bytes: an ELF program's architecture and ABI (elf_brand), and
+ * what it is -- an ELF image, a script run by the interpreter its "#!"
+ * line names, or other bytes, which have no arch and the ABI "linux".
+ */
+LOCAL void put_exec( BUF *w, CONST UB *h, INT n )
+{
+	CONST char	*arch, *abi, *type;
+
+	elf_brand(h, n, &arch, &abi);
+	type = ( h != NULL && n >= 4 && h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' )
+		? "application/x-elf"
+	     : ( h != NULL && n >= 2 && h[0] == '#' && h[1] == '!' ) ? "text/x-shellscript"
+	     : "application/octet-stream";
+	put(w, "{\"record\":1,\"type\":\"");
+	put(w, type);
+	put(w, "\",\"arch\":\"");
+	put(w, arch);
+	put(w, "\",\"abi\":\"");
+	put(w, abi);
+	put(w, "\"}");
+}
+
 LOCAL INT meta_of( BUF *w, CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL has1,
-		   UD size )
+		   UD size, CONST UB *head, INT nhead, CONST UB *link )
 {
 	INT	e = ext_at(src->filename);
 
@@ -321,12 +413,14 @@ LOCAL INT meta_of( BUF *w, CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL
 	put_json(w, src->filename, e);
 	put(w, "\",\"relationship\":[],\"linktype\":false,\"refCount\":1,\"recordCount\":");
 	put(w, has1 ? "2" : "1");
-	put(w, ",\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":");
+	/* a link is shown, not edited: what it holds is where it leads */
+	put(w, ( link != NULL ) ? ",\"editable\":false,\"deletable\":true,\"readable\":true,\"applist\":"
+			      : ",\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":");
 	/* an archive opens in 書庫管理, which reads its book from record 1 */
 	put(w, ( kind == K_TAD || kind == K_TEXT ) ? "{\"basic-text-editor\":{\"defaultOpen\":true}}"
 	       : ( kind == K_ARCHIVE ) ? "{\"archive-manager\":{\"name\":\"書庫管理\",\"defaultOpen\":true}}" : "{}");
 	put(w, ",\"tessronos\":{\"file\":");
-	put_file(w, src, type, size);
+	put_file(w, src, type, size, link);
 	put(w, ",\"records\":[{\"n\":0,\"rt\":1}");
 	if ( has1 ) {
 		put(w, ",{\"n\":1,\"rt\":");
@@ -335,8 +429,8 @@ LOCAL INT meta_of( BUF *w, CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL
 	}
 	put(w, "]");
 	if ( kind == K_ELF ) {
-		put(w, ",\"exec\":{\"record\":1,\"type\":\"application/x-elf\","
-		       "\"arch\":\"aarch64\",\"abi\":\"tessronos-1\"}");
+		put(w, ",\"exec\":");
+		put_exec(w, head, nhead);
 	}
 	if ( src->tessronos != NULL && src->tessronos[0] != 0 ) {
 		put(w, ",");
@@ -346,8 +440,8 @@ LOCAL INT meta_of( BUF *w, CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL
 	return ( w->at < w->max - 1 ) ? w->at : -1;
 }
 
-LOCAL ER make_object( CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL has1,
-		      UD size, CONST TS_UUID *near, TS_UUID *p_uuid )
+LOCAL ER make_object( CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL has1, CONST UB *head, INT nhead,
+		      UD size, CONST TS_UUID *near, CONST UB *link, TS_UUID *p_uuid )
 {
 	T_OBCRE		c;
 	BUF		w;
@@ -359,12 +453,13 @@ LOCAL ER make_object( CONST T_XFSRC *src, UINT kind, CONST char *type, BOOL has1
 
 	/* as large as the names and the members given make it */
 	w.max = XF_FILE_ROOM(src)
-	      + ( ( src->tessronos != NULL ) ? slen((CONST UB *)src->tessronos) : 0 );
+	      + ( ( src->tessronos != NULL ) ? slen((CONST UB *)src->tessronos) : 0 )
+	      + ( ( link != NULL ) ? 6 * slen(link) + 16 : 0 );
 	w.b = (UB *)Kmalloc((SZ)w.max);
 	if ( w.b == NULL ) {
 		return E_NOMEM;
 	}
-	n = meta_of(&w, src, kind, type, has1, size);
+	n = meta_of(&w, src, kind, type, has1, size, head, nhead, link);
 	knl_memset(&c, 0, sizeof(c));
 	c.type = OB_T_STORAGE;
 	c.sub = OB_S_FILE;
@@ -415,19 +510,127 @@ LOCAL ER meta_again( ID key, CONST T_XFSRC *src, CONST char *type, UD size )
 	w.b = ( n >= 0 ) ? (UB *)Kmalloc((SZ)w.max) : NULL;
 	er = ( n < 0 ) ? (ER)n : ( w.b == NULL ) ? E_NOMEM : E_OK;
 	if ( er >= E_OK && ( js_parse(old, (INT)olen, &root) < E_OK
-			  || js_get(&root, "tessronos", &tf) < E_OK || js_get(&tf, "file", &f) < E_OK ) ) {
+			  || js_get(&root, "tessronos", &tf) < E_OK || js_type(&tf) != JS_OBJECT ) ) {
 		er = E_OBJ;
 	}
-	if ( er >= E_OK ) {
+	if ( er >= E_OK && js_get(&tf, "file", &f) >= E_OK ) {
 		at = (INT)( f.s - old );
 		knl_memcpy(w.b, old, at);
 		w.at = at;
-		put_file(&w, src, type, size);
+		put_file(&w, src, type, size, NULL);
 		for ( at += f.len; at < (INT)olen && w.at < w.max - 1; at++ ) w.b[w.at++] = old[at];
+		er = ( w.at < w.max - 1 ) ? ob_set_atr(key, w.b, w.at) : E_LIMIT;
+	} else if ( er >= E_OK ) {
+		/* none yet (a copy of a file): the first member of "tessronos" */
+		BOOL	more = FALSE;
+		INT	k;
+
+		for ( k = 1; k < tf.len - 1; k++ ) {
+			UB	c = tf.s[k];
+
+			if ( c != ' ' && c != '\t' && c != '\n' && c != '\r' ) more = TRUE;
+		}
+		at = (INT)( tf.s - old ) + 1;
+		knl_memcpy(w.b, old, at);
+		w.at = at;
+		put(&w, "\"file\":");
+		put_file(&w, src, type, size, NULL);
+		if ( more ) put(&w, ",");
+		for ( ; at < (INT)olen && w.at < w.max - 1; at++ ) w.b[w.at++] = old[at];
 		er = ( w.at < w.max - 1 ) ? ob_set_atr(key, w.b, w.at) : E_LIMIT;
 	}
 	if ( old != NULL ) Kfree(old);
 	if ( w.b != NULL ) Kfree(w.b);
+	return er;
+}
+
+/*
+ * "tessronos.exec" of a file the POSIX programs mark executable or not
+ * (chmod, objfs): XE_ON writes it from the first bytes of record 1 (h, n)
+ * -- in place of the one there, else last in "tessronos" -- XE_OFF takes
+ * it out with the comma that parts it from the member next to it, and
+ * XE_AGAIN writes it anew only where it is, for bytes written again
+ * (xf_refresh), so that a program written over keeps the mark and its
+ * arch and abi follow the new bytes. Every other byte stays as it was.
+ */
+#define XE_ON		0
+#define XE_OFF		1
+#define XE_AGAIN	2
+#define XF_EXEC_ROOM	256
+
+LOCAL BOOL is_sp( UB c )
+{
+	return c == ' ' || c == 0x09 || c == 0x0a || c == 0x0d;
+}
+
+LOCAL ER exec_put( ID key, CONST UB *h, INT n, INT how )
+{
+	T_JSON	root, tf, ex;
+	UB	*old = NULL;
+	BUF	w;
+	SZ	olen;
+	INT	m, ks, ke, b;
+	BOOL	has;
+	ER	er = E_OK;
+
+	m = knl_ob_atr_all(key, 0, &old, NULL);
+	if ( m < 0 ) return (ER)m;
+	olen = (SZ)m;
+	if ( js_parse(old, (INT)olen, &root) < E_OK
+	  || js_get(&root, "tessronos", &tf) < E_OK || js_type(&tf) != JS_OBJECT ) {
+		if ( old != NULL ) Kfree(old);
+		return ( how == XE_ON ) ? E_OBJ : E_OK;
+	}
+	has = ( js_get(&tf, "exec", &ex) >= E_OK );
+	if ( !has && how != XE_ON ) {
+		Kfree(old);
+		return E_OK;
+	}
+	w.at = 0;
+	w.max = (INT)olen + XF_EXEC_ROOM;
+	w.b = (UB *)Kmalloc((SZ)w.max);
+	if ( w.b == NULL ) {
+		Kfree(old);
+		return E_NOMEM;
+	}
+	if ( how == XE_OFF ) {
+		/* from the key's opening quote: "exec" has no escape in it */
+		ks = (INT)( ex.s - old );
+		ke = ks + ex.len;
+		while ( ks > 0 && old[ks] != ':' ) ks--;
+		while ( ks > 0 && old[ks] != '"' ) ks--;
+		if ( ks > 0 ) ks--;
+		while ( ks > 0 && old[ks] != '"' ) ks--;
+		for ( b = ks - 1; b > 0 && is_sp(old[b]); b-- ) ;
+		if ( old[b] == ',' ) {
+			ks = b;
+		} else {
+			for ( b = ke; b < (INT)olen && is_sp(old[b]); b++ ) ;
+			if ( b < (INT)olen && old[b] == ',' ) ke = b + 1;
+		}
+		knl_memcpy(w.b, old, ks);
+		w.at = ks;
+		for ( b = ke; b < (INT)olen && w.at < w.max - 1; b++ ) w.b[w.at++] = old[b];
+	} else if ( has ) {
+		ks = (INT)( ex.s - old );
+		knl_memcpy(w.b, old, ks);
+		w.at = ks;
+		put_exec(&w, h, n);
+		for ( b = ks + ex.len; b < (INT)olen && w.at < w.max - 1; b++ ) w.b[w.at++] = old[b];
+	} else {
+		/* before the closing brace of "tessronos" */
+		ke = (INT)( tf.s - old ) + tf.len - 1;
+		knl_memcpy(w.b, old, ke);
+		w.at = ke;
+		for ( b = ke - 1; b > 0 && is_sp(old[b]); b-- ) ;
+		if ( old[b] != '{' ) put(&w, ",");
+		put(&w, "\"exec\":");
+		put_exec(&w, h, n);
+		for ( b = ke; b < (INT)olen && w.at < w.max - 1; b++ ) w.b[w.at++] = old[b];
+	}
+	er = ( w.at < w.max - 1 ) ? ob_set_atr(key, w.b, w.at) : E_LIMIT;
+	Kfree(old);
+	Kfree(w.b);
 	return er;
 }
 
@@ -467,7 +670,7 @@ LOCAL ER take_tad( CONST T_XFSRC *src, UB *first, INT nfirst, TS_UUID *p_uuid )
 		Kfree(all);
 		return (ER)got;
 	}
-	er = make_object(src, K_TAD, "application/x-xmltad", FALSE, (UD)n, NULL, p_uuid);
+	er = make_object(src, K_TAD, "application/x-xmltad", FALSE, NULL, 0, (UD)n, NULL, NULL, p_uuid);
 	if ( er >= E_OK ) {
 		key = ob_opn_obj(p_uuid, XF_OPS);
 		er = ( key > 0 ) ? ob_apd_rec(key, OB_RT_TAD, 0, &recno) : (ER)key;
@@ -548,7 +751,7 @@ EXPORT ER xf_import( CONST T_XFSRC *src, CONST TS_UUID *box, TS_UUID *p_uuid )
 		return er;
 	}
 
-	er = make_object(src, kind, type, TRUE, 0, NULL, p_uuid);
+	er = make_object(src, kind, type, TRUE, buf, got, 0, NULL, NULL, p_uuid);
 	if ( er < E_OK ) {
 		Kfree(buf);
 		return er;
@@ -757,7 +960,7 @@ LOCAL UB *tadjs_icon( CONST char *dir, CONST char *us, SZ *p_len )
 	if ( ico != NULL && ( *p_len > OB_ICO_MAX || *p_len < 8
 			      || !( ( ico[0] == 0 && ico[1] == 0 && ico[2] == 1 && ico[3] == 0 )
 				 || ( ico[0] == 0x89 && ico[1] == 'P' && ico[2] == 'N' && ico[3] == 'G' ) ) ) ) {
-		tm_printf((UB *)"xf: the icon of %s is not an icon; left out\n", us);
+		DLOG(WM, (UB *)"xf: the icon of %s is not an icon; left out\n", us);
 		Kfree(ico);
 		ico = NULL;
 		*p_len = 0;
@@ -790,7 +993,7 @@ EXPORT ER xf_import_tadjs( CONST char *dir, CONST TS_UUID *uuid, CONST char *sou
 			Kfree(meta);
 		} else if ( ( rec = tadjs_icon(dir, us, &rl) ) != NULL ) {
 			if ( om_obj_icon_put(uuid, rec, rl) < E_OK ) {
-				tm_printf((UB *)"xf: the icon of %s could not be given\n", us);
+				DLOG(WM, (UB *)"xf: the icon of %s could not be given\n", us);
 			}
 			Kfree(rec);
 		}
@@ -909,6 +1112,11 @@ LOCAL UB *name_dup( CONST TS_UUID *uuid )
 	return out;
 }
 
+EXPORT UB *xf_file_name_dup( CONST TS_UUID *uuid )
+{
+	return ( uuid != NULL ) ? file_name(uuid) : NULL;
+}
+
 EXPORT INT xf_data_rec( CONST TS_UUID *uuid )
 {
 	T_OBREF	r;
@@ -1002,7 +1210,7 @@ EXPORT ER xf_find( CONST TS_UUID *box, CONST UB *filename, TS_UUID *p_uuid )
 	return er;
 }
 
-EXPORT ER xf_rename( CONST TS_UUID *uuid, CONST UB *filename )
+LOCAL ER rename_file( CONST TS_UUID *uuid, CONST UB *filename, BOOL sys )
 {
 	T_JSON	root, tf, f, nv;
 	UB	*old, *stem;
@@ -1028,22 +1236,27 @@ EXPORT ER xf_rename( CONST TS_UUID *uuid, CONST UB *filename )
 		}
 		knl_memcpy(stem, filename, e);
 		stem[e] = 0;
-		er = om_store_rename(uuid, stem);
+		er = sys ? om_store_rename_sys(uuid, stem) : om_store_rename(uuid, stem);
 		Kfree(stem);
 	} else {
-		er = om_store_rename(uuid, filename);
+		er = sys ? om_store_rename_sys(uuid, filename) : om_store_rename(uuid, filename);
 	}
 	if ( er < E_OK ) {
 		return er;
 	}
 
 	/* "tessronos.file.name", when it was taken in from a file */
-	key = ob_opn_obj(uuid, OB_OP_ATRRD | OB_OP_ATRWR | OB_O_WEXCL);	/* read, changed, written back */
-	if ( key <= 0 ) {
-		return (ER)key;
-	}
+	key = 0;
 	old = NULL;
-	n = knl_ob_atr_all(key, 0, &old, NULL);
+	if ( sys ) {
+		n = knl_ob_meta_all(uuid, 0, &old, NULL);	/* the object's protection not asked */
+	} else {
+		key = ob_opn_obj(uuid, OB_OP_ATRRD | OB_OP_ATRWR | OB_O_WEXCL);	/* read, changed, written back */
+		if ( key <= 0 ) {
+			return (ER)key;
+		}
+		n = knl_ob_atr_all(key, 0, &old, NULL);
+	}
 	olen = ( n > 0 ) ? (SZ)n : 0;
 	w.at = 0;
 	w.max = (INT)olen + XF_META_FIXED + 6 * slen(filename);
@@ -1059,11 +1272,49 @@ EXPORT ER xf_rename( CONST TS_UUID *uuid, CONST UB *filename )
 		put_json(&w, filename, slen(filename));
 		put(&w, "\"");
 		for ( at += nv.len; at < (INT)olen && w.at < w.max - 1; at++ ) w.b[w.at++] = old[at];
-		er = ( w.at < w.max - 1 ) ? ob_set_atr(key, w.b, w.at) : E_LIMIT;
+		er = ( w.at >= w.max - 1 ) ? E_LIMIT : sys ? om_obj_meta_put_sys(uuid, w.b, w.at) : ob_set_atr(key, w.b, w.at);
 	}
-	ob_cls_obj(key);
+	if ( key > 0 ) ob_cls_obj(key);
 	if ( old != NULL ) Kfree(old);
 	if ( w.b != NULL ) Kfree(w.b);
+	return er;
+}
+
+/* The object's name and "tessronos.file.name" changed as one change of the file (refresh_as) */
+EXPORT ER xf_rename( CONST TS_UUID *uuid, CONST UB *filename )
+{
+	ER	er;
+
+	if ( uuid == NULL || filename == NULL || filename[0] == 0 ) {
+		return E_PAR;
+	}
+	er = om_obj_lock(uuid);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = rename_file(uuid, filename, FALSE);
+	om_obj_unlock(uuid);
+	return er;
+}
+
+/*
+ * xf_rename with the system's right: the POSIX layer's rename and unlink
+ * ask the right of the box (a directory's w, as Linux does), not the
+ * file's own, so a read-only file is renamed as on Linux
+ */
+EXPORT ER xf_rename_sys( CONST TS_UUID *uuid, CONST UB *filename )
+{
+	ER	er;
+
+	if ( uuid == NULL || filename == NULL || filename[0] == 0 ) {
+		return E_PAR;
+	}
+	er = om_obj_lock(uuid);
+	if ( er < E_OK ) {
+		return er;
+	}
+	er = rename_file(uuid, filename, TRUE);
+	om_obj_unlock(uuid);
 	return er;
 }
 
@@ -1132,7 +1383,15 @@ LOCAL INT read_none( void *ctx, void *buf, SZ n )
 	return 0;
 }
 
-EXPORT ER xf_create( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
+/*
+ * "tessronos.posixMade" of an object the POSIX layer made (objfs: open
+ * with O_CREAT, symlink, mkdir): one whose last name a POSIX program
+ * takes away is deleted, as unlink(2) deletes a file, where any other
+ * object stays a 屑実身 (design 7.2)
+ */
+#define XF_POSIX_MADE	"\"posixMade\":true"
+
+LOCAL ER create_as( CONST UB *filename, CONST TS_UUID *box, CONST char *members, TS_UUID *p_uuid )
 {
 	T_XFSRC		src;
 	CONST char	*type = NULL;
@@ -1148,13 +1407,14 @@ EXPORT ER xf_create( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
 	src.filename = filename;
 	src.source = "posix";
 	src.read = read_none;
+	src.tessronos = members;
 	(void)dt_gettime(&src.mtime);
 	kind = kind_of(filename, NULL, 0, &type);
 	if ( kind == K_TAD || kind == K_ELF || kind == K_FONT || kind == K_IMAGE ) {
 		kind = K_BINARY;		/* nothing in it yet: what it is comes with its bytes */
 		type = "application/octet-stream";
 	}
-	er = make_object(&src, kind, type, TRUE, 0, box, p_uuid);
+	er = make_object(&src, kind, type, TRUE, NULL, 0, 0, box, NULL, p_uuid);
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -1172,11 +1432,81 @@ EXPORT ER xf_create( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
 	return er;
 }
 
-EXPORT ER xf_refresh( CONST TS_UUID *uuid )
+EXPORT ER xf_create( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
+{
+	return create_as(filename, box, NULL, p_uuid);
+}
+
+EXPORT ER xf_create_posix( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
+{
+	return create_as(filename, box, XF_POSIX_MADE, p_uuid);
+}
+
+/*
+ * A FIFO (mkfifo, design 7.2, FIFOs): a file of no bytes the POSIX layer
+ * made, marked "tessronos.fifo"; objfs opens it as a pipe shared by those
+ * who open it
+ */
+EXPORT ER xf_mkfifo( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid )
+{
+	return create_as(filename, box, XF_POSIX_MADE ",\"fifo\":true", p_uuid);
+}
+
+/*
+ * A symbolic link (design 7.2): an object of the file's form whose
+ * metadata names where it leads ("tessronos.file.link"); record 1 holds
+ * the same text and record 0 shows it, so that it opens in the text
+ * editor as one line, not to be edited.
+ */
+EXPORT ER xf_symlink( CONST UB *filename, CONST UB *target, CONST TS_UUID *box, TS_UUID *p_uuid )
+{
+	T_XFSRC		src;
+	INT		rec = -1, tl;
+	ID		key;
+	ER		er;
+
+	if ( filename == NULL || filename[0] == 0 || target == NULL || target[0] == 0 || p_uuid == NULL ) {
+		return E_PAR;
+	}
+	tl = slen(target);
+	knl_memset(&src, 0, sizeof(src));
+	src.filename = filename;
+	src.source = "posix";
+	src.read = read_none;
+	src.tessronos = XF_POSIX_MADE;		/* only the POSIX layer makes one */
+	(void)dt_gettime(&src.mtime);
+	er = make_object(&src, K_TEXT, "inode/symlink", TRUE, NULL, 0, (UD)tl, box, target, p_uuid);
+	if ( er < E_OK ) {
+		return er;
+	}
+	key = ob_opn_obj(p_uuid, XF_OPS);
+	er = ( key > 0 ) ? ob_apd_rec(key, OB_RT_TAD, 0, &rec) : (ER)key;
+	if ( er >= E_OK ) er = ob_apd_rec(key, kind_rt(K_TEXT), 0, &rec);
+	if ( er >= E_OK ) er = ob_rpl_rec(key, 1, target, (SZ)tl);
+	if ( er >= E_OK ) er = write_rec0(key, &src, K_TEXT, target, tl);
+	if ( key > 0 ) ob_cls_obj(key);
+	if ( er >= E_OK && box != NULL ) {
+		er = om_obj_link_add(box, p_uuid);
+	}
+	if ( er < E_OK ) {
+		(void)ob_del_obj(p_uuid);
+	}
+	return er;
+}
+
+/*
+ * Record 0 and "tessronos.file" made again from record 1, as a file of
+ * this name (name: Kmalloc, freed here). The caller holds the file's
+ * lock (om_obj_lock): two closings at once, or a closing and a chmod,
+ * a rename or a write, wait for each other instead of the second key
+ * that keeps writers out being refused (E_BUSY), and each makes them
+ * from record 1 as it is when its turn comes.
+ */
+LOCAL ER refresh_as( CONST TS_UUID *uuid, UB *name )
 {
 	T_XFSRC		src;
 	T_OBREC		recs[4];
-	UB		*name, *text;
+	UB		*text;
 	CONST char	*type = NULL;
 	UINT		kind;
 	SZ		asz = 0;
@@ -1185,11 +1515,6 @@ EXPORT ER xf_refresh( CONST TS_UUID *uuid )
 	ID		key;
 	ER		er;
 
-	name = ( uuid != NULL ) ? file_name(uuid) : NULL;
-	if ( name == NULL || name[0] == 0 ) {
-		if ( name != NULL ) Kfree(name);
-		return E_PAR;			/* not one of the file's form */
-	}
 	/* a file the POSIX programs wrote: its record 0 and metadata made again, others still reading it */
 	key = ob_opn_obj(uuid, ( XF_OPS & ~OB_O_EXCL ) | OB_O_WEXCL);
 	if ( key <= 0 ) {
@@ -1217,9 +1542,138 @@ EXPORT ER xf_refresh( CONST TS_UUID *uuid )
 		}
 		er = write_rec0(key, &src, kind, text, (INT)asz);
 		if ( er >= E_OK ) er = meta_again(key, &src, type, size);
+		if ( er >= E_OK ) er = exec_put(key, text, (INT)asz, XE_AGAIN);
 	}
 	if ( text != NULL ) Kfree(text);
 	Kfree(name);
 	ob_cls_obj(key);
+	return er;
+}
+
+EXPORT ER xf_refresh( CONST TS_UUID *uuid )
+{
+	UB	*name = ( uuid != NULL ) ? file_name(uuid) : NULL;
+	ER	er;
+
+	if ( name == NULL || name[0] == 0 ) {
+		if ( name != NULL ) Kfree(name);
+		return E_PAR;			/* not one of the file's form */
+	}
+	er = om_obj_lock(uuid);
+	if ( er < E_OK ) {
+		Kfree(name);
+		return er;
+	}
+	er = refresh_as(uuid, name);
+	om_obj_unlock(uuid);
+	return er;
+}
+
+/* Head bytes of record 1 enough for the program headers and the brand note */
+#define XF_EXEC_HEAD	4096
+
+/*
+ * Whether the metadata marks the file executable ("tessronos.exec"),
+ * read through a key of the attributes alone, which keeps out nobody
+ */
+LOCAL BOOL exec_marked( CONST TS_UUID *uuid )
+{
+	T_JSON	root, tf, ex;
+	UB	*old = NULL;
+	BOOL	has = FALSE;
+	INT	m;
+	ID	key;
+
+	key = ob_opn_obj(uuid, OB_OP_ATRRD);
+	if ( key <= 0 ) {
+		return FALSE;
+	}
+	m = knl_ob_atr_all(key, 0, &old, NULL);
+	ob_cls_obj(key);
+	if ( m > 0 && js_parse(old, m, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
+	  && js_type(&tf) == JS_OBJECT && js_get(&tf, "exec", &ex) >= E_OK ) {
+		has = TRUE;
+	}
+	if ( old != NULL ) Kfree(old);
+	return has;
+}
+
+EXPORT ER xf_exec( CONST TS_UUID *uuid, BOOL on )
+{
+	UB	*head;
+	SZ	asz = 0;
+	ID	key;
+	ER	er;
+
+	if ( uuid == NULL ) {
+		return E_PAR;
+	}
+	head = (UB *)Kmalloc(XF_EXEC_HEAD);
+	if ( head == NULL ) {
+		return E_NOMEM;
+	}
+	/* the metadata read and written back under the file's lock (refresh_as) */
+	er = om_obj_lock(uuid);
+	if ( er < E_OK ) {
+		Kfree(head);
+		return er;
+	}
+	if ( exec_marked(uuid) == on ) {
+		/* so already: nothing written, and no key keeping writers out opened */
+		om_obj_unlock(uuid);
+		Kfree(head);
+		return E_OK;
+	}
+	key = ob_opn_obj(uuid, ( XF_OPS & ~OB_O_EXCL ) | OB_O_WEXCL);
+	er = ( key > 0 ) ? E_OK : (ER)key;
+	if ( er >= E_OK && on ) {
+		er = ob_rea_rec(key, 1, 0, head, XF_EXEC_HEAD, &asz);
+		if ( er == E_NOEXS ) { er = E_OK; asz = 0; }
+	}
+	if ( er >= E_OK ) {
+		er = exec_put(key, head, (INT)asz, on ? XE_ON : XE_OFF);
+	}
+	if ( key > 0 ) ob_cls_obj(key);
+	om_obj_unlock(uuid);
+	Kfree(head);
+	return er;
+}
+
+EXPORT ER xf_refile( CONST TS_UUID *uuid, CONST UB *filename )
+{
+	UB	*stem, *name;
+	INT	e, n;
+	ER	er;
+
+	if ( uuid == NULL || filename == NULL || filename[0] == 0 ) {
+		return E_PAR;
+	}
+	n = slen(filename);
+	e = ext_at(filename);
+	stem = (UB *)Kmalloc((SZ)( ( e > 0 ) ? e : n ) + 1);
+	name = (UB *)Kmalloc((SZ)n + 1);
+	if ( stem == NULL || name == NULL ) {
+		if ( stem != NULL ) Kfree(stem);
+		if ( name != NULL ) Kfree(name);
+		return E_NOMEM;
+	}
+	knl_memcpy(stem, filename, ( e > 0 ) ? e : n);
+	stem[( e > 0 ) ? e : n] = 0;
+	knl_memcpy(name, filename, n + 1);
+	/* renamed and made again as one change of the file (refresh_as) */
+	er = om_obj_lock(uuid);
+	if ( er < E_OK ) {
+		Kfree(stem);
+		Kfree(name);
+		return er;
+	}
+	er = om_store_rename(uuid, stem);
+	Kfree(stem);
+	if ( er < E_OK ) {
+		Kfree(name);
+	} else {
+		er = refresh_as(uuid, name);
+	}
+	om_obj_unlock(uuid);
 	return er;
 }

@@ -271,6 +271,32 @@ class TestBasics(unittest.TestCase):
         self.assertEqual(out, [(vobj(1), U_DOC, 1), (vobj(2), U_BIN, 2)])
         self.assertFalse(metamod.scan_links(link(U_BIN, vobj(3)).encode(), 3, out, 2))
 
+    def test_links_in_applist_data(self):
+        """A <link> written in the data of an applist entry is a link of the
+        object (design 11.35.3): of the metadata's applist, under rid 0, and
+        of the applist attribute of a link, '<' and '"' as references."""
+        meta = json.dumps({
+            "name": "x",
+            "data": '<link id="%s_0.xtad"/>' % U_BIN,          # not in an applist
+            "applist": {
+                "basic-text-editor": {"defaultOpen": True},
+                "tacl": {"name": "t",
+                         "data": '<link id="%s_0.xtad" name="a&gt;b"/>'
+                                 '<args>{"copies":1}</args>' % U_DOC},
+            }}).encode()
+        out = []
+        self.assertTrue(metamod.scan_apl_links(meta, "meta", metamod.RID_META, out))
+        self.assertEqual(out, [(NIL_UUID, U_DOC, 0)])
+        rec = ('<tad><link id="%s_0.xtad" applist="{&quot;tacl&quot;:{&quot;data&quot;:'
+               '&quot;&lt;link id=\\&quot;%s_0.xtad\\&quot; vobjid=\\&quot;%s\\&quot;/&gt;&quot;}}">'
+               'n</link><link id="%s_0.xtad"/></tad>' % (U_DOC, U_BIN, vobj(5), U_DOC)).encode()
+        out = []
+        self.assertTrue(metamod.scan_apl_links(rec, "xtad", 3, out))
+        self.assertEqual(out, [(vobj(5), U_BIN, 3)])
+        # what is not JSON has none; a link past the limit stops the scan
+        self.assertEqual(metamod.apl_data_texts(b"{\"applist\":", "meta"), [])
+        self.assertFalse(metamod.scan_apl_links(meta, "meta", 0, [(vobj(9), U_BIN, 1)], 1))
+
     def test_link_uuid_is_text_order(self):
         """The kernel's ts_str_to_uuid puts the bytes in text order, which
         is what uuid.UUID.bytes holds."""
@@ -566,7 +592,8 @@ class TestImport(Base):
                                          {"rid": 2, "rt": 11, "sub": 0},
                                          {"rid": 3, "rt": 15, "sub": 0}])
         self.assertEqual(binobj.nextrid, 4)
-        self.assertEqual(box.made, metamod.parse_date("2026-09-20T01:02:03Z"))
+        self.assertEqual(box.made, (metamod.parse_date("2026-09-20T01:02:03Z")
+                                    // 1000000000, 0))
 
         # where the parts went
         pl = binobj.placements()
@@ -1177,7 +1204,7 @@ class TestMetadata(Base):
         path = self.built()
         vol = self.reopen(path, writable=True)
         o = vol.object(U_LONE)
-        o.read = 0
+        o.read = (0, 0)
         o.store()
         vol.flush()
         out = self.tmp.path("out")

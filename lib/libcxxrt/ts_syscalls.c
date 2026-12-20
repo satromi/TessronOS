@@ -43,6 +43,7 @@
 #include <sys/uio.h>
 #include <sys/utsname.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <fcntl.h>
@@ -52,6 +53,8 @@
 #include <malloc.h>
 #include <signal.h>
 #include <sys/wait.h>
+#define DLOG_PRINTF	printf
+#include <ts/dlog.h>
 
 IMPORT void ts_ext_prc( INT exitcd );
 IMPORT ID   ts_get_pid( void );
@@ -71,10 +74,13 @@ typedef struct {
 } FS_STAT;
 
 IMPORT INT fs_open( CONST char *path, UINT oflags );
+IMPORT INT fs_open_mode( CONST char *path, UINT oflags, UINT mode );
 IMPORT ER  fs_close( INT fd );
 IMPORT INT fs_read( INT fd, void *buf, SZ len );
 IMPORT INT fs_write( INT fd, CONST void *buf, SZ len );
 IMPORT D   fs_lseek( INT fd, D offset, INT whence );
+IMPORT INT fs_pread( INT fd, void *buf, SZ len, D off );
+IMPORT INT fs_pwrite( INT fd, CONST void *buf, SZ len, D off );
 IMPORT ER  fs_stat( CONST char *path, FS_STAT *st );
 IMPORT ER  fs_fstat( INT fd, FS_STAT *st );
 IMPORT ER  fs_unlink( CONST char *path );
@@ -268,10 +274,43 @@ int _read( int fd, void *buf, size_t n )
 	return r;
 }
 
+/*
+ * A file a restricted process asked for by its path and was refused
+ * (include/ts/sbx.h): said on the console, the first 16 times, with the
+ * path, which the kernel's line of the refusal does not carry, so that
+ * what still opens files by path in a process to be shut out of them is
+ * found (design 5.9)
+ */
+void ts_sbx_path_refused( const char *what, const char *path, INT er )
+{
+	static int	said;
+
+	if ( fs_errno(er) != EPERM || ( ts_get_sbx() & TS_SBX_OBJ ) == 0 || said >= 16 ) return;
+	said++;
+	DLOG(APP, "libcxxrt: %s of the path %.200s refused by the sandbox\n", what, path != NULL ? path : "(none)");
+}
+
+/*
+ * The same for a process whose sandbox ends it instead of refusing: said
+ * before the call, as the process does not come back from it
+ */
+void ts_sbx_path_ends( const char *what, const char *path )
+{
+	INT	sbx = ts_get_sbx();
+
+	if ( sbx < 0 || ( sbx & TS_SBX_OBJ ) == 0 || ( ( (UW)sbx >> TS_SBX_HOW_SHIFT ) & TS_SBX_REFUSE ) != 0 ) return;
+	DLOG(APP, "libcxxrt: %s of the path %.200s, which ends the process (its sandbox)\n", what, path != NULL ? path : "(none)");
+	fflush(stdout);
+}
+
+/* No umask(2) here: the one a process starts with on Linux */
+#define CXX_UMASK	022
+
 int _open( const char *path, int flags, ... )
 {
-	UINT	f = 0;
+	UINT	f = 0, mode = 0;
 	INT	fd;
+	va_list	ap;
 
 	fd = ts_rnd_open(path);
 	if ( fd != -2 ) {
@@ -282,12 +321,19 @@ int _open( const char *path, int flags, ... )
 	case O_RDWR:	f = FS_O_RDWR; break;
 	default:	f = 0; break;
 	}
-	if ( flags & O_CREAT )	f |= FS_O_CREAT;
+	if ( flags & O_CREAT ) {
+		f |= FS_O_CREAT;
+		va_start(ap, flags);
+		mode = (UINT)va_arg(ap, int);
+		va_end(ap);
+	}
 	if ( flags & O_EXCL )	f |= FS_O_EXCL;
 	if ( flags & O_TRUNC )	f |= FS_O_TRUNC;
 	if ( flags & O_APPEND )	f |= FS_O_APPEND;
-	fd = fs_open(path, f);
+	ts_sbx_path_ends("open", path);
+	fd = ( flags & O_CREAT ) ? fs_open_mode(path, f, mode & ~(UINT)CXX_UMASK & 07777) : fs_open(path, f);
 	if ( fd < 0 ) {
+		ts_sbx_path_refused("open", path, fd);
 		errno = fs_errno(fd);
 		return -1;
 	}
@@ -397,9 +443,11 @@ int _stat( const char *path, struct stat *st )
 	FS_STAT	f;
 	ER	er;
 
+	ts_sbx_path_ends("stat", path);
 	er = fs_stat(path, &f);
 
 	if ( er < 0 ) {
+		ts_sbx_path_refused("stat", path, er);
 		errno = fs_errno(er);
 		return -1;
 	}
@@ -584,27 +632,44 @@ char *realpath( const char *path, char *resolved )
 	return resolved;
 }
 
-/* At an offset, leaving the descriptor's own where it was */
+/*
+ * At an offset, the descriptor's own neither read nor moved: a file of
+ * the file layer by fs_pread and fs_pwrite (threads sharing it may use
+ * it at once); a descriptor of this library's own kinds has no offset
+ * (ESPIPE), and a BO's PRIME descriptor is moved there and back.
+ */
+static ssize_t prw( int fd, void *buf, size_t n, off_t off, int wr )
+{
+	off_t	was, pos;
+	INT	r;
+
+	if ( fd < FD_BASE || fd >= SOCK_BASE || ts_evfd_is(fd) || ts_chan_is(fd) || ts_rnd_is(fd) ) {
+		errno = ESPIPE;
+		return -1;
+	}
+	if ( ts_gpu_fd_lseek != NULL && ts_gpu_fd_lseek(fd, 0, SEEK_CUR, &pos) == 0 ) {
+		was = pos;
+		if ( _lseek(fd, off, SEEK_SET) < 0 ) return -1;
+		r = wr ? _write(fd, buf, n) : _read(fd, buf, n);
+		(void)_lseek(fd, was, SEEK_SET);
+		return r;
+	}
+	r = wr ? fs_pwrite(fd - FD_BASE, buf, (SZ)n, (D)off) : fs_pread(fd - FD_BASE, buf, (SZ)n, (D)off);
+	if ( r < 0 ) {
+		errno = fs_errno(r);
+		return -1;
+	}
+	return r;
+}
+
 ssize_t pread( int fd, void *buf, size_t n, off_t off )
 {
-	off_t	was = _lseek(fd, 0, SEEK_CUR);
-	int	r;
-
-	if ( was < 0 || _lseek(fd, off, SEEK_SET) < 0 ) return -1;
-	r = _read(fd, buf, n);
-	(void)_lseek(fd, was, SEEK_SET);
-	return r;
+	return prw(fd, buf, n, off, 0);
 }
 
 ssize_t pwrite( int fd, const void *buf, size_t n, off_t off )
 {
-	off_t	was = _lseek(fd, 0, SEEK_CUR);
-	int	r;
-
-	if ( was < 0 || _lseek(fd, off, SEEK_SET) < 0 ) return -1;
-	r = _write(fd, buf, n);
-	(void)_lseek(fd, was, SEEK_SET);
-	return r;
+	return prw(fd, (void *)buf, n, off, 1);
 }
 
 int ftruncate( int fd, off_t len )

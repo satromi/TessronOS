@@ -9,7 +9,7 @@
 
 /*
  *	tsfsjrnl.c
- *	Write ahead log of a native volume (design 11.14.1, docs/tessronos 7.3).
+ *	Write ahead log of a native volume (design 11.14.1, docs/design 7.3).
  *
  *	The journal area is a head block and a ring behind it:
  *
@@ -69,7 +69,13 @@
 #include <ts/tsfsblk.h>
 #include <ts/tsfsjrnl.h>
 #include <ts/dt.h>
+#include <ts/time.h>
 #include "tstdlib.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
+
+/* Longest a checkpoint waits, with no transaction let begin, for the running one to close */
+#define CKPT_GATE_MS		20
 
 #ifndef CNF_TSFS_FLUSH_MS
 #define CNF_TSFS_FLUSH_MS	5000	/* committed blocks are put in place at least this often */
@@ -195,6 +201,11 @@ typedef struct {
 	UW	salt;			/* of this volume, mixed into every CRC */
 	UD	closed;			/* transactions closed, for ts_jrnl_ref */
 	UD	batches;		/* times the queue went into the ring */
+	UD	waits;			/* ts_jrnl_durable found its transactions not in the ring yet */
+	BOOL	gate;			/* a checkpoint lets no transaction begin (ckpt_io) */
+	UD	gate_max;		/* longest the gate was up (microseconds), for ts_jrnl_ref */
+	ID	sync_tid;		/* the task that last waited for the ring (ts_jrnl_durable) */
+	UD	batch_us;		/* how long the queue takes into the ring, averaged (pend_write) */
 } TSFSJRNL;
 
 /*
@@ -342,7 +353,7 @@ LOCAL TSFSJRNL *jrnl_make( ID vol )
 		if ( jrnl_tsk > 0 ) {
 			tk_sta_tsk(jrnl_tsk, 0);
 		} else {
-			tm_printf((UB *)"tsfs: the checkpointer could not be made (%d)\n", (INT)jrnl_tsk);
+			DLOG(FS, (UB *)"tsfs: the checkpointer could not be made (%d)\n", (INT)jrnl_tsk);
 		}
 	}
 	return j;
@@ -755,10 +766,19 @@ LOCAL void ring_failed( TSFSJRNL *j )
  * at reaches the medium first, then every transaction, then the commit
  * blocks are made sure of. The caller holds iomtx.
  */
+/* Microseconds of the clock that only goes forward */
+LOCAL UD mono_us( void )
+{
+	UD	ns = 0;
+
+	(void)ts_get_mono(&ns);
+	return ns / 1000ULL;
+}
+
 LOCAL ER pend_write( TSFSJRNL *j )
 {
 	PTXN	*list, *t;
-	UD	pos, foot = 0, last = 0;
+	UD	pos, foot = 0, last = 0, t0, took;
 	BOOL	fua = FALSE;
 	ER	er;
 
@@ -787,12 +807,16 @@ LOCAL ER pend_write( TSFSJRNL *j )
 	/* the data the transactions point at on the medium first; then the
 	   batch, which needs the cache emptied after it only when the device
 	   could not write it through to the medium (FUA) */
+	t0 = mono_us();
 	er = knl_tsfsblk_raw_flush(j->vol);
 	if ( er >= E_OK ) er = ring_txns(j, list, pos, TRUE, &fua);
 	if ( er >= E_OK && !fua ) er = knl_tsfsblk_raw_flush(j->vol);
+	took = mono_us() - t0;
 
 	tk_loc_mtx(j->mtx, TMO_FEVR);
 	j->pend_foot -= foot;
+	/* averaged over the last eight or so: what one waiter more costs to gather (ts_jrnl_durable) */
+	j->batch_us = ( j->batch_us == 0 ) ? took : ( j->batch_us * 7 + took ) / 8;
 	if ( er >= E_OK ) {
 		j->tail = ( j->tail + foot ) % j->len;
 		j->used += foot;
@@ -822,24 +846,72 @@ LOCAL ER pend_write( TSFSJRNL *j )
  * the head never gets ahead of what it stands for. The caller holds
  * iomtx and not mtx.
  */
+/* The gate of ckpt_io let down, and how long it was up kept (under mtx) */
+LOCAL void gate_down( TSFSJRNL *j, SYSTIM_U since )
+{
+	SYSTIM_U	now;
+	UW		ofs;
+
+	if ( !j->gate ) {
+		return;
+	}
+	j->gate = FALSE;
+	if ( tk_get_otm_u(&now, &ofs) >= E_OK && now > since && (UD)( now - since ) > j->gate_max ) {
+		j->gate_max = (UD)( now - since );
+	}
+}
+
 LOCAL ER ckpt_io( TSFSJRNL *j )
 {
 	CNODE	*n;
 	JENT	*snap = NULL;
 	UD	k = 0, i, head;
 	INT	b;
+	SYSTIM_U	g0 = 0, now;
+	UW	ofs;
+	BOOL	gated = FALSE, write = TRUE;
 	ER	er = E_OK;
 
+	/*
+	 * The queue goes into the ring first. Transactions closed while it
+	 * is written are not followed one batch at a time: the second time
+	 * round, the gate keeps new ones from beginning (ts_jrnl_begin),
+	 * the one running (its handles) is waited for, and what is queued
+	 * then goes in at once. A running one that does not end within
+	 * CKPT_GATE_MS (its holder may be waiting for this lock) lets the
+	 * gate down, and the queue is followed as it grows, as before.
+	 */
 	for ( ;; ) {
-		er = pend_write(j);
-		if ( er < E_OK ) {
-			return er;
+		if ( write ) {
+			er = pend_write(j);
+			if ( er < E_OK ) {
+				tk_loc_mtx(j->mtx, TMO_FEVR);
+				gate_down(j, g0);
+				tk_unl_mtx(j->mtx);
+				return er;
+			}
 		}
 		tk_loc_mtx(j->mtx, TMO_FEVR);
 		if ( j->pend == NULL ) {
-			break;				/* still held: nothing closes past this */
+			gate_down(j, g0);	/* mtx still held: nothing closes past the copies taken below */
+			break;
 		}
+		(void)tk_get_otm_u(&now, &ofs);
+		if ( !gated ) {
+			gated = TRUE;
+			g0 = now;
+			j->gate = TRUE;
+		} else if ( j->gate && now - g0 > (SYSTIM_U)CKPT_GATE_MS * 1000 ) {
+			gate_down(j, g0);
+		}
+		/* one closing now is not waited for: it may be this caller
+		   (ts_jrnl_close making room), and what it queues after the
+		   copies are taken stays for the next time */
+		write = !( j->gate && j->handles > 0 );
 		tk_unl_mtx(j->mtx);
+		if ( !write ) {
+			tk_dly_tsk(1);		/* the running transaction to close */
+		}
 	}
 	if ( j->dead || j->failed ) {
 		tk_unl_mtx(j->mtx);
@@ -976,15 +1048,21 @@ EXPORT ER ts_jrnl_begin( ID vol )
 			 */
 			if ( !j->told_nolog ) {
 				j->told_nolog = TRUE;
-				tm_printf((UB *)"tsfs: volume %d: its log is not in place (opened with an error recorded, "
+				DLOG(FS, (UB *)"tsfs: volume %d: its log is not in place (opened with an error recorded, "
 					  "or no log area): changes refused until it is checked\n", (INT)vol);
+				knl_sys_note(SN_ERROR, "fs.refused", NULL, NULL, "ボリュームへの変更を保存できませんでした",
+					     "このボリュームは、検査が済むまで変更を受け付けません。\n"
+					     "保存しようとした変更は、ボリュームに書き込まれていません。\n"
+					     "ディスク修復でボリュームを検査してください。");
 			}
 			tk_unl_mtx(j->mtx);
 			return E_RONLY;
 		}
 		/* a handle joining the running transaction is let in while
-		   frozen: the freeze waits for that transaction to end */
-		if ( !j->committing && !( j->frozen && j->handles == 0 ) ) {
+		   frozen or gated: the freeze and the checkpoint wait for that
+		   transaction to end, and a caller already holding a handle
+		   never waits for itself */
+		if ( !j->committing && !( ( j->frozen || j->gate ) && j->handles == 0 ) ) {
 			break;
 		}
 		tk_unl_mtx(j->mtx);
@@ -1393,9 +1471,21 @@ EXPORT ER ts_jrnl_close( ID vol, UD *p_seq )
  * else's closed so far; one who finds the ring being written waits for
  * that, and is often done by it.
  */
+/*
+ * The longest a waiter for the ring holds the queue back for others
+ * (ts_jrnl_durable). A batch costs two flushes of the device's cache
+ * whatever it holds: when changes of other tasks are under way, one
+ * waiter who is not the last to have waited gives them as long as a
+ * batch takes, at most this, to close theirs and go in with its batch.
+ */
+#define BATCH_WAIT_US	5000
+
 EXPORT ER ts_jrnl_durable( ID vol, UD upto )
 {
 	TSFSJRNL	*j = jrnl_find(vol);
+	BOOL	counted = FALSE, held = FALSE;
+	ID	tid = tk_get_tid();
+	UD	us;
 	ER	er;
 
 	if ( j == NULL ) {
@@ -1414,6 +1504,25 @@ EXPORT ER ts_jrnl_durable( ID vol, UD upto )
 			tk_unl_mtx(j->mtx);
 			return E_IO;
 		}
+		if ( !counted ) {
+			j->waits++;
+			counted = TRUE;
+		}
+		/*
+		 * Another task's change is open on the volume and this task did
+		 * not wait last: that change is given the time of a batch to
+		 * come in with this one, once. One task waiting again and again
+		 * alone is never held back.
+		 */
+		us = j->batch_us;
+		if ( !held && j->handles > 0 && j->sync_tid != tid && us >= 1000 ) {
+			held = TRUE;
+			j->sync_tid = tid;
+			tk_unl_mtx(j->mtx);
+			tk_dly_tsk((TMO)( ( ( us < BATCH_WAIT_US ) ? us : BATCH_WAIT_US ) / 1000 ));
+			continue;
+		}
+		j->sync_tid = tid;
 		/* queued, or taken from the queue by a writer at it now: the
 		   lock of the ring waits for that one */
 		tk_unl_mtx(j->mtx);
@@ -1637,6 +1746,8 @@ EXPORT ER ts_jrnl_ref( ID vol, T_TSFSJRNL *p_jrnl )
 	p_jrnl->last_desc = j->last_desc;
 	p_jrnl->last_rvk = j->last_rvk;
 	p_jrnl->v5 = j->v5;
+	p_jrnl->waits = j->waits;
+	p_jrnl->gate_max = j->gate_max;
 	tk_unl_mtx(j->mtx);
 
 	return E_OK;
@@ -2193,7 +2304,7 @@ EXPORT ER ts_jrnl_replay( ID vol )
 		if ( er >= E_OK ) er = knl_tsfsblk_raw_flush(vol);
 		if ( er >= E_OK ) {
 			j->conv_left = TRUE;
-			tm_printf((UB *)"tsfs: volume %d: convert: the last step finished (the log's head of version 5)\n",
+			DLOG(FS, (UB *)"tsfs: volume %d: convert: the last step finished (the log's head of version 5)\n",
 				  (INT)vol);
 		}
 		goto exit;
@@ -2218,7 +2329,7 @@ EXPORT ER ts_jrnl_replay( ID vol )
 	/* find the transactions that became real, and put them back */
 	ring_scan(j, fmt5, buf, blk, &s);
 	if ( s.short_mem ) {
-		tm_printf((UB *)"tsfs: volume %d: no memory for the log's revokes: put back up to transaction %ld\n",
+		DLOG(FS, (UB *)"tsfs: volume %d: no memory for the log's revokes: put back up to transaction %ld\n",
 			  (INT)vol, (D)s.next);
 	}
 	er = ring_apply(j, &s, buf, blk);

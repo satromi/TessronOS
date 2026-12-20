@@ -156,14 +156,30 @@ knl_exc_sync_el0:
 	lsr	x1, x0, #26			/* EC */
 	cmp	x1, #0x15			/* SVC from AArch64 */
 	b.ne	1f
-	mov	x0, sp				/* frame: x8 = fncd, x0-x5 = args */
+	/* a Linux program's task: its x19-x28 kept in its TCB (CTXB.ucallee) */
+	mrs	x0, tpidr_el1
+	ldr	x0, [x0, #PCPU_ctxtsk]
+	ldr	x1, [x0, #(TCB_tskctxb + CTXB_lx)]
+	cbz	x1, 2f
+	add	x1, x0, #(TCB_tskctxb + CTXB_ucallee)
+	LX_SAVE_UCALLEE x1
+2:	mov	x0, sp				/* frame: x8 = fncd, x0-x5 = args */
 	bl	knl_svc_gateway
 	str	x0, [sp, #0]			/* return value -> x0 of the task */
+	LX_LOAD_UCALLEE				/* set for it to go on with (rt_sigreturn, execve) */
 	RESTORE_EXC_FRAME_ERET
-1:	mov	x0, sp
+	/* a fault: a Linux program's task keeps x19-x28 for a signal's ucontext */
+1:	mrs	x0, tpidr_el1
+	ldr	x0, [x0, #PCPU_ctxtsk]
+	ldr	x1, [x0, #(TCB_tskctxb + CTXB_lx)]
+	tbz	x1, #0, 4f
+	add	x1, x0, #(TCB_tskctxb + CTXB_ucallee)
+	LX_SAVE_UCALLEE x1
+4:	mov	x0, sp
 	mrs	x1, esr_el1
 	mrs	x2, far_el1
 	bl	knl_el0_fault			/* terminates the task, or returns when put right */
+	LX_LOAD_UCALLEE				/* a handler's x19-x28 (knl_lx_fault) */
 	RESTORE_EXC_FRAME_ERET			/* and the access is made again */
 	.size	knl_exc_sync_el0, . - knl_exc_sync_el0
 
@@ -186,10 +202,7 @@ knl_exc_irq:
 	br	x2				/* registered handler */
 1:	cmp	w0, #1023			/* spurious interrupt */
 	b.eq	3f
-2:	ldr	x2, =GICC_BASE
-	str	w1, [x2, #0x10]			/* GICC_EOIR */
-	bl	Default_Handler			/* x0 = interrupt ID, no return */
-	b	.
+2:	bl	Default_Handler			/* x0 = interrupt ID, x1 = GICC_IAR: ended, counted, dropped */
 3:	RESTORE_EXC_FRAME_ERET
 	.size	knl_exc_irq, . - knl_exc_irq
 

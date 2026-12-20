@@ -12,9 +12,9 @@ fsck.tsfs --fix --relink puts right what a cut may leave -- blocks given
 up by a transaction that never became real, objects still to be relinked
 or reaped -- and a last fsck.tsfs must find the volume clean.
 
-The volume may be of version 4 or 5 (the kernel's ts_format_blk says
-which); the work says it ("PCUT READY v5"), and each run checks that
-the image is of that version. On version 5 the work makes the budget of
+The volume may be of version 4, 5 or 6 (the kernel's ts_format_blk says
+which); the work says it ("PCUT READY v6"), and each run checks that
+the image is of that version. On version 5 and later the work makes the budget of
 a transaction small, so that a cut may fall between the transactions of
 one operation and leave a spare place for fsck.tsfs to find.
 

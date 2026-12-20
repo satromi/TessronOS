@@ -267,6 +267,7 @@ LOCAL INT	ls_hot0 = -1;		/* the row under the opening press: where a click stays
 LOCAL T_WMCLICK	ls_click;		/* the press that opened it, to its release */
 
 LOCAL void pop_open( INT pid, INT i, CONST T_WMEV *ev );
+LOCAL BOOL knl_pn_list_event_u( CONST T_WMEV *ev );
 LOCAL void pop_close( BOOL draw );
 LOCAL void pn_names_drop( T_WMPANEL *def );
 LOCAL ER   pn_room( T_WMPANEL *def, INT want );
@@ -274,6 +275,7 @@ LOCAL void pn_def_drop( T_WMPANEL *def );
 LOCAL INT  tlen( CONST UB *t );
 LOCAL UB  *tx( T_WMPART *pt );
 LOCAL UB  *bytes_dup( CONST UB *s, SZ n, SZ room );
+LOCAL INT  s_len( CONST UB *s );
 LOCAL BOOL text_room( T_WMPART *pt, INT len );
 
 /*
@@ -290,6 +292,25 @@ LOCAL INT	pn_conv_pid = 0;	/* in which panel's box */
 LOCAL INT	pn_conv_i = -1;
 LOCAL INT	pn_first = 0;		/* the number of the first candidate listed */
 LOCAL INT	pn_roman = -1;		/* how the session is typed into, as last set */
+/*
+ * The candidates of the conversion, listed as a plain window's are
+ * (knl_wm_cand_show): in a window of the system's own under the box,
+ * with the standard frame and a scroll bar, whatever room the panel has
+ */
+LOCAL INT	pn_cpop = 0;		/* the list's window, 0 none */
+LOCAL INT	pn_cpop_pid = 0;	/* the panel it is for */
+LOCAL INT	pn_cn = 0;		/* the names it shows */
+LOCAL T_WMBAR	pn_cbar;		/* what its bar shows */
+LOCAL BOOL	pn_chold = FALSE;	/* its bar's knob held */
+LOCAL INT	pn_chold_at = 0;	/* where the knob was last told to be */
+LOCAL T_OBWCAND	pn_cw;			/* the list as it is put up */
+/*
+ * The input mode of the key being worked (knl_pn_key_in), under the
+ * panels' lock: a key worked after it came -- once its program has read
+ * up to it -- is worked in the mode it was typed in, not in the mode now
+ */
+LOCAL BOOL	pn_kmode_on = FALSE;
+LOCAL UINT	pn_kmode = 0;
 
 LOCAL INT  list_rowh( void );
 LOCAL INT  list_rows( CONST T_DPRECT *r );
@@ -360,6 +381,25 @@ LOCAL BOOL pn_takes_keys( CONST PANEL *p, CONST T_WMPART *pt )
 		       && !PART_GREY(pt) && pn_shown(p, pt) );
 }
 
+/*
+ * A part Tab moves to (design 11.34.2): the boxes that take letters, and
+ * the parts that are pressed or chosen from -- the switches, the push
+ * buttons, the selectors and the volume (not those showing a picture,
+ * which have no look for it) -- so that a panel is worked
+ * from the keys alone: Space or Enter presses the one chosen, the arrows
+ * move what a selector or a volume shows.
+ */
+LOCAL BOOL pn_takes_tab( CONST PANEL *p, CONST T_WMPART *pt )
+{
+	UINT	k = WM_PT_KIND(pt->type);
+
+	if ( pn_takes_keys(p, pt) ) {
+		return TRUE;
+	}
+	return (BOOL)( ( k == AS_PARTS || k == MS_PARTS || k == WS_PARTS || k == SS_PARTS || k == VL_PARTS )
+		       && !PART_GREY(pt) && pn_shown(p, pt) );
+}
+
 /* ---------------------------------------------------------------- shapes */
 
 
@@ -407,6 +447,17 @@ LOCAL INT part_dy( CONST PANEL *p, CONST T_WMPART *pt )
 		return 0;
 	}
 	return ( ( pt->type & P_FOOT ) != 0 ) ? -p->cut : -p->sy;
+}
+
+/*
+ * Where a panel of tags' own coordinates start in the work area: its tags
+ * are laid out in the panel's coordinates (pd_tag_at, pd_tag_list), a
+ * press and a part's rectangle are in the work area's
+ */
+LOCAL void tag_org( CONST PANEL *p, CONST T_WMPART *pt, INT *p_ox, INT *p_oy )
+{
+	*p_ox = p->def.r.left;
+	*p_oy = p->def.r.top + part_dy(p, pt);
 }
 
 /* Whether a part moves as the sheet is scrolled: shown only inside the sheet (pn_view) */
@@ -725,6 +776,120 @@ LOCAL ER knl_pn_del_u( INT pid, INT i )
 	return E_OK;
 }
 
+/*
+ * The parts numbered first to first + n - 1 copied whole -- kind,
+ * rectangle, flags, value, words, names and long words -- and put after
+ * the panel's last part, in the order they stand (design 16.2.2). The
+ * copies are numbered from one past the largest number the panel has,
+ * each as far from that as its original is from first, so a row copied
+ * keeps the same offsets between its parts. What a copied part names
+ * among the copied ones is the copy's: a volume's number box (sub) and
+ * a group of choices (group, a new one past the panel's groups), so
+ * that the copy is worked on its own. map[k] is the number of the copy
+ * of part first + k, 0 for a number the panel does not have; *p_at the
+ * place of the first copy. The answer is how many were copied, E_NOEXS
+ * none. E_NOMEM when the memory runs out on the way: the copies made by
+ * then are taken off again and the panel is as it was.
+ */
+LOCAL INT knl_pn_clone_u( INT pid, INT first, INT n, INT *map, INT *p_at );
+
+EXPORT INT knl_pn_clone( INT pid, INT first, INT n, INT *map, INT *p_at )
+{
+	INT	res;
+
+	pn_lock();
+	res = knl_pn_clone_u(pid, first, n, map, p_at);
+	pn_unlock();
+	return res;
+}
+
+LOCAL INT knl_pn_clone_u( INT pid, INT first, INT n, INT *map, INT *p_at )
+{
+	PANEL		*p = pn_of(pid);
+	T_WMPART	*pt;
+	INT		i, k, was, cnt = 0, top = 0, gtop = 0, base;
+	ER		er;
+
+	if ( p == NULL || p->is_menu ) {
+		return E_ID;
+	}
+	if ( n <= 0 || map == NULL || first > 0x7FFFFFFF - n ) {
+		return E_PAR;
+	}
+	for ( k = 0; k < n; k++ ) {
+		map[k] = 0;
+	}
+	was = p->def.npart;
+	for ( i = 0; i < was; i++ ) {
+		pt = &p->def.part[i];
+		if ( pt->num > top ) top = pt->num;
+		if ( WM_PT_KIND(pt->type) == WM_PT_CHOICE && pt->group > gtop ) gtop = pt->group;
+		if ( pt->num >= first && pt->num - first < n ) cnt++;
+	}
+	if ( cnt == 0 ) {
+		return E_NOEXS;
+	}
+	if ( top > 0x7FFFFFFF - n || gtop > 0x7FFFFFFF / 2 ) {
+		return E_LIMIT;			/* past what a part's number holds */
+	}
+	base = top + 1;
+	/* the table made large enough first: the parts copied from do not move while they are copied */
+	er = pn_room(&p->def, was + cnt);
+	if ( er < E_OK ) {
+		return er;
+	}
+	for ( i = 0; i < was; i++ ) {
+		T_WMPART	*c;
+
+		pt = &p->def.part[i];
+		if ( pt->num < first || pt->num - first >= n ) {
+			continue;
+		}
+		c = &p->def.part[p->def.npart];
+		*c = *pt;
+		c->num = base + ( pt->num - first );
+		c->names = pd_names_dup(pt->names, &er);
+		if ( er < E_OK ) {
+			knl_memset(c, 0, sizeof(T_WMPART));
+			break;
+		}
+		if ( !wm_part_long_dup(c) ) {
+			pd_names_free(c->names);
+			knl_memset(c, 0, sizeof(T_WMPART));
+			er = E_NOMEM;
+			break;
+		}
+		/* a copy is a row of its own: the key of the row copied is not its key */
+		(void)wm_part_set_ident(c, NULL, NULL, 0, 0, 0);
+		if ( WM_PT_KIND(c->type) == VL_PARTS && c->sub >= first && c->sub - first < n ) {
+			c->sub = base + ( c->sub - first );
+		}
+		if ( WM_PT_KIND(c->type) == WM_PT_CHOICE && c->group != 0 ) {
+			c->group += gtop;
+		}
+		map[pt->num - first] = c->num;
+		p->def.npart++;
+	}
+	if ( er < E_OK ) {
+		while ( p->def.npart > was ) {
+			pt = &p->def.part[--p->def.npart];
+			pd_names_free(pt->names);
+			wm_part_long_free(pt);
+			knl_memset(pt, 0, sizeof(T_WMPART));
+		}
+		for ( k = 0; k < n; k++ ) {
+			map[k] = 0;
+		}
+		return er;
+	}
+	pn_find_scroller(p);
+	wm_damage(p->wid, &p->def.r);
+	if ( p_at != NULL ) {
+		*p_at = was;
+	}
+	return cnt;
+}
+
 /* A part moved within its panel: the rectangle is the panel's own coordinates */
 LOCAL ER knl_pn_set_rect_u( INT pid, INT i, CONST T_DPRECT *r );
 
@@ -842,6 +1007,7 @@ LOCAL ER knl_pn_part_u( INT pid, INT i, T_WMPART *out )
 	*out = p->def.part[i];
 	out->names = NULL;		/* the names stay the panel's: knl_pn_names copies them */
 	out->lng = NULL;		/* and the long words: the fields hold their heads, knl_pn_state the whole */
+	out->sb_n = 0;			/* nor the fields, which are kept with them: knl_pn_state gives their values */
 	if ( p->def.part[i].lng != NULL && p->def.part[i].lng->text != NULL ) {
 		INT	k;
 		CONST UB *t = p->def.part[i].lng->text;
@@ -1068,6 +1234,7 @@ EXPORT INT wm_panel_open_box( INT wid, INT num, ID owner )
 
 		pt->names = NULL;
 		pt->lng = NULL;		/* nor the long words: the fields hold their heads */
+		pt->sb_n = 0;		/* nor the fields, kept with them: a box of fields counts them again from its label */
 		if ( k == WS_PARTS || k == SS_PARTS || k == WM_PT_POPUP || k == TG_PARTS ) {
 			pt->count = 0;
 		}
@@ -1142,6 +1309,9 @@ EXPORT INT wm_panel_front( void )
 }
 
 LOCAL ER wm_panel_close_u( INT pid );
+LOCAL void pn_commit( void );
+LOCAL void pn_cands_off( void );
+LOCAL void pn_cands( void );
 
 EXPORT ER wm_panel_close( INT pid )
 {
@@ -1159,6 +1329,17 @@ LOCAL ER wm_panel_close_u( INT pid )
 
 	if ( p == NULL ) {
 		return E_ID;
+	}
+	/*
+	 * A conversion under way in one of its boxes is ended with it: the
+	 * converter's session is the panels' one, and what is left in it
+	 * would come up in the next box typed into
+	 */
+	if ( pn_conv_pid == pid ) {
+		pn_commit();
+	}
+	if ( pn_cpop_pid == pid ) {
+		pn_cands_off();
 	}
 	/* a pop-up's list goes with the panel it was opened from */
 	if ( pid == ls_pid ) {
@@ -1245,6 +1426,9 @@ EXPORT void knl_pn_wins_gone( CONST INT *wids, INT n )
 			pn_conv->list = FALSE;
 		}
 		pn_conv_pid = 0;
+	}
+	if ( pn_cpop_pid > 0 && pn_of(pn_cpop_pid) == NULL ) {
+		pn_cands_off();
 	}
 }
 
@@ -1969,17 +2153,8 @@ LOCAL ER panel_draw( INT pid )
 	if ( p->scr >= 0 ) {
 		pn_bar(p);
 	}
-	if ( pn_conv != NULL && pn_conv_pid == pid && pn_conv_i >= 0 && pn_conv->list ) {
-		T_DPRECT	r;
-		T_WMWIN		w;
-		INT		h = 4096;
-
-		if ( wm_ref(p->wid, &w) >= E_OK ) {
-			h = w.work.bottom - w.work.top;
-		}
-		part_rect(p, &p->def.part[pn_conv_i], &r);
-		pd_cands(gid, &r, pn_conv, h);
-		wm_damage(p->wid, &pn_conv->box);
+	if ( pid == pn_conv_pid || pid == pn_cpop_pid ) {
+		pn_cands();
 	}
 
 	return E_OK;
@@ -2112,8 +2287,12 @@ LOCAL BOOL box_key( T_WMPART *pt, UINT code, UINT mods )
 	if ( WM_PT_KIND(pt->type) == SB_PARTS ) {
 		/* the field the caret is in takes the digits */
 		INT	f = pt->sb_at;
+		T_WMSBF	*sb = WM_PT_SB(pt);
 
-		if ( f < 0 || f >= WM_SB_MAX ) {
+		if ( sb == NULL || pt->sb_n <= 0 ) {
+			return FALSE;
+		}
+		if ( f < 0 || f >= pt->sb_n ) {
 			f = 0;
 		}
 		if ( code == 0x4F && f + 1 < pt->sb_n ) {
@@ -2128,16 +2307,16 @@ LOCAL BOOL box_key( T_WMPART *pt, UINT code, UINT mods )
 			UB	d = wm_key_char(code, mods);
 
 			if ( d >= '0' && d <= '9' ) {
-				INT	v = pt->sbv[f] * 10 + ( d - '0' );
+				INT	v = sb[f].v * 10 + ( d - '0' );
 
-				if ( pt->sbhi[f] != pt->sblo[f] && v > pt->sbhi[f] ) {
+				if ( sb[f].hi != sb[f].lo && v > sb[f].hi ) {
 					v = d - '0';
 				}
-				pt->sbv[f] = v;
+				sb[f].v = v;
 				return TRUE;
 			}
 			if ( code == 0x2A ) {
-				pt->sbv[f] /= 10;
+				sb[f].v /= 10;
 				return TRUE;
 			}
 		}
@@ -2508,6 +2687,7 @@ LOCAL ER menu_event( INT pid, CONST T_WMEV *ev, UINT *p_answer )
 #define K_DOWN		0x51
 #define K_UP		0x52
 #define K_KPENTER	0x58
+#define K_SPACE		0x2C
 #define K_HENKAN	0x8A
 #define K_MUHENKAN	0x8B
 #define M_SHIFT		( HID_MOD_LSHIFT | HID_MOD_RSHIFT )
@@ -2574,35 +2754,54 @@ LOCAL BOOL box_cut( T_WMPART *pt )
 /* The highest a field may hold: its range, or as many nines as it is wide */
 LOCAL INT sb_hi( CONST T_WMPART *pt, INT f )
 {
+	CONST T_WMSBF *sb = WM_PT_SB(pt);
 	INT	m = 1, k;
 
-	if ( pt->sbhi[f] != pt->sblo[f] ) return pt->sbhi[f];
-	for ( k = 0; k < pt->sbw[f] && k < 9; k++ ) m *= 10;
+	if ( sb[f].hi != sb[f].lo ) return sb[f].hi;
+	for ( k = 0; k < sb[f].w && k < 9; k++ ) m *= 10;
 	return m - 1;
+}
+
+/* Whether the part has a field f: the table holds sb_n of them */
+LOCAL BOOL sb_has( CONST T_WMPART *pt, INT f )
+{
+	return (BOOL)( f >= 0 && f < pt->sb_n && WM_PT_SB(pt) != NULL );
 }
 
 LOCAL void sb_keep( T_WMPART *pt, INT f )
 {
-	if ( f < 0 || f >= pt->sb_n || ( pt->sbf[f] & SBF_NAMES ) ) return;
-	if ( pt->sbv[f] < pt->sblo[f] ) pt->sbv[f] = pt->sblo[f];
-	if ( pt->sbv[f] > sb_hi(pt, f) ) pt->sbv[f] = sb_hi(pt, f);
+	T_WMSBF	*sb = WM_PT_SB(pt);
+
+	if ( !sb_has(pt, f) || ( sb[f].f & SBF_NAMES ) ) return;
+	if ( sb[f].v < sb[f].lo ) sb[f].v = sb[f].lo;
+	if ( sb[f].v > sb_hi(pt, f) ) sb[f].v = sb_hi(pt, f);
+}
+
+/* Every field at the start of its range, as a blank box is when it is first worked */
+LOCAL void sb_unblank( T_WMPART *pt )
+{
+	T_WMSBF	*sb = WM_PT_SB(pt);
+	INT	k;
+
+	for ( k = 0; sb != NULL && k < pt->sb_n; k++ ) sb[k].v = ( sb[k].f & SBF_NAMES ) ? 0 : sb[k].lo;
+	pt->type &= ~P_BLANK;
 }
 
 /* A field stepped up or down, round from one end to the other */
 LOCAL BOOL sb_step( T_WMPART *pt, INT f, INT d )
 {
-	INT	lo = ( pt->sbf[f] & SBF_NAMES ) ? 0 : pt->sblo[f], hi = sb_hi(pt, f);
+	T_WMSBF	*sb = WM_PT_SB(pt);
+	INT	lo, hi;
 
-	if ( f < 0 || f >= pt->sb_n ) return FALSE;
+	if ( !sb_has(pt, f) ) return FALSE;
+	lo = ( sb[f].f & SBF_NAMES ) ? 0 : sb[f].lo;
+	hi = sb_hi(pt, f);
 	if ( pt->type & P_BLANK ) {
-		INT	k;
-
-		for ( k = 0; k < pt->sb_n; k++ ) pt->sbv[k] = ( pt->sbf[k] & SBF_NAMES ) ? 0 : pt->sblo[k];
-		pt->type &= ~P_BLANK;
+		sb_unblank(pt);
 	}
-	pt->sbv[f] += d;
-	if ( pt->sbv[f] > hi ) pt->sbv[f] = lo;
-	if ( pt->sbv[f] < lo ) pt->sbv[f] = hi;
+	sb[f].v += d;
+	if ( sb[f].v > hi ) sb[f].v = lo;
+	if ( sb[f].v < lo ) sb[f].v = hi;
 	return TRUE;
 }
 
@@ -2616,20 +2815,20 @@ LOCAL BOOL pn_box_key( T_WMPART *pt, UINT code, UINT mods )
 	if ( PART_GREY(pt) ) return FALSE;
 	if ( kind == NB_PARTS ) return num_key(pt, code, mods);
 	if ( kind == SB_PARTS ) {
+		T_WMSBF	*sb = WM_PT_SB(pt);
+
+		if ( sb == NULL || pt->sb_n <= 0 ) return FALSE;
 		f = ( pt->sb_at >= 0 && pt->sb_at < pt->sb_n ) ? pt->sb_at : 0;
-		if ( c >= '0' && c <= '9' && !( pt->sbf[f] & SBF_NAMES ) ) {
+		if ( c >= '0' && c <= '9' && !( sb[f].f & SBF_NAMES ) ) {
 			INT	v, hi = sb_hi(pt, f);
 
 			if ( pt->type & P_BLANK ) {
-				INT	k;
-
-				for ( k = 0; k < pt->sb_n; k++ ) pt->sbv[k] = ( pt->sbf[k] & SBF_NAMES ) ? 0 : pt->sblo[k];
-				pt->type &= ~P_BLANK;
-				pt->sbv[f] = 0;
+				sb_unblank(pt);
+				sb[f].v = 0;
 			}
-			v = pt->sbv[f] * 10 + ( c - '0' );
+			v = sb[f].v * 10 + ( c - '0' );
 			if ( v > hi ) v = c - '0';
-			pt->sbv[f] = v;
+			sb[f].v = v;
 			/* the field full: on to the next, as the words read */
 			if ( v * 10 > hi && f + 1 < pt->sb_n ) {
 				sb_keep(pt, f);
@@ -2639,8 +2838,8 @@ LOCAL BOOL pn_box_key( T_WMPART *pt, UINT code, UINT mods )
 		}
 		switch ( code ) {
 		case K_BS:
-			if ( pt->sbf[f] & SBF_NAMES ) return FALSE;
-			pt->sbv[f] /= 10;
+			if ( sb[f].f & SBF_NAMES ) return FALSE;
+			sb[f].v /= 10;
 			return TRUE;
 		case K_RIGHT:
 			sb_keep(pt, f);
@@ -2743,6 +2942,171 @@ LOCAL BOOL pn_busy( INT pid, INT i )
 	return (BOOL)( pn_conv != NULL && pn_conv_pid == pid && pn_conv_i == i && pn_conv->ncl > 0 );
 }
 
+LOCAL void pn_take( PANEL *p, INT pid, INT i, INT flags );
+LOCAL BOOL pn_send( PANEL *p, INT pid, INT i, UINT code, UINT stat );
+
+/* The list of the conversion taken away */
+LOCAL void pn_cands_off( void )
+{
+	INT	pop = pn_cpop;
+
+	pn_cpop = 0;
+	pn_cpop_pid = 0;
+	pn_cn = 0;
+	if ( pn_chold ) {
+		pn_chold = FALSE;
+		(void)wm_set_pointer(WM_PT_SELECT);
+	}
+	if ( pop > 0 ) {
+		(void)wm_close(pop);
+		wm_update();
+	}
+}
+
+/* The list of the conversion put up as it now is under its box, or taken away when there is none */
+LOCAL void pn_cands( void )
+{
+	PANEL		*p = pn_of(pn_conv_pid);
+	T_DPRECT	r;
+	INT		pop, n;
+
+	if ( pn_conv == NULL || p == NULL || p->is_menu || pn_conv_i < 0 || pn_conv_i >= p->def.npart
+	  || !pn_conv->list || pn_conv->ncand <= 0 ) {
+		pn_cands_off();
+		return;
+	}
+	if ( pn_cpop > 0 && pn_cpop_pid != pn_conv_pid ) {
+		pn_cands_off();			/* another panel's list */
+	}
+	part_rect(p, &p->def.part[pn_conv_i], &r);
+	pn_cw.x = r.left;
+	pn_cw.top = r.top;
+	pn_cw.bottom = r.bottom;
+	pn_cw.n = pn_conv->ncand;
+	pn_cw.chosen = pn_conv->chosen;
+	pn_cw.first = pn_conv->first;
+	pn_cw.total = pn_conv->total;
+	n = ( PD_CAND_MAX < OB_CAND_BYTES ) ? PD_CAND_MAX : OB_CAND_BYTES;
+	knl_memcpy(pn_cw.names, pn_conv->cand, n);
+	pn_cw.names[n - 1] = 0;
+	pop = knl_wm_cand_show(p->wid, pn_cpop, &pn_cw, &pn_cn, &pn_cbar);
+	if ( pop <= 0 ) {
+		pn_cands_off();
+		return;
+	}
+	pn_cpop = pop;
+	pn_cpop_pid = pn_conv_pid;
+}
+
+/*
+ * The list's pages turned as code (OB_CAND_PREV, OB_CAND_NEXT, OB_CAND_TO)
+ * asks, with the page keys the converter takes as the list's
+ */
+LOCAL void pn_cands_turn( PANEL *q, UINT code )
+{
+	INT	steps = ob_cand_pages(code, pn_first, pn_conv->total);
+
+	for ( ; steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
+		if ( !pn_send(q, pn_conv_pid, pn_conv_i, ( steps > 0 ) ? TSMOZC_K_LIST_NEXT : TSMOZC_K_LIST_PREV, 0) ) {
+			break;
+		}
+	}
+}
+
+/*
+ * An input on the list of the conversion: a press on a name chooses
+ * it, on a page mark at its foot or on its bar's track turns a page,
+ * on the knob takes hold of it, which then follows the pointer until it
+ * is let go. The list's own: it goes to no window under it, and the box
+ * keeps the keys. FALSE for an input that is not the list's.
+ */
+LOCAL BOOL pn_cands_event( CONST T_WMEV *ev )
+{
+	PANEL	*q;
+	T_WMWIN	w;
+	T_WMBAR	b;
+	INT	pid, i, row, hit, px = 0, py = 0;
+	UINT	which = 0, btn = 0;
+
+	if ( ev->type == HID_EV_KEY_DOWN || ev->type == HID_EV_KEY_UP ) {
+		return FALSE;			/* the keys stay the box's */
+	}
+	pn_lock();
+	pid = pn_cpop_pid;
+	i = pn_conv_i;
+	q = pn_of(pid);
+	if ( pn_cpop <= 0 || q == NULL || pn_conv == NULL || pn_conv_pid != pid || pn_conv_i < 0 ) {
+		pn_unlock();
+		return FALSE;
+	}
+	if ( pn_chold ) {
+		if ( ev->type == HID_EV_MOVE ) {
+			if ( ts_hid_pointer(&px, &py, &btn) >= E_OK ) {
+				(void)wm_bar_drag(pn_cpop, WM_BAR_R, px, py);
+				if ( wm_num(LK_SCR_LIVE, 1) != 0 && wm_bar(pn_cpop, WM_BAR_R, &b) >= E_OK
+				  && b.clo != pn_chold_at ) {
+					pn_chold_at = b.clo;
+					pn_cands_turn(q, OB_CAND_TO | (UINT)b.clo);
+					wm_panel_draw(pid);
+				}
+				wm_update();
+			}
+		} else if ( ev->type == HID_EV_BTN_UP && ev->code == 0 ) {
+			pn_chold = FALSE;
+			(void)wm_set_pointer(WM_PT_SELECT);
+			if ( wm_bar(pn_cpop, WM_BAR_R, &b) >= E_OK && b.clo != pn_chold_at ) {
+				pn_cands_turn(q, OB_CAND_TO | (UINT)b.clo);
+			}
+			wm_panel_draw(pid);		/* the knob back over the page shown */
+			wm_update();
+		}
+		pn_unlock();
+		return (BOOL)( ev->type == HID_EV_MOVE || ev->type == HID_EV_BTN_UP || ev->type == HID_EV_BTN_DOWN );
+	}
+	if ( ev->wid != pn_cpop ) {
+		pn_unlock();
+		return FALSE;
+	}
+	if ( ev->type == HID_EV_BTN_DOWN && ev->code == 0 && wm_ref(pn_cpop, &w) >= E_OK ) {
+		row = pd_cand_row(ev->x, ev->y, w.work.right - w.work.left, w.work.bottom - w.work.top, pn_cn);
+		if ( row >= 0 ) {
+			INT	r2 = kc_choose(pn_kid, pn_first + row, pn_kout);
+
+			if ( r2 >= 0 && r2 != KC_NOTMINE ) pn_take(q, pid, i, r2);
+		} else if ( row == PD_CAND_PREV || row == PD_CAND_NEXT ) {
+			pn_cands_turn(q, ( row == PD_CAND_PREV ) ? OB_CAND_PREV : OB_CAND_NEXT);
+		} else {
+			hit = wm_bar_at(pn_cpop, w.work.left + ev->x, w.work.top + ev->y, &which);
+			if ( hit != WM_BARHIT_NONE && which == WM_BAR_R && wm_bar(pn_cpop, WM_BAR_R, &b) >= E_OK ) {
+				if ( hit == WM_BARHIT_KNOB ) {
+					pn_chold = TRUE;
+					pn_chold_at = b.clo;
+					(void)wm_set_pointer(WM_PT_VGRIP);
+				} else {
+					pn_cands_turn(q, ( hit == WM_BARHIT_BEFORE ) ? OB_CAND_PREV : OB_CAND_NEXT);
+				}
+			}
+		}
+		if ( !pn_chold ) {
+			wm_panel_draw(pid);
+			knl_wmobj_part(pid, i, OB_E_CHANGE, ev);
+		}
+		wm_update();
+	}
+	pn_unlock();
+	return TRUE;
+}
+
+EXPORT BOOL wm_panel_composing( INT pid )
+{
+	BOOL	busy;
+
+	pn_lock();
+	busy = (BOOL)( pn_conv != NULL && pn_conv_pid == pid && pn_conv_i >= 0 && pn_conv->ncl > 0 );
+	pn_unlock();
+	return busy;
+}
+
 LOCAL BOOL pn_ready( BOOL roman )
 {
 	if ( pn_kout == NULL ) {
@@ -2797,6 +3161,8 @@ LOCAL void pn_take( PANEL *p, INT pid, INT i, INT flags )
 			if ( sel > 0 && cv->ncand > 0 ) {
 				cv->list = TRUE;
 				cv->chosen = sel - pn_first;
+				cv->first = pn_first;
+				cv->total = total;
 			}
 		}
 	}
@@ -2827,6 +3193,7 @@ LOCAL void pn_commit( void )
 	}
 	pn_conv_pid = 0;
 	pn_conv_i = -1;
+	pn_cands_off();
 }
 
 /*
@@ -2836,7 +3203,7 @@ LOCAL void pn_commit( void )
  */
 LOCAL BOOL pn_conv_key( PANEL *p, INT pid, INT i, UINT key, UINT mods )
 {
-	UINT	m = wm_msg_get_mode(), code, tc;
+	UINT	m = pn_kmode_on ? pn_kmode : wm_msg_get_mode(), code, tc;
 	BOOL	shift = (BOOL)( ( mods & M_SHIFT ) != 0 );
 	UINT	stat = shift ? TSMOZC_S_SHIFT : 0;
 	UB	ch = wm_key_char(key, mods);
@@ -2914,18 +3281,52 @@ LOCAL BOOL wm_panel_type_u( INT wid, CONST UB *s, INT n )
 	return FALSE;
 }
 
+/*
+ * Whether the letters typed on window wid go into a box whose letters
+ * are hidden (WM_PT_SECRET): a password being typed, of which nothing is
+ * told but to the window's own program (knl_wmobj_key_seen,
+ * knl_wmobj_press_seen)
+ */
+EXPORT BOOL knl_pn_secret_at( INT wid )
+{
+	BOOL	secret = FALSE;
+	INT	i;
+
+	if ( wid <= 0 ) return FALSE;
+	pn_lock();
+	for ( i = 0; i < pn_n && !secret; i++ ) {
+		PANEL	*p = pn_tab[i];
+
+		secret = (BOOL)( p->used && !p->is_menu && p->wid == wid && p->def.part != NULL
+				 && p->focus >= 0 && p->focus < p->def.npart
+				 && WM_PT_KIND(p->def.part[p->focus].type) == XB_PARTS );
+	}
+	pn_unlock();
+	return secret;
+}
+
 /* ---------------------------------------------------------------- presses and keys */
 
 /* The keys given to a part: a box has all its letters chosen as it takes them */
 LOCAL void pn_focus( PANEL *p, INT i, BOOL choose )
 {
-	if ( p->focus != i ) {
+	BOOL	moved = (BOOL)( p->focus != i );
+	INT	k;
+
+	if ( moved ) {
 		pn_commit();
 		if ( p->focus >= 0 && p->focus < p->def.npart ) {
 			sb_keep(&p->def.part[p->focus], p->def.part[p->focus].sb_at);
 		}
 	}
 	p->focus = i;
+	/* the part that has the keys now, told to who follows them (OB_E_FOCUS) */
+	for ( k = 0; moved && i >= 0 && k < pn_n; k++ ) {
+		if ( pn_tab[k] == p ) {
+			knl_wmobj_part_focus(k + 1, i);
+			break;
+		}
+	}
 	if ( i >= 0 && choose ) {
 		T_WMPART	*pt = &p->def.part[i];
 		UINT		k = WM_PT_KIND(pt->type);
@@ -2944,19 +3345,60 @@ LOCAL void pn_focus( PANEL *p, INT i, BOOL choose )
 	(void)ts_get_mono(&pn_lit_at);
 }
 
-/* The next box that takes the keys, after (d 1) or before (-1) the one that has them */
+/* The next part Tab moves to, after (d 1) or before (-1) the one that has the keys */
 LOCAL void pn_focus_next( PANEL *p, INT d )
 {
 	INT	n = p->def.npart, at = p->focus, k;
 
+	if ( at < 0 && d < 0 ) {
+		at = 0;				/* Shift+Tab with none chosen: the last */
+	}
 	for ( k = 0; k < n; k++ ) {
 		at = ( at + d + n ) % n;
-		if ( pn_takes_keys(p, &p->def.part[at]) ) {
+		if ( pn_takes_tab(p, &p->def.part[at]) ) {
 			pn_focus(p, at, TRUE);
 			pn_reveal(p, at);
 			return;
 		}
 	}
+}
+
+/*
+ * The keys come to window wid by Ctrl+Tab (wminput.c): a panel on it that
+ * has no part chosen is given its first part Tab moves to (d 1), or its
+ * last (d -1). FALSE when no panel on it has one.
+ */
+EXPORT BOOL knl_pn_tab_enter( INT wid, INT d )
+{
+	INT	i, k, n;
+	BOOL	got = FALSE;
+
+	pn_lock();
+	for ( i = 0; i < pn_n && !got; i++ ) {
+		PANEL	*p = pn_tab[i];
+
+		if ( !p->used || p->is_menu || p->wid != wid ) {
+			continue;
+		}
+		n = p->def.npart;
+		if ( p->focus >= 0 && p->focus < n && pn_takes_tab(p, &p->def.part[p->focus]) ) {
+			got = TRUE;		/* it keeps the part it had */
+			break;
+		}
+		for ( k = 0; k < n; k++ ) {
+			INT	at = ( d < 0 ) ? n - 1 - k : k;
+
+			if ( pn_takes_tab(p, &p->def.part[at]) ) {
+				pn_focus(p, at, TRUE);
+				pn_reveal(p, at);
+				wm_panel_draw(i + 1);
+				got = TRUE;
+				break;
+			}
+		}
+	}
+	pn_unlock();
+	return got;
 }
 
 LOCAL void pn_focus_first( PANEL *p )
@@ -2987,23 +3429,21 @@ LOCAL void vl_follow( PANEL *p, CONST T_WMPART *pt )
 	}
 }
 
+LOCAL void pn_press_part( PANEL *p, INT pid, INT i, CONST T_WMEV *ev );
+
 LOCAL void pn_press( PANEL *p, INT pid, CONST T_WMEV *ev )
+{
+	pn_press_part(p, pid, part_at(p, ev->x, ev->y), ev);
+}
+
+/* Part i (-1 none) pressed, at the place ev says: by the person, or by an operation (knl_pn_operate) */
+LOCAL void pn_press_part( PANEL *p, INT pid, INT i, CONST T_WMEV *ev )
 {
 	T_WMPART	*pt;
 	T_DPRECT	r;
-	INT		i, k, half = 0, was;
+	INT		k, half = 0, was, ox, oy;
 	BOOL		changed = FALSE;
 
-	if ( pn_conv != NULL && pn_conv_pid == pid && pn_conv->list
-	  && ( k = pd_cand_at(pn_conv, ev->x, ev->y) ) >= 0 ) {
-		PANEL	*q = pn_of(pn_conv_pid);
-		INT	r2 = kc_choose(pn_kid, pn_first + k, pn_kout);
-
-		if ( q != NULL && r2 >= 0 && r2 != KC_NOTMINE ) pn_take(q, pn_conv_pid, pn_conv_i, r2);
-		wm_panel_draw(pid);
-		return;
-	}
-	i = part_at(p, ev->x, ev->y);
 	if ( pn_conv_pid == pid && pn_conv_i >= 0 && i != pn_conv_i ) {
 		pn_commit();
 	}
@@ -3074,7 +3514,8 @@ LOCAL void pn_press( PANEL *p, INT pid, CONST T_WMEV *ev )
 		vl_follow(p, pt);
 		break;
 	case TG_PARTS:
-		k = pd_tag_at(pt, ev->x, ev->y, NULL);
+		tag_org(p, pt, &ox, &oy);
+		k = pd_tag_at(pt, ev->x - ox, ev->y - oy, NULL);
 		if ( k > 0 ) {
 			p->held_at = k;
 			p->held_ev = *ev;
@@ -3114,7 +3555,7 @@ LOCAL void pn_press( PANEL *p, INT pid, CONST T_WMEV *ev )
 
 LOCAL void pn_move( PANEL *p, INT pid, CONST T_WMEV *ev )
 {
-	INT		i = p->pressed, k;
+	INT		i = p->pressed, k, ox, oy;
 	T_WMPART	*pt;
 	T_DPRECT	r;
 	BOOL		in, draw = FALSE;
@@ -3190,7 +3631,8 @@ LOCAL void pn_move( PANEL *p, INT pid, CONST T_WMEV *ev )
 				return;
 			}
 		}
-		in = (BOOL)( pd_tag_at(pt, ev->x, ev->y, NULL) == p->held_at );
+		tag_org(p, pt, &ox, &oy);
+		in = (BOOL)( pd_tag_at(pt, ev->x - ox, ev->y - oy, NULL) == p->held_at );
 		draw = ( in != p->held_in );
 		p->held_in = in;
 		break;
@@ -3207,7 +3649,7 @@ LOCAL void pn_move( PANEL *p, INT pid, CONST T_WMEV *ev )
 
 LOCAL void pn_release( PANEL *p, INT pid, CONST T_WMEV *ev )
 {
-	INT		i = p->pressed, was, k;
+	INT		i = p->pressed, was, k, ox, oy;
 	T_WMPART	*pt;
 	T_DPRECT	r;
 	BOOL		in, pushed = FALSE;
@@ -3250,7 +3692,8 @@ LOCAL void pn_release( PANEL *p, INT pid, CONST T_WMEV *ev )
 		}
 		break;
 	case TG_PARTS:
-		if ( p->held_at > 0 && pd_tag_at(pt, ev->x, ev->y, NULL) == p->held_at
+		tag_org(p, pt, &ox, &oy);
+		if ( p->held_at > 0 && pd_tag_at(pt, ev->x - ox, ev->y - oy, NULL) == p->held_at
 		  && pd_tag_show(pt, p->held_at) > 0 ) {
 			pn_focus_first(p);
 		}
@@ -3268,6 +3711,8 @@ LOCAL void pn_release( PANEL *p, INT pid, CONST T_WMEV *ev )
 	}
 }
 
+LOCAL BOOL pn_part_key( PANEL *p, INT pid, INT i, CONST T_WMEV *ev );
+
 LOCAL void pn_key( PANEL *p, INT pid, CONST T_WMEV *ev )
 {
 	INT		i = p->focus, k;
@@ -3277,6 +3722,15 @@ LOCAL void pn_key( PANEL *p, INT pid, CONST T_WMEV *ev )
 	(void)ts_get_mono(&pn_lit_at);
 	if ( ( ev->mods & M_CTRL ) != 0 && !pn_busy(pid, i) ) {
 		return;				/* Ctrl with a key: the program's command, not a letter */
+	}
+	if ( pt != NULL && !pn_takes_keys(p, pt) ) {
+		/* a switch, a button, a selector or a volume chosen with Tab: worked from the keys */
+		if ( pn_part_key(p, pid, i, ev) ) {
+			return;
+		}
+		if ( ev->code != K_TAB && ev->code != K_ESC && ev->code != K_ENTER && ev->code != K_KPENTER ) {
+			return;			/* no letters go into what is not a box */
+		}
 	}
 	if ( pt != NULL && WM_PT_KIND(pt->type) == TB_PARTS && ( pt->type & P_JP )
 	  && ( pn_busy(pid, i) || ( ev->code != K_TAB && ev->code != K_ENTER && ev->code != K_KPENTER
@@ -3390,6 +3844,19 @@ EXPORT ER wm_panel_event( INT pid, CONST T_WMEV *ev, UINT *p_answer )
 	return res;
 }
 
+EXPORT ER knl_pn_key_in( INT pid, CONST T_WMEV *ev, UINT imode, UINT *p_answer )
+{
+	ER	res;
+
+	pn_lock();
+	pn_kmode = imode;
+	pn_kmode_on = TRUE;
+	res = wm_panel_event_u(pid, ev, p_answer);
+	pn_kmode_on = FALSE;
+	pn_unlock();
+	return res;
+}
+
 LOCAL ER wm_panel_event_u( INT pid, CONST T_WMEV *ev, UINT *p_answer )
 {
 	PANEL	*p = pn_of(pid);
@@ -3405,6 +3872,16 @@ LOCAL ER wm_panel_event_u( INT pid, CONST T_WMEV *ev, UINT *p_answer )
 	}
 	if ( p_answer != NULL ) {
 		*p_answer = WM_ANS_NONE;
+	}
+	/*
+	 * A list this panel opened is given what comes after the press that
+	 * opened it. The input's task hands every input to an open list before
+	 * anything else (knl_pn_list_event), but a panel the desktop works
+	 * reads its input from the desktop's queue, where what came while the
+	 * desktop opened the list waits: that is the list's too.
+	 */
+	if ( ls_pid > 0 && ls_owner == pid && knl_pn_list_event_u(ev) ) {
+		return E_OK;
 	}
 	if ( ev->wid != p->wid
 	  && !( p->popup > 0 && ev->wid == p->owner_wid
@@ -3437,6 +3914,256 @@ LOCAL ER wm_panel_event_u( INT pid, CONST T_WMEV *ev, UINT *p_answer )
 		p->answer = WM_ANS_NONE;	/* told once; the panel goes on */
 	}
 	return E_OK;
+}
+
+/* ---------------------------------------------------------------- operations */
+
+/*
+ * Who works the parts now: the process whose operation (knl_pn_operate)
+ * is being done, read by what tells the notices (knl_wmobj_part) while
+ * the panels' lock is held, as both are done under it; 0 and
+ * OB_BY_PERSON for the person's input.
+ */
+LOCAL ID	pn_ope_pid = 0;
+LOCAL UINT	pn_ope_how = OB_BY_PERSON;
+
+EXPORT ID knl_pn_ope_by( UINT *p_how )
+{
+	BOOL	mine = (BOOL)( pn_owner == tk_get_tid() );
+
+	if ( p_how != NULL ) {
+		*p_how = mine ? pn_ope_how : OB_BY_PERSON;
+	}
+	return mine ? pn_ope_pid : 0;
+}
+
+EXPORT INT knl_pn_owner_wid( INT pid )
+{
+	PANEL	*p = pn_of(pid);
+
+	if ( p == NULL ) {
+		return 0;
+	}
+	return ( p->owner_wid > 0 ) ? p->owner_wid : p->wid;
+}
+
+EXPORT INT knl_pn_menu_root( INT pid )
+{
+	PANEL	*p = pn_of(pid);
+	INT	n = 0;
+
+	while ( p != NULL && p->is_menu && p->parent > 0 && n++ < 64 ) {
+		pid = p->parent;
+		p = pn_of(pid);
+	}
+	return ( p != NULL ) ? pid : 0;
+}
+
+/* Whether name k (1 up) of a part of several can be chosen */
+LOCAL BOOL ope_name_ok( CONST T_WMPART *pt, INT k )
+{
+	return (BOOL)( k >= 1 && k <= pt->count && !name_off(pt, k) );
+}
+
+LOCAL ER ope_u( PANEL *p, INT pid, INT i, CONST T_OBWOPE *op, CONST UB *text, INT tlen, INT *p_cmd )
+{
+	T_WMPART	*pt = &p->def.part[i];
+	T_WMEV		e;
+	T_DPRECT	r;
+	UINT		k = WM_PT_KIND(pt->type);
+	INT		v;
+	UD		now = 0;
+	ER		er;
+
+	if ( PART_GREY(pt) || ( !p->is_menu && !pn_shown(p, pt) ) ) {
+		return E_OBJ;
+	}
+	if ( p->pressed == i ) {
+		return E_BUSY;			/* the person holds it down: not taken from under the hand */
+	}
+	/* the press as the person's would come, over the part's middle */
+	part_rect(p, pt, &r);
+	knl_memset(&e, 0, sizeof(e));
+	(void)ts_get_mono(&now);
+	e.wid = p->wid;
+	e.x = ( r.left + r.right ) / 2;
+	e.y = ( r.top + r.bottom ) / 2;
+	e.when = now;			/* ns, as the input has it */
+	if ( p->is_menu ) {
+		if ( op->op != OB_OPE_PUSH ) {
+			return E_NOSPT;
+		}
+		/* a click on its row, as menu_event takes it */
+		e.type = HID_EV_BTN_DOWN;
+		take_press(p, i);
+		knl_wmobj_part(pid, i, OB_E_PRESS, &e);
+		e.type = HID_EV_BTN_UP;
+		if ( pt->sub != 0 ) {
+			menu_sub_keep(pid, i);		/* its list held open */
+		} else if ( pt->num != 0 ) {
+			p->cmd = pt->num;
+			p->answer = WM_ANS_OK;
+			if ( p_cmd != NULL ) *p_cmd = pt->num;
+		}
+		wm_panel_draw(pid);
+		knl_wmobj_part(pid, i, OB_E_RELEASE, &e);
+		return E_OK;
+	}
+	switch ( op->op ) {
+	case OB_OPE_PUSH:
+		if ( k == WM_PT_POPUP || k == SS_PARTS || k == VL_PARTS || k == TG_PARTS
+		  || ( k == WS_PARTS && pt->count > 0 ) || k == TB_PARTS || k == XB_PARTS
+		  || k == NB_PARTS || k == SB_PARTS || k == WM_PT_SVMAP || k == WM_PT_HUEBAR ) {
+			return E_NOSPT;		/* what is chosen or typed there is said with the operation */
+		}
+		/* pressed and let go where it went down, as a click */
+		e.type = HID_EV_BTN_DOWN;
+		pn_press_part(p, pid, i, &e);
+		e.type = HID_EV_BTN_UP;
+		pn_release(p, pid, &e);
+		return E_OK;
+	case OB_OPE_CHOOSE:
+		v = op->value;
+		if ( ( k == SS_PARTS || k == WM_PT_POPUP || k == WS_PARTS ) && !ope_name_ok(pt, v) ) {
+			return E_PAR;
+		}
+		if ( k == WS_PARTS && pt->count <= 0 ) {
+			return E_NOSPT;
+		}
+		if ( k == TG_PARTS && v <= 0 ) {
+			return E_PAR;
+		}
+		if ( k != SS_PARTS && k != WM_PT_POPUP && k != WS_PARTS && k != TG_PARTS && k != VL_PARTS
+		  && k != WM_PT_SVMAP && k != WM_PT_HUEBAR ) {
+			return E_NOSPT;
+		}
+		e.type = HID_EV_BTN_DOWN;
+		knl_wmobj_part(pid, i, OB_E_PRESS, &e);
+		er = knl_pn_set_state(pid, i, (CONST UB *)&v, (INT)sizeof(v));
+		if ( k == TG_PARTS && er > E_OK ) {
+			pn_focus_first(p);
+		}
+		wm_panel_draw(pid);
+		e.type = HID_EV_BTN_UP;
+		knl_wmobj_part(pid, i, OB_E_RELEASE, &e);
+		if ( er > E_OK ) {
+			knl_wmobj_part(pid, i, OB_E_CHANGE, &e);
+		}
+		return ( er < E_OK ) ? er : E_OK;
+	case OB_OPE_TEXT:
+		if ( k != TB_PARTS && k != XB_PARTS && k != NB_PARTS && k != SB_PARTS ) {
+			return E_NOSPT;
+		}
+		er = knl_pn_set_state(pid, i, ( text != NULL ) ? text : (CONST UB *)"", tlen);
+		wm_panel_draw(pid);
+		if ( er > E_OK ) {
+			knl_wmobj_part(pid, i, OB_E_CHANGE, &e);
+		}
+		return ( er < E_OK ) ? er : E_OK;
+	default:
+		return E_NOSPT;
+	}
+}
+
+/*
+ * A key to the part Tab chose that is not a box (design 11.34.2): Space
+ * or Enter presses a switch or a push button, the arrows move what a
+ * selector chooses (to the next name that can be chosen) and what a
+ * volume is set to. It is worked as an operation is (ope_u, the body of
+ * knl_pn_operate), so the part is drawn and its program told as a press
+ * there would; it stays the person's (OB_BY_PERSON), since the person
+ * pressed the key. Under the panels' lock. TRUE when the key was taken.
+ */
+LOCAL BOOL pn_part_key( PANEL *p, INT pid, INT i, CONST T_WMEV *ev )
+{
+	T_WMPART	*pt = &p->def.part[i];
+	UINT		k = WM_PT_KIND(pt->type);
+	T_OBWOPE	op;
+	INT		d = 0, v, n;
+
+	knl_memset(&op, 0, sizeof(op));
+	if ( ev->code == K_SPACE || ev->code == K_ENTER || ev->code == K_KPENTER ) {
+		if ( k == AS_PARTS || k == MS_PARTS || ( k == WS_PARTS && pt->count <= 0 ) ) {
+			op.op = OB_OPE_PUSH;
+			(void)ope_u(p, pid, i, &op, NULL, 0, NULL);
+			return TRUE;
+		}
+		return (BOOL)( ev->code == K_SPACE );
+	}
+	if ( ev->code == K_UP || ev->code == K_LEFT ) d = -1;
+	if ( ev->code == K_DOWN || ev->code == K_RIGHT ) d = 1;
+	if ( d == 0 ) {
+		return FALSE;
+	}
+	op.op = OB_OPE_CHOOSE;
+	if ( k == VL_PARTS ) {
+		INT	step = ( pt->hi - pt->lo ) / 20;
+
+		if ( step < 1 ) step = 1;
+		v = pt->value + d * step;
+		if ( v < pt->lo ) v = pt->lo;
+		if ( v > pt->hi ) v = pt->hi;
+		op.value = v;
+		(void)ope_u(p, pid, i, &op, NULL, 0, NULL);
+		return TRUE;
+	}
+	if ( ( k == WS_PARTS && pt->count > 0 ) || k == SS_PARTS ) {
+		v = pt->value;
+		for ( n = 0; n < pt->count; n++ ) {
+			v += d;
+			if ( v < 1 || v > pt->count ) break;	/* at the end: it stays */
+			if ( ope_name_ok(pt, v) ) {
+				op.value = v;
+				(void)ope_u(p, pid, i, &op, NULL, 0, NULL);
+				break;
+			}
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
+IMPORT UW knl_ob_chg_serial( CONST TS_UUID *uuid );	/* peripheral_kernel/obj/obj.h */
+
+EXPORT ER knl_pn_operate( INT pid, INT i, CONST T_OBWOPE *op, CONST UB *text, INT tlen, ID by, INT *p_cmd )
+{
+	return knl_pn_operate_if(pid, i, op, text, tlen, by, p_cmd, NULL, 0);
+}
+
+EXPORT ER knl_pn_operate_if( INT pid, INT i, CONST T_OBWOPE *op, CONST UB *text, INT tlen, ID by, INT *p_cmd,
+			     CONST TS_UUID *u, UW serial )
+{
+	PANEL	*p;
+	ER	er;
+
+	if ( p_cmd != NULL ) {
+		*p_cmd = 0;
+	}
+	if ( op == NULL || tlen < 0 ) {
+		return E_PAR;
+	}
+	pn_lock();
+	p = pn_of(pid);
+	if ( p == NULL || i < 0 || i >= p->def.npart ) {
+		pn_unlock();
+		return E_NOEXS;
+	}
+	/*
+	 * The serial looked at under the lock every change of a part's value
+	 * is made under (the person's, an operation's, a program's write of
+	 * record 3): what the writer read is what is worked, or nothing is
+	 */
+	if ( u != NULL && knl_ob_chg_serial(u) != serial ) {
+		pn_unlock();
+		return E_CTX;
+	}
+	pn_ope_pid = by;
+	pn_ope_how = OB_BY_OPE;
+	er = ope_u(p, pid, i, op, text, tlen, p_cmd);
+	pn_ope_pid = 0;
+	pn_ope_how = OB_BY_PERSON;
+	pn_unlock();
+	return er;
 }
 
 /* ---------------------------------------------------------------- the caret's blink */
@@ -3475,28 +4202,50 @@ EXPORT void knl_pn_tick( void )
 	}
 	pn_lit_at = now;
 	pn_lit = (BOOL)!pn_lit;
-	for ( i = 0; i < pn_n; i++ ) {
-		PANEL		*p = pn_tab[i];
-		INT		gid;
-		UINT		k;
-		T_DPRECT	r;
+	/*
+	 * Which box has the caret, and its drawing, under the panels' lock:
+	 * a panel's parts are made, changed and let go of by other tasks (a
+	 * program's, through its calls; a reader working a key), and a panel
+	 * whose place is being taken again holds its parts only once the lock
+	 * is let go. Only the window with the keys has a caret; what of it is
+	 * drawn is told once the lock is let go.
+	 */
+	{
+		INT		fwid = wm_focused();
+		T_DPRECT	all, r;
 
-		if ( !p->used || p->is_menu || p->focus < 0 || p->focus >= p->def.npart
-		  || p->wid != wm_focused() ) {
-			continue;
-		}
-		k = WM_PT_KIND(p->def.part[p->focus].type);
-		if ( k != TB_PARTS && k != XB_PARTS && k != NB_PARTS ) {
-			continue;
-		}
-		gid = wm_gid(p->wid);
-		if ( gid < 0 ) continue;
 		pn_lock();
-		draw_part_at(p, i + 1, gid, p->focus, 12, 0);
-		part_rect(p, &p->def.part[p->focus], &r);
+		for ( i = 0; i < pn_n; i++ ) {
+			PANEL		*p = pn_tab[i];
+			INT		gid;
+			UINT		k;
+
+			if ( !p->used || p->is_menu || p->focus < 0 || p->focus >= p->def.npart
+			  || p->def.part == NULL || p->wid != fwid || fwid <= 0 ) {
+				continue;
+			}
+			k = WM_PT_KIND(p->def.part[p->focus].type);
+			if ( k != TB_PARTS && k != XB_PARTS && k != NB_PARTS ) {
+				continue;
+			}
+			gid = wm_gid(p->wid);
+			if ( gid < 0 ) continue;
+			draw_part_at(p, i + 1, gid, p->focus, 12, 0);
+			part_rect(p, &p->def.part[p->focus], &r);
+			if ( !drew ) {
+				all = r;
+			} else {
+				if ( r.left < all.left ) all.left = r.left;
+				if ( r.top < all.top ) all.top = r.top;
+				if ( r.right > all.right ) all.right = r.right;
+				if ( r.bottom > all.bottom ) all.bottom = r.bottom;
+			}
+			drew = TRUE;
+		}
 		pn_unlock();
-		wm_damage(p->wid, &r);
-		drew = TRUE;
+		if ( drew ) {
+			wm_damage(fwid, &all);
+		}
 	}
 	if ( drew ) wm_update();
 }
@@ -3519,6 +4268,7 @@ EXPORT INT knl_pn_tags( INT pid, INT i, T_OBTAG *out, INT max )
 	INT		*num = NULL, n = 0, k;
 	T_DPRECT	*r = NULL, *fr = NULL;
 	BOOL		*off = NULL;
+	INT		ox = 0, oy = 0;
 
 	if ( max <= 0 ) {
 		return 0;
@@ -3542,18 +4292,20 @@ EXPORT INT knl_pn_tags( INT pid, INT i, T_OBTAG *out, INT max )
 	pt = &p->def.part[i];
 	if ( WM_PT_KIND(pt->type) == TG_PARTS ) {
 		n = pd_tag_list(pt, num, r, fr, off, max);
+		tag_org(p, pt, &ox, &oy);
 	}
 	pn_unlock();
+	/* in the work area, as the notices have it */
 	for ( k = 0; k < n; k++ ) {
 		out[k].num = num[k];
-		out[k].left = r[k].left;
-		out[k].top = r[k].top;
-		out[k].right = r[k].right;
-		out[k].bottom = r[k].bottom;
-		out[k].fleft = fr[k].left;
-		out[k].ftop = fr[k].top;
-		out[k].fright = fr[k].right;
-		out[k].fbottom = fr[k].bottom;
+		out[k].left = r[k].left + ox;
+		out[k].top = r[k].top + oy;
+		out[k].right = r[k].right + ox;
+		out[k].bottom = r[k].bottom + oy;
+		out[k].fleft = fr[k].left + ox;
+		out[k].ftop = fr[k].top + oy;
+		out[k].fright = fr[k].right + ox;
+		out[k].fbottom = fr[k].bottom + oy;
 		out[k].flags = off[k] ? OB_TAG_OFF : 0;
 	}
 done:
@@ -3593,9 +4345,16 @@ LOCAL INT knl_pn_state_u( INT pid, INT i, UB *buf, INT max )
 		if ( n > 0 ) knl_memcpy(buf, s, n);
 		return whole;
 	} else if ( k == SB_PARTS ) {
-		n = pt->sb_n * (INT)sizeof(INT);
-		if ( n > max ) n = max;
-		knl_memcpy(buf, pt->sbv, n);
+		/* the value of every field, an INT each: the whole length answered, what fits copied */
+		CONST T_WMSBF	*sb = WM_PT_SB(pt);
+		INT		f, at = 0;
+
+		for ( f = 0; sb != NULL && f < pt->sb_n; f++ ) {
+			INT	x = sb[f].v, q;
+
+			for ( q = 0; q < (INT)sizeof(INT) && at < max; q++, at++ ) buf[at] = ( (UB *)&x )[q];
+		}
+		return ( sb != NULL ) ? pt->sb_n * (INT)sizeof(INT) : 0;
 	} else if ( k == WS_PARTS || k == SS_PARTS ) {
 		v[0] = pt->value;
 		v[1] = ( pt->count == 0 ) ? ( ( pt->type & P_NOW ) ? 1 : 0 ) : pt->now;
@@ -3624,6 +4383,8 @@ LOCAL ER knl_pn_set_state_u( INT pid, INT i, CONST UB *buf, INT len );
 typedef struct {
 	T_WMPART	part;
 	UB		*lab, *key, *txt;	/* copies of the long words, NULL none */
+	T_WMSBF		*sb;			/* a copy of the fields, sbn of them; NULL none */
+	INT		sbn;
 	BOOL		lost;			/* one could not be copied */
 	INT		focus;
 	BOOL		conv;
@@ -3650,6 +4411,8 @@ LOCAL void pn_was_take( INT pid, INT i, PNWAS *w )
 	T_WMLONG	*l;
 
 	w->lab = w->key = w->txt = NULL;
+	w->sb = NULL;
+	w->sbn = 0;
 	w->lost = FALSE;
 	w->ok = (BOOL)( p != NULL && i >= 0 && i < p->def.npart );
 	if ( !w->ok ) {
@@ -3661,6 +4424,12 @@ LOCAL void pn_was_take( INT pid, INT i, PNWAS *w )
 		w->lab = was_dup(l->label, &w->lost);
 		w->key = was_dup(l->key, &w->lost);
 		w->txt = was_dup(l->text, &w->lost);
+		if ( l->sb != NULL && l->sbroom > 0 ) {
+			w->sb = (T_WMSBF *)bytes_dup((CONST UB *)l->sb, sizeof(T_WMSBF) * (SZ)l->sbroom,
+						     sizeof(T_WMSBF) * (SZ)l->sbroom + 1);	/* bytes_dup ends it with a nought */
+			if ( w->sb == NULL ) w->lost = TRUE;
+			else w->sbn = l->sbroom;
+		}
 	}
 	w->focus = p->focus;
 	w->conv = (BOOL)( pn_conv_pid == pid && pn_conv_i == i );
@@ -3676,6 +4445,18 @@ LOCAL BOOL was_same( CONST UB *a, CONST UB *b )
 	}
 	for ( k = 0; a[k] != 0 && a[k] == b[k]; k++ ) ;
 	return (BOOL)( a[k] == b[k] );
+}
+
+/* Whether two tables of n fields hold the same */
+LOCAL BOOL sb_same( CONST T_WMSBF *a, CONST T_WMSBF *b, INT n )
+{
+	INT	k;
+
+	for ( k = 0; k < n; k++ ) {
+		if ( a[k].v != b[k].v || a[k].w != b[k].w || a[k].lo != b[k].lo || a[k].hi != b[k].hi
+		  || a[k].pool != b[k].pool || a[k].f != b[k].f ) return FALSE;
+	}
+	return TRUE;
 }
 
 LOCAL ER pn_was_res( INT pid, INT i, PNWAS *w, ER res )
@@ -3703,11 +4484,20 @@ LOCAL ER pn_was_res( INT pid, INT i, PNWAS *w, ER res )
 				     && was_same(w->txt, ( l != NULL ) ? l->text : NULL ) ) ) {
 				same = FALSE;
 			}
+			/* the fields compared by what they hold */
+			if ( same ) {
+				INT	nb = WM_PT_SBROOM(&p->def.part[i]);
+
+				if ( nb != w->sbn || !sb_same(w->sb, l->sb, nb) ) {
+					same = FALSE;
+				}
+			}
 		}
 	}
 	if ( w->lab != NULL ) Kfree(w->lab);
 	if ( w->key != NULL ) Kfree(w->key);
 	if ( w->txt != NULL ) Kfree(w->txt);
+	if ( w->sb != NULL ) Kfree(w->sb);
 	if ( res < E_OK ) {
 		return res;
 	}
@@ -3791,9 +4581,16 @@ LOCAL ER knl_pn_set_state_u( INT pid, INT i, CONST UB *buf, INT len )
 			pt->type |= P_BLANK;
 			return E_OK;
 		}
-		n = len / (INT)sizeof(INT);
-		if ( n > WM_SB_MAX ) n = WM_SB_MAX;
-		knl_memcpy(pt->sbv, buf, n * (INT)sizeof(INT));
+		/* a value for each field, as many as the record has */
+		{
+			T_WMSBF	*sb;
+			INT	f;
+
+			n = len / (INT)sizeof(INT);
+			sb = wm_part_sb_room(pt, ( n > pt->sb_n ) ? n : pt->sb_n);
+			if ( sb == NULL ) return E_NOMEM;
+			for ( f = 0; f < n; f++ ) knl_memcpy(&sb[f].v, buf + f * (INT)sizeof(INT), sizeof(INT));
+		}
 		pt->type &= ~P_BLANK;
 		return E_OK;
 	}
@@ -3839,6 +4636,88 @@ LOCAL ER knl_pn_set_state_u( INT pid, INT i, CONST UB *buf, INT len )
 	}
 	if ( k == VL_PARTS ) vl_follow(p, pt);
 	return E_OK;
+}
+
+EXPORT ER knl_pn_defid( INT pid, TS_UUID *box, INT *p_num, ID *p_owner )
+{
+	PANEL	*p;
+	ER	er = E_ID;
+
+	pn_lock();
+	p = pn_of(pid);
+	if ( p != NULL ) {
+		if ( box != NULL ) *box = p->def.box;
+		if ( p_num != NULL ) *p_num = p->def.defnum;
+		if ( p_owner != NULL ) *p_owner = p->def.owner;
+		er = E_OK;
+	}
+	pn_unlock();
+	return er;
+}
+
+EXPORT ER knl_pn_menu_from( INT pid, INT *p_parent, INT *p_row )
+{
+	PANEL	*p;
+	ER	er = E_ID;
+
+	pn_lock();
+	p = pn_of(pid);
+	if ( p != NULL ) {
+		er = p->is_menu ? E_OK : E_OBJ;
+		if ( p_parent != NULL ) *p_parent = ( p->is_menu && p->parent > 0 ) ? p->parent : 0;
+		if ( p_row != NULL ) *p_row = ( p->is_menu && p->parent > 0 ) ? p->at_row : -1;
+	}
+	pn_unlock();
+	return er;
+}
+
+EXPORT ER knl_pn_ident( INT pid, INT i, T_WMIDENT **p_id, INT *p_sheet )
+{
+	PANEL		*p;
+	CONST T_WMIDENT	*id;
+	T_WMIDENT	*c = NULL;
+	ER		er = E_OK;
+
+	if ( p_id != NULL ) *p_id = NULL;
+	pn_lock();
+	p = pn_of(pid);
+	if ( p == NULL ) {
+		er = E_ID;
+	} else if ( i < 0 || i >= p->def.npart ) {
+		er = E_PAR;
+	} else {
+		if ( p_sheet != NULL ) *p_sheet = p->def.part[i].sheet;
+		id = WM_PT_ID(&p->def.part[i]);
+		if ( p_id != NULL && id != NULL ) {
+			SZ	n = (SZ)s_len(id->code);
+
+			c = (T_WMIDENT *)Kmalloc(sizeof(T_WMIDENT) + n + 1);
+			if ( c == NULL ) {
+				er = E_NOMEM;
+			} else {
+				knl_memcpy(c, id, sizeof(T_WMIDENT) + n + 1);
+				*p_id = c;
+			}
+		}
+	}
+	pn_unlock();
+	return er;
+}
+
+EXPORT ER knl_pn_set_key( INT pid, INT i, CONST UB *key, INT n )
+{
+	PANEL	*p;
+	ER	er = E_ID;
+
+	pn_lock();
+	p = pn_of(pid);
+	if ( p != NULL && ( i < 0 || i >= p->def.npart || p->is_menu ) ) {
+		er = E_PAR;
+	} else if ( p != NULL ) {
+		er = wm_part_set_ident(&p->def.part[i], NULL, key, n, 0, 0);
+	}
+	pn_unlock();
+	return er;
 }
 
 /* Whether a part can be worked and is shown, and has the keys: OB_WP_SHOWN, OB_WP_OFF, OB_WP_FOCUS */
@@ -3889,7 +4768,7 @@ LOCAL ER knl_pn_set_flags_u( INT pid, INT i, UINT f )
 		pt->type = ( f & OB_WP_SHOWN ) ? ( pt->type & ~P_GONE ) : ( pt->type | P_GONE );
 	}
 	pt->type = ( f & OB_WP_OFF ) ? ( pt->type | P_DISABLE ) : ( pt->type & ~P_DISABLE );
-	if ( p->focus == i && !pn_takes_keys(p, pt) ) pn_focus_first(p);
+	if ( p->focus == i && !pn_takes_tab(p, pt) ) pn_focus_first(p);
 	/*
 	 * The program gives the box the keys, as a press on it would: what
 	 * is typed next goes on after what it holds. Written without the
@@ -4238,9 +5117,35 @@ LOCAL void mn_words_keep( T_WMMENU *def, SZ size )
 
 		if ( it->llabel != 0 && !mn_words_in(def, size, it->llabel) ) it->llabel = 0;
 		if ( it->lkey != 0 && !mn_words_in(def, size, it->lkey) ) it->lkey = 0;
+		if ( it->lcode != 0 && !mn_words_in(def, size, it->lcode) ) it->lcode = 0;
 		it->label[WM_LABEL_MAX - 1] = 0;
 		it->key[WM_KEY_MAX - 1] = 0;
 	}
+}
+
+EXPORT INT knl_mn_list_get( INT num, ID owner, T_WMMENU **p_def )
+{
+	T_WMMENU	*def;
+	INT		size;
+
+	*p_def = NULL;
+	size = db_size(DB_MENU, num, owner);
+	if ( size < (INT)sizeof(T_WMMENU) ) {
+		return E_NOEXS;
+	}
+	def = (T_WMMENU *)Kmalloc((SZ)size);
+	if ( def == NULL ) {
+		return E_NOMEM;
+	}
+	if ( db_get(DB_MENU, num, owner, def, (SZ)size) < 0
+	  || def->nitem <= 0 || (SZ)size < (SZ)WM_MENU_SIZE(def->nitem) ) {
+		Kfree(def);
+		return E_NOEXS;
+	}
+	mn_words_keep(def, (SZ)size);
+	def->owner = owner;
+	*p_def = def;
+	return size;
 }
 
 /*
@@ -4387,6 +5292,9 @@ LOCAL INT mn_open_body( INT owner, CONST T_WMMENU *def, CONST T_DPRECT *body,
 		if ( it->grey ) {
 			pt->type |= P_DISABLE;
 		}
+		if ( it->now ) {
+			pt->type |= P_NOW;
+		}
 		pt->num    = it->cmd;
 		pt->sub    = it->sub;
 		pt->answer = WM_ANS_OK;
@@ -4401,6 +5309,11 @@ LOCAL INT mn_open_body( INT owner, CONST T_WMMENU *def, CONST T_DPRECT *body,
 		pn->npart = n;
 		if ( wm_part_set_label(pt, WM_ITEM_LABEL(def, it), -1) < E_OK
 		  || wm_part_set_key(pt, WM_ITEM_KEY(def, it), -1) < E_OK ) {
+			pn->lost = TRUE;
+		}
+		/* the item it is, as its definition names it, for a script */
+		if ( it->lcode != 0 && wm_part_set_ident(pt, &it->def, WM_ITEM_CODE(def, it), -1,
+							  it->value, it->inlist) < E_OK ) {
 			pn->lost = TRUE;
 		}
 	}
@@ -4496,21 +5409,10 @@ LOCAL void menu_sub_open( INT pid, INT row )
 		return;
 	}
 	/* the list as large as the box keeps it */
-	size = db_size(DB_MENU, p->def.part[row].sub, p->def.owner);
-	if ( size < (INT)sizeof(T_WMMENU) ) {
+	size = knl_mn_list_get(p->def.part[row].sub, p->def.owner, &def);
+	if ( size < 0 ) {
 		return;
 	}
-	def = (T_WMMENU *)Kmalloc((SZ)size);
-	if ( def == NULL ) {
-		return;
-	}
-	if ( db_get(DB_MENU, p->def.part[row].sub, p->def.owner, def, (SZ)size) < 0
-	  || def->nitem <= 0 || (SZ)size < (SZ)WM_MENU_SIZE(def->nitem) ) {
-		Kfree(def);
-		return;
-	}
-	mn_words_keep(def, (SZ)size);
-	def->owner = p->def.owner;
 	mn_metrics(&m);
 	wide = mn_body_width(def, &m, &marks) + 2 * m.hpad;
 	mn_columns(def->nitem, &m, &rows, &cols);
@@ -4684,6 +5586,10 @@ LOCAL void menu_paint_body( PANEL *p )
 		}
 		col = wm_look(grey ? LK_MENUINACT : LK_MENUCHCOL);
 		fn_draw(gid, fid, l, r.top + m.base - 1, WM_PT_LABEL_S(pt), col);
+		if ( ( pt->type & P_NOW ) != 0 ) {
+			/* the one in use now: underlined as a part's name in use now is */
+			pd_now_line(gid, l, r.top + m.base - 1, fn_width(fid, WM_PT_LABEL_S(pt)), grey);
+		}
 		if ( WM_PT_KEY_S(pt)[0] != 0 ) {
 			INT	kw = fn_width(fid, WM_PT_KEY_S(pt));
 
@@ -4766,11 +5672,17 @@ EXPORT INT knl_menu_wait( void )
 	return left;
 }
 
-/* Rows the pointer has stayed on long enough: their lists opened (from wm_read_event) */
+/*
+ * Rows the pointer has stayed on long enough: their lists opened. From
+ * the input's task (wminput.c), while the desktop's task may be working
+ * a menu of its own (wm_menu_event): the row waited for is taken under
+ * the panels' lock.
+ */
 EXPORT void knl_menu_tick( void )
 {
 	UD	now = 0;
 	INT	i;
+	BOOL	opened;
 
 	(void)ts_get_mono(&now);
 	for ( i = 0; i < pn_n; i++ ) {
@@ -4780,12 +5692,17 @@ EXPORT void knl_menu_tick( void )
 			continue;
 		}
 		if ( now - p->pend_at >= (UD)wm_num(LK_MENU_DLY, 100) * 1000000ULL ) {
-			INT	row = p->pend;
+			opened = FALSE;
+			pn_lock();
+			if ( p->used && p->is_menu && p->pend >= 0 && p->pend == p->hot && p->child <= 0 ) {
+				INT	row = p->pend;
 
-
-			p->pend = -1;
-			menu_sub_open(i + 1, row);
-			wm_update();
+				p->pend = -1;
+				menu_sub_open(i + 1, row);
+				opened = TRUE;
+			}
+			pn_unlock();
+			if ( opened ) wm_update();
 		}
 	}
 }
@@ -5148,6 +6065,21 @@ EXPORT BOOL knl_pn_list_event( CONST T_WMEV *ev )
 {
 	BOOL	res;
 
+	/*
+	 * No list open: nothing to take, and the panels' lock is not waited
+	 * for. The input's task asks this of every input, and the lock may be
+	 * held a while by a program's task working a key on its panel
+	 * (10.11.2); a list opened meanwhile is opened by a task working an
+	 * input that came before this one, and is given what comes after it
+	 * by that task's panel (wm_panel_event) as before.
+	 */
+	/* the list of a box's conversion takes what is made on it */
+	if ( __atomic_load_n(&pn_cpop, __ATOMIC_ACQUIRE) > 0 && ev != NULL && pn_cands_event(ev) ) {
+		return TRUE;
+	}
+	if ( __atomic_load_n(&ls_pid, __ATOMIC_ACQUIRE) <= 0 ) {
+		return FALSE;
+	}
 	pn_lock();
 	res = knl_pn_list_event_u(ev);
 	pn_unlock();
@@ -5410,7 +6342,7 @@ LOCAL void long_tidy( T_WMPART *pt )
 {
 	T_WMLONG	*l = pt->lng;
 
-	if ( l != NULL && l->label == NULL && l->key == NULL && l->text == NULL ) {
+	if ( l != NULL && l->label == NULL && l->key == NULL && l->text == NULL && l->sb == NULL && l->id == NULL ) {
 		Kfree(l);
 		pt->lng = NULL;
 	}
@@ -5507,10 +6439,35 @@ LOCAL UB *tx( T_WMPART *pt )
 EXPORT ER wm_part_set_text( T_WMPART *pt, CONST UB *s, INT n )
 {
 	UB	*t, *copy = NULL;
+	volatile UB	*v;
 	INT	k;
+	BOOL	secret;
 
 	if ( pt == NULL || s == NULL ) return E_PAR;
 	if ( n < 0 ) n = s_len(s);
+	/*
+	 * A box of hidden letters (a password) has what it held wiped whole
+	 * first, the field and the long letters to their room, so that no
+	 * part of what was typed is left in memory given back or moved; s,
+	 * should it be the box's own letters, is copied before, and the copy
+	 * wiped too.
+	 */
+	secret = (BOOL)( WM_PT_KIND(pt->type) == WM_PT_SECRET );
+	if ( secret ) {
+		if ( ( s >= pt->text && s < pt->text + WM_LABEL_MAX )
+		  || ( pt->lng != NULL && pt->lng->text != NULL && s >= pt->lng->text
+		       && s < pt->lng->text + pt->lng->room ) ) {
+			copy = bytes_dup(s, (SZ)n, (SZ)n + 1);
+			if ( copy == NULL ) return E_NOMEM;
+			s = copy;
+		}
+		v = pt->text;
+		for ( k = 0; k < WM_LABEL_MAX; k++ ) v[k] = 0;
+		if ( pt->lng != NULL && pt->lng->text != NULL ) {
+			v = pt->lng->text;
+			for ( k = 0; k < pt->lng->room; k++ ) v[k] = 0;
+		}
+	}
 	if ( n < WM_LABEL_MAX ) {
 		/* in the field, the long letters (which s may be) let go after */
 		for ( k = 0; k < n; k++ ) pt->text[k] = s[k];
@@ -5522,22 +6479,33 @@ EXPORT ER wm_part_set_text( T_WMPART *pt, CONST UB *s, INT n )
 			long_tidy(pt);
 		}
 		pt->caret = n;
+		if ( copy != NULL ) {
+			knl_memset(copy, 0, n);
+			Kfree(copy);
+		}
 		return E_OK;
 	}
-	if ( pt->lng != NULL && pt->lng->text != NULL && s >= pt->lng->text && s < pt->lng->text + pt->lng->room ) {
+	if ( copy == NULL && pt->lng != NULL && pt->lng->text != NULL
+	  && s >= pt->lng->text && s < pt->lng->text + pt->lng->room ) {
 		copy = bytes_dup(s, (SZ)n, (SZ)n + 1);	/* the box's own letters: kept while the room moves */
 		if ( copy == NULL ) return E_NOMEM;
 		s = copy;
 	}
 	if ( !text_room(pt, n) ) {
-		if ( copy != NULL ) Kfree(copy);
+		if ( copy != NULL ) {
+			if ( secret ) knl_memset(copy, 0, n);
+			Kfree(copy);
+		}
 		return E_NOMEM;
 	}
 	t = tx(pt);
 	for ( k = 0; k < n; k++ ) t[k] = s[k];
 	t[n] = 0;
 	pt->caret = n;
-	if ( copy != NULL ) Kfree(copy);
+	if ( copy != NULL ) {
+		if ( secret ) knl_memset(copy, 0, n);
+		Kfree(copy);
+	}
 	return E_OK;
 }
 
@@ -5559,8 +6527,19 @@ EXPORT BOOL wm_part_long_dup( T_WMPART *dst )
 		d->text = bytes_dup(s->text, (SZ)s_len(s->text), (SZ)s->room);
 		d->room = s->room;
 	}
+	if ( s->sb != NULL && s->sbroom > 0 ) {
+		d->sb = (T_WMSBF *)bytes_dup((CONST UB *)s->sb, sizeof(T_WMSBF) * (SZ)s->sbroom,
+					     sizeof(T_WMSBF) * (SZ)s->sbroom + 1);	/* bytes_dup ends it with a nought */
+		d->sbroom = ( d->sb != NULL ) ? s->sbroom : 0;
+	}
+	if ( s->id != NULL ) {
+		SZ	n = sizeof(T_WMIDENT) + (SZ)s_len(s->id->code) + 1;
+
+		d->id = (T_WMIDENT *)bytes_dup((CONST UB *)s->id, n - 1, n);	/* the code's nought put by bytes_dup */
+	}
 	if ( ( s->label != NULL && d->label == NULL ) || ( s->key != NULL && d->key == NULL )
-	  || ( s->text != NULL && d->text == NULL ) ) {
+	  || ( s->text != NULL && d->text == NULL ) || ( s->sb != NULL && d->sb == NULL )
+	  || ( s->id != NULL && d->id == NULL ) ) {
 		dst->lng = d;
 		wm_part_long_free(dst);
 		return FALSE;
@@ -5583,8 +6562,69 @@ EXPORT void wm_part_long_free( T_WMPART *pt )
 	}
 	if ( l->label != NULL ) Kfree(l->label);
 	if ( l->key != NULL ) Kfree(l->key);
+	if ( l->sb != NULL ) Kfree(l->sb);
+	if ( l->id != NULL ) Kfree(l->id);
 	Kfree(l);
 	pt->lng = NULL;
+}
+
+EXPORT ER wm_part_set_ident( T_WMPART *pt, CONST TS_UUID *def, CONST UB *code, INT n, D value, INT inlist )
+{
+	T_WMIDENT	*id = NULL;
+
+	if ( pt == NULL ) return E_PAR;
+	if ( code != NULL && n < 0 ) n = s_len(code);
+	if ( code != NULL && n > 0 ) {
+		if ( n > 0x3FFFFFFE || long_of(pt) == NULL ) return E_NOMEM;
+		id = (T_WMIDENT *)Kcalloc(1, sizeof(T_WMIDENT) + (SZ)n + 1);
+		if ( id == NULL ) {
+			long_tidy(pt);
+			return E_NOMEM;
+		}
+		if ( def != NULL ) id->def = *def;
+		id->value = value;
+		id->inlist = inlist;
+		knl_memcpy(id->code, code, (SZ)n);
+		id->code[n] = 0;
+	}
+	if ( pt->lng != NULL ) {
+		if ( pt->lng->id != NULL ) Kfree(pt->lng->id);
+		pt->lng->id = id;
+		long_tidy(pt);
+	}
+	return E_OK;
+}
+
+EXPORT T_WMSBF *wm_part_sb_room( T_WMPART *pt, INT n )
+{
+	T_WMLONG	*l;
+	T_WMSBF		*t;
+	INT		cap;
+
+	if ( pt == NULL || n < 0 ) {
+		return NULL;
+	}
+	l = long_of(pt);
+	if ( l == NULL ) {
+		return NULL;
+	}
+	if ( l->sb != NULL && n <= l->sbroom ) {
+		return l->sb;
+	}
+	cap = ( l->sbroom > 0 ) ? l->sbroom : 4;
+	while ( cap < n ) cap *= 2;
+	t = (T_WMSBF *)Kcalloc((SZ)cap, sizeof(T_WMSBF));
+	if ( t == NULL ) {
+		long_tidy(pt);
+		return NULL;
+	}
+	if ( l->sb != NULL ) {
+		knl_memcpy(t, l->sb, sizeof(T_WMSBF) * (SZ)l->sbroom);
+		Kfree(l->sb);
+	}
+	l->sb = t;
+	l->sbroom = cap;
+	return t;
 }
 
 /* The names and long words of a definition's parts let go */
@@ -5726,8 +6766,8 @@ EXPORT ER wm_panel_field( INT pid, INT num, INT field, INT *p_value )
 	if ( p == NULL ) {
 		er = E_ID;
 	} else if ( ( pt = part_of(p, num) ) != NULL && p_value != NULL
-		 && field >= 0 && field < WM_SB_MAX ) {
-		*p_value = pt->sbv[field];
+		 && field >= 0 && field < WM_PT_SBROOM(pt) ) {
+		*p_value = WM_PT_SB(pt)[field].v;
 		er = E_OK;
 	}
 	pn_unlock();
@@ -5751,19 +6791,24 @@ LOCAL ER wm_panel_set_field_u( INT pid, INT num, INT field, INT value )
 {
 	PANEL		*p = pn_of(pid);
 	T_WMPART	*pt;
+	T_WMSBF		*sb;
 
 	if ( p == NULL ) {
 		return E_ID;
 	}
 	pt = part_of(p, num);
-	if ( pt == NULL || field < 0 || field >= WM_SB_MAX ) {
+	if ( pt == NULL || field < 0 ) {
 		return E_PAR;
 	}
-	if ( pt->sblo[field] != pt->sbhi[field] ) {
-		if ( value < pt->sblo[field] ) value = pt->sblo[field];
-		if ( value > pt->sbhi[field] ) value = pt->sbhi[field];
+	sb = wm_part_sb_room(pt, field + 1);
+	if ( sb == NULL ) {
+		return E_NOMEM;
 	}
-	pt->sbv[field] = value;
+	if ( sb[field].lo != sb[field].hi ) {
+		if ( value < sb[field].lo ) value = sb[field].lo;
+		if ( value > sb[field].hi ) value = sb[field].hi;
+	}
+	sb[field].v = value;
 
 	return E_OK;
 }

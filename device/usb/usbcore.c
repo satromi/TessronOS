@@ -26,6 +26,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "usbdev.h"
 
 #define CTRL_TMO	1000	/* ms for a control transfer */
@@ -110,23 +111,29 @@ EXPORT ER knl_usb_reset_device( USBDEV *dev )
 	INT	speed = dev->speed;
 	ER	er;
 
+	/*
+	 * The waits within let the lock go: the transfers waited for without
+	 * it are over first, and the manager leaves the port alone meanwhile
+	 */
+	dev->resetting++;
+	knl_usb_dev_quiet(dev);
 	hc->ops->dev_free(hc, dev);
 	dev->addr = 0;
 	er = ( dev->parent == NULL ) ? hc->ops->port_reset(hc, dev->port, &speed)
 				     : knl_hub_port_reset(dev->parent, dev->port, &speed);
-	if ( er < E_OK ) {
-		return er;
+	if ( er >= E_OK && speed != dev->speed ) {
+		er = E_IO;
 	}
-	if ( speed != dev->speed ) {
-		return E_IO;
+	if ( er >= E_OK ) {
+		er = hc->ops->dev_init(hc, dev);
 	}
-	er = hc->ops->dev_init(hc, dev);
-	if ( er < E_OK ) {
-		return er;
+	if ( er >= E_OK ) {
+		er = knl_usb_control(dev, 0x00, USB_REQ_SET_CONFIG, dev->cfg_value, 0, NULL, 0, NULL);
+		DLOG(USB, (UB *)"usb: %d-%d route %05x reset, addr %d (%d)\n", hc->index, dev->root_port, dev->route,
+			dev->addr, (INT)er);
 	}
-	er = knl_usb_control(dev, 0x00, USB_REQ_SET_CONFIG, dev->cfg_value, 0, NULL, 0, NULL);
-	USB_LOG("usb: %d-%d route %05x reset, addr %d (%d)\n", hc->index, dev->root_port, dev->route,
-		dev->addr, (INT)er);
+	dev->resetting--;
+	knl_usb_rescan_soon();
 	return er;
 }
 
@@ -358,7 +365,7 @@ EXPORT ER knl_usb_enumerate( USBHC *hc, USBDEV *parent, INT port, INT speed,
 
 	er = get_desc_retry(dev, USB_DT_DEVICE, dev->ddesc, 8, &n);
 	if ( er < E_OK || n < 8 ) {
-		USB_LOG("usb: %s port %d: no device descriptor (%d)\n",
+		DLOG(USB, (UB *)"usb: %s port %d: no device descriptor (%d)\n",
 			( parent != NULL ) ? "hub" : "root", port, (INT)er);
 		goto fail;
 	}
@@ -408,7 +415,7 @@ EXPORT ER knl_usb_enumerate( USBHC *hc, USBDEV *parent, INT port, INT speed,
 	str_desc(dev, dev->ddesc[14], langid, dev->maker, sizeof(dev->maker));
 	str_desc(dev, dev->ddesc[15], langid, dev->product, sizeof(dev->product));
 
-	USB_LOG("usb: %d-%d route %05x addr %d %s speed %04x:%04x class %02x \"%s\"\n",
+	DLOG(USB, (UB *)"usb: %d-%d route %05x addr %d %s speed %04x:%04x class %02x \"%s\"\n",
 		hc->index, dev->root_port, dev->route, dev->addr, speed_name(speed),
 		(INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10),
 		knl_usb_dev_class(dev), dev->product);

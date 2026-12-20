@@ -222,6 +222,19 @@ IMPORT ER tad_parse( CONST UB *xml, SZ size, CONST T_TADLIM *lim, T_TAD **p_doc 
 IMPORT void tad_free( T_TAD *doc );
 IMPORT ER tad_write_mem( CONST T_TAD *doc, UB *buf, SZ size, SZ *p_asize );
 IMPORT ER tad_write( ID key, INT recno, CONST T_TAD *doc );
+/*
+ * Parts of what tad_write_mem writes, as it writes them: one node with
+ * all that is within it (tad_write_node); what comes before the first
+ * child of node nd of doc -- the start tags down to nd's and everything
+ * before them -- (TAD_WR_BEFORE) or after its last child, nd's end tag
+ * and what follows (TAD_WR_AFTER). Those before, the children of nd in
+ * order and those after are the whole document (lib/libtv/tv_shc.c).
+ */
+#define TAD_WR_BEFORE	0
+#define TAD_WR_AFTER	1
+IMPORT ER tad_write_node( CONST T_TADNODE *nd, UB *buf, SZ size, SZ *p_asize );
+IMPORT ER tad_write_around( CONST T_TAD *doc, CONST T_TADNODE *nd, UINT which,
+			    UB *buf, SZ size, SZ *p_asize );
 
 /* Walking the tree */
 IMPORT T_TADNODE *tad_root( CONST T_TAD *doc );		/* the <tad> element */

@@ -1,6 +1,6 @@
 ieee80211_output: QoS data frames to a QoS peer from the association on,
 each TID's sequence numbers continuous through a block-ack agreement,
-for a driver that makes the agreements itself (docs/tessronos/
+for a driver that makes the agreements itself (docs/design/
 09-network.md 9.6.9); with ADDBA offload, as the release does.
 
 Why: the release sends data frames without the QoS field until a

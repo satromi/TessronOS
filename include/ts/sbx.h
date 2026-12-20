@@ -35,6 +35,7 @@
 #define __TS_SBX_H__
 
 #include <tk/typedef.h>
+#include <ts/uuid.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,7 +43,7 @@ extern "C" {
 
 /*
  * The groups. A call belongs to the group of what it reaches; the
- * table is the kernel's (svc_gate.c, docs/tessronos/05-process.md 5.9).
+ * table is the kernel's (svc_gate.c, docs/design/05-process.md 5.9).
  */
 #define TS_SBX_OBJ	0x0001	/* objects by UUID or by name: opening, making a named
 				   or a lasting one, deleting, looking up, links, the
@@ -64,24 +65,48 @@ extern "C" {
 /*
  * The sets for the kinds of process of the browser (14.13.9). The GPU's
  * process and the renderer that still draws on the GPU itself (until
- * the GPU's process is there) are shut out of the same groups.
+ * the GPU's process is there) are shut out of the same groups; the GPU's
+ * process still reads and writes the machine's video decoders through
+ * the keys it opened before (14.6.7).
  */
 #define TS_SBX_RENDERER		TS_SBX_ALL
 #define TS_SBX_RENDERER_GPU	( TS_SBX_ALL & ~TS_SBX_GPU )
 #define TS_SBX_GPUPROC		( TS_SBX_ALL & ~TS_SBX_GPU )
 #define TS_SBX_NETWORK		( TS_SBX_ALL & ~( TS_SBX_OBJ | TS_SBX_NET ) )
 /*
- * The renderer while it still holds the stores of the pages' storage
- * (localStorage, IndexedDB, the passwords ...) and opens their objects
- * itself, still draws on the GPU, still opens the sound's, the
- * microphone's and the camera's device objects itself, still asks the
- * window layer itself (sharing the screen or a window, the tray's link
- * to a download, the message line) and still opens the sockets of peer
- * connections, WebTransport, push and direct sockets itself: shut out
- * of the other processes and the system's own. Each group comes back
- * into the set as its work moves out of the renderer.
+ * The renderer while it may still open objects by UUID (until it is seen
+ * to need none on the machines; Widevine's CDM is the CDM process's) and
+ * devices itself (the hardware decoders, without the GPU's process) and
+ * still draws on the GPU: shut out of the network (its sockets,
+ * WebTransport, the peer connections' sockets, Web Push and Direct
+ * Sockets are the network process's), the window layer (the tray, a
+ * share's pictures and the message line are the browser's), the other
+ * processes and the system's own. Each group comes back into the set as
+ * its work moves out of the renderer.
  */
-#define TS_SBX_RENDERER_STORE	( TS_SBX_ALL & ~( TS_SBX_OBJ | TS_SBX_GPU | TS_SBX_DEV | TS_SBX_WIN | TS_SBX_NET ) )
+#define TS_SBX_RENDERER_STORE	( TS_SBX_ALL & ~( TS_SBX_OBJ | TS_SBX_GPU | TS_SBX_DEV ) )
+/*
+ * The renderer with the GPU's process (the browser's "gpuproc=on"): the
+ * GPU and the machine's video decoders are that process's, so the
+ * renderer is shut out of the GPU and the devices as well. It may still
+ * open objects by UUID, as TS_SBX_RENDERER_STORE may.
+ */
+#define TS_SBX_RENDERER_GPUPROC	( TS_SBX_ALL & ~TS_SBX_OBJ )
+
+/*
+ * The CDM process (Widevine's CDM the user installed), once the CDM is
+ * loaded: shut out of every group. It keeps the pipes, the memory it was
+ * handed and the memory with no name it makes for the frames.
+ */
+#define TS_SBX_CDM		TS_SBX_ALL
+
+/*
+ * The groups by the names a program's metadata writes them with
+ * (tessronos.program.sandbox, docs/design/10-display.md 10.11.4), in
+ * the order of the bits: the n-th name is the group 1 << n
+ */
+#define TS_SBX_NAMES	{ "obj", "net", "dev", "gpu", "proc", "win", "sys" }
+#define TS_SBX_NNAMES	7
 
 /* how: what a call of a group shut out does */
 #define TS_SBX_REFUSE	0x0001	/* refused (E_OACV) instead of ending the process */
@@ -102,6 +127,24 @@ IMPORT int ts_sandbox_enter( unsigned groups, unsigned how );
 #define TS_SBX_HOW_SHIFT	16
 IMPORT ER  knl_prc_set_sbx( UINT groups, UINT how );
 IMPORT UW  knl_prc_sbx( void );		/* the caller's set and how, as ts_get_sbx */
+/*
+ * The groups closed of the process this task starts now, before its
+ * first instruction runs, as a function's program is started (10.11.4);
+ * 0 ends it. As knl_ob_act_arm of ts/ob.h.
+ */
+IMPORT void knl_prc_sbx_arm( UINT groups );
+/*
+ * Whether the caller, shut out of TS_SBX_OBJ or TS_SBX_WIN, may yet open
+ * the object uuid -- or make a window or a panel under the window uuid --
+ * because a call of 〈機能〉 it took grants it that object
+ * (knl_wmfunc_granted of ts/wm.h): TRUE lets the call through. The
+ * window of a call waiting for the caller to take it is granted too, so
+ * that it can be opened to take the call. uuid NULL asks whether the
+ * caller holds any such call at all: the gateway, which does not read
+ * what the call names, lets ob_opn_obj and ob_cre_obj by on that, and
+ * the objects' layer (obsvc.c) asks again of the object itself.
+ */
+IMPORT BOOL knl_sbx_granted( CONST TS_UUID *uuid );
 IMPORT UW  knl_prc_sbx_of( ID pid );	/* those of process pid, 0 for none */
 /*
  * A call shut out met behind the gateway, inside a call that has to come

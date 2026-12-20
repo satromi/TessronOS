@@ -80,13 +80,11 @@ static INT		mlk_depth = 0;
 
 void rtm_libc_init( void )
 {
-	T_CSEM	s;
+	T_CMTX	s;
 
 	memset(&s, 0, sizeof(s));
-	s.sematr = TA_TFIFO;
-	s.isemcnt = 1;
-	s.maxsem = 1;
-	mlk_sem = tk_cre_sem(&s);
+	s.mtxatr = TA_INHERIT;
+	mlk_sem = tk_cre_mtx(&s);	/* the heap's lock; taken again by its holder it counts up */
 }
 
 void __malloc_lock( struct _reent *r )
@@ -100,7 +98,7 @@ void __malloc_lock( struct _reent *r )
 		mlk_depth++;
 		return;
 	}
-	(void)tk_wai_sem(mlk_sem, 1, TMO_FEVR);
+	(void)tk_loc_mtx(mlk_sem, TMO_FEVR);
 	mlk_owner = me;
 	mlk_depth = 1;
 }
@@ -111,7 +109,7 @@ void __malloc_unlock( struct _reent *r )
 	if ( mlk_sem <= 0 ) return;
 	if ( --mlk_depth > 0 ) return;
 	mlk_owner = 0;
-	(void)tk_sig_sem(mlk_sem, 1);
+	(void)tk_unl_mtx(mlk_sem);
 }
 
 int _write( int fd, const void *buf, size_t n )

@@ -44,6 +44,8 @@
 #include <ts/dtreq.h>
 #include "../dtask.h"
 #include "cs_dic.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 
@@ -107,7 +109,6 @@
 #define C_DIM		0x00808080U
 #define C_FOOT		0x00F4F4EEU
 
-#define RES_MAX		16384
 #define DBL_NS		( 450ULL * 1000000ULL )	/* a second press within this is a double one */
 
 LOCAL UI	ui;
@@ -133,11 +134,30 @@ LOCAL INT	cl_set = CS_JIS, cl_plane = 1, cl_row = 16, cl_top = 0;
 /* What was found, for each of the two searches */
 typedef struct {
 	UINT	*cp;
+	INT	cap;			/* code points cp has room for */
 	INT	n, total, top, pick;
 	BOOL	done;			/* searched at least once */
 } FOUND;
 
 LOCAL FOUND	fk, fs;
+
+/*
+ * Room for what a search found: the search is asked how many there are
+ * first (max 0), then made again for all of them. With no memory what
+ * the room on hand takes is shown, as the line below says ("一部だけ").
+ */
+LOCAL INT found_room( FOUND *f, INT total )
+{
+	if ( total > f->cap ) {
+		UINT	*np = (UINT *)realloc(f->cp, sizeof(UINT) * (size_t)total);
+
+		if ( np != NULL ) {
+			f->cp = np;
+			f->cap = total;
+		}
+	}
+	return f->cap;
+}
 
 /* The character chosen, whichever sheet chose it; 0 none */
 LOCAL UINT	sel_cp = 0;
@@ -145,14 +165,13 @@ LOCAL UINT	sel_cp2 = 0;		/* a mark that goes with it, for a place that holds two
 LOCAL INT	cl_pick = -1;		/* the cell chosen in the row */
 
 /* The cells drawn last, for a press to find */
-#define HIT_MAX		600
 typedef struct {
 	T_DPRECT	r;
 	UINT		cp, cp2;
 	INT		index;		/* in what it shows */
 } HIT;
-LOCAL HIT	hit[HIT_MAX];
-LOCAL INT	nhit;
+LOCAL HIT	*hit;			/* grown as the cells are drawn: the cells of the strip */
+LOCAL INT	nhit, hitcap;
 
 /* A double press: the cell and when */
 LOCAL INT	last_index = -1;
@@ -168,13 +187,27 @@ LOCAL void say( CONST char *fmt, ... )
 	va_start(ap, fmt);
 	vsnprintf(s, sizeof(s), fmt, ap);
 	va_end(ap);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
+}
+
+/*
+ * The window, made hidden and filled, shown once (ui_reveal); a warning
+ * before that shows it first, so that the warning is placed over it.
+ */
+LOCAL BOOL	revealed = FALSE;
+
+LOCAL void reveal( void )
+{
+	if ( revealed ) return;
+	revealed = TRUE;
+	ui_reveal(&ui);
 }
 
 LOCAL void warn( CONST char *a, CONST char *b )
 {
 	CONST char	*l[3] = { a, ( b != NULL ) ? b : " ", " " };
 
+	reveal();
 	(void)ui_ask(&ui, PN_WARN, l, 3);
 }
 
@@ -338,7 +371,16 @@ LOCAL void draw_cell( CONST T_DPRECT *r, UINT cp, UINT cp2, INT kind, BOOL picke
 
 		dp_frame_rect(g_gid, &f, C_PICK, 2);
 	}
-	if ( nhit < HIT_MAX ) {
+	if ( nhit >= hitcap ) {
+		INT	cap = ( hitcap > 0 ) ? hitcap * 2 : 256;
+		HIT	*nh = (HIT *)realloc(hit, sizeof(HIT) * (size_t)cap);
+
+		if ( nh != NULL ) {
+			hit = nh;
+			hitcap = cap;
+		}
+	}
+	if ( nhit < hitcap ) {
 		hit[nhit].r = *r;
 		hit[nhit].cp = cp;
 		hit[nhit].cp2 = cp2;
@@ -504,7 +546,9 @@ LOCAL void draw_elems( void )
 		r.right = r.left + c;
 		r.bottom = r.top + c;
 		draw_cell(&r, shown, 0, CS_K_JIS12, FALSE, i);
-		hit[nhit - 1].cp = cp;		/* a press gives the element, whatever stands for it */
+		if ( nhit > 0 && hit[nhit - 1].index == i ) {
+			hit[nhit - 1].cp = cp;	/* a press gives the element, whatever stands for it */
+		}
 		k++;
 	}
 }
@@ -993,7 +1037,12 @@ LOCAL void kanji_find_q( CONST char *q )
 		warn("文字の辞書がありません。", NULL);
 		return;
 	}
-	n = cs_kanji(&dic, q, sets_chosen(), fk.cp, RES_MAX, &fk.total);
+	n = cs_kanji(&dic, q, sets_chosen(), NULL, 0, &fk.total);
+	if ( n >= 0 ) {
+		INT	room = found_room(&fk, fk.total);	/* before fk.cp is read: the room may move it */
+
+		n = cs_kanji(&dic, q, sets_chosen(), fk.cp, room, &fk.total);
+	}
 	if ( n == CS_E_EMPTY ) {
 		warn("検索条件を入れてください。", "例：口 =9、木×2、倹-イ、こう");
 		return;
@@ -1031,7 +1080,12 @@ LOCAL void symbol_find_q( CONST char *name, CONST char *parts )
 	}
 	(void)ui_fields(&ui, P_SSCRIPT, v, 1);
 	(void)ui_fields(&ui, P_SCLASS, v + 1, 1);
-	n = cs_symbol(&dic, name, parts, v[0], v[1], CS_SET_ALL, fs.cp, RES_MAX, &fs.total);
+	n = cs_symbol(&dic, name, parts, v[0], v[1], CS_SET_ALL, NULL, 0, &fs.total);
+	if ( n >= 0 ) {
+		INT	room = found_room(&fs, fs.total);	/* before fs.cp is read: the room may move it */
+
+		n = cs_symbol(&dic, name, parts, v[0], v[1], CS_SET_ALL, fs.cp, room, &fs.total);
+	}
 	if ( n == CS_E_EMPTY ) {
 		warn("名称、部品、字種、分類のどれかを指定してください。", "例：ハート、KA、チルド U、部品 ◎ 1");
 		return;
@@ -1525,25 +1579,24 @@ int main( void )
 
 	memset(arg, 0, sizeof(arg));
 	argn = ts_get_arg(arg, sizeof(arg) - 1);
-	fk.cp = malloc(sizeof(UINT) * RES_MAX);
-	fs.cp = malloc(sizeof(UINT) * RES_MAX);
-	if ( fk.cp == NULL || fs.cp == NULL ) return 1;
 	fk.pick = fs.pick = -1;
 	dic_read();
 
 	ui_icon(SYSDEF_PROG_CHARSRCH);
+	ui_attr(UI_ATTR_HIDDEN);	/* made hidden, its strip drawn and what it shows first set, and shown once */
 	if ( ui_open(&ui, SYSDEF_BOX_CHARSRCH, PN_MAIN, wm_new_x(180), wm_new_y(70)) < E_OK ) {
-		tm_putstring((CONST UB *)"charsearch: no window\n");
+		DLOG(APP, (CONST UB *)"charsearch: no window\n");
 		return 1;
 	}
 	open_strip();
+	ui_set_value(&ui, P_KJIS, 1);
+	row_show(CS_JIS, 1, 16, 0);
 	if ( !have_dic ) {
 		warn("文字の辞書が見つかりません。", "コード一覧だけを使えます。");
 	}
-	ui_set_value(&ui, P_KJIS, 1);
-	row_show(CS_JIS, 1, 16, 0);
-	say("charsearch: ready %d %x\n", have_dic ? dic.n : 0, have_dic ? dic.src : 0);
 	if ( argn > 0 ) start_with(arg);
+	reveal();
+	say("charsearch: ready %d %x\n", have_dic ? dic.n : 0, have_dic ? dic.src : 0);
 
 	while ( !closing ) {
 		for ( TMO tmo = TMO_FEVR; !closing && ui_wait(&ui, &m, tmo) >= E_OK; tmo = TMO_POL ) {
@@ -1574,6 +1627,6 @@ int main( void )
 		}
 	}
 	ui_close(&ui);
-	tm_putstring((CONST UB *)"charsearch: closed\n");
+	DLOG(APP, (CONST UB *)"charsearch: closed\n");
 	return 0;
 }

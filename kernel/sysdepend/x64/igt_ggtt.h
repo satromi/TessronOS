@@ -13,8 +13,7 @@
  *	drivers share it: the display (planes, pipes) and the render and
  *	copy engines (device/gpu/intel). Neither owns the device; this part
  *	finds it, and keeps the one global graphics translation table
- *	(GGTT) both of them place what they need in
- *	(docs/private/x64_surface_go2_study.md 5.13).
+ *	(GGTT) both of them place what they need in.
  *
  *	The GGTT maps a 32 bit address space of the GPU's (its size from
  *	GGMS, 4GB on the machines seen) page by page onto memory. Its first

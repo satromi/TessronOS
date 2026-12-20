@@ -17,10 +17,15 @@
  */
 
 #include "kernel.h"
-#include "klock.h"
 #include "wait.h"
 #include "check.h"
 #include "mempfix.h"
+
+/*
+ * The largest pool, in bytes: the sizes and the count of blocks are kept
+ * in a W, and a block size up to it is rounded up without wrapping
+ */
+#define MPF_MAXSZ	( (SZ)0x7FFFFFFF & ~(SZ)(MINSIZE-1) )
 
 #if USE_FIX_MEMORYPOOL
 
@@ -75,7 +80,8 @@ SYSCALL ID tk_cre_mpf( CONST T_CMPF *pk_cmpf )
 
 	CHECK_RSATR(pk_cmpf->mpfatr, VALID_MPFATR);
 	CHECK_PAR(pk_cmpf->mpfcnt > 0);
-	CHECK_PAR(pk_cmpf->blfsz > 0);
+	CHECK_PAR(pk_cmpf->blfsz > 0 && pk_cmpf->blfsz <= MPF_MAXSZ);
+	CHECK_PAR(pk_cmpf->mpfcnt <= MPF_MAXSZ / (SZ)MINSZ(pk_cmpf->blfsz));
 #if !USE_IMALLOC
 	/* TA_USERBUF must be specified if configured in no Imalloc */
 	CHECK_PAR((pk_cmpf->mpfatr & TA_USERBUF) != 0);
@@ -471,7 +477,8 @@ SYSCALL INT td_mpf_que( ID mpfid, ID list[], INT nent )
 
 	mpfcb = get_mpfcb(mpfid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_LOCK(&mpfcb->klk);
 	if ( mpfcb->mpfid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -483,7 +490,8 @@ SYSCALL INT td_mpf_que( ID mpfid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNLOCK(&mpfcb->klk);
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

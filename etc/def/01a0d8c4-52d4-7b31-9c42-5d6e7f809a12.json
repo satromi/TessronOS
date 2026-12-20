@@ -19,7 +19,7 @@
       "id": "base-calendar",
       "kind": "app",
       "name": "予定表",
-      "version": "R1.500",
+      "version": "R1.600",
       "menu": false,
       "builtin": false,
       "base": [

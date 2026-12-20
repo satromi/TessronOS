@@ -26,6 +26,7 @@
 
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "lwip/opt.h"
 #include "lwip/tcpip.h"
 #include "lwip/netif.h"
@@ -170,6 +171,17 @@ EXPORT INT knl_so_count( INT *p_room )
 		*p_room = SO_NUM;
 	}
 	return n;
+}
+
+/* The Linux layer's errno and change notice: the NetBSD stack's alone */
+EXPORT INT knl_so_errno( void )
+{
+	return 0;
+}
+
+EXPORT ER knl_so_watch( INT s, void (*fn)( void *arg ), void *arg )
+{
+	return E_NOSPT;
 }
 
 /* A process is ending: whatever sockets it left open are closed */
@@ -783,7 +795,7 @@ EXPORT ER so_setdomain( CONST char *domain )
 
 	for ( i = 0; domain != NULL && domain[i] != '\0'; i++ ) {
 		if ( i >= SO_HOST_MAX ) {
-			tm_printf((UB *)"net: the domain is longer than %d bytes\n", SO_HOST_MAX);
+			DLOG(NET, (UB *)"net: the domain is longer than %d bytes\n", SO_HOST_MAX);
 			return E_PAR;
 		}
 	}
@@ -814,11 +826,20 @@ EXPORT INT so_busy( ID but )
 
 /*
  * The stack runs in a task of its own; tcpip_init starts it and calls
- * back once it is ready, which is what the semaphore waits for.
+ * back once it is ready, which is what so_ready_sem waits for. The
+ * semaphore is the module's own, not the caller's, so that a stack that
+ * comes up after so_main stopped waiting gives it to something that is
+ * still there; it is started once, and a later so_main waits for the
+ * same start again.
  */
+LOCAL ID	so_ready_sem = 0;	/* given once the stack's task is ready */
+LOCAL BOOL	so_tcpip_begun = FALSE;	/* tcpip_init called */
+LOCAL BOOL	so_tcpip_up = FALSE;	/* and its callback came */
+
 LOCAL void tcpip_ready( void *arg )
 {
-	tk_sig_sem(*(ID *)arg, 1);
+	(void)arg;
+	tk_sig_sem(so_ready_sem, 1);
 }
 
 /*
@@ -829,28 +850,34 @@ LOCAL void tcpip_ready( void *arg )
 EXPORT ER so_main( void )
 {
 	T_CSEM		csem;
-	ID		semid;
 	ip4_addr_t	any;
 
 	if ( so_started ) {
 		return E_OK;
 	}
 
-	csem.exinf   = NULL;
-	csem.sematr  = TA_TFIFO | TA_FIRST;
-	csem.isemcnt = 0;
-	csem.maxsem  = 1;
-	semid = tk_cre_sem(&csem);
-	if ( semid <= 0 ) {
-		return E_LIMIT;
+	if ( !so_tcpip_up ) {
+		if ( !so_tcpip_begun ) {
+			csem.exinf   = NULL;
+			csem.sematr  = TA_TFIFO | TA_FIRST;
+			csem.isemcnt = 0;
+			csem.maxsem  = 1;
+			so_ready_sem = tk_cre_sem(&csem);
+			if ( so_ready_sem <= 0 ) {
+				so_ready_sem = 0;
+				return E_LIMIT;
+			}
+			so_tcpip_begun = TRUE;
+			tcpip_init(tcpip_ready, NULL);
+		}
+		if ( tk_wai_sem(so_ready_sem, 1, 5000) < E_OK ) {
+			/* not up yet: the semaphore is kept for its callback, and the next call waits again */
+			return E_TMOUT;
+		}
+		so_tcpip_up = TRUE;
+		tk_del_sem(so_ready_sem);	/* the callback has come and will not come again */
+		so_ready_sem = 0;
 	}
-
-	tcpip_init(tcpip_ready, &semid);
-	if ( tk_wai_sem(semid, 1, 5000) < E_OK ) {
-		tk_del_sem(semid);
-		return E_TMOUT;		/* the stack did not come up */
-	}
-	tk_del_sem(semid);
 
 	ip4_addr_set_zero(&any);
 	if ( netif_add(&ts_netif, &any, &any, &any, NULL,

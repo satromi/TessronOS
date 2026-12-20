@@ -1,0 +1,22 @@
+<tad version="1.0" encoding="UTF-8" filename="画面読み上げのデータボックス">
+<document>
+<p>画面読み上げのデータボックス</p>
+<p>画面読み上げのウインドウのパネルの定義。読み上げるかどうか、速さ、声の高さ、大きさを選び、最後に読み上げた文を示す。</p>
+</document>
+<databox>
+<panel num="1" rect="0,0,520,216" title="画面読み上げ" kind="bare">
+<text x="16" y="34">読み上げ：</text>
+<select num="11" rect="128,16,508,42" across="true" value="1"><name>読み上げる</name><name>読み上げない</name></select>
+<text x="16" y="66">速さ：</text>
+<select num="12" rect="128,48,508,74" across="true" value="3"><name>遅く</name><name>やや遅く</name><name>標準</name><name>やや速く</name><name>速く</name></select>
+<text x="16" y="98">声の高さ：</text>
+<select num="13" rect="128,80,508,106" across="true" value="2"><name>低く</name><name>標準</name><name>高く</name></select>
+<text x="16" y="130">大きさ：</text>
+<select num="14" rect="128,112,508,138" across="true" value="3"><name>小さく</name><name>中くらい</name><name>大きく</name></select>
+<text x="16" y="162">読み上げた文：</text>
+<box num="15" rect="128,144,508,170" off="true"/>
+<button num="17" rect="288,182,396,206">試しに読む</button>
+<button num="16" rect="404,182,508,206">止める</button>
+</panel>
+</databox>
+</tad>

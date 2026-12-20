@@ -119,6 +119,7 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include "network/netbsd/netlog.h"	/* the lines timed */
+#include <ts/dlog.h>
 #include <ts/net.h>
 #ifdef X64
 #include <ts/pcie.h>
@@ -127,6 +128,7 @@
 #include <ts/uuid.h>
 #include <ts/conf.h>
 #include <ts/sysdef.h>
+#include <ts/sysnote.h>
 #include <ts/time.h>
 #include <ts/fs.h>
 #include "obj/obj.h"
@@ -321,6 +323,9 @@ IMPORT int	rump_tswifi_take( UB *mac );
 #define DBG_JOIN	( 0x00080000 | 0x00400000 | 0x00800000 | 0x00001000 )	/* STATE AUTH ASSOC WPA */
 #define DBG_RUN		( 0x00080000 | 0x00400000 | 0x00800000 )		/* STATE AUTH ASSOC */
 
+/* The driver's and net80211's words are investigation output: asked for only in a build with DLOG for wifi */
+#define W_DEBUG( drv, net80211 )	rump_tswifi_debug(DLOG_ON(WIFI) ? (drv) : 0, DLOG_ON(WIFI) ? (net80211) : 0)
+
 /* ---------------------------------------------------------------- the manager's state */
 
 #define W_PRI		26
@@ -489,10 +494,14 @@ LOCAL TS_UUID		cur_user;	/* the person logged in, as the manager last looked */
 
 /* A change of the saved networks asked through record 1, done by the manager */
 LOCAL ID		rq_free = 0;	/* the one slot for it: 1 while free */
-LOCAL ID		rq_done = 0;	/* given once the manager has done it */
+LOCAL ID		rq_done = 0;	/* given once the manager has done request rq_fin */
+/* the slot's state below: LOCK */
 LOCAL char		*rq_line = NULL;	/* the line asked, a copy of its own (Kmalloc) */
 LOCAL TS_UUID		rq_user;
-LOCAL ER		rq_er;
+LOCAL ER		rq_er;		/* the answer to request rq_fin */
+LOCAL UINT		rq_seq = 0;	/* the number of the request in the slot */
+LOCAL UINT		rq_fin = 0;	/* the number of the request last done */
+LOCAL BOOL		rq_orphan = FALSE;	/* the asker left: the manager frees the slot itself */
 LOCAL volatile BOOL	w_serving = FALSE;	/* the manager takes the changes */
 LOCAL volatile BOOL	rq_pending = FALSE;
 
@@ -525,7 +534,7 @@ LOCAL char *str_copy( CONST char *s, SZ len )
 	char	*c = (char *)Kmalloc((size_t)len + 1);
 
 	if ( c == NULL ) {
-		tm_printf((UB *)"wifi: no memory for a line of %d bytes\n", (INT)len);
+		DLOG(WIFI, (UB *)"wifi: no memory for a line of %d bytes\n", (INT)len);
 		return NULL;
 	}
 	knl_memcpy(c, s, len);
@@ -741,7 +750,7 @@ LOCAL void pm_ask( CONST char *what )
 	if ( !cmd_put(what, knl_strlen(what)) ) return;
 	(void)tk_set_flg(wflg, F_CMD);
 	for ( t0 = now_ms(); !pm_ack && now_ms() - t0 < 5000; ) (void)tk_dly_tsk(10);
-	tm_printf((UB *)"wifi: %s %s\n", what, pm_ack ? "done" : "not answered in time");
+	DLOG(WIFI, (UB *)"wifi: %s %s\n", what, pm_ack ? "done" : "not answered in time");
 }
 
 LOCAL ER wifi_pm_suspend( void *arg, INT how )
@@ -775,14 +784,14 @@ EXPORT void knl_wifi_shutdown( void )
 	UD	t0;
 
 	if ( !w_serving || wflg <= 0 || ws < WS_JOINING ) return;
-	tm_printf((UB *)"wifi: the machine goes off: the network is left\n");
+	DLOG(WIFI, (UB *)"wifi: the machine goes off: the network is left\n");
 	if ( !cmd_put("SHUTDOWN", 8) ) return;
 	(void)tk_set_flg(wflg, F_CMD);
 	for ( t0 = now_ms(); ws >= WS_JOINING && now_ms() - t0 < 1000; ) {
 		(void)tk_dly_tsk(20);
 	}
 	(void)tk_dly_tsk(100);		/* the deauthentication on the air */
-	tm_printf((UB *)"wifi: the network %s\n", ( ws >= WS_JOINING ) ? "not left in time" : "left");
+	DLOG(WIFI, (UB *)"wifi: the network %s\n", ( ws >= WS_JOINING ) ? "not left in time" : "left");
 }
 
 EXPORT BOOL knl_wifi_connected( void )
@@ -851,7 +860,7 @@ LOCAL void frame_say( CONST char *way, CONST UB *f, INT len, INT er )
 	} else if ( type == 0x0806 && len >= 14 + 8 ) {
 		tm_sprintf((UB *)what, (CONST UB *)" ARP %s", ( f[21] == 1 ) ? "request" : "reply");
 	}
-	tm_printf((UB *)"wifi: data %s: %04x%s, %d bytes, %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x (%d)\n",
+	DLOG(WIFI, (UB *)"wifi: data %s: %04x%s, %d bytes, %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x (%d)\n",
 		  way, type, what, len, f[6], f[7], f[8], f[9], f[10], f[11], f[0], f[1], f[2], f[3], f[4], f[5], er);
 }
 
@@ -1039,7 +1048,7 @@ EXPORT int knl_wifi_eapol_tx( CONST unsigned char *dst, CONST unsigned char *bod
 		int	er = rump_tswifi_send(f, len + 14);
 
 		/* what went out, and whether the card took it (an errno value of the rump kernel's, 0 taken) */
-		tm_printf((UB *)"wifi: EAPOL-Key out: %s, %d bytes, replay %ld: %d\n", m, len, (D)rc, er);
+		DLOG(WIFI, (UB *)"wifi: EAPOL-Key out: %s, %d bytes, replay %ld: %d\n", m, len, (D)rc, er);
 		return ( er == 0 ) ? 0 : -1;
 	}
 }
@@ -1049,7 +1058,7 @@ EXPORT int knl_wifi_setkey( int cipher, CONST unsigned char *addr, int idx, int 
 {
 	int	er = rump_tswifi_setkey(cipher, addr, idx, set_tx, seq, seq_len, key, key_len);
 
-	tm_printf((UB *)"wifi: %s key set (%s, index %d, %d bytes): %s\n",
+	DLOG(WIFI, (UB *)"wifi: %s key set (%s, index %d, %d bytes): %s\n",
 		  ( addr[0] & 1 ) ? "group" : "pairwise",
 		  ( cipher == WPAG_CIPHER_CCMP ) ? "CCMP" : ( cipher == WPAG_CIPHER_BIP ) ? "BIP" : "TKIP",
 		  idx, key_len, ( er == 0 ) ? "ok" : "refused");
@@ -1063,14 +1072,13 @@ EXPORT int knl_wifi_delkey( CONST unsigned char *addr, int idx )
 
 EXPORT void knl_wifi_deauth( int r )
 {
-	tm_printf((UB *)"wifi: leaving the network (reason %d)\n", r);
+	DLOG(WIFI, (UB *)"wifi: leaving the network (reason %d)\n", r);
 	(void)rump_tswifi_deauth(cur_bss.bssid, r);
 }
 
 EXPORT void knl_wifi_say( CONST char *line )
 {
-	tm_putstring((CONST UB *)"wifi: ");
-	tm_putstring((CONST UB *)line);
+	DLOG(WIFI, (UB *)"wifi: %s", line);
 }
 
 EXPORT void knl_wifi_halt( void )
@@ -1327,7 +1335,12 @@ LOCAL BOOL starts( CONST char *s, CONST char *head )
 
 /*
  * A command into record 1: taken by the manager. A change of the saved
- * networks (SAVE, FORGET) is answered once it is done.
+ * networks (SAVE, FORGET) is answered once it is done. The saved
+ * networks are each person's own; the card is the machine's, and what
+ * it does -- scanning, joining, leaving, sleeping -- is the person's at
+ * the machine to ask: a process of a session behind is refused (E_OACV)
+ * unless it acts as an administrator (design 8.7.8, as polkit gives the
+ * network to the active session).
  */
 LOCAL ER w_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize )
 {
@@ -1345,6 +1358,9 @@ LOCAL ER w_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size, 
 	if ( line == NULL ) return E_NOMEM;
 	if ( starts(line, "SAVE ") || starts(line, "FORGET ") || starts(line, "EAP ") ) {
 		er = req_pass(&crd->user, line);
+	} else if ( !knl_ses_at_front(ts_get_pid()) && !knl_ob_is_admin(crd) ) {
+		DLOG(WIFI, (UB *)"wifi: a command from pid %d of a session behind refused\n", (INT)ts_get_pid());
+		er = E_OACV;
 	} else {
 		LOCK();
 		str_drop(&cmd);
@@ -1422,7 +1438,7 @@ LOCAL UW conf_text_( UB **p_text, INT *p_len, BOOL *p_read )
 		*p_read = FALSE;
 		if ( er != said ) {
 			said = er;
-			tm_printf((UB *)"wifi: the settings not read now (%d): kept as they were\n", (INT)er);
+			DLOG(WIFI, (UB *)"wifi: the settings not read now (%d): kept as they were\n", (INT)er);
 		}
 		if ( p_len != NULL ) *p_len = 0;
 		return 0;
@@ -1492,10 +1508,12 @@ LOCAL INT net_find( CONST UB *ssid, INT len, CONST TS_UUID *user )
 	return -1;
 }
 
-/* The person logged in at the desktop (利用者 while nobody is) */
+/* The owner of the active session (the system on the screens of the login and the lock: no network is its) */
 LOCAL CONST TS_UUID *session_user( void )
 {
-	return &knl_ob_session_crd()->user;
+	CONST T_OBCRD	*c = knl_ses_crd(knl_ses_front());
+
+	return ( c != NULL ) ? &c->user : &ob_user_system;
 }
 
 
@@ -1529,7 +1547,7 @@ LOCAL BOOL eap_word( CONST UB *val, INT vl, INT nth, char **out )
 	if ( ( wl & 1 ) != 0 ) return FALSE;
 	s = (char *)Kmalloc((size_t)( wl / 2 ) + 1);
 	if ( s == NULL ) {
-		tm_printf((UB *)"wifi: no memory for a word of %d bytes of the enterprise settings\n", wl / 2);
+		DLOG(WIFI, (UB *)"wifi: no memory for a word of %d bytes of the enterprise settings\n", wl / 2);
 		return FALSE;
 	}
 	for ( d = 0; d < wl; d += 2 ) {
@@ -1597,7 +1615,7 @@ LOCAL BOOL conf_read( void )
 	}
 	conf_sum = h;
 	if ( conf_sum == 0 ) {
-		tm_putstring((UB *)"wifi: no settings object (SYSDEF_CONF_WIFI): nothing is joined by itself\n");
+		DLOG(WIFI, (UB *)"wifi: no settings object (SYSDEF_CONF_WIFI): nothing is joined by itself\n");
 	}
 	wifi_on = !( cf_get(text, len, "$$WIFI", 0, v, sizeof(v)) && knl_strcmp(v, "off") == 0 );
 	/* every network the settings keep: room for as many as there are lines */
@@ -1605,7 +1623,7 @@ LOCAL BOOL conf_read( void )
 	nn = (WNET *)Kmalloc(sizeof(WNET) * (SZ)( ( all > 0 ) ? all : 1 ));
 	if ( nn == NULL ) {
 		conf_drop(text, len);
-		tm_putstring((UB *)"wifi: no room for the saved networks: those taken before stay\n");
+		DLOG(WIFI, (UB *)"wifi: no room for the saved networks: those taken before stay\n");
 		return FALSE;
 	}
 	if ( nets != NULL ) {
@@ -1625,9 +1643,9 @@ LOCAL BOOL conf_read( void )
 		if ( p->sec < 0 ) p->sec = 0;	/* a word of none: as no security, which joins nothing secured */
 		p->wpa2 = SEC_PSK(p->sec);
 		p->autojoin = !( cf_word(v, 2, w, sizeof(w)) && knl_strcmp(w, "manual") == 0 );
-		/* whose: a user; none, or every user's ("all"): the person logged in now */
+		/* whose: a user; none, or every user's ("all"): 利用者's, the person at the machine then */
 		if ( !cf_word(v, 3, w, sizeof(w)) || ts_str_to_uuid(w, &p->owner) < E_OK ) {
-			p->owner = *session_user();
+			p->owner = ob_user_person;
 			old = TRUE;
 		}
 		nnet++;
@@ -1709,7 +1727,7 @@ LOCAL BOOL conf_read( void )
 		k--;
 		old = TRUE;
 	}
-	tm_printf((UB *)"wifi: settings: %s, %d saved network%s%s\n", wifi_on ? "on" : "off", nnet,
+	DLOG(WIFI, (UB *)"wifi: settings: %s, %d saved network%s%s\n", wifi_on ? "on" : "off", nnet,
 		  ( nnet == 1 ) ? "" : "s", old ? ", to be written again" : "");
 	return old;
 }
@@ -1799,7 +1817,7 @@ LOCAL ER conf_write( void )
 		knl_memset(t, 0, n);
 		Kfree(t);
 	}
-	tm_printf((UB *)"wifi: settings written: %d saved network%s (%d)\n", nnet, ( nnet == 1 ) ? "" : "s", er);
+	DLOG(WIFI, (UB *)"wifi: settings written: %d saved network%s (%d)\n", nnet, ( nnet == 1 ) ? "" : "s", er);
 	return er;
 }
 
@@ -1935,7 +1953,7 @@ LOCAL ER req_apply( CONST TS_UUID *user, CONST char *line )
 		}
 	}
 	if ( er >= E_OK ) er = conf_write();
-	tm_printf((UB *)"wifi: %s a network%s: %d%s%s%s\n", save ? ( made ? "saved" : "changed" ) : "forgot",
+	DLOG(WIFI, (UB *)"wifi: %s a network%s: %d%s%s%s\n", save ? ( made ? "saved" : "changed" ) : "forgot",
 		  ( save && sec != 0 ) ? ( ( pass != NULL ) ? ", a new key" : ", the key kept" ) : "", er,
 		  save ? " (" : "", save ? saved_name(sec) : "", save ? ")" : "");
 	conf_take();				/* as written; as it was when it could not be */
@@ -1991,7 +2009,7 @@ LOCAL ER eap_apply( CONST TS_UUID *user, CONST char *line )
 	nets[k].eap = e;
 	knl_memset(&e, 0, sizeof(e));
 	er = conf_write();
-	tm_printf((UB *)"wifi: the enterprise settings of a network changed: %d\n", er);
+	DLOG(WIFI, (UB *)"wifi: the enterprise settings of a network changed: %d\n", er);
 	conf_take();
 	return er;
 }
@@ -2003,6 +2021,9 @@ LOCAL ER eap_apply( CONST TS_UUID *user, CONST char *line )
  */
 LOCAL ER req_pass( CONST TS_UUID *user, CONST char *line )
 {
+	char	*l;
+	UINT	seq;
+	TMO	tmo = 30000;
 	ER	er;
 
 	if ( !w_serving ) {
@@ -2011,17 +2032,56 @@ LOCAL ER req_pass( CONST TS_UUID *user, CONST char *line )
 	}
 	if ( tk_wai_sem(rq_free, 1, 10000) < E_OK ) return E_BUSY;
 	/* a copy of the line, the manager's to free once it has done it */
-	rq_line = str_copy(line, knl_strlen(line));
-	if ( rq_line == NULL ) {
+	l = str_copy(line, knl_strlen(line));
+	if ( l == NULL ) {
 		(void)tk_sig_sem(rq_free, 1);
 		return E_NOMEM;
 	}
+	LOCK();
+	seq = ++rq_seq;
+	rq_line = l;
 	rq_user = *user;
-	rq_er = E_TMOUT;
+	rq_orphan = FALSE;
 	rq_pending = TRUE;
+	UNLOCK();
 	(void)tk_set_flg(wflg, F_REQ);
-	er = tk_wai_sem(rq_done, 1, 30000);
-	er = ( er < E_OK ) ? E_TMOUT : rq_er;
+	for ( ;; ) {
+		er = tk_wai_sem(rq_done, 1, tmo);
+		LOCK();
+		if ( er >= E_OK || rq_fin == seq ) {
+			/*
+			 * done: the manager gives rq_done once per request, under
+			 * the lock, so a wait cut just after it finds the count there
+			 */
+			if ( er < E_OK ) (void)tk_wai_sem(rq_done, 1, TMO_POL);
+			er = rq_er;
+			UNLOCK();
+			break;
+		}
+		if ( rq_pending ) {
+			/* not taken yet: withdrawn, the manager never sees it */
+			rq_pending = FALSE;
+			l = rq_line;
+			rq_line = NULL;
+			UNLOCK();
+			str_drop(&l);
+			break;
+		}
+		if ( er == E_TMOUT ) {
+			/*
+			 * taken and being done: waited for to its end, so the
+			 * slot is not given to the next one under the manager
+			 */
+			UNLOCK();
+			DLOG(WIFI, (UB *)"wifi: a change of the saved networks is slow: waited for\n");
+			tmo = TMO_FEVR;
+			continue;
+		}
+		/* the wait cut (the task being ended): the manager frees the slot once done */
+		rq_orphan = TRUE;
+		UNLOCK();
+		return er;
+	}
 	(void)tk_sig_sem(rq_free, 1);
 	return er;
 }
@@ -2029,16 +2089,37 @@ LOCAL ER req_pass( CONST TS_UUID *user, CONST char *line )
 /* The change asked, done by the manager */
 LOCAL void take_req( void )
 {
-	char	*l = rq_line;
+	char	*l;
+	TS_UUID	u;
+	UINT	seq;
+	ER	er;
 
-	if ( !rq_pending ) return;
+	LOCK();
+	if ( !rq_pending ) {
+		UNLOCK();
+		return;
+	}
 	rq_pending = FALSE;
+	l = rq_line;
 	rq_line = NULL;
-	rq_er = ( l != NULL ) ? req_apply(&rq_user, l) : E_NOMEM;
+	u = rq_user;			/* the asker's own, whatever comes into the slot later */
+	seq = rq_seq;
+	UNLOCK();
+	er = ( l != NULL ) ? req_apply(&u, l) : E_NOMEM;
 	str_drop(&l);				/* the passphrase is not left about */
 	if ( ws == WS_IDLE ) t_scan = 0;	/* a network saved now is looked for at once */
 	state_refresh();
-	(void)tk_sig_sem(rq_done, 1);
+	LOCK();
+	rq_er = er;
+	rq_fin = seq;
+	if ( rq_orphan ) {
+		/* the asker left: the slot is freed here */
+		rq_orphan = FALSE;
+		(void)tk_sig_sem(rq_free, 1);
+	} else {
+		(void)tk_sig_sem(rq_done, 1);
+	}
+	UNLOCK();
 }
 
 /*
@@ -2048,7 +2129,27 @@ LOCAL void take_req( void )
  */
 LOCAL BOOL net_auto( INT k )
 {
-	return k >= 0 && k < nnet && same_user(&nets[k].owner, session_user());
+	if ( k < 0 || k >= nnet ) return FALSE;
+	if ( same_user(&nets[k].owner, session_user()) ) return TRUE;
+	/*
+	 * the screens of the login and the lock: the networks of those left
+	 * logged in are joined again for them, as their programs go on (design
+	 * 8.7.8); with nobody logged in, none
+	 */
+	return knl_ses_front() == OB_SES_SYSTEM && !same_user(&nets[k].owner, &ob_user_system)
+	    && knl_ses_of_user(&nets[k].owner) > OB_SES_SYSTEM;
+}
+
+/*
+ * Whether the network joined, k, is kept: so while its owner has a
+ * session, locked or not (U-8); left once they logged out, unless it is
+ * joined for the person at the machine now
+ */
+LOCAL BOOL net_keep( INT k )
+{
+	if ( k < 0 || k >= nnet ) return FALSE;
+	return net_auto(k) || ( !same_user(&nets[k].owner, &ob_user_system)
+				&& knl_ses_of_user(&nets[k].owner) > OB_SES_SYSTEM );
 }
 
 /*
@@ -2089,15 +2190,89 @@ LOCAL INT net_secret( INT k, UB *pmk, BOOL *have_pmk, UB *pt, INT *pt_len, char 
 
 LOCAL void fail( CONST char *why );
 
-/* Another person logged in: the network of the one before left, the new one's looked for */
+/*
+ * The networks 利用者 saved made the first user's, who takes over what was
+ * 利用者's (design 8.7.8): asked by the desktop, done by the manager's
+ * task, which alone writes the settings
+ */
+LOCAL TS_UUID		adopt_to;
+LOCAL volatile BOOL	adopt_asked = FALSE;
+
+EXPORT void knl_wifi_adopt( CONST TS_UUID *to )
+{
+	if ( to == NULL ) return;
+	adopt_to = *to;
+	__atomic_store_n(&adopt_asked, TRUE, __ATOMIC_RELEASE);
+}
+
+LOCAL void adopt_take( void )
+{
+	INT	k, n = 0;
+
+	if ( !__atomic_load_n(&adopt_asked, __ATOMIC_ACQUIRE) ) return;
+	__atomic_store_n(&adopt_asked, FALSE, __ATOMIC_RELEASE);
+	for ( k = 0; k < nnet; k++ ) {
+		if ( same_user(&nets[k].owner, &ob_user_person) ) {
+			nets[k].owner = adopt_to;
+			n++;
+		}
+	}
+	if ( n > 0 ) {
+		ER	er = conf_write();
+
+		DLOG(WIFI, (UB *)"wifi: %d networks of 利用者 taken over by the first user (%d)\n", n, (INT)er);
+		cur_user = ob_user_system;	/* looked at again for the user now theirs */
+	}
+}
+
+/*
+ * The sessions changed (knl_ses_hook): another made the active one, or
+ * one ending. Counted here, in the task that changed them, and followed
+ * by the manager's task (user_take), which alone touches the networks.
+ */
+LOCAL volatile UW	ses_gen = 0;
+LOCAL UW		ses_seen = 0;
+LOCAL BOOL		ses_hooked = FALSE;
+
+LOCAL void wifi_ses( UINT ev, ID sid, ID other, CONST TS_UUID *user )
+{
+	(void)sid;
+	(void)other;
+	(void)user;
+	if ( ev == OB_SES_EV_SWITCH || ev == OB_SES_EV_END || ev == OB_SES_EV_GONE ) {
+		__atomic_add_fetch(&ses_gen, 1, __ATOMIC_RELEASE);
+	}
+}
+
+/*
+ * The sessions changed: the network joined is kept while its owner is
+ * logged in (U-8), and left when they logged out, unless it is the
+ * person's at the machine now. Another person at the machine: the
+ * network they asked for and the one left by the one before are
+ * forgotten, and theirs looked for.
+ */
 LOCAL void user_take( void )
 {
-	if ( same_user(&cur_user, session_user()) ) return;
-	cur_user = *session_user();
-	tm_putstring((UB *)"wifi: another person logged in: their networks are looked for\n");
-	want_net = -1;
-	held = FALSE;
-	if ( ws >= WS_JOINING && !net_auto(cur_net) ) fail("asked");
+	UW	gen = __atomic_load_n(&ses_gen, __ATOMIC_ACQUIRE);
+	BOOL	moved;
+
+	adopt_take();
+	moved = (BOOL)!same_user(&cur_user, session_user());
+	if ( !moved && gen == ses_seen ) return;
+	ses_seen = gen;
+	if ( moved ) {
+		cur_user = *session_user();
+		if ( !same_user(&cur_user, &ob_user_system) ) {
+			/* what the one before asked (a network, or none) is not the new person's; the lock screen keeps it */
+			DLOG(WIFI, (UB *)"wifi: another session at the machine: its owner's networks are looked for\n");
+			want_net = -1;
+			held = FALSE;
+		}
+	}
+	if ( ws >= WS_JOINING && !net_keep(cur_net) ) {
+		DLOG(WIFI, (UB *)"wifi: the owner of the network joined logged out: it is left\n");
+		fail("asked");
+	}
 	if ( ws == WS_IDLE ) t_scan = 0;
 	state_refresh();
 }
@@ -2107,8 +2282,9 @@ LOCAL void user_take( void )
  * as that user's write of record 1 asks it; the key a join of the SSID
  * for the user would use (E_NOEXS none); record 1 as the user's process
  * reads it (Kfree *p_text); whether the network of the SSID that user
- * saved is one the manager joins by itself now, for the person logged
- * in (and so is kept when the person changes).
+ * saved is one the manager joins by itself now, for the person at the
+ * machine (or, on the lock screen, for one left logged in); whether it
+ * is kept when joined (its owner has a session, locked or not).
  */
 EXPORT ER knl_wifi_request( CONST T_OBCRD *crd, CONST char *line )
 {
@@ -2119,6 +2295,12 @@ EXPORT BOOL knl_wifi_auto_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len )
 {
 	if ( !w_serving ) conf_take();
 	return net_auto(net_find(ssid, len, &crd->user));
+}
+
+EXPORT BOOL knl_wifi_keeps_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len )
+{
+	if ( !w_serving ) conf_take();
+	return net_keep(net_find(ssid, len, &crd->user));
 }
 
 EXPORT ER knl_wifi_key_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len, UB *pmk )
@@ -2275,7 +2457,7 @@ LOCAL void bss_merge( WBSSTAB *tb, CONST TSWIFI_BSS *g, INT ng, UD t, BOOL full,
 		k = bss_find(tb, g[i].bssid);
 		if ( k < 0 ) {
 			if ( !bss_room(tb, tb->n + 1) ) {
-				tm_putstring((UB *)"wifi: no room for every network the scan found\n");
+				DLOG(WIFI, (UB *)"wifi: no room for every network the scan found\n");
 				break;
 			}
 			k = tb->n++;
@@ -2359,7 +2541,7 @@ LOCAL void scan_take( BOOL full, BOOL say )
 
 		if ( nb == NULL ) {
 			n = got_cap;		/* those that fit: the console says no more room */
-			tm_putstring((UB *)"wifi: no room for every network the scan found\n");
+			DLOG(WIFI, (UB *)"wifi: no room for every network the scan found\n");
 			break;
 		}
 		Kfree(got);
@@ -2371,7 +2553,7 @@ LOCAL void scan_take( BOOL full, BOOL say )
 	bss_merge(&btab, got, n, now_ms(), full, bss_keep());
 	t_btick = now_ms();
 	nscans++;
-	tm_printf((UB *)"wifi: scan %d%s: %d network%s, %d in the list\n", nscans, full ? "" : " (background)",
+	DLOG(WIFI, (UB *)"wifi: scan %d%s: %d network%s, %d in the list\n", nscans, full ? "" : " (background)",
 		  n, ( n == 1 ) ? "" : "s", btab.n);
 	bss_told();
 	if ( say ) {
@@ -2384,7 +2566,7 @@ LOCAL void scan_take( BOOL full, BOOL say )
 				(void)tm_sprintf((UB *)r, (CONST UB *)" (seen %d s ago, missed by %d)",
 						 (INT)( ( now_ms() - e->seen ) / 1000 ), (INT)e->missed);
 			}
-			tm_printf((UB *)"wifi:   %02x:%02x:%02x:%02x:%02x:%02x %4d MHz %4d dBm %-5s \"%s\"%s\n",
+			DLOG(WIFI, (UB *)"wifi:   %02x:%02x:%02x:%02x:%02x:%02x %4d MHz %4d dBm %-5s \"%s\"%s\n",
 				  e->b.bssid[0], e->b.bssid[1], e->b.bssid[2], e->b.bssid[3],
 				  e->b.bssid[4], e->b.bssid[5], e->b.freq, dbm(e->b.rssi),
 				  sec_name(sec_of(&e->b)), s, r);
@@ -2467,7 +2649,7 @@ LOCAL void scan_start( void )
 		return;
 	}
 	if ( er != 0 ) {
-		tm_printf((UB *)"wifi: the scan was not started (%d)\n", er);
+		DLOG(WIFI, (UB *)"wifi: the scan was not started (%d)\n", er);
 		ws = WS_IDLE;
 		return;
 	}
@@ -2486,6 +2668,78 @@ LOCAL CONST UB *find_ie( CONST UB *ie, INT len, UB id )
 		i += 2 + ie[i + 1];
 	}
 	return NULL;
+}
+
+/* ---------------------------------------------------------------- notices of a join that failed */
+
+/*
+ * The SSID for a notice: its bytes as they are when they are UTF-8 with
+ * no control character, else the printable ASCII with dots for the rest
+ */
+LOCAL void ssid_note( CONST UB *s, INT n, char *out )
+{
+	INT	i = 0, c, j;
+
+	if ( n > 32 ) n = 32;
+	while ( i < n ) {
+		c = s[i];
+		if ( c < 0x20 || c == 0x7f ) break;
+		j = ( c < 0x80 ) ? 0 : ( c >= 0xc2 && c <= 0xdf ) ? 1 : ( c >= 0xe0 && c <= 0xef ) ? 2
+		  : ( c >= 0xf0 && c <= 0xf4 ) ? 3 : -1;
+		if ( j < 0 || i + j >= n ) break;
+		for ( i++; j > 0; j--, i++ ) {
+			if ( ( s[i] & 0xc0 ) != 0x80 ) break;
+		}
+		if ( j > 0 ) break;
+	}
+	if ( i < n ) {
+		ssid_str(s, n, out);
+		return;
+	}
+	knl_memcpy(out, s, (SZ)n);
+	out[n] = '\0';
+}
+
+/*
+ * A join of the network being joined (cur_net) that failed, told to the
+ * person who saved it (knl_sys_note): "「SSID」" and what, then on a line
+ * of its own what the person can do. The notice opens ネットワーク設定,
+ * where the network's password and settings are; the key and the object
+ * are the same for every try, so that the joins tried again show it once.
+ * noted says a notice was given for this join, and fail gives none.
+ */
+LOCAL BOOL	noted = FALSE;
+
+LOCAL void wnote( CONST char *key, CONST char *title, CONST char *what, CONST char *todo )
+{
+	static TS_UUID	ne;
+	static BOOL	ne_ok = FALSE;
+	char	s[33], t[512];
+	INT	n;
+
+	if ( cur_net < 0 || cur_net >= nnet ) return;
+	if ( !ne_ok ) ne_ok = ( ts_str_to_uuid(SYSDEF_PROG_NETENV, &ne) >= E_OK );
+	ssid_note(nets[cur_net].ssid, nets[cur_net].ssid_len, s);
+	n = knl_oj_put((UB *)t, 0, (INT)sizeof(t), "「");
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), s);
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), "」");
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), what);
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), "\n");
+	n = knl_oj_put((UB *)t, n, (INT)sizeof(t), todo);
+	knl_sys_note(SN_ERROR, key, &nets[cur_net].owner, ne_ok ? &ne : NULL, title, ( n >= 0 ) ? t : todo);
+	noted = TRUE;
+}
+
+/* The password refused: of the network's PSK, or of 802.1X (the identity, the password or a certificate) */
+LOCAL void wnote_password( void )
+{
+	if ( cur_akm == WPAG_AKM_8021X || cur_akm == WPAG_AKM_8021X_SHA256 ) {
+		wnote("wifi.eap", "Ｗｉ－Ｆｉの認証に失敗しました", "の認証に失敗しました。",
+		      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ＩＤ、パスワード、証明書を確かめてください。");
+	} else {
+		wnote("wifi.psk", "Ｗｉ－Ｆｉに接続できません", "に接続できませんでした。パスワードが違う可能性があります。",
+		      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉でパスワードを確かめてください。");
+	}
 }
 
 #ifdef WIFI_OBSD
@@ -2534,7 +2788,7 @@ LOCAL BOOL ob_wrong_key( void )
 	if ( cur_akm == WPAG_AKM_SAE || k < 0 || k >= nnet ) return FALSE;
 	was_at = nets[k].failed_at;
 	was_fails = nets[k].fails;
-	tm_putstring((UB *)"wifi: WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+	DLOG(WIFI, (UB *)"wifi: WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
 	net_auth_failed(k, "WRONG_KEY");
 	fail("password");
 	nets[k].failed_at = was_at;
@@ -2576,6 +2830,7 @@ LOCAL BOOL ob_join( INT k, CONST TSWIFI_BSS *b )
 	cur_net = k;
 	cur_bss = *b;
 	reason = NULL;
+	noted = FALSE;
 	eapol_pending = FALSE;
 	ob_sae = FALSE;
 	ob_lost = FALSE;
@@ -2596,9 +2851,16 @@ LOCAL BOOL ob_join( INT k, CONST TSWIFI_BSS *b )
 		if ( !sae && c == WPAG_WPA3 ) {
 			knl_memset(pmk, 0, sizeof(pmk));
 			knl_memset(pw, 0, sizeof(pw));
-			tm_printf((UB *)"wifi: \"%s\" offers WPA3 only: no password is saved for it%s\n", s,
+			DLOG(WIFI, (UB *)"wifi: \"%s\" offers WPA3 only: no password is saved for it%s\n", s,
 				  ( fw_caps & FW_SAE ) ? "" : ", and the card has no SAE");
 			reason = ( fw_caps & FW_SAE ) ? "password" : "unsupported";
+			if ( fw_caps & FW_SAE ) {
+				wnote("wifi.nopw", "Ｗｉ－Ｆｉに接続できません", "のパスワードが保存されていません。",
+				      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、パスワードを入れて保存し直してください。");
+			} else {
+				wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "はＷＰＡ３だけに対応していますが、このＷｉ－ＦｉのカードはＷＰＡ３に対応していません。",
+				      "ＷＰＡ２でも接続できるように、アクセスポイントの設定を確かめてください。");
+			}
 			return FALSE;
 		}
 		er = rump_tswifi_fw_keys(1, have_pmk ? pmk : NULL, sae ? (CONST UB *)pw : NULL, sae ? pw_len : 0);
@@ -2610,29 +2872,37 @@ LOCAL BOOL ob_join( INT k, CONST TSWIFI_BSS *b )
 	knl_memset(pw, 0, sizeof(pw));
 	if ( ob_saved == 0 ) {
 		if ( c != WPAG_OPEN ) {
-			tm_printf((UB *)"wifi: \"%s\" is saved with no security but offers %s\n", s, sec_name(c));
+			DLOG(WIFI, (UB *)"wifi: \"%s\" is saved with no security but offers %s\n", s, sec_name(c));
 			reason = "unsupported";
+			wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "の暗号方式が、保存したときと違います。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ネットワークを保存し直してください。");
 			return FALSE;
 		}
 		er = rump_tswifi_join(b->ssid, b->ssid_len, 0, 0, 0, NULL);
 	} else {
 		if ( ( ob_saved == WPAG_SAVED_EAP ) ? ( c != WPAG_8021X )
 		     : ( c == WPAG_OPEN || c == WPAG_WEP || c == WPAG_WPA || c == WPAG_8021X ) ) {
-			tm_printf((UB *)"wifi: \"%s\" offers %s, not what it is saved as (%s)\n", s, sec_name(c),
+			DLOG(WIFI, (UB *)"wifi: \"%s\" offers %s, not what it is saved as (%s)\n", s, sec_name(c),
 				  saved_name(ob_saved));
 			reason = "unsupported";
+			wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "の暗号方式が、保存したときと違います。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ネットワークを保存し直してください。");
 			return FALSE;
 		}
 		if ( ob_saved == WPAG_SAVED_EAP && nets[k].eap.method == 0 ) {
-			tm_printf((UB *)"wifi: \"%s\": its enterprise settings are not set\n", s);
+			DLOG(WIFI, (UB *)"wifi: \"%s\": its enterprise settings are not set\n", s);
 			reason = "password";
+			wnote("wifi.nopw", "Ｗｉ－Ｆｉに接続できません", "の認証の設定がありません。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ＩＤとパスワードを入れて保存し直してください。");
 			return FALSE;
 		}
 		if ( ( ob_saved == WPAG_SAVED_WPA2 && !have_pmk ) ||
 		     ( ob_saved == WPAG_SAVED_WPA3 && pw_len <= 0 ) ||
 		     ( ob_saved == WPAG_SAVED_WPA2WPA3 && !have_pmk && pw_len <= 0 ) ) {
-			tm_printf((UB *)"wifi: \"%s\": no key is saved for it\n", s);
+			DLOG(WIFI, (UB *)"wifi: \"%s\": no key is saved for it\n", s);
 			reason = "password";
+			wnote("wifi.nopw", "Ｗｉ－Ｆｉに接続できません", "のパスワードが保存されていません。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、パスワードを入れて保存し直してください。");
 			return FALSE;
 		}
 		er = rump_tswifi_join(b->ssid, b->ssid_len, 1, ob_akms(ob_saved), ob_saved == WPAG_SAVED_WPA3,
@@ -2640,8 +2910,8 @@ LOCAL BOOL ob_join( INT k, CONST TSWIFI_BSS *b )
 	}
 	knl_memset(pmk, 0, sizeof(pmk));
 	cur_wpa2 = ( ob_saved != 0 );
-	rump_tswifi_debug(1, DBG_JOIN);
-	tm_printf((UB *)"wifi: joining \"%s\" (%s; the layer chooses its access point, the strongest seen "
+	W_DEBUG(1, DBG_JOIN);
+	DLOG(WIFI, (UB *)"wifi: joining \"%s\" (%s; the layer chooses its access point, the strongest seen "
 		  "%02x:%02x:%02x:%02x:%02x:%02x %d MHz %d dBm): %s (%d)\n",
 		  s, ( ob_saved == WPAG_SAVED_WPA3 ) ? "WPA3-Personal" : ( ob_saved == WPAG_SAVED_WPA2WPA3 )
 		  ? "WPA2 or WPA3-Personal" : ( ob_saved != 0 ) ? "WPA2-Personal" : "no security",
@@ -2688,7 +2958,7 @@ LOCAL ER eap_file( CONST char *path, UB **pb, INT *plen )
 	*plen = 0;
 	if ( path[0] == '\0' ) return E_OK;
 	if ( fs_stat(path, &st) < EX_OK || st.size == 0 || st.size > (UD)0x7fffffff ) {	/* its length is an INT */
-		tm_printf((UB *)"wifi: the file %s cannot be used\n", path);
+		DLOG(WIFI, (UB *)"wifi: the file %s cannot be used\n", path);
 		return E_NOEXS;
 	}
 	fd = fs_open(path, O_RDONLY);
@@ -2723,8 +2993,12 @@ LOCAL INT eap_prepare( CONST EAPCONF *e )
 	}
 	if ( cert != NULL ) Kfree(cert);
 	if ( ca != NULL ) Kfree(ca);
-	tm_printf((UB *)"wifi: EAP %s for this join: %s\n", ( e->method == WPAG_EAP_TLS ) ? "TLS" : "PEAP-MSCHAPv2",
+	DLOG(WIFI, (UB *)"wifi: EAP %s for this join: %s\n", ( e->method == WPAG_EAP_TLS ) ? "TLS" : "PEAP-MSCHAPv2",
 		  ( r == 0 ) ? "ready" : "not ready");
+	if ( r != 0 ) {
+		wnote("wifi.cert", "Ｗｉ－Ｆｉに接続できません", "の証明書か鍵のファイルを読めないため、認証できません。",
+		      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、証明書と鍵のファイルを確かめてください。");
+	}
 	return r;
 }
 
@@ -2749,7 +3023,7 @@ LOCAL void ob_auth( CONST UB *bssid )
 	ob_mac(bssid, a);
 	if ( was && !same_bytes(bssid, cur_bss.bssid, 6) ) {
 		ob_mac(cur_bss.bssid, o);
-		tm_printf((UB *)"wifi: roam: %s -> %s, %d dBm, %d MHz\n", o, a, dbm(st.rssi), st.freq);
+		DLOG(WIFI, (UB *)"wifi: roam: %s -> %s, %d dBm, %d MHz\n", o, a, dbm(st.rssi), st.freq);
 		ob_roams++;
 	}
 	if ( ws != WS_JOINING ) {
@@ -2770,13 +3044,13 @@ LOCAL void ob_auth( CONST UB *bssid )
 	er = knl_wpa_choose(saved, ob_rsn_len ? ob_rsn : NULL, ob_rsn_len, ob_rsnxe_len ? ob_rsnxe : NULL,
 			    ob_rsnxe_len, 1, pt_len > 0, &ob_akm, &ob_pmf, &ob_h2e);
 	if ( er != 0 ) {
-		tm_printf((UB *)"wifi: %s has nothing in common with the network as saved: another is looked for\n", a);
+		DLOG(WIFI, (UB *)"wifi: %s has nothing in common with the network as saved: another is looked for\n", a);
 		(void)rump_tswifi_auth_fail();
 	} else if ( ob_akm == WPAG_AKM_SAE ) {
 		cur_akm = WPAG_AKM_SAE;
 		er = knl_wpa_sae_start(wmac, bssid, ob_h2e, pw, pw_len, pt, pt_len, out, &out_len, &status);
 		if ( er == 0 ) er = rump_tswifi_auth_send(1, status, out, out_len);
-		tm_printf((UB *)"wifi: authenticating with %s: SAE%s, commit sent: %s (%d)\n", a,
+		DLOG(WIFI, (UB *)"wifi: authenticating with %s: SAE%s, commit sent: %s (%d)\n", a,
 			  ob_h2e ? " (H2E)" : " (hunting and pecking)", ( er == 0 ) ? "ok" : "refused", er);
 		if ( er == 0 ) {
 			ob_sae = TRUE;
@@ -2799,7 +3073,7 @@ LOCAL void ob_auth( CONST UB *bssid )
 				    ie, &ie_len);
 		if ( er == 0 ) er = rump_tswifi_optie(ie, ie_len);
 		if ( er == 0 ) er = rump_tswifi_auth_go();
-		tm_printf((UB *)"wifi: authenticating with %s: %s, PMF %s: %s (%d)\n", a,
+		DLOG(WIFI, (UB *)"wifi: authenticating with %s: %s, PMF %s: %s (%d)\n", a,
 			  ( ob_akm == WPAG_AKM_8021X ) ? "802.1X" : ( ob_akm == WPAG_AKM_8021X_SHA256 ) ? "802.1X-SHA256"
 			  : ( ob_akm == WPAG_AKM_PSK_SHA256 ) ? "PSK-SHA256" : "PSK",
 			  ( ob_pmf == WPAG_PMF_REQUIRED ) ? "required" : ( ob_pmf == WPAG_PMF_OPTIONAL ) ? "if the access point can" : "off",
@@ -2821,12 +3095,12 @@ LOCAL void ob_sae_step( CONST TSWIFI_EV *ev )
 	if ( !ob_sae ) return;
 	if ( ev != NULL ) {
 		r = knl_wpa_sae_rx(ev->seq, ev->status, ev->body, ev->len, out, &out_len, &seq, &status);
-		tm_printf((UB *)"wifi: SAE in: %s, status %d, %d bytes: %s\n", ( ev->seq == 1 ) ? "commit" : "confirm",
+		DLOG(WIFI, (UB *)"wifi: SAE in: %s, status %d, %d bytes: %s\n", ( ev->seq == 1 ) ? "commit" : "confirm",
 			  ev->status, ev->len, ( r == WPAG_SAE_SEND ) ? "answered" : ( r == WPAG_SAE_DONE ) ? "accepted"
 			  : ( r == WPAG_SAE_WAIT ) ? "waiting" : "given up");
 	} else {
 		r = knl_wpa_sae_resend(out, &out_len, &seq, &status);
-		tm_printf((UB *)"wifi: SAE: no answer in %d ms: %s\n", OB_SAE_MS,
+		DLOG(WIFI, (UB *)"wifi: SAE: no answer in %d ms: %s\n", OB_SAE_MS,
 			  ( r == WPAG_SAE_SEND ) ? "sent again" : "given up");
 	}
 	if ( r == WPAG_SAE_SEND ) {
@@ -2844,7 +3118,7 @@ LOCAL void ob_sae_step( CONST TSWIFI_EV *ev )
 		knl_memset(pmk, 0, sizeof(pmk));
 		if ( er == 0 ) er = rump_tswifi_optie(ie, ie_len);
 		if ( er == 0 ) er = rump_tswifi_auth_done();
-		tm_printf((UB *)"wifi: SAE done: associating: %s (%d)\n", ( er == 0 ) ? "asked" : "refused", er);
+		DLOG(WIFI, (UB *)"wifi: SAE done: associating: %s (%d)\n", ( er == 0 ) ? "asked" : "refused", er);
 		if ( er != 0 ) (void)rump_tswifi_auth_fail();
 	} else if ( r == WPAG_SAE_FAIL ) {
 		ob_sae = FALSE;
@@ -2895,7 +3169,7 @@ LOCAL void step_obsd( void )
 
 	(void)rump_tswifi_status(&st);
 	if ( st.state != last_s && ws >= WS_JOINING && st.state >= S_INIT && st.state <= S_RUN ) {
-		tm_printf((UB *)"wifi: net80211: %s\n", sname[st.state]);
+		DLOG(WIFI, (UB *)"wifi: net80211: %s\n", sname[st.state]);
 	}
 	last_s = st.state;
 	if ( ws >= WS_IDLE && !w_asleep ) {
@@ -2934,7 +3208,7 @@ LOCAL void step_obsd( void )
 				want_miss = 0;
 				if ( !ob_join(k, &b) ) fail(( reason != NULL ) ? reason : "refused");
 			} else if ( want_net >= 0 && ++want_miss >= WANT_SCANS ) {
-				tm_putstring((UB *)"wifi: the network asked for was not found\n");
+				DLOG(WIFI, (UB *)"wifi: the network asked for was not found\n");
 				reason = "notfound";
 				want_net = -1;
 				want_miss = 0;
@@ -2954,19 +3228,19 @@ LOCAL void step_obsd( void )
 		if ( st.state == S_RUN ) {
 			knl_memcpy(cur_bss.bssid, st.bssid, 6);
 			if ( cur_fw ) {
-				tm_putstring((UB *)"wifi: associated; the card's supplicant makes the handshakes\n");
+				DLOG(WIFI, (UB *)"wifi: associated; the card's supplicant makes the handshakes\n");
 				ws = WS_HANDSHAKE;
 				t_state = t;
 				t_fw = 0;
 			} else if ( cur_wpa2 ) {
-				tm_putstring((UB *)"wifi: associated; the 4-way handshake begins\n");
+				DLOG(WIFI, (UB *)"wifi: associated; the 4-way handshake begins\n");
 				shake_begin(t);
 			} else {
 				(void)rump_tswifi_port(1);
 				now_connected("wifi: associated; no security: connected\n");
 			}
 		} else if ( t - t_state > (UD)( ob_lost ? OB_LOST_MS : OB_JOIN_MS ) ) {
-			tm_printf((UB *)"wifi: not joined in %d s (net80211 %s)\n",
+			DLOG(WIFI, (UB *)"wifi: not joined in %d s (net80211 %s)\n",
 				  ( ob_lost ? OB_LOST_MS : OB_JOIN_MS ) / 1000,
 				  ( st.state >= 0 && st.state <= 4 ) ? sname[st.state] : "?");
 			fail(ob_lost ? "lost" : ( reason != NULL ) ? reason : "timeout");
@@ -2992,7 +3266,7 @@ LOCAL void step_obsd( void )
 			}
 			if ( st.state != S_RUN || t - t_state > SHAKE_MS ) {
 				(void)rump_tswifi_fw_link(&fl);
-				tm_printf((UB *)"wifi: the card's supplicant did not end the handshakes"
+				DLOG(WIFI, (UB *)"wifi: the card's supplicant did not end the handshakes"
 					  " (its state %d, %s; a wrong passphrase?)\n", fl.sup_status,
 					  ( st.state != S_RUN ) ? "the association was lost" : "the time ran out");
 				fail("password");
@@ -3008,7 +3282,7 @@ LOCAL void step_obsd( void )
 			 */
 			if ( rump_tswifi_port(1) == 0 ) {
 				if ( t_keys != 0 ) {
-					tm_printf((UB *)"wifi: the card has the keys %d ms after the handshakes were done\n",
+					DLOG(WIFI, (UB *)"wifi: the card has the keys %d ms after the handshakes were done\n",
 						  (INT)( t - t_keys ));
 				}
 				t_keys = 0;
@@ -3018,14 +3292,14 @@ LOCAL void step_obsd( void )
 			} else if ( t_keys == 0 ) {
 				t_keys = t;
 			} else if ( t - t_keys > OB_KEYS_MS ) {
-				tm_printf((UB *)"wifi: the card did not have the keys %d s after the handshakes\n",
+				DLOG(WIFI, (UB *)"wifi: the card did not have the keys %d s after the handshakes\n",
 					  OB_KEYS_MS / 1000);
 				t_keys = 0;
 				fail("timeout");
 			}
 		} else if ( st.state != S_RUN ) {
 			/* the layer left the access point during the handshake: it tries again, or another */
-			tm_putstring((UB *)"wifi: the association was lost during the handshake\n");
+			DLOG(WIFI, (UB *)"wifi: the association was lost during the handshake\n");
 			knl_wpa_disassoc();
 			eapol_pending = FALSE;
 			reason = "password";
@@ -3033,11 +3307,11 @@ LOCAL void step_obsd( void )
 			ob_wrong_key();
 		} else if ( ( cur_akm == WPAG_AKM_8021X || cur_akm == WPAG_AKM_8021X_SHA256 )
 			    && knl_wpa_eap_result() == WPAG_EAP_FAILED ) {
-			tm_putstring((UB *)"wifi: EAP failed (the identity, the password or a certificate)\n");
+			DLOG(WIFI, (UB *)"wifi: EAP failed (the identity, the password or a certificate)\n");
 			fail("password");
 		} else if ( t - t_state > ( ( cur_akm == WPAG_AKM_8021X || cur_akm == WPAG_AKM_8021X_SHA256 )
 					    ? EAP_SHAKE_MS : SHAKE_MS ) ) {
-			tm_printf((UB *)"wifi: the handshake did not end in time (a wrong passphrase?)\n");
+			DLOG(WIFI, (UB *)"wifi: the handshake did not end in time (a wrong passphrase?)\n");
 			fail("password");
 		}
 		break;
@@ -3048,7 +3322,7 @@ LOCAL void step_obsd( void )
 			 * were missed: the layer looks for the network again
 			 * itself (another access point of it as well)
 			 */
-			tm_printf((UB *)"wifi: the network was lost (net80211 %s): the layer looks for it again\n",
+			DLOG(WIFI, (UB *)"wifi: the network was lost (net80211 %s): the layer looks for it again\n",
 				  ( st.state >= 0 && st.state <= 4 ) ? sname[st.state] : "?");
 			if ( knl_bootlog_soon != NULL ) knl_bootlog_soon();
 			knl_wpa_disassoc();
@@ -3073,7 +3347,7 @@ LOCAL void step_obsd( void )
 			fw_lk_kbps = fl.tx_kbps;
 			fw_lk_gen = link_gen;
 			if ( !same_bytes(fl.bssid, zero, 6) && !same_bytes(fl.bssid, cur_bss.bssid, 6) ) {
-				tm_printf((UB *)"wifi: roam: %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x,"
+				DLOG(WIFI, (UB *)"wifi: roam: %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x,"
 					  " %d dBm, %d MHz\n",
 					  cur_bss.bssid[0], cur_bss.bssid[1], cur_bss.bssid[2], cur_bss.bssid[3],
 					  cur_bss.bssid[4], cur_bss.bssid[5], fl.bssid[0], fl.bssid[1], fl.bssid[2],
@@ -3084,7 +3358,7 @@ LOCAL void step_obsd( void )
 			}
 			if ( t - t_link >= LINK_SAY_MS ) {
 				t_link = t;
-				tm_printf((UB *)"wifi: link: %d dBm, %d Mb/s (received %d Mb/s, %s), %d MHz, keys %s,"
+				DLOG(WIFI, (UB *)"wifi: link: %d dBm, %d Mb/s (received %d Mb/s, %s), %d MHz, keys %s,"
 					  " roams %d, sent %ld, received %ld, dropped %ld\n",
 					  fl.rssi, fl.tx_kbps / 1000, fl.rx_kbps / 1000,
 					  ( fl.mode == 2 ) ? "802.11ac" : ( fl.mode == 1 ) ? "802.11n" : "802.11a/b/g",
@@ -3095,7 +3369,7 @@ LOCAL void step_obsd( void )
 			/* the link, for the records: the signal, the rate chosen, the frames, the scans and moves */
 			t_link = t;
 			ob_rate(r, sizeof(r));
-			tm_printf((UB *)"wifi: link: %d dBm, %s, %d MHz, PMF %s, sent %ld, received %ld, dropped %ld, "
+			DLOG(WIFI, (UB *)"wifi: link: %d dBm, %s, %d MHz, PMF %s, sent %ld, received %ld, dropped %ld, "
 				  "background scans %d, roams %d\n", dbm(st.rssi), r, st.freq, st.pmf ? "on" : "off",
 				  (D)n_sent, (D)n_recv, (D)n_drop, (INT)st.bgscans, (INT)ob_roams);
 		}
@@ -3119,6 +3393,7 @@ LOCAL BOOL join( INT k, CONST TSWIFI_BSS *b )
 	cur_net = k;
 	cur_bss = *b;
 	reason = NULL;
+	noted = FALSE;
 	eapol_pending = FALSE;
 	cur_fw = FALSE;
 	cur_akm = 0;
@@ -3142,12 +3417,21 @@ LOCAL BOOL join( INT k, CONST TSWIFI_BSS *b )
 			knl_memset(pmk, 0, sizeof(pmk));
 			knl_memset(pw, 0, sizeof(pw));
 			if ( c != WPAG_WPA2 && c != WPAG_WPA2WPA3 && c != WPAG_WPA3 ) {
-				tm_printf((UB *)"wifi: \"%s\" offers %s, not WPA2- or WPA3-Personal\n", s, sec_name(c));
+				DLOG(WIFI, (UB *)"wifi: \"%s\" offers %s, not WPA2- or WPA3-Personal\n", s, sec_name(c));
 				reason = "unsupported";
+				wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "の暗号方式が、保存したときと違います。",
+				      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ネットワークを保存し直してください。");
 			} else {
-				tm_printf((UB *)"wifi: \"%s\" offers %s: no key or password is saved for it%s\n", s,
+				DLOG(WIFI, (UB *)"wifi: \"%s\" offers %s: no key or password is saved for it%s\n", s,
 					  sec_name(c), ( c == WPAG_WPA3 && !( fw_caps & FW_SAE ) ) ? ", and the card has no SAE" : "");
 				reason = ( c == WPAG_WPA3 && !( fw_caps & FW_SAE ) ) ? "unsupported" : "password";
+				if ( c == WPAG_WPA3 && !( fw_caps & FW_SAE ) ) {
+					wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "はＷＰＡ３だけに対応していますが、このＷｉ－ＦｉのカードはＷＰＡ３に対応していません。",
+					      "ＷＰＡ２でも接続できるように、アクセスポイントの設定を確かめてください。");
+				} else {
+					wnote("wifi.nopw", "Ｗｉ－Ｆｉに接続できません", "のパスワードが保存されていません。",
+					      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、パスワードを入れて保存し直してください。");
+				}
 			}
 			return FALSE;
 		}
@@ -3167,13 +3451,17 @@ LOCAL BOOL join( INT k, CONST TSWIFI_BSS *b )
 	} else if ( p->wpa2 ) {
 		rsn = find_ie(b->ie, b->ie_len, 48);
 		if ( ( c != WPAG_WPA2 && c != WPAG_WPA2WPA3 ) || rsn == NULL ) {
-			tm_printf((UB *)"wifi: \"%s\" offers %s, not WPA2-Personal\n", s, sec_name(c));
+			DLOG(WIFI, (UB *)"wifi: \"%s\" offers %s, not WPA2-Personal\n", s, sec_name(c));
 			reason = "unsupported";
+			wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "の暗号方式が、保存したときと違います。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ネットワークを保存し直してください。");
 			return FALSE;
 		}
 		if ( !p->keyed ) {
-			tm_printf((UB *)"wifi: \"%s\": no key is saved for it\n", s);
+			DLOG(WIFI, (UB *)"wifi: \"%s\": no key is saved for it\n", s);
 			reason = "password";
+			wnote("wifi.nopw", "Ｗｉ－Ｆｉに接続できません", "のパスワードが保存されていません。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、パスワードを入れて保存し直してください。");
 			return FALSE;
 		}
 		knl_memcpy(pmk, p->pmk, sizeof(pmk));	/* the saved key: the passphrase is kept nowhere */
@@ -3190,8 +3478,10 @@ LOCAL BOOL join( INT k, CONST TSWIFI_BSS *b )
 		}
 	} else {
 		if ( c != WPAG_OPEN ) {
-			tm_printf((UB *)"wifi: \"%s\" is saved with no security but offers %s\n", s, sec_name(c));
+			DLOG(WIFI, (UB *)"wifi: \"%s\" is saved with no security but offers %s\n", s, sec_name(c));
 			reason = "unsupported";
+			wnote("wifi.security", "Ｗｉ－Ｆｉに接続できません", "の暗号方式が、保存したときと違います。",
+			      "ネットワーク設定の〈Ｗｉ－Ｆｉ〉で、ネットワークを保存し直してください。");
 			return FALSE;
 		}
 		knl_wpa_disassoc();
@@ -3206,7 +3496,7 @@ LOCAL BOOL join( INT k, CONST TSWIFI_BSS *b )
 		 * net80211 started the card again for the new security, and the
 		 * card scans anew: the network is joined once that scan is over
 		 */
-		tm_printf((UB *)"wifi: the card restarted for %s; joining \"%s\" after its scan\n",
+		DLOG(WIFI, (UB *)"wifi: the card restarted for %s; joining \"%s\" after its scan\n",
 			  p->wpa2 ? "WPA2" : "no security", s);
 		if ( want_net < 0 ) want_net = k;
 		cur_net = -1;
@@ -3216,9 +3506,9 @@ LOCAL BOOL join( INT k, CONST TSWIFI_BSS *b )
 		return TRUE;
 	}
 	cur_wpa2 = p->wpa2 || cur_fw;		/* with keys (WPA3 too, through the card) */
-	rump_tswifi_debug(1, DBG_JOIN);
+	W_DEBUG(1, DBG_JOIN);
 	if ( er == 0 ) er = rump_tswifi_assoc(b->bssid, b->ssid, b->ssid_len);
-	tm_printf((UB *)"wifi: joining \"%s\" at %02x:%02x:%02x:%02x:%02x:%02x, %d MHz, %d dBm, %s: %s (%d)\n",
+	DLOG(WIFI, (UB *)"wifi: joining \"%s\" at %02x:%02x:%02x:%02x:%02x:%02x, %d MHz, %d dBm, %s: %s (%d)\n",
 		  s, b->bssid[0], b->bssid[1], b->bssid[2], b->bssid[3], b->bssid[4], b->bssid[5],
 		  b->freq, dbm(b->rssi),
 		  cur_fw ? ( ( cur_akm == WPAG_AKM_SAE ) ? "WPA3-Personal by the card's supplicant"
@@ -3245,7 +3535,14 @@ LOCAL void fail( CONST char *why )
 	}
 	reason = why;
 	eapol_pending = FALSE;
-	tm_printf((UB *)"wifi: the join is given up (%s)\n", why);
+	DLOG(WIFI, (UB *)"wifi: the join is given up (%s)\n", why);
+	if ( !noted && knl_strcmp(why, "password") == 0 ) {
+		wnote_password();
+	} else if ( !noted && knl_strcmp(why, "timeout") == 0 ) {
+		wnote("wifi.join", "Ｗｉ－Ｆｉに接続できません", "から応答がないため、接続をやめました。",
+		      "アクセスポイントの電源と距離を確かめてから、もう一度接続してください。");
+	}
+	noted = FALSE;
 	if ( knl_bootlog_soon != NULL ) knl_bootlog_soon();	/* the record of it kept at once */
 	knl_wpa_disassoc();
 #ifdef WIFI_OBSD
@@ -3254,7 +3551,7 @@ LOCAL void fail( CONST char *why )
 	ob_lost = FALSE;
 #endif
 	(void)rump_tswifi_deauth(cur_bss.bssid, 3);
-	rump_tswifi_debug(1, DBG_RUN);
+	W_DEBUG(1, DBG_RUN);
 	ws = WS_IDLE;
 	t_state = now_ms();
 	cur_net = -1;
@@ -3298,7 +3595,7 @@ LOCAL void net_clear_temp_disabled( INT k, BOOL clear_failures )
 	if ( k < 0 || k >= nnet ) return;
 	if ( nets[k].disabled_until != 0 ) {
 		ssid_str(nets[k].ssid, nets[k].ssid_len, s);
-		tm_printf((UB *)"wifi: \"%s\" may be joined again (CTRL-EVENT-SSID-REENABLED)\n", s);
+		DLOG(WIFI, (UB *)"wifi: \"%s\" may be joined again (CTRL-EVENT-SSID-REENABLED)\n", s);
 	}
 	nets[k].disabled_until = 0;
 	if ( clear_failures ) nets[k].auth_failures = 0;
@@ -3327,7 +3624,7 @@ LOCAL void net_auth_failed( INT k, CONST char *why )
 	if ( t + (UD)dur * 1000 <= nets[k].disabled_until ) return;
 	nets[k].disabled_until = t + (UD)dur * 1000;
 	ssid_str(nets[k].ssid, nets[k].ssid_len, s);
-	tm_printf((UB *)"wifi: \"%s\" is left for %d s (CTRL-EVENT-SSID-TEMP-DISABLED auth_failures=%u reason=%s)\n",
+	DLOG(WIFI, (UB *)"wifi: \"%s\" is left for %d s (CTRL-EVENT-SSID-TEMP-DISABLED auth_failures=%u reason=%s)\n",
 		  s, dur, (UINT)n, why);
 }
 #endif
@@ -3381,7 +3678,7 @@ LOCAL INT choose( TSWIFI_BSS *out )
 	}
 	if ( why != NULL ) {
 		ssid_str(nets[want_net].ssid, nets[want_net].ssid_len, s);
-		tm_printf((UB *)"wifi: \"%s\" was asked for, but it is saved as %s and %s\n", s, saved_name(nets[want_net].sec),
+		DLOG(WIFI, (UB *)"wifi: \"%s\" was asked for, but it is saved as %s and %s\n", s, saved_name(nets[want_net].sec),
 			  ( why[0] == 'n' ) ? "the card has no SAE (WPA3-Personal)" : "the access point offers no security in common");
 		reason = why;
 		want_net = -1;
@@ -3408,14 +3705,14 @@ LOCAL void take_cmd( void )
 		Kfree(c);
 		return;
 	}
-	tm_printf((UB *)"wifi: asked: %s\n", c);
+	DLOG(WIFI, (UB *)"wifi: asked: %s\n", c);
 	if ( knl_strcmp(c, "SCAN") == 0 ) {
 		if ( ws == WS_IDLE || ws == WS_CONNECTED ) {
 			if ( ws == WS_IDLE ) scan_start();
 #ifdef WIFI_OBSD
 			else if ( rump_tswifi_scan() == 0 ) scan_asked = TRUE;	/* a background scan, the network kept */
 #else
-			else tm_putstring((UB *)"wifi: no scan while a network is joined\n");
+			else DLOG(WIFI, (UB *)"wifi: no scan while a network is joined\n");
 #endif
 		}
 #ifdef X64
@@ -3451,7 +3748,7 @@ LOCAL void take_cmd( void )
 		for ( i = 0; c[i] != '\0' && c[i] != ' '; i++ ) ;
 		if ( c[i] == ' ' && ( n = unhex(c + i + 1, ssid, 32) ) > 0 ) {
 			want_net = net_find(ssid, n, &who);	/* the writer's own */
-			if ( want_net < 0 ) tm_putstring((UB *)"wifi: that network is not saved by the user\n");
+			if ( want_net < 0 ) DLOG(WIFI, (UB *)"wifi: that network is not saved by the user\n");
 			/* a network asked for by name is no longer left, its failures forgotten (wpa_supplicant_select_network) */
 			net_clear_temp_disabled(want_net, TRUE);
 		}
@@ -3460,7 +3757,7 @@ LOCAL void take_cmd( void )
 			nets[i].fails = 0;
 		}
 		if ( ws == WS_CONNECTED && want_net >= 0 && want_net == cur_net ) {
-			tm_putstring((UB *)"wifi: that network is joined already\n");
+			DLOG(WIFI, (UB *)"wifi: that network is joined already\n");
 			want_net = -1;
 		}
 		if ( ws >= WS_JOINING && want_net >= 0 && want_net != cur_net ) fail("asked");
@@ -3480,7 +3777,7 @@ LOCAL void shake_begin( UD t )
 	knl_wpa_assoc(cur_bss.bssid);
 	if ( eapol_pending ) {
 		eapol_pending = FALSE;
-		tm_putstring((UB *)"wifi: the EAPOL-Key kept is given to the handshake\n");
+		DLOG(WIFI, (UB *)"wifi: the EAPOL-Key kept is given to the handshake\n");
 		knl_wpa_rx(eapol_pend.f + 6, eapol_pend.f + 14, eapol_pend.len - 14);
 	}
 }
@@ -3502,14 +3799,14 @@ LOCAL void take_eapol( void )
 		if ( !got ) break;
 		if ( cur_fw ) {
 			/* the card's supplicant makes this network's handshakes: none is the host's */
-			tm_putstring((UB *)"wifi: EAPOL-Key in, not taken: the card's supplicant makes the handshakes\n");
+			DLOG(WIFI, (UB *)"wifi: EAPOL-Key in, not taken: the card's supplicant makes the handshakes\n");
 			continue;
 		}
 		if ( ws == WS_JOINING ) {
 			/* the first message can come before the association is seen */
 			(void)rump_tswifi_status(&st);
 			if ( st.state == S_RUN ) {
-				tm_putstring((UB *)"wifi: associated\n");
+				DLOG(WIFI, (UB *)"wifi: associated\n");
 				shake_begin(now_ms());
 			} else if ( same_bytes(s.f + 6, cur_bss.bssid, 6) ) {
 				/*
@@ -3520,14 +3817,14 @@ LOCAL void take_eapol( void )
 				 */
 				eapol_pend = s;
 				eapol_pending = TRUE;
-				tm_putstring((UB *)"wifi: EAPOL-Key kept until the association is seen\n");
+				DLOG(WIFI, (UB *)"wifi: EAPOL-Key kept until the association is seen\n");
 			}
 		}
 		{
 			UD	rc;
 			CONST char *m = eapol_msg(s.f + 14, s.len - 14, &rc);
 
-			tm_printf((UB *)"wifi: EAPOL-Key in: %s, %d bytes, replay %ld, from %02x:%02x:%02x:%02x:%02x:%02x%s\n",
+			DLOG(WIFI, (UB *)"wifi: EAPOL-Key in: %s, %d bytes, replay %ld, from %02x:%02x:%02x:%02x:%02x:%02x%s\n",
 				  m, s.len - 14, (D)rc, s.f[6], s.f[7], s.f[8], s.f[9], s.f[10], s.f[11],
 				  ( ws != WS_HANDSHAKE && ws != WS_CONNECTED ) ? " (not taken: no association yet)" : "");
 		}
@@ -3539,7 +3836,7 @@ LOCAL void take_eapol( void )
 /* A network joined: told, and the adapters' manager sees it (link_gen) */
 LOCAL void now_connected( CONST char *how )
 {
-	tm_putstring((CONST UB *)how);
+	DLOG(WIFI, (UB *)"%s", how);
 	ws = WS_CONNECTED;
 	want_net = -1;
 	if ( cur_net >= 0 && cur_net < nnet ) nets[cur_net].fails = 0;
@@ -3547,7 +3844,7 @@ LOCAL void now_connected( CONST char *how )
 	t_link = now_ms() - LINK_SAY_MS + 10000;	/* the first told 10 s after: are frames going and coming */
 	said_out = said_in = 0;
 	link_gen++;
-	rump_tswifi_debug(0, DBG_RUN);
+	W_DEBUG(0, DBG_RUN);
 	if ( knl_bootlog_soon != NULL ) knl_bootlog_soon();
 }
 
@@ -3568,11 +3865,16 @@ LOCAL void card_restart( UD t, BOOL down )
 	if ( t_restart != 0 && t - t_restart < gap[( restarts < 4 ) ? restarts : 4] ) return;
 	restarts++;
 	t_restart = t;
-	tm_printf((UB *)"wifi: the card stopped (%s): it is started again (%d)\n",
+	DLOG(WIFI, (UB *)"wifi: the card stopped (%s): it is started again (%d)\n",
 		  down ? "the driver took its interface down" : "its interface is up but it does not run", restarts);
 #ifdef X64
 	if ( restarts == 1 ) knl_wifi_irq_say("the card stopped");
 #endif
+	if ( restarts == 2 ) {		/* started again once, and it stopped again */
+		knl_sys_note(SN_ERROR, "wifi.stopped", NULL, wobj ? &wuuid : NULL, "Ｗｉ－Ｆｉのカードが止まりました",
+			     "カードのファームウェアかカードが止まったため、起動し直しています。\n"
+			     "Ｗｉ－Ｆｉが使えないままのときは、コンピュータを再起動してください。");
+	}
 	if ( knl_bootlog_soon != NULL ) knl_bootlog_soon();
 	if ( ws >= WS_JOINING ) reason = "lost";
 	knl_wpa_disassoc();
@@ -3582,8 +3884,8 @@ LOCAL void card_restart( UD t, BOOL down )
 	scan_again = TRUE;			/* a scan once it is up, saved networks or none */
 	(void)rump_tsnet_ifup(W_IF, 0);
 	er = rump_tsnet_ifup(W_IF, 1);
-	tm_printf((UB *)"wifi: %s up again (%d)\n", W_IF, er);
-	rump_tswifi_debug(1, DBG_RUN);
+	DLOG(WIFI, (UB *)"wifi: %s up again (%d)\n", W_IF, er);
+	W_DEBUG(1, DBG_RUN);
 	ws = WS_IDLE;
 	t_state = t;
 	t_scan = 0;
@@ -3605,7 +3907,7 @@ LOCAL void step( void )
 	(void)rump_tswifi_status(&st);
 	if ( st.state != last_s && ws >= WS_JOINING ) {
 		if ( st.state >= S_INIT && st.state <= S_RUN ) {
-			tm_printf((UB *)"wifi: net80211: %s\n", sname[st.state]);
+			DLOG(WIFI, (UB *)"wifi: net80211: %s\n", sname[st.state]);
 		}
 	}
 	last_s = st.state;
@@ -3635,13 +3937,13 @@ LOCAL void step( void )
 				scan_wait = FALSE;
 			} else if ( t - t_state > SCAN_WAIT_MS ) {
 				scan_wait = FALSE;
-				tm_putstring((UB *)"wifi: no scan after the card started again: one begun\n");
+				DLOG(WIFI, (UB *)"wifi: no scan after the card started again: one begun\n");
 				scan_start();
 			}
 			break;
 		}
 		if ( !st.scanning || t - t_state > SCAN_MS ) {
-			if ( st.scanning ) tm_putstring((UB *)"wifi: the scan did not end; taking what it found\n");
+			if ( st.scanning ) DLOG(WIFI, (UB *)"wifi: the scan did not end; taking what it found\n");
 			ws = WS_IDLE;
 			t_state = t;
 			scan_take(!st.scanning, nscans < 4);	/* one that did not end looked at only some channels */
@@ -3650,7 +3952,7 @@ LOCAL void step( void )
 				want_miss = 0;
 				if ( !join(k, &b) ) fail(( reason != NULL ) ? reason : "refused");
 			} else if ( want_net >= 0 && ++want_miss >= WANT_SCANS ) {
-				tm_putstring((UB *)"wifi: the network asked for was not found\n");
+				DLOG(WIFI, (UB *)"wifi: the network asked for was not found\n");
 				reason = "notfound";
 				want_net = -1;
 				want_miss = 0;
@@ -3667,13 +3969,13 @@ LOCAL void step( void )
 	case WS_JOINING:
 		if ( st.state == S_RUN ) {
 			if ( cur_wpa2 ) {
-				tm_putstring((UB *)"wifi: associated; the 4-way handshake begins\n");
+				DLOG(WIFI, (UB *)"wifi: associated; the 4-way handshake begins\n");
 				shake_begin(t);
 			} else {
 				now_connected("wifi: associated; no security: connected\n");
 			}
 		} else if ( t - t_state > JOIN_MS ) {
-			tm_printf((UB *)"wifi: no association in %d s (net80211 %s)\n", JOIN_MS / 1000,
+			DLOG(WIFI, (UB *)"wifi: no association in %d s (net80211 %s)\n", JOIN_MS / 1000,
 				  ( st.state >= 0 && st.state <= 4 ) ? sname[st.state] : "?");
 			fail("timeout");
 		}
@@ -3695,7 +3997,7 @@ LOCAL void step( void )
 			}
 			if ( st.state != S_RUN || t - t_state > SHAKE_MS ) {
 				(void)rump_tswifi_fw_link(&fl);
-				tm_printf((UB *)"wifi: the card's supplicant did not end the handshakes"
+				DLOG(WIFI, (UB *)"wifi: the card's supplicant did not end the handshakes"
 					  " (its state %d, %s; a wrong passphrase?)\n", fl.sup_status,
 					  ( st.state != S_RUN ) ? "the association was lost" : "the time ran out");
 				fail("password");
@@ -3703,10 +4005,10 @@ LOCAL void step( void )
 		} else if ( knl_wpa_state() == WPAG_DONE ) {
 			now_connected("wifi: the 4-way and group key handshakes are done: connected\n");
 		} else if ( st.state != S_RUN ) {
-			tm_putstring((UB *)"wifi: the association was lost during the handshake\n");
+			DLOG(WIFI, (UB *)"wifi: the association was lost during the handshake\n");
 			fail("password");
 		} else if ( t - t_state > SHAKE_MS ) {
-			tm_printf((UB *)"wifi: the handshake did not end in %d s (a wrong passphrase?)\n", SHAKE_MS / 1000);
+			DLOG(WIFI, (UB *)"wifi: the handshake did not end in %d s (a wrong passphrase?)\n", SHAKE_MS / 1000);
 			fail("password");
 		}
 		break;
@@ -3720,7 +4022,7 @@ LOCAL void step( void )
 			 * SSID as well). net80211 may be left in AUTH, ASSOC or
 			 * SCAN: the scan puts it back to INIT first.
 			 */
-			tm_printf((UB *)"wifi: the network was lost (net80211 %s): looked for again\n",
+			DLOG(WIFI, (UB *)"wifi: the network was lost (net80211 %s): looked for again\n",
 				  ( st.state >= 0 && st.state <= 4 ) ? sname[st.state] : "?");
 			if ( knl_bootlog_soon != NULL ) knl_bootlog_soon();
 			knl_wpa_disassoc();
@@ -3745,7 +4047,7 @@ LOCAL void step( void )
 			fw_lk_kbps = fl.tx_kbps;
 			fw_lk_gen = link_gen;
 			if ( !same_bytes(fl.bssid, zero, 6) && !same_bytes(fl.bssid, cur_bss.bssid, 6) ) {
-				tm_printf((UB *)"wifi: roam: %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x,"
+				DLOG(WIFI, (UB *)"wifi: roam: %02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x,"
 					  " %d dBm, %d MHz\n",
 					  cur_bss.bssid[0], cur_bss.bssid[1], cur_bss.bssid[2], cur_bss.bssid[3],
 					  cur_bss.bssid[4], cur_bss.bssid[5], fl.bssid[0], fl.bssid[1], fl.bssid[2],
@@ -3757,7 +4059,7 @@ LOCAL void step( void )
 			if ( t - t_link >= LINK_SAY_MS ) {
 				/* the link, for the records: the signal, the rates and the frames */
 				t_link = t;
-				tm_printf((UB *)"wifi: link: %d dBm, %d Mb/s (received %d Mb/s, %s), %d MHz, keys %s,"
+				DLOG(WIFI, (UB *)"wifi: link: %d dBm, %d Mb/s (received %d Mb/s, %s), %d MHz, keys %s,"
 					  " roams %d, sent %ld, received %ld, dropped %ld\n",
 					  fl.rssi, fl.tx_kbps / 1000, fl.rx_kbps / 1000,
 					  ( fl.mode == 2 ) ? "802.11ac" : ( fl.mode == 1 ) ? "802.11n" : "802.11a/b/g",
@@ -3767,7 +4069,7 @@ LOCAL void step( void )
 		} else if ( t - t_link >= LINK_SAY_MS ) {
 			/* the link, for the records: the signal, the rate chosen, and the frames */
 			t_link = t;
-			tm_printf((UB *)"wifi: link: %d dBm, %d Mb/s, %d MHz, sent %ld (refused %ld), received %ld, dropped %ld;"
+			DLOG(WIFI, (UB *)"wifi: link: %d dBm, %d Mb/s, %d MHz, sent %ld (refused %ld), received %ld, dropped %ld;"
 				  " the stack's card %d (%d is the Wi-Fi)\n",
 				  dbm(st.rssi), st.rate / 2, st.freq, (D)n_sent, (D)n_send_err, (D)n_recv, (D)n_drop,
 				  knl_netsel_card(), NETSEL_WIFI);
@@ -3776,7 +4078,7 @@ LOCAL void step( void )
 				TSWIFI_FWLINK	fl;
 
 				if ( rump_tswifi_fw_link(&fl) == 0 ) {
-					tm_printf((UB *)"wifi: link as the card has it: %d Mb/s sent, %d Mb/s received, %s,"
+					DLOG(WIFI, (UB *)"wifi: link as the card has it: %d Mb/s sent, %d Mb/s received, %s,"
 						  " power saving %s\n", fl.tx_kbps / 1000, fl.rx_kbps / 1000,
 						  ( fl.mode == 2 ) ? "802.11ac" : ( fl.mode == 1 ) ? "802.11n" : "802.11a/b/g",
 						  ( fl.pm == 0 ) ? "off" : ( fl.pm == 1 ) ? "PS-Poll" : ( fl.pm == 2 ) ? "fast" : "not told");
@@ -3787,7 +4089,7 @@ LOCAL void step( void )
 
 				knl_memset(v, 0, sizeof(v));
 				(void)rump_tswifi_stats(v, 18);
-				tm_printf((UB *)"wifi: link: %s gave %u frames (%u bad), took %u (%u refused); net80211: CCMP %u,"
+				DLOG(WIFI, (UB *)"wifi: link: %s gave %u frames (%u bad), took %u (%u refused); net80211: CCMP %u,"
 					  " MIC failures %u, replays %u, bad form %u, of a key index with no key %u, unencrypted dropped %u,"
 					  " decryption failed %u, decapsulation failed %u, sent with no key %u, other BSS %u,"
 					  " duplicates %u, not associated %u, port not open %u (the port %s)\n",
@@ -3834,11 +4136,11 @@ LOCAL void w_task( INT stacd, void *exinf )
 	if ( knl_obdev_add((CONST UB *)"wlan0", NULL, &w_ops, NULL, &wuuid) >= E_OK ) wobj = TRUE;
 	state_refresh();
 #ifdef X64
-	tm_printf((UB *)"wifi: starting the card %04x:%04x at %d:%d.%d (iwm, iwx, mwx or athx by its PCI ID, firmware from the system volume)\n",
+	DLOG(WIFI, (UB *)"wifi: starting the card %04x:%04x at %d:%d.%d (iwm, iwx, mwx or athx by its PCI ID, firmware from the system volume)\n",
 		  wdev.vendor, wdev.device, wdev.bus, wdev.dev, wdev.fn);
 	er = rump_tswifi_start(wmac);
 #else
-	tm_printf((UB *)"wifi: starting the chip on the SDIO host (bwfm, firmware from the system volume)\n");
+	DLOG(WIFI, (UB *)"wifi: starting the chip on the SDIO host (bwfm, firmware from the system volume)\n");
 	er = rump_tswifi_start(wmac);
 #ifndef WIFI_OBSD
 	for ( n_try = 0; er == 6 && n_try < W_TAKE_TRIES && !knl_wifi5_no_firmware(); n_try++ ) {	/* ENXIO: not found yet */
@@ -3848,6 +4150,9 @@ LOCAL void w_task( INT stacd, void *exinf )
 #endif
 	if ( knl_wifi5_no_firmware() ) {
 		/* a chip the system has no firmware for: as a machine without the card, to the programs too */
+		knl_sys_note(SN_ERROR, "wifi.nofw", NULL, NULL, "Ｗｉ－Ｆｉを使えません",
+			     "このコンピュータのＷｉ－Ｆｉのチップに合うファームウェアがシステムにないため、Ｗｉ－Ｆｉを使えません。\n"
+			     "有線ＬＡＮかＵＳＢのＷｉ－Ｆｉアダプタを使ってください。");
 		present = FALSE;
 		ws = WS_OFF;
 		if ( wobj ) {
@@ -3858,7 +4163,10 @@ LOCAL void w_task( INT stacd, void *exinf )
 	}
 #endif
 	if ( er != 0 ) {
-		tm_printf((UB *)"wifi: the card did not start (%d): no firmware, or the card did not answer\n", er);
+		DLOG(WIFI, (UB *)"wifi: the card did not start (%d): no firmware, or the card did not answer\n", er);
+		knl_sys_note(SN_ERROR, "wifi.start", NULL, wobj ? &wuuid : NULL, "Ｗｉ－Ｆｉのカードが起動しません",
+			     "ファームウェアを読めないか、カードが応答しないため、Ｗｉ－Ｆｉを使えません。\n"
+			     "コンピュータを再起動してください。");
 #ifdef X64
 		knl_wifi_irq_say("the card did not start");
 #endif
@@ -3868,15 +4176,15 @@ LOCAL void w_task( INT stacd, void *exinf )
 		wmac_known = TRUE;
 	}
 	ready = TRUE;
-	tm_printf((UB *)"wifi: %s ready, address %02x:%02x:%02x:%02x:%02x:%02x\n",
+	DLOG(WIFI, (UB *)"wifi: %s ready, address %02x:%02x:%02x:%02x:%02x:%02x\n",
 		  W_IF, wmac[0], wmac[1], wmac[2], wmac[3], wmac[4], wmac[5]);
-	rump_tswifi_debug(1, DBG_RUN);
+	W_DEBUG(1, DBG_RUN);
 	(void)rump_tsnet_ip6on(W_IF, 0);	/* the card's interface carries no address: neta0 does */
 	er = rump_tsnet_ifup(W_IF, 1);
-	tm_printf((UB *)"wifi: %s up (%d): the runtime firmware loaded\n", W_IF, er);
+	DLOG(WIFI, (UB *)"wifi: %s up (%d): the runtime firmware loaded\n", W_IF, er);
 	if ( er == 0 && rump_tswifi_fw_caps != NULL ) {
 		fw_caps = rump_tswifi_fw_caps();
-		tm_printf((UB *)"wifi: the card's firmware: its own supplicant %s, SAE %s, PMF %s\n",
+		DLOG(WIFI, (UB *)"wifi: the card's firmware: its own supplicant %s, SAE %s, PMF %s\n",
 			  ( fw_caps & FW_IDSUP ) ? "yes" : "no", ( fw_caps & FW_SAE ) ? "yes" : "no",
 			  ( fw_caps & FW_MFP ) ? "yes" : "no");
 	}
@@ -3889,7 +4197,9 @@ LOCAL void w_task( INT stacd, void *exinf )
 	if ( er == 0 ) scan_start();
 
 	conf_take();
+	if ( !ses_hooked ) ses_hooked = (BOOL)( knl_ses_hook(wifi_ses) >= E_OK );	/* once, a manager started again too */
 	cur_user = *session_user();
+	ses_seen = __atomic_load_n(&ses_gen, __ATOMIC_ACQUIRE);
 	w_serving = TRUE;
 	t_conf = now_ms();
 
@@ -3902,14 +4212,14 @@ LOCAL void w_task( INT stacd, void *exinf )
 		 * from being taken off
 		 */
 		if ( now_ms() - t_conf >= CONF_POLL_MS && ( t_conf = now_ms(), conf_changed() ) ) {
-			tm_putstring((UB *)"wifi: the settings were written\n");
+			DLOG(WIFI, (UB *)"wifi: the settings were written\n");
 			conf_take();
 			held = FALSE;
 			for ( er = 0; er < nnet; er++ ) nets[er].failed_at = 0;
 			if ( ws >= WS_JOINING && ( cur_net < 0 || cur_net >= nnet ) ) {
 				fail("asked");
 			} else if ( ws >= WS_JOINING && !wifi_on ) {
-				tm_putstring((UB *)"wifi: the settings say off: the network is left\n");
+				DLOG(WIFI, (UB *)"wifi: the settings say off: the network is left\n");
 				fail("asked");
 			}
 			if ( ws == WS_IDLE ) t_scan = 0;
@@ -3925,7 +4235,7 @@ LOCAL void w_task( INT stacd, void *exinf )
 		step();
 		bss_tick();
 		if ( ws != was ) {
-			tm_printf((UB *)"wifi: %s -> %s\n", ws_name[was], ws_name[ws]);
+			DLOG(WIFI, (UB *)"wifi: %s -> %s\n", ws_name[was], ws_name[ws]);
 			was = ws;
 		}
 		state_refresh();
@@ -3965,7 +4275,7 @@ EXPORT void knl_wifi_start( void )
 	knl_wifisim_ap_start();		/* the simulator's access point, on the simulated air */
 #endif
 	if ( !req_make() ) {
-		tm_putstring((UB *)"wifi: no room for the manager\n");
+		DLOG(WIFI, (UB *)"wifi: no room for the manager\n");
 		return;
 	}
 	cm.exinf = NULL;
@@ -3983,7 +4293,7 @@ EXPORT void knl_wifi_start( void )
 	InitSpinLock(&rx_lock);
 	eq = (RXSLOT *)Kmalloc(sizeof(RXSLOT) * EQ_SLOTS);
 	if ( wmtx <= 0 || wflg <= 0 || rx_sem <= 0 || eq == NULL ) {
-		tm_putstring((UB *)"wifi: no room for the manager\n");
+		DLOG(WIFI, (UB *)"wifi: no room for the manager\n");
 		return;
 	}
 	rx_ring = (RXSLOT *)Kmalloc(sizeof(RXSLOT) * RX_SLOTS);
@@ -4055,7 +4365,7 @@ LOCAL void w_test_task( INT stacd, void *exinf )
 	conf_take();
 	w_serving = TRUE;
 	state_refresh();
-	tm_putstring((UB *)"wifi: test card ready\n");
+	DLOG(WIFI, (UB *)"wifi: test card ready\n");
 	for ( ;; ) {
 		(void)tk_wai_flg(wflg, F_REQ | F_CMD, TWF_ORW | TWF_BITCLR, &ptn, TMO_FEVR);
 		take_req();
@@ -4073,12 +4383,12 @@ LOCAL void w_test_task( INT stacd, void *exinf )
 			n = ( c[i] == ' ' ) ? unhex(c + i + 1, ssid, 32) : -1;
 			k = ( n > 0 ) ? net_find(ssid, n, &who) : -1;
 			if ( k < 0 ) {
-				tm_putstring((UB *)"wifi: test: that network is not saved by the user\n");
+				DLOG(WIFI, (UB *)"wifi: test: that network is not saved by the user\n");
 			} else {
 				INT	sec = nets[k].sec;
 
 				ssid_str(nets[k].ssid, nets[k].ssid_len, s);
-				tm_printf((UB *)"wifi: test: joining \"%s\", %s%s%s\n", s,
+				DLOG(WIFI, (UB *)"wifi: test: joining \"%s\", %s%s%s\n", s,
 					  ( sec == 0 ) ? "no security" : !SEC_PSK(sec) ? ""
 					  : nets[k].keyed ? "with the saved key" : "with no key",
 					  ( sec == WPAG_SAVED_WPA2WPA3 ) ? ", " : "",
@@ -4086,7 +4396,7 @@ LOCAL void w_test_task( INT stacd, void *exinf )
 					  : "by SAE with no password");
 			}
 		} else if ( c[0] != '\0' ) {
-			tm_printf((UB *)"wifi: test: asked: %s\n", c);
+			DLOG(WIFI, (UB *)"wifi: test: asked: %s\n", c);
 		}
 		Kfree(c);
 		state_refresh();

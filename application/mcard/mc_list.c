@@ -77,8 +77,13 @@ static INT cut_to( CONST UB *s, INT px, INT width, UB *out, INT max )
 {
 	INT	n;
 
-	snprintf((char *)out, (size_t)max, "%s", (CONST char *)s);
-	n = (INT)strlen((char *)out);
+	n = (INT)strlen((CONST char *)s);
+	if ( n > max - 1 ) {
+		/* what the room holds, at a whole letter */
+		for ( n = max - 1; n > 0 && ( s[n] & 0xC0 ) == 0x80; n-- ) ;
+	}
+	memcpy(out, s, (size_t)n);
+	out[n] = 0;
 	while ( n > 0 && dp_text_width(out, px) > width ) {
 		do {
 			n--;
@@ -88,9 +93,16 @@ static INT cut_to( CONST UB *s, INT px, INT width, UB *out, INT max )
 	return n;
 }
 
+/*
+ * The bytes a cell of the list can show: a column is at most
+ * MC_WIDTH_MAX letters of full width wide, and a letter is a quarter of
+ * one at the least, of four bytes at the most
+ */
+#define CELL_ROOM	( MC_WIDTH_MAX * 4 * 4 + 16 )
+
 static void cell( INT x, INT y, INT w, CONST UB *v, BOOL right, UW ink )
 {
-	UB	s[MC_VALUE_MAX + 8];
+	UB	s[CELL_ROOM];
 	INT	px = list_px(), tw;
 
 	if ( right ) {
@@ -130,7 +142,7 @@ static void bars( void )
 void list_paint( void )
 {
 	INT	n, pos, i, k, x, y, px = list_px(), top;
-	UB	v[MC_VALUE_MAX + 8];
+	UB	v[CELL_ROOM];		/* what a cell shows of a value, cut at a whole letter */
 
 	if ( !g_lw.open || g_lw.gid < 0 ) return;
 	n = mc_count(&g_db);

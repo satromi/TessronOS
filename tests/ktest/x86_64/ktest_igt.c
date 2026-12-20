@@ -12,7 +12,7 @@
  *	What of the driver of Intel's render and copy engines
  *	(device/gpu/intel) and of the shared global GTT
  *	(kernel/sysdepend/x64/igt_ggtt.c) does not need the device, on a
- *	machine without it (docs/tessronos/13-gpu.md 13.11.8):
+ *	machine without it (docs/design/13-gpu.md 13.11.8):
  *
  *	  igt_ggtt	ranges of the global GTT over a table in memory: what
  *			the firmware left, taken as it is; mappable and not;
@@ -770,6 +770,13 @@ LOCAL void test_igt_rcmd( void )
 
 LOCAL UB	*rp_back, *rp_ground, *rp_pix[3];
 
+/* Where the plan is told each radius's cover is: an address of its own for each */
+LOCAL UD rp_cov( void *ctx, INT rad )
+{
+	(void)ctx;
+	return 0x40000000ULL + (UD)rad * 0x1000;
+}
+
 LOCAL UD rp_gpu( void *ctx, CONST void *p, UD len )
 {
 	UD	size = (UD)RP_PITCH * RP_H;
@@ -902,7 +909,8 @@ LOCAL void test_igt_rplan( void )
 	env.gpu = rp_gpu;
 	env.t1 = RP_T1;
 	env.t2 = RP_T2;
-	for ( k = 0; k <= CP_ROUND_MAX; k++ ) env.cov[k] = 0x40000000ULL + (UD)k * 0x1000;
+	env.cov0 = 0x40000000ULL;
+	env.cov = rp_cov;
 	knl_memset(cnt, 0, sizeof(cnt));
 
 	rp_scene(&all, w, 0, rd, &env, cnt);

@@ -10,7 +10,7 @@
 /*
  *	igt_gen.c (x64 PC)
  *	Which Intel graphics a PCI device identifier names, from the 11th
- *	generation of the graphics on (docs/tessronos/13-gpu.md 13.11.16).
+ *	generation of the graphics on (docs/design/13-gpu.md 13.11.16).
  *	Only a table: nothing here reaches the device. The 9th generation is
  *	not in it (igt_ggtt.c knows those identifiers), so a machine of that
  *	generation finds nothing here and goes its way as before.

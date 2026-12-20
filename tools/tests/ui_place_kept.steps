@@ -1,4 +1,4 @@
-# A window's kept place with the main screen away from the view's corner (docs/tessronos 10.4.8), for
+# A window's kept place with the main screen away from the view's corner (docs/design 10.4.8), for
 # tools/ui_run.py with UI_SCREENS=2: the second display put left of the main one on システム環境設定's
 # 画面サイズ page (as ui_screens_left.steps does), then a figure made with its window kept 100,60 from
 # the main screen's corner and opened with 仮身一覧. The desktop keeps the place from the main screen's

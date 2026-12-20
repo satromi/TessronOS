@@ -38,6 +38,8 @@
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* the panels of the data box */
 #define PN_SET		1		/* 画面印刷／画面保存 */
@@ -90,7 +92,7 @@ static void say( const char *fmt, ... )
 	va_start(ap, fmt);
 	vsnprintf(s, sizeof(s), fmt, ap);
 	va_end(ap);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* The words of the next request and the last answer, as long as they are (dtask.h) */

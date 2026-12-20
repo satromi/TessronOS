@@ -40,6 +40,8 @@
 #include <ts/sysdef.h>
 #include "cu_eng.h"
 #include "cu_cases.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 #define PN_STD		1
@@ -79,7 +81,7 @@ LOCAL void say( CONST char *fmt, ... )
 	va_start(ap, fmt);
 	vsnprintf(s, sizeof(s), fmt, ap);
 	va_end(ap);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* ---------------------------------------------------------------- the display */
@@ -248,8 +250,8 @@ LOCAL void paste( void )
 	BOOL	ok = FALSE;
 	char	s[64];
 
-	for ( i = 0; i < TR_REC_MAX && !ok; i++ ) {
-		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) break;
+	for ( i = 0; !ok; i++ ) {
+		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) break;	/* past the last record of the set */
 		if ( ( inf.kind != TR_TAD && inf.kind != TR_REC ) || inf.size <= 0 || inf.size > PASTE_MAX ) continue;
 		b = malloc((size_t)inf.size + 1);
 		if ( b == NULL ) break;
@@ -274,10 +276,18 @@ LOCAL void paste( void )
 
 LOCAL ER open_win( INT x, INT y )
 {
-	ER	er = ui_open(&ui, SYSDEF_BOX_CALCU, eng.sci ? PN_SCI : PN_STD, x, y);
+	ER	er;
 
+	ui_attr(UI_ATTR_HIDDEN);	/* made hidden, its panel set, and shown once (ui_reveal) */
+	er = ui_open(&ui, SYSDEF_BOX_CALCU, eng.sci ? PN_SCI : PN_STD, x, y);
 	if ( er < E_OK ) return er;
 	g_gid = wm_obj_gid(ui.kw);
+	/*
+	 * The strip lies on the panel's ground, which the window manager
+	 * paints when the window is shown (the panel of a hidden window is
+	 * drawn once, then): drawn before that, it would be painted over
+	 */
+	ui_reveal(&ui);
 	draw();
 	return E_OK;
 }
@@ -299,7 +309,7 @@ LOCAL void mode( BOOL sci )
 	cu_mode(&eng, sci);
 	g_note[0] = 0;
 	if ( open_win(x, y) < E_OK ) {
-		tm_putstring((CONST UB *)"calculator: no window\n");
+		DLOG(APP, (CONST UB *)"calculator: no window\n");
 		closing = TRUE;
 		return;
 	}
@@ -403,7 +413,7 @@ int main( void )
 	cu_init(&eng, FALSE, cu_fn);
 	ui_icon(SYSDEF_PROG_CALCU);
 	if ( open_win(wm_new_x(WIN_X), wm_new_y(WIN_Y)) < E_OK ) {
-		tm_putstring((CONST UB *)"calculator: no window\n");
+		DLOG(APP, (CONST UB *)"calculator: no window\n");
 		return 1;
 	}
 	say("calculator: ready\n");
@@ -430,6 +440,6 @@ int main( void )
 		}
 	}
 	ui_close(&ui);
-	tm_putstring((CONST UB *)"calculator: closed\n");
+	DLOG(APP, (CONST UB *)"calculator: closed\n");
 	return 0;
 }

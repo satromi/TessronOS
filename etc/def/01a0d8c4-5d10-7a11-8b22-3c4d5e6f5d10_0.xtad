@@ -1,0 +1,7 @@
+<tad version="1.0" encoding="UTF-8" filename="イメージ書込み">
+<document>
+<p>イメージ書込み</p>
+<p>ディスクのイメージ(sd.imgなどを取り込んだ実身)を、挿したUSBのディスク(USBメモリ、USBのSSD、カードリーダ)やSDカードの全体に書き込む小物。書く前に媒体の名前、大きさ、いまある区画を示して確かめ、書いたあとに読み返してSHA-256で照合する。イメージは仮身をウインドウに置くか、イメージの仮身の〈実行〉から開いて選ぶ。システムが動いているディスクと内蔵のディスクは選べず、ボリュームを接続している媒体は外してから書く。書き込みには管理者の権限が要る。プロセスで動くプログラム(media-writer)。媒体を調べて書くのはカーネルで、デスクトップに頼む。</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-5d13-7a14-8b25-3c4d5e6f5d13" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
+</document>
+</tad>

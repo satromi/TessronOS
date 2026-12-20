@@ -2,5 +2,6 @@
 <document>
 <p>音量ミキサー</p>
 <p>サウンドデバイスの全体の音量(左と右)と消音、いまサウンドデバイスを使っているプログラムごとの音量と消音を見て変える小物。変えた値はすぐに音に効き、次の起動にも残る。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-5440-7e80-889e-31ba25f9f3cf" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

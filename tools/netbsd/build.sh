@@ -26,7 +26,7 @@
 # the interface component's. if_arp.c (the probing of an IPv4 address
 # before it is used, 9.3.1) and, with the Wi-Fi, bwfm.c are compiled
 # from a copy with the patches of tools/netbsd/patches applied
-# (patched_copy below; docs/tessronos/09-network.md 9.6).
+# (patched_copy below; docs/design/09-network.md 9.6).
 #
 # With WIFI=1 (the Raspberry Pi 5) the object also holds the Wi-Fi: the
 # device faction of the rump kernel (librumpdev), NetBSD's SD/SDIO layer
@@ -69,7 +69,7 @@ NB_SUB_URLS="${NB_SUB_URL:+$NB_SUB_URL }https://github.com/satromi/TessronOS/rel
 NB_SUB_SHA512=69df51784bc88696219af3a6793c780f1edc051a5c98bc8edabc88efa88766be63559dbc9eb20c8c7c9947f381530c188e8dc8835ac50ed43af2784517295ba4
 WIFI=${WIFI:-0}
 # WIFI_SIM=1 (with WIFI=1): the Wi-Fi simulator's two radios (rumpcomp/wifisim/tswifi_sim.c,
-# docs/tessronos/09-network.md 9.6.12) in the place of the card's driver and its bus: net80211,
+# docs/design/09-network.md 9.6.12) in the place of the card's driver and its bus: net80211,
 # the AES of its CCMP and TessronOS's component of the card (tswifi_if.c), with no driver
 WIFI_SIM=${WIFI_SIM:-0}
 # The whole set, kept where it was fetched to once (tools/x64/netbsd too)

@@ -152,22 +152,20 @@ LOCAL INT folded( CONST UB *s, INT n, UW *out, INT max )
 	return k;
 }
 
-#define FOLD_MAX	TC_LINE_MAX
-
 EXPORT BOOL tc_match( CONST UB *hay, CONST UB *needle )
 {
 	UW	*h, *w;
-	INT	nh, nw, i, k;
+	INT	nh, nw, i, k, lh = s_len(hay), lw = s_len(needle);
 	BOOL	found = FALSE;
 
-	if ( hay == NULL || needle == NULL ) return FALSE;
-	/* two folded fields are 4KB: from the heap, since this may run in a
-	   task of the kernel, whose stack is small */
-	h = (UW *)tc_alloc((INT)( sizeof(UW) * 2 * FOLD_MAX ));
+	if ( hay == NULL || needle == NULL || lw == 0 || lw > lh ) return FALSE;
+	/* both texts folded whole, a letter at least a byte: from the heap,
+	   since this may run in a task of the kernel, whose stack is small */
+	h = (UW *)tc_alloc((INT)sizeof(UW) * ( lh + lw ));
 	if ( h == NULL ) return FALSE;
-	w = h + FOLD_MAX;
-	nw = folded(needle, s_len(needle), w, FOLD_MAX);
-	nh = ( nw > 0 ) ? folded(hay, s_len(hay), h, FOLD_MAX) : 0;
+	w = h + lh;
+	nw = folded(needle, lw, w, lw);
+	nh = folded(hay, lh, h, lh);
 	for ( i = 0; nw > 0 && i + nw <= nh && !found; i++ ) {
 		for ( k = 0; k < nw && h[i + k] == w[k]; k++ ) ;
 		if ( k == nw ) found = TRUE;
@@ -226,8 +224,10 @@ LOCAL void hol_free( TCDB *db )
 
 	for ( i = 0; i < db->nhl; i++ ) tc_free(db->hl[i]);
 	tc_free(db->hl);
+	tc_free(db->r);
 	db->hl = NULL;
-	db->nhl = 0;
+	db->r = NULL;
+	db->nhl = db->hlmax = 0;
 	db->nr = 0;
 	db->week = 0;
 	db->jp = FALSE;
@@ -485,14 +485,16 @@ LOCAL BOOL rule_line( CONST UB *s, INT n, TCRULE *r )
 	return (BOOL)( i == n || s[i] == ' ' || s[i] == '\t' );
 }
 
-/* The rules read again from the lines */
-LOCAL void rules_read( TCDB *db )
+/* The rules read again from the lines, room for a date in each: E_NOMEM without it, and no dates */
+LOCAL ER rules_read( TCDB *db )
 {
 	INT	i;
 
 	db->week = 0;
 	db->nr = 0;
 	db->jp = FALSE;
+	tc_free(db->r);
+	db->r = ( db->nhl > 0 ) ? tc_alloc(db->nhl * (INT)sizeof(TCRULE)) : NULL;
 	for ( i = 0; i < db->nhl; i++ ) {
 		CONST UB	*s = db->hl[i];
 		INT		n = s_len(s), e, a = 0;
@@ -506,24 +508,26 @@ LOCAL void rules_read( TCDB *db )
 			db->jp = TRUE;
 		} else if ( w != 0 ) {
 			db->week |= w;
-		} else if ( db->nr < TC_RULE_MAX && rule_line(s, n, &db->r[db->nr]) ) {
+		} else if ( db->r != NULL && rule_line(s, n, &db->r[db->nr]) ) {
 			db->nr++;
 		}
 	}
+	return ( db->nhl > 0 && db->r == NULL ) ? E_NOMEM : E_OK;
 }
 
 LOCAL ER hol_add( TCDB *db, CONST UB *s, INT n )
 {
 	UB	**h;
-	INT	i;
+	INT	i, m;
 
-	if ( db->nhl >= TC_HOLLINE_MAX ) return E_LIMIT;
-	if ( ( db->nhl & 31 ) == 0 ) {
-		h = tc_alloc(( db->nhl + 32 ) * (INT)sizeof(UB *));
+	if ( db->nhl >= db->hlmax ) {
+		m = ( db->hlmax < 32 ) ? 32 : db->hlmax * 2;
+		h = tc_alloc(m * (INT)sizeof(UB *));
 		if ( h == NULL ) return E_NOMEM;
 		for ( i = 0; i < db->nhl; i++ ) h[i] = db->hl[i];
 		tc_free(db->hl);
 		db->hl = h;
+		db->hlmax = m;
 	}
 	db->hl[db->nhl] = s_dup(s, n);
 	if ( db->hl[db->nhl] == NULL ) return E_NOMEM;
@@ -540,7 +544,7 @@ EXPORT ER tc_set_holidays( TCDB *db, CONST UB *CONST *lines, INT n )
 	for ( i = 0; i < n && er >= E_OK; i++ ) {
 		if ( lines[i] != NULL && lines[i][0] != 0 ) er = hol_add(db, lines[i], s_len(lines[i]));
 	}
-	rules_read(db);
+	if ( rules_read(db) < E_OK && er >= E_OK ) er = E_NOMEM;
 	return er;
 }
 
@@ -1125,9 +1129,9 @@ EXPORT INT tc_find_addr( CONST TCDB *db, INT from, CONST UB *needle )
 
 /* The paragraph being read */
 typedef struct {
-	UB	s[TC_LINE_MAX * TC_NF];
-	INT	n;
-	BOOL	full;
+	UB	*s;			/* made twice as large as it fills */
+	INT	n, max;
+	BOOL	full;			/* memory ran out: some of it is not there */
 } TCPARA;
 
 typedef struct {
@@ -1140,9 +1144,20 @@ typedef struct {
 
 LOCAL void para_add( TCPARA *p, CONST UB *s, INT n )
 {
-	if ( p->n + n >= (INT)sizeof(p->s) ) {
-		p->full = TRUE;
-		return;
+	if ( p->n + n > p->max ) {
+		INT	m = ( p->max < 256 ) ? 256 : p->max * 2;
+		UB	*q;
+
+		while ( m < p->n + n ) m *= 2;
+		q = tc_alloc(m);
+		if ( q == NULL ) {
+			p->full = TRUE;
+			return;
+		}
+		b_copy(q, p->s, p->n);
+		tc_free(p->s);
+		p->s = q;
+		p->max = m;
 	}
 	b_copy(p->s + p->n, s, n);
 	p->n += n;
@@ -1153,9 +1168,11 @@ LOCAL void para_end( TCRD *r )
 {
 	TCPARA	*p = r->p;
 	INT	n = p->n;
+	BOOL	full = p->full;
 
 	p->n = 0;
 	p->full = FALSE;
+	if ( full && r->er >= E_OK ) r->er = E_NOMEM;
 	if ( n == 0 || r->er < E_OK ) return;
 	switch ( r->part ) {
 	case 0:
@@ -1317,7 +1334,8 @@ EXPORT ER tc_read( TCDB *db, CONST UB *x, INT n )
 	r.er = E_OK;
 	r.p = tc_alloc((INT)sizeof(TCPARA));
 	if ( r.p == NULL ) return E_NOMEM;
-	r.p->n = 0;
+	r.p->s = NULL;
+	r.p->n = r.p->max = 0;
 	r.p->full = FALSE;
 	while ( i < n && r.er >= E_OK ) {
 		if ( x[i] == '<' ) {
@@ -1382,10 +1400,11 @@ EXPORT ER tc_read( TCDB *db, CONST UB *x, INT n )
 		}
 		i++;
 	}
-	if ( r.p->n > 0 ) para_end(&r);
+	if ( r.p->n > 0 || r.p->full ) para_end(&r);
+	tc_free(r.p->s);
 	tc_free(r.p);
 	if ( r.er < E_OK ) return r.er;
-	rules_read(db);
+	if ( rules_read(db) < E_OK ) return E_NOMEM;
 	return addr_sort(db);
 }
 
@@ -1483,12 +1502,18 @@ LOCAL void paper_put( CONST TCDB *db, CTBUF *b )
 /* The tab format that begins each part: a tab stop every eight letters */
 #define TAB_FORMAT	"<tab-format R=\"0\" P=\"0\" left=\"0\" right=\"0\" indent=\"0\" ntabs=\"1\" tabs=\"112\"/>"
 
+/* A text written whole, XML-escaped */
+LOCAL void esc( CTBUF *b, CONST UB *s )
+{
+	if ( s != NULL ) ct_esc(b, s, s_len(s));
+}
+
 EXPORT ER tc_write( CONST TCDB *db, CTBUF *b, CONST UB *name )
 {
 	INT	i, f, last;
 
 	ct_put(b, "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"");
-	ct_esc(b, name, TC_LINE_MAX);
+	esc(b, name);
 	ct_put(b, "\">\n<document>\n");
 	paper_put(db, b);
 
@@ -1498,7 +1523,7 @@ EXPORT ER tc_write( CONST TCDB *db, CTBUF *b, CONST UB *name )
 		if ( i > 0 ) ct_put(b, "<p>");
 		day_put(b, db->p[i].day);
 		ct_put(b, "<tab/>");
-		ct_esc(b, db->p[i].text, TC_LINE_MAX);
+		esc(b, db->p[i].text);
 		ct_put(b, "</p>\n");
 	}
 	if ( db->np == 0 ) ct_put(b, "</p>\n");
@@ -1515,7 +1540,7 @@ EXPORT ER tc_write( CONST TCDB *db, CTBUF *b, CONST UB *name )
 		if ( last++ > 0 ) ct_put(b, "<p>");
 		for ( f = 0; f < TC_NF; f++ ) {
 			if ( f > 0 ) ct_put(b, "<tab/>");
-			if ( db->a[i]->f[f] != NULL ) ct_esc(b, db->a[i]->f[f], TC_LINE_MAX);
+			esc(b, db->a[i]->f[f]);
 		}
 		ct_put(b, "</p>\n");
 	}
@@ -1565,8 +1590,7 @@ LOCAL void day_title( CTBUF *b, INT day )
 
 LOCAL void print_day( CONST TCDB *db, CTBUF *b, INT day )
 {
-	CONST UB	*rows[TC_ROWS * 4];
-	INT		n = tc_plans(db, day, rows, TC_ROWS * 4), i, y, m, d;
+	INT	at = plan_at(db, day), n = tc_plans(db, day, NULL, 0), i, y, m, d;
 
 	tc_day_split(day, &y, &m, &d);
 	ct_put(b, "<p><font size=\"16\"/><bold>");
@@ -1574,10 +1598,10 @@ LOCAL void print_day( CONST TCDB *db, CTBUF *b, INT day )
 	ct_put(b, "</bold>");
 	if ( tc_holiday(db, y, m, d) ) ct_put(b, "　休日");
 	ct_put(b, "</p>\n");
-	if ( n > TC_ROWS * 4 ) n = TC_ROWS * 4;
+	/* every row of the day, and the 記入欄 the window has at the least */
 	for ( i = 0; i < ( n > TC_ROWS ? n : TC_ROWS ); i++ ) {
 		ct_put(b, "<p><font size=\"12\"/>");
-		if ( i < n ) ct_esc(b, rows[i], TC_LINE_MAX);
+		if ( i < n ) esc(b, db->p[at + i].text);
 		ct_put(b, "</p>\n");
 	}
 }
@@ -1605,9 +1629,9 @@ LOCAL void print_addr( CONST TCDB *db, CTBUF *b, INT i )
 	INT	k;
 
 	ct_put(b, "<p><font size=\"16\"/><bold>");
-	ct_esc(b, tc_addr_get(db, i, TC_F_NAME), TC_LINE_MAX);
+	esc(b, tc_addr_get(db, i, TC_F_NAME));
 	ct_put(b, "</bold>　<font size=\"10\"/>");
-	ct_esc(b, tc_addr_get(db, i, TC_F_YOMI), TC_LINE_MAX);
+	esc(b, tc_addr_get(db, i, TC_F_YOMI));
 	ct_put(b, "</p>\n");
 	for ( k = 0; k < TC_NF; k++ ) {
 		INT	f = tc_show_order[k];
@@ -1616,7 +1640,7 @@ LOCAL void print_addr( CONST TCDB *db, CTBUF *b, INT i )
 		ct_put(b, "<p><font size=\"12\"/>");
 		ct_put(b, tc_field_name[f]);
 		ct_put(b, "<tab/>");
-		ct_esc(b, tc_addr_get(db, i, f), TC_LINE_MAX);
+		esc(b, tc_addr_get(db, i, f));
 		ct_put(b, "</p>\n");
 	}
 }

@@ -21,6 +21,7 @@
 #include "sysdepend/sysdepend.h"
 #include "pfalloc.h"
 #include <tk/smem.h>
+#include <ts/dlog.h>
 
 /*
  * Taken with interrupts disabled around the addresses of the vmap window: disabling
@@ -129,7 +130,7 @@ LOCAL void vmap_failed( UD npages, CONST char *why )
 		}
 	}
 	ISpinUnlock(&vmap_lock, &imask);
-	tm_printf((UB *)"vmap: %ld pages not had (%s); the area: %ld of %ld pages in use, the longest free run %ld\n",
+	DLOG(KNL, (UB *)"vmap: %ld pages not had (%s); the area: %ld of %ld pages in use, the longest free run %ld\n",
 		  (D)npages, why, (D)used, (D)VMAP_PAGES, (D)longest);
 }
 

@@ -28,6 +28,11 @@
  *	What any editor running as a process does with its object, its
  *	window and the desktop is lib/libtv/tv_app.c's.
  *
+ *	The record is kept in a content object as well, for other processes
+ *	to read by its paragraphs (ts/shc.h, design 10.11.3): brought to the
+ *	record once at the end of each turn of the loop that changed it, the
+ *	selection or the view, and saved from (ta_save).
+ *
  *	The caret of the window that has the keys is shown and hidden by
  *	turns (LK_BLINK), a turn counted from the last key or press. While
  *	nothing comes, the paragraphs laid only as a guess are laid a few at
@@ -42,6 +47,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <ts/sysdef.h>
 #include <ts/hid.h>
 #include <ts/look.h>
@@ -51,6 +57,8 @@
 #include <ts/tvsrc.h>
 #include <ts/tadlnk.h>
 #include <ts/docmenu.h>
+#include <ts/shc.h>
+#include <ts/tvshc.h>
 
 /* The program object of 基本文章編集: the icon of its windows */
 #define DC_PROG		"01a0d6d1-08d1-781f-8f58-35c45aeacef9"
@@ -97,6 +105,9 @@ static BOOL	g_has_link;
 static T_DPRECT	g_link_box;
 static BOOL	g_has_box;
 
+/* told that the text cannot be saved and that closing again throws the changes away */
+static BOOL	g_unsaved_close = FALSE;
+
 /* ---------------------------------------------------------------- saying things */
 
 /* A panel over the window that says what could not be done, two lines and 了解 */
@@ -125,10 +136,13 @@ INT dc_look( UINT num, INT dflt )
  * taken over: what is drawn and asked about lays only what it wants and
  * what has changed. In 原稿, the record's text is what is shown.
  */
+static UW	g_model_gen;		/* counted up each time g_doc is made again */
+
 void dc_model( void )
 {
 	T_TVDOC	*was = g_doc;
 
+	g_model_gen++;
 	g_doc = NULL;
 	if ( g_rec == NULL ) {
 		if ( was != NULL ) tv_doc_free(was);
@@ -443,6 +457,730 @@ static void settle_step( void )
 	}
 }
 
+/* ---------------------------------------------------------------- the content object */
+
+/*
+ * The document kept in a content object (ts/shc.h, design 10.11.3) for
+ * other processes to read: each child of <document> an element, a <p>
+ * a paragraph (SHC_K_TEXT) and the rest settings. It is brought to the
+ * record at the end of each turn of the loop, after the window has been
+ * drawn (shc_flush): what the turn changed is one operation, one serial,
+ * one notice, and since it is written after the screen is, a key is
+ * shown no later for it.
+ *
+ * A paragraph's box runs from where it begins to where the next one
+ * begins, across the page, in the work area's coordinates with nothing
+ * scrolled (縦書き: from the right edge leftwards). Where each begins
+ * is the heights the layout kept (T_TVLAYC) added up, which is how the
+ * layout itself steps over the paragraphs it does not lay, so the box
+ * of each costs nothing more than a sum; laying each paragraph again to
+ * ask where it is (tv_doc_caret_box) would lay the whole document at
+ * every key. Boxes are given only when every paragraph is laid at the
+ * present width (none a guess): while the layout is still settling, or
+ * in 原稿, whose lines are not the record's paragraphs, a paragraph that
+ * changed has none, and when the layout is whole again every box is
+ * asked again if any paragraph begins elsewhere than it did.
+ *
+ * The selection is the paragraphs from the caret's to the other end's,
+ * the last left out when the selection ends at its head.
+ */
+static T_TVSHC	*g_tvshc;
+
+/* What the content object was last brought to */
+static T_TAD	*s_rec;			/* the record */
+static UW	s_rser, s_rgen;		/* its tad_serial, and its <tad>'s count of changes */
+static BOOL	s_xml;			/* in 原稿 */
+static INT	*s_top, *s_was;		/* where each paragraph begins now, and when the boxes were given */
+static INT	s_ntop, s_nwas = -1, s_cap;	/* paragraphs and one: the end */
+static T_DPRECT	s_wrect;		/* the work area the boxes were given in */
+static UW	*s_sel;			/* the elements selected */
+static INT	s_nsel, s_selcap;
+static UW	s_sfrom, s_sto;		/* the characters of them the selection holds, as written */
+static UW	n_sfrom, n_sto;		/* as sel_now found them */
+static T_SHCVIEW s_view;
+static BOOL	s_laid;			/* s_top holds the layout now */
+static UD	s_sync_ns;		/* what tv_shc_sync took the last time, said with the operation */
+
+/* The paragraph of each <p>, looked up by its address; made again with the model */
+static CONST T_TADNODE **s_hnode;
+static INT	*s_hidx;
+static UW	s_hmask, s_hgen;
+
+static UW node_hash( CONST void *p )
+{
+	UW	v = (UW)( (UD)(uintptr_t)p >> 4 );
+
+	return v * 2654435761U;
+}
+
+static BOOL para_map( void )
+{
+	INT	n = ( g_doc != NULL ) ? g_doc->npara : 0, i;
+	UW	size = 16, k;
+
+	if ( s_hnode != NULL && s_hgen == g_model_gen ) return TRUE;
+	while ( size < (UW)n * 2 ) size <<= 1;
+	if ( s_hnode == NULL || s_hmask + 1 < size ) {
+		free(s_hnode);
+		free(s_hidx);
+		s_hnode = calloc(size, sizeof(*s_hnode));
+		s_hidx = malloc(sizeof(INT) * size);
+		if ( s_hnode == NULL || s_hidx == NULL ) {
+			free(s_hnode);
+			free(s_hidx);
+			s_hnode = NULL;
+			s_hidx = NULL;
+			return FALSE;
+		}
+		s_hmask = size - 1;
+	} else {
+		memset(s_hnode, 0, sizeof(*s_hnode) * ( s_hmask + 1 ));
+	}
+	for ( i = 0; i < n; i++ ) {
+		CONST T_TADNODE	*nd = g_doc->para[i].node;
+
+		if ( nd == NULL ) continue;
+		for ( k = node_hash(nd) & s_hmask; s_hnode[k] != NULL && s_hnode[k] != nd; k = ( k + 1 ) & s_hmask ) {
+		}
+		if ( s_hnode[k] == NULL ) {
+			s_hnode[k] = nd;
+			s_hidx[k] = i;
+		}
+	}
+	s_hgen = g_model_gen;
+	return TRUE;
+}
+
+static INT para_of( CONST T_TADNODE *nd )
+{
+	UW	k;
+	INT	i, n = ( g_doc != NULL ) ? g_doc->npara : 0;
+
+	/* the paragraph a key changed is the caret's, or next to it: found without the table */
+	for ( i = g_de.cpara - 1; i <= g_de.cpara + 1; i++ ) {
+		if ( i >= 0 && i < n && g_doc->para[i].node == nd ) return i;
+	}
+	if ( !para_map() ) return -1;
+	for ( k = node_hash(nd) & s_hmask; s_hnode[k] != NULL; k = ( k + 1 ) & s_hmask ) {
+		if ( s_hnode[k] == nd ) return s_hidx[k];
+	}
+	return -1;
+}
+
+/* Where each paragraph begins, from the heights the layout kept: FALSE while any is not laid */
+static BOOL tops_now( void )
+{
+	CONST T_TVLAYC	*c;
+	INT		i, n, y;
+
+	s_laid = FALSE;
+	if ( g_doc == NULL || g_xml_view || ( c = g_doc->layc ) == NULL ) return FALSE;
+	n = g_doc->npara;
+	if ( c->n != n || c->nnone != 0 ) return FALSE;
+	for ( i = 0; i < c->nb; i++ ) {
+		if ( c->bx[i] != 0 ) return FALSE;
+	}
+	if ( n + 1 > s_cap ) {
+		INT	m = ( n + 1 ) * 2, *a = realloc(s_top, sizeof(INT) * (size_t)m), *b;
+
+		if ( a == NULL ) return FALSE;
+		s_top = a;
+		b = realloc(s_was, sizeof(INT) * (size_t)m);
+		if ( b == NULL ) return FALSE;
+		s_was = b;
+		s_cap = m;
+	}
+	for ( y = 0, i = 0; i < n; i++ ) {
+		s_top[i] = y;
+		y += c->e[i].h;
+	}
+	s_top[n] = y;
+	s_ntop = n + 1;
+	s_laid = TRUE;
+	return TRUE;
+}
+
+/* A child of <document>: a paragraph, with its box when the layout is whole, or a setting */
+static BOOL shc_box( void *arg, CONST T_TADNODE *nd, UINT *p_kind, T_SHCRECT *box )
+{
+	T_DPRECT	r;
+	INT		pi, a, b;
+
+	(void)arg;
+	if ( nd->kind != TAD_ND_ELEM ) {
+		*p_kind = SHC_K_OTHER;
+		return FALSE;
+	}
+	if ( nd->name == NULL || strcmp((CONST char *)nd->name, "p") != 0 ) {
+		*p_kind = SHC_K_SETTING;
+		return FALSE;
+	}
+	*p_kind = SHC_K_TEXT;
+	if ( !s_laid ) return FALSE;
+	pi = para_of(nd);
+	if ( pi < 0 || pi + 1 >= s_ntop ) return FALSE;
+	a = s_top[pi];
+	b = s_top[pi + 1];
+	if ( b <= a ) return FALSE;
+	dc_work_rect(&r);
+	if ( g_doc->vert ) {
+		box->left = r.right - b;
+		box->right = r.right - a;
+		box->top = r.top;
+		box->bottom = r.bottom;
+	} else {
+		box->left = r.left;
+		box->right = r.right;
+		box->top = r.top + a;
+		box->bottom = r.top + b;
+	}
+	return TRUE;
+}
+
+/*
+ * Whether the box of the caret's paragraph is where the layout draws its
+ * first line (on a single length, where a paragraph's first line is
+ * where it begins): said on the console when it is not, for the tests
+ */
+static void box_check( void )
+{
+	T_DPRECT	r, cb;
+	INT		pi = g_de.cpara, want, got;
+
+	if ( !s_laid || g_doc->page_h > 0 || pi < 0 || pi + 1 >= s_ntop ) return;
+	dc_work_rect(&r);
+	if ( tv_doc_caret_box(g_doc, &r, g_sy, g_rec, pi, 0, &cb) < E_OK ) return;
+	want = g_doc->vert ? r.right - s_top[pi] : r.top + s_top[pi];
+	got = g_doc->vert ? cb.right - g_sy : cb.top + g_sy;
+	if ( got != want ) {
+		char	s[96];
+
+		snprintf(s, sizeof(s), "content box of paragraph %d at %d, drawn at %d", pi, want, got);
+		note(s);
+	}
+}
+
+/*
+ * Characters of an element's text (T_SHCHEAD.selfrom): the Unicode
+ * characters of its text nodes in order, the newlines the record is
+ * written with counted, tags nothing. A place of the editor (a
+ * paragraph and the editor's count in it: bytes of a run of text, one
+ * for any other run) is taken to that count and back.
+ */
+static UW u8_count( CONST UB *t, INT n )
+{
+	UW	k = 0;
+	INT	i;
+
+	for ( i = 0; i < n && t[i] != 0; i++ ) {
+		if ( ( t[i] & 0xC0 ) != 0x80 ) k++;
+	}
+	return k;
+}
+
+/* The bytes of t (n of them) that k characters take */
+static INT u8_bytes( CONST UB *t, INT n, UW k )
+{
+	INT	i = 0;
+
+	while ( i < n && t[i] != 0 && k > 0 ) {
+		i++;
+		while ( i < n && ( t[i] & 0xC0 ) == 0x80 ) i++;
+		k--;
+	}
+	return i;
+}
+
+/* The characters of nd before target (off bytes into it when it is text) added to *p_n; TRUE found */
+static BOOL chars_to( CONST T_TADNODE *nd, CONST T_TADNODE *target, INT off, UW *p_n )
+{
+	CONST T_TADNODE	*c;
+
+	if ( nd == target ) {
+		if ( nd->kind == TAD_ND_TEXT && nd->text != NULL ) *p_n += u8_count(nd->text, off);
+		return TRUE;
+	}
+	if ( nd->kind == TAD_ND_TEXT ) {
+		if ( nd->text != NULL ) *p_n += u8_count(nd->text, 0x7FFFFFFF);
+		return FALSE;
+	}
+	if ( nd->kind != TAD_ND_ELEM ) return FALSE;
+	if ( nd->name != NULL && strcmp((CONST char *)nd->name, "link") == 0 ) {
+		/* a link is one character whatever it holds: a selection's ends then tell whether it is in it */
+		*p_n += 1;
+		return FALSE;
+	}
+	for ( c = nd->first; c != NULL; c = c->next ) {
+		if ( chars_to(c, target, off, p_n) ) return TRUE;
+	}
+	return FALSE;
+}
+
+/* The child of the body paragraph pi is in: its element; NULL none */
+static CONST T_TADNODE *para_elem( INT pi )
+{
+	UW	id;
+
+	if ( g_doc == NULL || g_tvshc == NULL || pi < 0 || pi >= g_doc->npara || g_doc->para[pi].node == NULL ) return NULL;
+	id = tv_shc_id(g_tvshc, g_doc->para[pi].node);
+	return ( id != 0 ) ? tv_shc_node(g_tvshc, id) : NULL;
+}
+
+/* The characters into el before node (off bytes into it); node NULL: all of el's */
+static UW chars_at( CONST T_TADNODE *el, CONST T_TADNODE *node, INT off )
+{
+	UW	n = 0;
+
+	(void)chars_to(el, node, off, &n);
+	return n;
+}
+
+/* Place pos of paragraph pi as characters into its element */
+static UW pos_chars( INT pi, INT pos )
+{
+	CONST T_TADNODE	*el = para_elem(pi);
+	CONST T_TVPARA	*p;
+	INT		i, at = 0, last;
+
+	if ( el == NULL ) return 0;
+	p = &g_doc->para[pi];
+	last = p->first + p->n - 1;
+	if ( last >= g_doc->nrun ) last = g_doc->nrun - 1;
+	for ( i = p->first; i <= last; i++ ) {
+		CONST T_TVRUN	*r = &g_doc->run[i];
+		INT		len = ( r->kind == TV_RUN_TEXT ) ? r->len : 1;
+
+		if ( r->node == NULL ) {
+			at += len;
+			continue;
+		}
+		if ( r->kind == TV_RUN_TEXT && pos <= at + len ) return chars_at(el, r->node, r->noff + ( pos - at ));
+		if ( r->kind != TV_RUN_TEXT && pos == at ) return chars_at(el, r->node, 0);
+		if ( i == last ) {
+			/* past the last run: after what it holds */
+			if ( r->kind == TV_RUN_TEXT ) return chars_at(el, r->node, r->noff + len);
+			return chars_at(el, r->node, 0) + chars_at(r->node, NULL, 0);
+		}
+		at += len;
+	}
+	return chars_at(el, NULL, 0);
+}
+
+/* Characters ch into paragraph pi's element as a place of pi (its end when beyond) */
+static INT chars_pos( INT pi, UW ch )
+{
+	CONST T_TADNODE	*el = para_elem(pi);
+	CONST T_TVPARA	*p;
+	INT		i, at = 0;
+
+	if ( el == NULL ) return 0;
+	p = &g_doc->para[pi];
+	for ( i = p->first; i < p->first + p->n && i < g_doc->nrun; i++ ) {
+		CONST T_TVRUN	*r = &g_doc->run[i];
+		INT		len = ( r->kind == TV_RUN_TEXT ) ? r->len : 1;
+		UW		s;
+
+		if ( r->node != NULL ) {
+			s = chars_at(el, r->node, ( r->kind == TV_RUN_TEXT ) ? r->noff : 0);
+			if ( ch <= s ) return at;
+			if ( r->kind == TV_RUN_TEXT && ch <= s + u8_count(r->node->text + r->noff, len) ) {
+				return at + u8_bytes(r->node->text + r->noff, len, ch - s);
+			}
+		}
+		at += len;
+	}
+	return at;
+}
+
+/* The elements of the paragraphs selected now, in their order; FALSE: no memory to say */
+static BOOL sel_now( UW **p_ids, INT *p_n )
+{
+	static UW	*ids;
+	static INT	cap;
+	INT		lo, hi, lp, hp, n = 0, i;
+
+	*p_ids = NULL;
+	*p_n = 0;
+	n_sfrom = n_sto = 0;
+	if ( g_doc == NULL || g_xml_view || g_tvshc == NULL ) return TRUE;
+	lo = g_de.cpara;
+	lp = g_de.cpos;
+	hi = g_de.apara;
+	hp = g_de.apos;
+	if ( lo > hi || ( lo == hi && lp > hp ) ) {
+		INT	t = lo;
+
+		lo = hi;
+		hi = t;
+		t = lp;
+		lp = hp;
+		hp = t;
+	}
+	if ( lo == hi && lp == hp ) return TRUE;
+	if ( hi > lo && hp == 0 ) {
+		hi--;
+		hp = -1;			/* to the end of the one before */
+	}
+	if ( lo < 0 ) lo = 0;
+	if ( hi >= g_doc->npara ) hi = g_doc->npara - 1;
+	/* where in the first and the last element it begins and ends; the end 0 at the element's end */
+	n_sfrom = pos_chars(lo, lp);
+	n_sto = 0;
+	if ( hp >= 0 ) {
+		CONST T_TADNODE	*el = para_elem(hi);
+		UW		e = pos_chars(hi, hp);
+
+		if ( el != NULL && e < chars_at(el, NULL, 0) ) n_sto = e;
+	}
+	if ( hi - lo + 1 > cap ) {
+		INT	m = hi - lo + 1 + 16;
+		UW	*a = realloc(ids, sizeof(UW) * (size_t)m);
+
+		if ( a == NULL ) return FALSE;
+		ids = a;
+		cap = m;
+	}
+	for ( i = lo; i <= hi; i++ ) {
+		UW	id = ( g_doc->para[i].node != NULL ) ? tv_shc_id(g_tvshc, g_doc->para[i].node) : 0;
+
+		if ( id != 0 && ( n == 0 || ids[n - 1] != id ) ) ids[n++] = id;
+	}
+	*p_ids = ids;
+	*p_n = n;
+	return TRUE;
+}
+
+static void view_now( T_SHCVIEW *v )
+{
+	memset(v, 0, sizeof(*v));
+	v->num = v->den = 1;
+	v->w = g_w;
+	v->h = g_h;
+	if ( g_doc != NULL && g_doc->vert && !g_xml_view ) {
+		/* the text wound to the left by g_sy: a point of the window is that much to the left in the content */
+		v->sx = -g_sy;
+		v->flags = SHC_V_VERT;
+	} else {
+		v->sx = g_sx;
+		v->sy = g_sy;
+	}
+}
+
+static BOOL sel_differs( CONST UW *ids, INT n )
+{
+	return (BOOL)( n != s_nsel || ( n > 0 && memcmp(ids, s_sel, sizeof(UW) * (size_t)n) != 0 )
+		       || n_sfrom != s_sfrom || n_sto != s_sto );
+}
+
+static void sel_write( CONST UW *ids, INT n, BOOL anew )
+{
+	INT	i;
+
+	if ( n > s_selcap ) {
+		UW	*a = realloc(s_sel, sizeof(UW) * (size_t)n);
+
+		if ( a == NULL ) return;
+		s_sel = a;
+		s_selcap = n;
+	}
+	if ( s_nsel > 0 || anew ) shc_sel_none(g_shc);
+	for ( i = 0; i < n; i++ ) (void)shc_sel(g_shc, ids[i], TRUE);
+	if ( n > 0 ) memcpy(s_sel, ids, sizeof(UW) * (size_t)n);
+	s_nsel = n;
+	s_sfrom = ( n > 0 ) ? n_sfrom : 0;
+	s_sto = ( n > 0 ) ? n_sto : 0;
+	shc_sel_text(g_shc, s_sfrom, s_sto);
+}
+
+/*
+ * What is to be written now: the record changed since it was (content),
+ * every box to be asked again (boxes). Every box is asked again when the
+ * layout is whole and a paragraph begins elsewhere than when the boxes
+ * were given, the page is another width, or a box was left out since;
+ * and on going into 原稿, whose lines are not the record's paragraphs.
+ */
+static void shc_state( BOOL *p_content, BOOL *p_boxes, T_DPRECT *wr )
+{
+	T_TADNODE	*root = ( g_rec != NULL ) ? tad_root(g_rec) : NULL;
+
+	*p_content = (BOOL)( g_rec != s_rec || ( g_rec != NULL && tad_serial(g_rec) != s_rser )
+			  || ( root != NULL && root->gen != s_rgen ) );
+	*p_boxes = FALSE;
+	dc_work_rect(wr);
+	if ( tops_now() ) {
+		*p_boxes = (BOOL)( s_nwas != s_ntop || memcmp(wr, &s_wrect, sizeof(*wr)) != 0
+				|| memcmp(s_top, s_was, sizeof(INT) * (size_t)s_ntop) != 0 );
+	} else if ( g_xml_view != s_xml ) {
+		*p_boxes = TRUE;
+	}
+}
+
+/*
+ * What is to be written (SHC_W_CONTENT, SHC_W_VIEW, SHC_W_SEL; the
+ * boxes asked again as SHC_W_ALL): 0 nothing, no operation, no serial,
+ * no notice
+ */
+static UINT shc_pending( void )
+{
+	BOOL		content, boxes;
+	T_DPRECT	wr;
+	T_SHCVIEW	v;
+	UW		*ids;
+	INT		n;
+	UINT		what = 0;
+
+	if ( g_shc == NULL || g_tvshc == NULL || g_rec == NULL ) return 0;
+	shc_state(&content, &boxes, &wr);
+	if ( content ) what |= SHC_W_CONTENT;
+	if ( boxes ) what |= SHC_W_ALL;
+	view_now(&v);
+	if ( memcmp(&v, &s_view, sizeof(v)) != 0 ) what |= SHC_W_VIEW;
+	/* the elements as they were, and so their IDs: else the selection is written anew anyway */
+	if ( what == 0 && sel_now(&ids, &n) && sel_differs(ids, n) ) what |= SHC_W_SEL;
+	return what;
+}
+
+/*
+ * ta_shc_sync: the content object brought to the record, the layout,
+ * the selection and the view, within the operation the caller began --
+ * ta_shc_op at the end of a turn, ta_save before it writes what the
+ * content object holds (the record with its links fixed)
+ */
+static ER dc_shc_sync( void )
+{
+	T_TADNODE	*root;
+	BOOL		content, boxes;
+	T_DPRECT	wr;
+	T_SHCVIEW	v;
+	UW		*ids;
+	INT		n;
+	ER		er = E_OK;
+
+	if ( g_shc == NULL || g_tvshc == NULL || g_rec == NULL ) return E_NOEXS;
+	s_sync_ns = 0;
+	shc_state(&content, &boxes, &wr);
+	if ( content || boxes ) {
+		UD	ts = ta_now();
+
+		er = tv_shc_sync(g_tvshc, g_rec, boxes ? TV_SHC_BOXES : 0, shc_box, NULL);
+		s_sync_ns = ta_now() - ts;
+		if ( er >= E_OK ) {
+			root = tad_root(g_rec);
+			s_rec = g_rec;
+			s_rser = tad_serial(g_rec);
+			s_rgen = ( root != NULL ) ? root->gen : 0;
+			s_xml = g_xml_view;
+			if ( boxes && s_laid ) {
+				memcpy(s_was, s_top, sizeof(INT) * (size_t)s_ntop);
+				s_nwas = s_ntop;
+				s_wrect = wr;
+				box_check();
+			} else if ( !s_laid ) {
+				s_nwas = -1;		/* a box left out: all asked again when the layout is whole */
+			}
+		} else {
+			s_rec = NULL;			/* written whole the next time */
+		}
+	}
+	/* the IDs of the paragraphs selected, as the elements are now */
+	if ( sel_now(&ids, &n) && ( content || boxes || sel_differs(ids, n) ) ) {
+		sel_write(ids, n, (BOOL)( content || boxes ));
+	}
+	view_now(&v);
+	if ( memcmp(&v, &s_view, sizeof(v)) != 0 ) {
+		shc_set_view(g_shc, &v);
+		s_view = v;
+	}
+	return er;
+}
+
+/* The end of a turn of the loop: one operation, when anything changed */
+static void shc_flush( void )
+{
+	UD	t0;
+	ER	er;
+	UINT	what;
+	char	s[96];
+
+	if ( ( what = shc_pending() ) == 0 ) return;
+	t0 = ta_now();
+	er = ta_shc_op(0);
+	snprintf(s, sizeof(s), "content written (%d) in %d us for %x, synced in %d us", (INT)er,
+		 (INT)( ( ta_now() - t0 ) / 1000 ), what, (INT)( s_sync_ns / 1000 ));
+	note(s);
+}
+
+/*
+ * What other processes ask of the document (ta_shcq_run, ts/tvapp.h):
+ * the record changed as the editor's own operations change it, kept
+ * first for 取消, the model made again and drawn, so that the
+ * operation written for the asker has the paragraphs' boxes, as one
+ * the person makes does
+ */
+static ER shcq_ready( void )
+{
+	if ( g_doc == NULL || g_xml_view || g_sealed ) return E_OBJ;
+	if ( de_dragging() || de_sel_held() || de_link_carrying() || de_mark_carrying() ) return E_BUSY;
+	return E_OK;
+}
+
+static void shcq_before( void )
+{
+	g_de.typing = FALSE;		/* the letters typed after it are taken back on their own */
+	dc_before();
+}
+
+/* Places in paragraph pi, as the editor counts them */
+static INT shcq_para_len( INT pi )
+{
+	CONST T_TVPARA	*p;
+	INT		i, n = 0;
+
+	if ( g_doc == NULL || pi < 0 || pi >= g_doc->npara ) return 0;
+	p = &g_doc->para[pi];
+	for ( i = p->first; i < p->first + p->n && i < g_doc->nrun; i++ ) {
+		n += ( g_doc->run[i].kind == TV_RUN_TEXT ) ? g_doc->run[i].len : 1;
+	}
+	return n;
+}
+
+/* The caret at the head of its paragraph, kept within those there are now */
+static void shcq_caret( void )
+{
+	INT	np = ( g_doc != NULL ) ? g_doc->npara : 0;
+
+	if ( g_de.cpara >= np ) g_de.cpara = np - 1;
+	if ( g_de.cpara < 0 ) g_de.cpara = 0;
+	g_de.apara = g_de.cpara;
+	g_de.cpos = g_de.apos = 0;
+}
+
+static void shcq_after( void )
+{
+	dc_model();
+	shcq_caret();
+	g_changed = TRUE;
+	g_dirty = TRUE;
+	paint(FALSE, NULL);
+}
+
+/* The paragraph nd alone, or none: a document selects one run of paragraphs */
+static ER shcq_select( CONST T_TADNODE *nd, UINT how )
+{
+	INT	i;
+
+	if ( how != SHC_QS_ONLY ) return E_NOSPT;
+	if ( nd == NULL ) {
+		g_de.apara = g_de.cpara;
+		g_de.apos = g_de.cpos;
+		g_dirty = TRUE;
+		return E_OK;
+	}
+	for ( i = 0; g_doc != NULL && i < g_doc->npara; i++ ) {
+		if ( g_doc->para[i].node == nd ) break;
+	}
+	if ( g_doc == NULL || i >= g_doc->npara ) return E_NOEXS;
+	g_de.apara = i;
+	g_de.apos = 0;
+	if ( i + 1 < g_doc->npara ) {
+		g_de.cpara = i + 1;
+		g_de.cpos = 0;
+	} else {
+		g_de.cpara = i;
+		g_de.cpos = shcq_para_len(i);
+	}
+	g_dirty = TRUE;
+	return E_OK;
+}
+
+/* The paragraphs of element el, the first and the last; FALSE none */
+static BOOL shcq_paras( CONST T_TADNODE *el, INT *p_first, INT *p_last )
+{
+	INT	i;
+
+	*p_first = *p_last = -1;
+	for ( i = 0; g_doc != NULL && i < g_doc->npara; i++ ) {
+		if ( para_elem(i) != el ) continue;
+		if ( *p_first < 0 ) *p_first = i;
+		*p_last = i;
+	}
+	return (BOOL)( *p_first >= 0 );
+}
+
+/* Characters ch into element el as a paragraph of it and a place there; end: ch 0 is its end */
+static void shcq_place( CONST T_TADNODE *el, UW ch, BOOL end, INT *p_para, INT *p_pos )
+{
+	INT	f, l, i;
+
+	(void)shcq_paras(el, &f, &l);
+	if ( end && ch == 0 ) {
+		*p_para = l;
+		*p_pos = shcq_para_len(l);
+		return;
+	}
+	for ( i = f; i < l && ch > pos_chars(i, shcq_para_len(i)); i++ ) ;
+	*p_para = i;
+	*p_pos = chars_pos(i, ch);
+}
+
+/* The selection from 'from' characters into first to 'end' into last (0: its end) */
+static ER shcq_range( CONST T_TADNODE *first, CONST T_TADNODE *last, UW from, UW end )
+{
+	INT	f, l, ap, apos, cp, cpos;
+
+	if ( g_doc == NULL || !shcq_paras(first, &f, &l) || !shcq_paras(last, &f, &l) ) return E_NOEXS;
+	shcq_place(first, from, FALSE, &ap, &apos);
+	shcq_place(last, end, TRUE, &cp, &cpos);
+	if ( cp < ap || ( cp == ap && cpos < apos ) ) return E_PAR;	/* the end before the beginning */
+	g_de.apara = ap;
+	g_de.apos = apos;
+	g_de.cpara = cp;
+	g_de.cpos = cpos;
+	g_dirty = TRUE;
+	return E_OK;
+}
+
+static CONST T_TASHCQ dc_shcq = { shcq_ready, shcq_before, shcq_after, shcq_select, dc_undo, shcq_range };
+
+/*
+ * After the window is open: the content object (ta_shc_open) and what
+ * keeps the record's children as its elements. Without them the program
+ * goes on as before.
+ */
+static void dc_shc_open( void )
+{
+	ER	er;
+
+	er = ta_shc_open(SHC_C_DOC);
+	if ( er >= E_OK && g_shc != NULL && tv_shc_new(g_shc, &g_tvshc) < E_OK ) g_tvshc = NULL;
+	if ( g_shc == NULL || g_tvshc == NULL ) {
+		note("no content object");
+		return;
+	}
+	ta_shc_sync = dc_shc_sync;
+	ta_shcq_on(&dc_shcq, g_tvshc);
+	er = ta_shc_op(0);
+	note(( er >= E_OK ) ? "content object shown" : "content object not filled");
+}
+
+/* Before ta_end, which lets the content object go */
+static void dc_shc_close( void )
+{
+	ta_shc_sync = NULL;
+	if ( g_tvshc != NULL ) tv_shc_free(g_tvshc);
+	g_tvshc = NULL;
+	free(s_top);
+	free(s_was);
+	free(s_sel);
+	free(s_hnode);
+	free(s_hidx);
+	s_top = s_was = NULL;
+	s_sel = NULL;
+	s_hnode = NULL;
+	s_hidx = NULL;
+	s_cap = s_selcap = 0;
+}
+
 /* ---------------------------------------------------------------- the record */
 
 /* The document read from the object: E_OBJ when it is not a document */
@@ -509,9 +1247,21 @@ static void close_asked( void )
 		g_closing = TRUE;		/* the disk of the object went: what changed was handed over */
 		return;
 	}
-	if ( save() < E_OK ) {
-		tell("保存できなかったため、ウインドウを閉じませんでした", "メモリやディスクの空きを確かめてから、もう一度閉じてください");
-		return;
+	/*
+	 * One that cannot be saved is said why; when saving again cannot do
+	 * better (no right to write it), closing again throws the changes
+	 * away, so that the window does not stay for good
+	 */
+	if ( !g_unsaved_close ) {
+		ER	se = save();
+
+		if ( se < E_OK ) {
+			CONST char	*l1, *l2;
+
+			g_unsaved_close = ta_save_why(se, &l1, &l2);
+			tell(l1, l2);
+			return;
+		}
 	}
 	ta_link_view_back(g_sx, g_sy, 0, g_nowrap ? TAD_WRAP_OFF : TAD_WRAP_ON,
 			  g_xml_view ? "xml" : g_detail_view ? "detailed" : "formatted");
@@ -1034,6 +1784,7 @@ int main( void )
 	ta_watch_links();
 	from_link();
 	paint(FALSE, NULL);
+	dc_shc_open();		/* after the first drawing: what shows is laid */
 	snprintf(s, sizeof(s), "opened %s paragraphs %d links %d autoref %d parent %d up in %d us", (char *)g_name,
 		 ( g_doc != NULL ) ? g_doc->npara : 0, tad_lnk_count(g_rec), (INT)( ( ref.flags & OB_F_AUTOREF ) != 0 ),
 		 (INT)g_has_parent, (INT)( ( ta_now() - t0 ) / 1000 ));
@@ -1065,8 +1816,10 @@ int main( void )
 			moved(g_move_x, g_move_y);
 		}
 		if ( g_closing ) break;
+		(void)ta_shcq_run();	/* what other processes asked, each an operation of its own */
 		if ( g_dirty ) {
 			paint(FALSE, NULL);
+			shc_flush();
 			continue;
 		}
 		if ( g_banded ) {
@@ -1074,6 +1827,7 @@ int main( void )
 
 			g_banded = FALSE;
 			paint(FALSE, &b);
+			shc_flush();
 			continue;
 		}
 		now = ta_now();
@@ -1085,8 +1839,10 @@ int main( void )
 			paint(TRUE, NULL);
 		}
 		if ( settle_pending() ) settle_step();
+		shc_flush();		/* the end of what this turn did: one operation */
 	}
 	ta_ime_end(&g_de);
+	dc_shc_close();
 	ta_end();
 	dc_undo_clear();
 	if ( g_doc != NULL ) tv_doc_free(g_doc);

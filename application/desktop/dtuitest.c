@@ -33,8 +33,14 @@
  *	  text STRING		letters, digits and . - / : typed one after another
  *	  wheel N		the wheel turned N notches (up is positive)
  *	  open UUID		the object opened, as a double press on a link to it opens it
+ *	  info UUID|big|bigN	管理情報 of the object opened over the first window
+ *	  mktacl NEEDS		a TACL script made the large object made last (make_tacl)
  *	  run PATH [N ...]	the program file started as a process, the numbers (up
  *				to eight) its start-up argument: "ok PID"
+ *	  runarg UUID TEXT	the program of the program object UUID started by the
+ *				desktop with TEXT ("\n" a new line) as its start-up
+ *				argument: "ok started", or "ok shown" when its window
+ *				was up already and only brought to the front
  *	  win TITLE		the window whose band says TITLE: "ok L T R B" of its outside
  *	  wins			every window shown, nearest first: "ok N" then one line each
  *	  front TAG T1|T2|...	the windows shown whose bands say T1, T2, ... are the
@@ -54,7 +60,12 @@
  *	  adminpanels		how many of the administrator's panels have been shown
  *	  mkpkg			a small package (.tpk) of one accessory, as an object
  *				of a fixed UUID (UT_PKG), made if not there
+ *	  mktree		a small package of a tree ("kind": "tree", ut-tree
+ *				1.0-1: a box and a file in it), as an object of a fixed
+ *				UUID (UT_TREE_PKG), made if not there
  *	  refs UUID		the object's count of references, -1 when it has gone
+ *	  mkjunk [perm]		a document of the person's that nothing links to, with
+ *				perm one that may not be deleted (OB_A_PERM): "ok UUID"
  *	  emurom		the ROMs of the tests of BeFC and BeSFC, objects of the
  *				fixed UUIDs of a test (UT_ROM_NES, UT_ROM_SFC), made if not there
  *	  emuromx UUID NAME KB COPIER TYPE MAP  a ROM of BeSFC's of the shape of a real
@@ -71,11 +82,26 @@
  *				moves and how many of them came with something built
  *	  pnstat		since the last pnstat: "ok DRAWS TORN", the panels drawn
  *				whole and the builds that read the windows while one was drawn
+ *	  lkstat		since the last lkstat: "ok N US MAX CPN CPUS CPMAX INN INUS
+ *				INMAX QUEUED DROPPED", the takings of the window manager's lock
+ *				that had to wait, the microseconds they waited and the longest
+ *				(µs), for every task, for those behind the compositor and for
+ *				the input's task; and the inputs put in the desktop's queue and
+ *				dropped with it full
+ *	  dtpanel [MS]		a question of the desktop's own (dt_confirm_timed) up over
+ *				its first window for MS ms (5000), answered once it is up:
+ *				the desktop then waits in a loop of its own for the panel
+ *	  stall / unstall	the desktop's loop stopped where the tests stop it, answered
+ *				once it is seen stopped; and let go on. The programs' windows
+ *				go on taking their input meanwhile
  *	  wifitest		on a machine with no Wi-Fi card, the Wi-Fi manager's card
  *				for the tests (a build with the Wi-Fi): wlan0 with a scan's
  *				networks, its saved networks changed as on a card
  *	  xml TEXT		a line of xmlTAD kept, after the lines kept before it
- *	  focus TAG TITLE	the window of that title has the keys
+ *	  focus TAG TITLE [S]	the window of that title has the keys (asked again for up
+ *				to S seconds, two)
+ *	  menu TAG open|closed [S]  a menu a program opened is up, or gone: "ok TAG:
+ *				menu open" (asked again for up to S seconds, five)
  *	  xmlopen TITLE		the xmlTAD kept, a figure, made a new object named TITLE
  *				and opened with 仮身一覧 in a window at 100,60, 500 by 400,
  *				and forgotten; a document is refused
@@ -120,11 +146,22 @@
  *	  linkbig X Y		a link to the large object made last dropped on the window
  *				at X, Y of the screen, its corner there, as a link carried
  *				there is
+ *	  linkpath PATH X Y	the same for the object a path of the object world names
  *	  nwin TITLE		how many windows say TITLE (spaces and all): "ok N"
  *	  mark			the time from which the next two count
  *	  waitwin TITLE [S]	a window that says TITLE (spaces and all) shown, looked for up to S seconds
  *				(60): "ok MS" since the mark
  *	  proginstf UUID	proginst replacing what is there whatever its version
+ *	  fileobj PATH		an object holding the file as record 1, as the test
+ *				agent's put makes one: "ok UUID", kept as the one put last
+ *	  lastput		"ok UUID" of the object put (or made by fileobj) last
+ *	  rmobj UUID		the object taken away: "ok ERCODE"
+ *	  bksave ROOT PARENT [EXCL ...]  バックアップ saves ROOT, its link in PARENT
+ *				kept, as volume objects in the first cabinet, EXCL left
+ *				out: "ok started", then "backup: saved" on the console
+ *	  bkrest VOLUME CABINET	バックアップ restores the backup the object VOLUME holds,
+ *				the root back where it was linked from, else in CABINET:
+ *				"ok started", then "backup: restored" on the console
  *	  sysup UUID [force]	the package of the system object put on, step by step by
  *				the desktop's loop as the panel of システム環境設定 has it:
  *				"ok" and starting again finishes it; "err sysup N"
@@ -136,6 +173,11 @@
  *				there or did not come up. It starts behind the desktop and
  *				may be up before the machine was kept, which a console line
  *				of a later run cannot tell
+ *	  sysnote LEVEL KEY TITLE  a system notice for every person logged in, as a
+ *				driver gives one (knl_sys_note, SN_INFO 0 to SN_ERROR 2),
+ *				its text a fixed line: "ok"
+ *	  sysnoteo UUID LEVEL KEY TITLE  the same about the object UUID, which its
+ *				〈開く〉 opens
  */
 
 #include <sys/machine.h>
@@ -156,10 +198,12 @@
 #include <ts/lockup.h>
 #include <ts/figtool.h>
 #include <ts/kconv.h>
+#include <ts/sysnote.h>
 #include "desktop.h"
 
 #ifdef USE_UITEST
 #include "../befc/emu_rom.h"
+#include "../backup/bk_arg.h"
 
 IMPORT void knl_wifi_test_card( void ) __attribute__((weak));	/* device/net/wifi/wifi.c, with the Wi-Fi */
 
@@ -178,6 +222,7 @@ LOCAL TS_UUID	ut_big_was[UT_BIG_BACK];	/* the ones made before it, the newest fi
 LOCAL INT	ut_big_nwas = 0;
 LOCAL INT	ut_objects = 0;			/* how many objects there were at the last "objects" */
 LOCAL volatile INT ut_sync = 0;		/* 1 asked, 3 seen by the loop, 2 no input left after that */
+LOCAL void	panel_poll( void );
 LOCAL INT	ut_x = 0, ut_y = 0;
 LOCAL UINT	ut_held = 0;		/* the modifiers of the keys held by keydown, put on the pointer's events too */
 
@@ -214,6 +259,14 @@ LOCAL void say( CONST char *s )
  */
 #define UT_PKG		"01a0d8c4-5500-7f03-8b12-3c4d5e6f7b72"
 #define UT_PKG_PROG	"01a0d8c4-5500-7f04-8b12-3c4d5e6f7b73"
+#define UT_TREE_PKG	"01a0d8c4-5500-7f05-8b12-3c4d5e6f7b74"
+#define UT_TREE_TOP	"01a0d8c4-5d70-7f20-8b12-3c4d5e6f7e01"
+#define UT_TREE_TXT	"01a0d8c4-5d70-7f20-8b12-3c4d5e6f7e02"
+#if defined(_X64_)
+#define UT_TREE_ARCH	"x86_64"
+#else
+#define UT_TREE_ARCH	"aarch64"
+#endif
 #define UT_NO_RIGHTS	9999		/* a process that does not exist has no rights */
 #define UT_ROM_NES	"01a0d8c4-5500-7f01-8b12-3c4d5e6f7b70"
 #define UT_ROM_SFC	"01a0d8c4-5501-7f01-8b12-3c4d5e6f7b71"
@@ -228,7 +281,7 @@ LOCAL void say( CONST char *s )
  */
 LOCAL ER ut_rom_store( CONST char *id, CONST char *json, CONST UB *rom, SZ n )
 {
-	CONST T_OBCRD	*pc = knl_ob_session_crd();
+	CONST T_OBCRD	*pc = knl_ses_crd(knl_ses_of(0));
 	T_OBCRE	c;
 	T_OBPRT	prt;
 	TS_UUID	u, got;
@@ -520,6 +573,88 @@ LOCAL void mkpkg_say( void )
 	say(t);
 }
 
+/* One entry of a package of a tree: as pk_entry, with the permission bits in the subtype */
+LOCAL void pk_entry_mode( UB *d, CONST char *name, UW off, UW size, UW rt, UW mode )
+{
+	INT	i;
+
+	pk_entry(d, name, off, size, rt);
+	for ( i = 0; i < 4; i++ ) d[60 + i] = (UB)( mode >> ( 8 * i ) );
+}
+
+LOCAL void mktree_say( void )
+{
+	static CONST char	man[] = "{\"format\":1,\"kind\":\"tree\",\"id\":\"ut-tree\",\"name\":\"ut-tree\","
+		"\"version\":\"1.0-1\",\"arch\":\"" UT_TREE_ARCH "\",\"top\":\"" UT_TREE_TOP "\","
+		"\"files\":1,\"bytes\":6,\"objects\":[\"" UT_TREE_TXT "\",\"" UT_TREE_TOP "\"]}";
+	static CONST char	fmeta[] = "{\"name\":\"hello\",\"refCount\":0,\"recordCount\":2,\"editable\":true,"
+		"\"deletable\":true,\"readable\":true,\"applist\":{\"basic-text-editor\":{\"defaultOpen\":true}},"
+		"\"tessronos\":{\"file\":{\"name\":\"hello.txt\",\"mediatype\":\"text/plain\",\"size\":6,"
+		"\"source\":\"package\"}}}";
+	static CONST char	frec0[] = "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"hello\"><document>"
+		"<p>hello</p></document></tad>";
+	static CONST char	fbin[] = "hello\n";
+	static CONST char	tmeta[] = "{\"name\":\"ut-tree\",\"refCount\":0,\"recordCount\":2,\"editable\":true,"
+		"\"deletable\":true,\"readable\":true,"
+		"\"applist\":{\"virtual-object-list\":{\"name\":\"仮身一覧\",\"defaultOpen\":true}}}";
+	static CONST char	trec0[] = "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"ut-tree\">\n<figure>\n"
+		"<link id=\"" UT_TREE_TXT "_0.xtad\" vobjid=\"01a0d8c4-5d70-7f20-8b12-3c4d5e6f7e03\" vobjleft=\"8\""
+		" vobjtop=\"8\" vobjright=\"120\" vobjbottom=\"28\" height=\"20\" chsz=\"14\" frcol=\"#000000\""
+		" chcol=\"#000000\" tbcol=\"#ffffff\" bgcol=\"#ffffff\" pictdisp=\"true\" namedisp=\"true\""
+		" framedisp=\"true\"/>\n</figure>\n</tad>\n";
+	static CONST char	note[] = "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>ut-tree.tpk</p></document></tad>";
+	static CONST char	om[] = "{\"name\":\"ut-treeのパッケージ\",\"relationship\":[],\"linktype\":false,\"refCount\":1,\"recordCount\":2,\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":{},\"tessronos\":{\"records\":[{\"n\":0,\"rt\":1},{\"n\":1,\"rt\":15}]}}";
+	CONST char	*nm[7] = { "package.json", UT_TREE_TXT ".json", UT_TREE_TXT "_0.xtad", UT_TREE_TXT "_1.bin",
+				   UT_TREE_TOP ".json", UT_TREE_TOP "_0.xtad", NULL };
+	CONST char	*dt[6] = { man, fmeta, frec0, fbin, tmeta, trec0 };
+	UW		rt[6] = { 15, 15, 1, 15, 15, 1 }, md[6] = { 0, 0644, 0, 0, 0755, 0 };
+	UW		off = 16 + 6 * 64, all = off, at;
+	UB		*b;
+	T_OBCRE		c;
+	TS_UUID		u, got;
+	T_OBREF		r;
+	INT		i;
+	ER		er;
+	char		t[32];
+
+	for ( i = 0; i < 6; i++ ) all += (UW)knl_strlen(dt[i]);
+	(void)ts_str_to_uuid(UT_TREE_PKG, &u);
+	if ( ob_ref_obj(&u, &r) >= E_OK ) {
+		say("ok 0\n");
+		return;
+	}
+	b = (UB *)Kcalloc(1, (SZ)all);
+	if ( b == NULL ) {
+		say("err no memory\n");
+		return;
+	}
+	b[0] = 'T';  b[1] = 'S';  b[2] = 'P';  b[3] = 'K';
+	b[4] = 1;
+	b[6] = 6;
+	for ( i = 0, at = off; i < 6; i++ ) {
+		UW	l = (UW)knl_strlen(dt[i]);
+
+		pk_entry_mode(b + 16 + 64 * i, nm[i], at, l, rt[i], md[i]);
+		knl_memcpy(b + at, dt[i], l);
+		at += l;
+	}
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.uuid = u;
+	c.json = (CONST UB *)om;
+	c.jsonsz = (SZ)knl_strlen(om);
+	er = ob_cre_obj(&c, &got);
+	if ( er >= E_OK ) {
+		(void)ob_lnk_obj(&u);
+		er = om_obj_record_put(&u, 0, 1, 0, (CONST UB *)note, (SZ)knl_strlen(note));
+		if ( er >= E_OK ) er = om_obj_record_put(&u, 1, 15, 0, b, (SZ)all);
+	}
+	Kfree(b);
+	(void)tm_sprintf((UB *)t, (UB *)"ok %d\n", (INT)er);
+	say(t);
+}
+
 LOCAL void accpos_say( CONST char *id )
 {
 	char	t[48];
@@ -581,7 +716,8 @@ LOCAL BOOL num( CONST char **p, INT *v, BOOL hex )
 		n = n * ( hex ? 16 : 10 ) + d;
 	}
 	*p = s;
-	*v = n * sign;
+	/* no number there: *v is left as it was, the default a word that may be left out keeps */
+	if ( any > 0 ) *v = n * sign;
 	return (BOOL)( any > 0 );
 }
 
@@ -617,6 +753,7 @@ LOCAL UINT usage_of( char c, BOOL *p_shift )
 	if ( c == ']' ) return 0x31;
 	if ( c == '@' ) return 0x2F;
 	if ( c == '^' ) return 0x2E;
+	if ( c == '\\' ) return 0x87;		/* ろ: \ unshifted on the Japanese keyboard */
 	{
 		/* the signs over the digits and the other keys, shifted, as the Japanese keyboard has them */
 		static CONST char	sh[] = "!\"#$%&'()";
@@ -638,6 +775,7 @@ LOCAL UINT usage_of( char c, BOOL *p_shift )
 	if ( c == '?' ) return 0x38;
 	if ( c == '{' ) return 0x30;
 	if ( c == '}' ) return 0x31;
+	if ( c == '_' ) return 0x87;
 	*p_shift = FALSE;
 	return 0;
 }
@@ -952,22 +1090,73 @@ LOCAL void front_check( CONST char *s )
 /* Asked until the window of that title has the keys: a window of a program comes when it is ready */
 LOCAL void focus_check( CONST char *s )
 {
-	char	tag[32], t[WM_TITLE_MAX];
-	INT	tries, wid;
+	char	tag[32], t[WM_TITLE_MAX], title[WM_TITLE_MAX];
+	INT	tries, wid, n, k, tenths = 20;
 
 	if ( !tag_of(&s, tag, sizeof(tag)) || *s == 0 ) {
 		say("err focus TAG TITLE\n");
 		return;
 	}
-	for ( tries = 0; tries < 20; tries++ ) {
+	/* the rest of the line is the title; a number last is the seconds, as waitwin takes them */
+	for ( n = 0; s[n] != 0 && s[n] != '\r' && s[n] != '\n'; n++ ) {
+	}
+	while ( n > 0 && s[n - 1] == ' ' ) n--;
+	for ( k = n; k > 0 && s[k - 1] >= '0' && s[k - 1] <= '9'; k-- ) {
+	}
+	if ( k < n && k > 0 && s[k - 1] == ' ' ) {
+		CONST char	*d = s + k;
+		INT		secs = 2;
+
+		(void)num(&d, &secs, FALSE);
+		tenths = secs * 10;
+		for ( n = k; n > 0 && s[n - 1] == ' '; n-- ) {
+		}
+	}
+	for ( k = 0; k < n && k < WM_TITLE_MAX - 1; k++ ) title[k] = s[k];
+	title[k] = 0;
+	for ( tries = 0; tries < tenths; tries++ ) {
 		wid = wm_focused();
-		if ( wid > 0 && wm_title(wid, t, sizeof(t)) >= 0 && same_title(t, s) ) {
+		if ( wid > 0 && wm_title(wid, t, sizeof(t)) >= 0 && same_title(t, title) ) {
 			say_tagged(tag, "has the keys");
 			return;
 		}
 		tk_dly_tsk(100);
 	}
 	say("err keys elsewhere\n");
+}
+
+/*
+ * Asked until a menu a program opened (mn_pop_men) is up, or (closed)
+ * gone: a menu is no window, and is up a moment after the program has
+ * said it opens it
+ */
+LOCAL void menu_check( CONST char *s )
+{
+	char	tag[32];
+	BOOL	want_open;
+	INT	tries, secs = 5;
+
+	if ( !tag_of(&s, tag, sizeof(tag)) ) {
+		say("err menu TAG open|closed\n");
+		return;
+	}
+	if ( word(&s, "open") ) {
+		want_open = TRUE;
+	} else if ( word(&s, "closed") ) {
+		want_open = FALSE;
+	} else {
+		say("err menu TAG open|closed\n");
+		return;
+	}
+	(void)num(&s, &secs, FALSE);		/* how long, in seconds, when given */
+	for ( tries = 0; tries < secs * 10; tries++ ) {
+		if ( knl_wmobj_menu_up() == want_open ) {
+			say_tagged(tag, want_open ? "menu open" : "menu closed");
+			return;
+		}
+		tk_dly_tsk(100);
+	}
+	say(want_open ? "err no menu open\n" : "err menu still open\n");
 }
 
 LOCAL void hidden_check( CONST char *s )
@@ -1058,29 +1247,61 @@ LOCAL void pfig( CONST char *prog, CONST char *us )
  * at X, Y of the screen, its corner there, as a link carried there is
  * put: what a test then opens from a link of a window of the desktop's
  */
+LOCAL void link_drop( CONST TS_UUID *u, INT x, INT y );
+
 LOCAL void linkbig( CONST char *s )
 {
-	T_VOBJ	*v;
 	INT	x = 0, y = 0;
-	BOOL	ok;
 
 	if ( !ut_big_have || !num(&s, &x, FALSE) || !num(&s, &y, FALSE) ) {
 		say("err linkbig X Y, after mkbig\n");
 		return;
 	}
+	link_drop(&ut_big, x, y);
+}
+
+/*
+ * "linkpath PATH X Y": a link to the object a path of the object world
+ * names (/tmp/x.img, as cpfile made it) put in the window at X, Y of the
+ * screen, as a link carried there is put
+ */
+LOCAL void linkpath( CONST char *s )
+{
+	char	path[UT_LINE];
+	TS_UUID	u;
+	INT	i, x = 0, y = 0;
+
+	s = skip(s);
+	for ( i = 0; *s != 0 && *s != ' ' && i < UT_LINE - 1; ) path[i++] = *s++;
+	path[i] = 0;
+	if ( !num(&s, &x, FALSE) || !num(&s, &y, FALSE) ) {
+		say("err linkpath PATH X Y\n");
+		return;
+	}
+	if ( knl_objfs_obj_of(path, &u) < E_OK ) {
+		say("err no such object\n");
+		return;
+	}
+	link_drop(&u, x, y);
+}
+
+LOCAL void link_drop( CONST TS_UUID *u, INT x, INT y )
+{
+	T_VOBJ	*v;
 	UB	*nm;
+	BOOL	ok;
 
 	v = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
 	if ( v == NULL ) {
 		say("err no memory\n");
 		return;
 	}
-	v->target = ut_big;
+	v->target = *u;
 	v->recno = -1;
 	v->frcol = v->chcol = v->tbcol = v->bgcol = TAD_COL_NONE;
 	v->disp = TAD_D_DEFAULT;
 	v->zoom = 100;
-	if ( ( nm = om_store_name_dup(&ut_big, NULL) ) != NULL ) {
+	if ( ( nm = om_store_name_dup(u, NULL) ) != NULL ) {
 		(void)tad_vobj_set(v, TAD_W_NAME, nm, -1);
 		Kfree(nm);
 	}
@@ -1091,6 +1312,25 @@ LOCAL void linkbig( CONST char *s )
 	tad_vobj_clear(v);
 	Kfree(v);
 	say(ok ? "ok\n" : "err no window there takes links\n");
+}
+
+/* "info UUID|big|bigN": 管理情報 of the object, as 実身操作 > 管理情報 of a link of the first window opens it */
+LOCAL void info_obj( CONST char *us )
+{
+	T_VOBJ	*v = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
+	ER	er = E_OK;
+
+	if ( v == NULL ) {
+		say("err no memory\n");
+		return;
+	}
+	tad_vobj_init(v);
+	v->recno = -1;
+	if ( !big_of(us, &v->target) ) er = ts_str_to_uuid(us, &v->target);
+	if ( er >= E_OK ) dt_real_info(dt_first_win(), v);
+	tad_vobj_clear(v);
+	Kfree(v);
+	say(( er >= E_OK ) ? "ok\n" : "err no such object\n");
 }
 
 LOCAL void open_obj( CONST char *us )
@@ -1193,7 +1433,7 @@ LOCAL void open_put_link( void )
 
 	tad_vobj_init(&v);
 	tad_vobj_init(&e);
-	if ( ts_str_to_uuid(SYSDEF_CABINET, &cab) < E_OK || ( x = om_obj_record(&cab, 0, &n) ) == NULL ) {
+	if ( !dt_first_obj(&cab) || ( x = om_obj_record(&cab, 0, &n) ) == NULL ) {
 		say("err no cabinet\n");
 		return;
 	}
@@ -1288,6 +1528,503 @@ LOCAL void run_prog( CONST char *s )
 	b[k++] = '\n';
 	b[k] = 0;
 	say(b);
+}
+
+/*
+ * "runarg UUID TEXT": the program of the program object UUID started as
+ * the desktop starts it with a start-up argument of its own
+ * (dt_prog_run_arg), the argument TEXT, the rest of the line, with "\n"
+ * standing for a new line, "\t" for a tab and "\\" for a backslash, and
+ * a 0 after it. "ok started" when it was started, "ok shown" when a
+ * window standing for the program object was up already and was only
+ * brought to the front (the text not given to it). A program whose
+ * window shows the object it opened (the browser's shows its page) is
+ * started again each time.
+ */
+LOCAL void run_arg( CONST char *s )
+{
+	CONST DTPROG	*p;
+	TS_UUID		u;
+	char		us[40], *a;
+	INT		i, n;
+	BOOL		up;
+	ER		er;
+
+	s = skip(s);
+	for ( i = 0; i < (INT)sizeof(us) - 1 && s[i] != 0 && s[i] != ' ' && s[i] != '\t'; i++ ) us[i] = s[i];
+	us[i] = 0;
+	if ( ts_str_to_uuid(us, &u) < E_OK ) {
+		say("err runarg UUID TEXT\n");
+		return;
+	}
+	if ( ( p = dt_prog_of(&u) ) == NULL ) {
+		say("err no program\n");
+		return;
+	}
+	if ( p->builtin ) {
+		say("err desktop's own\n");
+		return;
+	}
+	s = skip(s + i);
+	for ( n = 0; s[n] != 0; n++ ) ;
+	if ( n == 0 ) {
+		say("err no text\n");
+		return;
+	}
+	a = (char *)Kmalloc((size_t)n + 1);
+	if ( a == NULL ) {
+		say("err no memory\n");
+		return;
+	}
+	for ( i = 0, n = 0; s[i] != 0; i++ ) {
+		if ( s[i] == '\\' && s[i + 1] == 'n' ) {
+			a[n++] = '\n';
+			i++;
+		} else if ( s[i] == '\\' && s[i + 1] == 't' ) {
+			a[n++] = '\t';
+			i++;
+		} else if ( s[i] == '\\' && s[i + 1] == '\\' ) {
+			a[n++] = '\\';
+			i++;
+		} else {
+			a[n++] = s[i];
+		}
+	}
+	a[n++] = 0;
+	up = (BOOL)( wm_obj_showing(&p->uuid) > 0 );
+	er = dt_prog_run_arg(NULL, p, a, (SZ)n);
+	Kfree(a);
+	if ( er < E_OK ) {
+		say("err not started\n");
+	} else {
+		say(up ? "ok shown\n" : "ok started\n");
+	}
+}
+
+/* ---------------------------------------------------------------- objects carried in, backups */
+
+/* The object the test agent's put (or fileobj) made last */
+LOCAL TS_UUID	ut_put;
+LOCAL BOOL	ut_put_have = FALSE;
+
+EXPORT void dt_uitest_put( CONST TS_UUID *u )
+{
+	ut_put = *u;
+	ut_put_have = TRUE;
+}
+
+/* "ok UUID" of an object, the line ended */
+LOCAL void say_uuid( CONST TS_UUID *u )
+{
+	char	t[TS_UUID_STRLEN + 8];
+
+	knl_memcpy(t, "ok ", 3);
+	(void)ts_uuid_to_str(u, t + 3, TS_UUID_STRLEN + 1);
+	say(t);
+	say("\n");
+}
+
+/*
+ * "session lock" / "session logout": the person's session locked, or
+ * logged out of, as 〈ロック〉 and 〈ログアウト〉 of the menu ask it: the
+ * desktop's loop puts the screen of the lock or of the login up
+ */
+/*
+ * "session list": "ok" and, for each session, its number, state (a
+ * active, l locked, e ending) and number of processes, as "N:S:P"
+ */
+LOCAL void ut_sessions( void )
+{
+	ID		*ids;
+	INT		n, i;
+	T_SESINFO	si;
+	char		t[48];
+
+	n = knl_ses_list(NULL, 0);
+	ids = ( n > 0 ) ? (ID *)Kmalloc(sizeof(ID) * (SZ)n) : NULL;
+	n = ( ids != NULL ) ? knl_ses_list(ids, n) : 0;
+	say("ok");
+	for ( i = 0; i < n; i++ ) {
+		if ( knl_ses_info(ids[i], &si) < E_OK ) continue;
+		tm_sprintf((UB *)t, (UB *)" %d:%c:%d", (INT)ids[i],
+			   ( si.state == OB_SES_ACTIVE ) ? 'a' : ( si.state == OB_SES_LOCKED ) ? 'l' : 'e', (INT)si.nprc);
+		say(t);
+		if ( si.name != NULL ) Kfree(si.name);
+	}
+	say("\n");
+	if ( ids != NULL ) Kfree(ids);
+}
+
+IMPORT ER dt_power_from( INT how, ID sid );	/* desktop.c, UITEST */
+
+LOCAL void ut_session( CONST char *s )
+{
+	if ( word(&s, "lock") ) {
+		dt_ses_ask(DT_SES_LOCK);
+	} else if ( word(&s, "logout") ) {
+		dt_ses_ask(DT_SES_LOGOUT);
+	} else if ( word(&s, "switch") ) {
+		dt_ses_ask(DT_SES_SWITCH);
+	} else if ( word(&s, "others") ) {
+		dt_ses_ask(DT_SES_OTHERS);
+	} else if ( word(&s, "list") ) {
+		ut_sessions();
+		return;
+	} else if ( word(&s, "power") ) {
+		/* as a program of the session on the screen writes the power record: the others logged in asked about */
+		INT	how = word(&s, "restart") ? 1 : word(&s, "off") ? 0 : -1;
+
+		if ( how < 0 ) {
+			say("err power off|restart\n");
+			return;
+		}
+		say("ok\n");
+		(void)dt_power_from(how, knl_ses_front());
+		return;
+	} else {
+		say("err lock|logout|switch|others|list|power\n");
+		return;
+	}
+	say("ok\n");
+}
+
+/*
+ * "mkuser NAME PASSWORD": a person's account of the ordinary users'
+ * group made, with their own object, so that the screen of the login
+ * lists them (there is no screen that makes another person yet)
+ */
+LOCAL void ut_mkuser( CONST char *s )
+{
+	char	name[128], pw[128];
+	TS_UUID	u;
+	ER	er;
+
+	if ( !token(&s, name, sizeof(name)) || !token(&s, pw, sizeof(pw)) ) {
+		say("err mkuser NAME PASSWORD\n");
+		return;
+	}
+	er = knl_ob_user_make((CONST UB *)name, (CONST UB *)pw, FALSE, &u);
+	knl_memset(pw, 0, sizeof(pw));
+	if ( er >= E_OK ) {
+		er = knl_usres_ready(&u, NULL);
+	}
+	say(( er >= E_OK ) ? "ok\n" : "err not made\n");
+}
+
+/*
+ * "login NAME PASSWORD": typed into the screen of the login (or of the
+ * first user, which makes NAME) and pressed, once the screen is up
+ * (waited for up to 60 seconds). What came of it the console says.
+ */
+LOCAL void ut_login( CONST char *s )
+{
+	char	name[128], pw[128];
+	INT	i;
+	ER	er = E_OBJ;
+
+	if ( !token(&s, name, sizeof(name)) || !token(&s, pw, sizeof(pw)) ) {
+		say("err login NAME PASSWORD\n");
+		return;
+	}
+	for ( i = 0; i < 600 && ( er = dt_login_test((CONST UB *)name, (CONST UB *)pw) ) == E_OBJ; i++ ) {
+		tk_dly_tsk(100);
+	}
+	knl_memset(pw, 0, sizeof(pw));
+	say(( er >= E_OK ) ? "ok\n" : "err no screen of the login\n");
+}
+
+/*
+ * "firstobj": whose the first window's cabinet is, "ok admin", "ok person"
+ * (利用者) or "ok other", and whether it is up ("up" or "down" after it)
+ */
+LOCAL void ut_firstobj( void )
+{
+	UB	pbuf[OB_PRT_SIZE(16, 4)];
+	T_OBPRT	*prt = (T_OBPRT *)pbuf;
+	TS_UUID	cab;
+	SZ	asz = 0;
+	CONST char	*who = "other";
+
+	if ( !dt_first_obj(&cab) || ob_get_prt(&cab, prt, sizeof(pbuf), &asz) < E_OK ) {
+		say("err no cabinet\n");
+		return;
+	}
+	if ( ts_uuid_cmp(&prt->owner, &ob_user_admin) == 0 ) who = "admin";
+	else if ( ts_uuid_cmp(&prt->owner, &ob_user_person) == 0 ) who = "person";
+	else if ( knl_ob_is_user(&prt->owner, NULL) ) who = "user";
+	say("ok ");
+	say(who);
+	say(( wm_obj_showing(&cab) > 0 ) ? " up\n" : " down\n");
+}
+
+/* The UUID that begins s, its end in *p_end */
+LOCAL BOOL uuid_word( CONST char *s, TS_UUID *u, CONST char **p_end )
+{
+	char	us[40];
+	INT	i;
+
+	s = skip(s);
+	for ( i = 0; i < (INT)sizeof(us) - 1 && s[i] != 0 && s[i] != ' ' && s[i] != '\t'; i++ ) us[i] = s[i];
+	us[i] = 0;
+	if ( p_end != NULL ) *p_end = s + i;
+	return (BOOL)( i > 0 && ts_str_to_uuid(us, u) >= E_OK );
+}
+
+/*
+ * "fileobj PATH": an object holding the file's bytes as record 1, made
+ * as the test agent's put makes one from the bytes it is sent (a word on
+ * what it is as record 0), and kept as the one put last: "ok UUID"
+ */
+LOCAL void file_obj( CONST char *s )
+{
+	static CONST char	js[] = "{\"name\":\"試験用の受取り\",\"relationship\":[],\"linktype\":false,\"refCount\":1,\"recordCount\":2,\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":{},\"tessronos\":{\"records\":[{\"n\":0,\"rt\":1},{\"n\":1,\"rt\":15}]}}";
+	static CONST char	note[] = "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>test</p></document></tad>";
+	T_OBCRE	c;
+	TS_UUID	u;
+	UB	*buf;
+	INT	fd, n, rec = -1;
+	D	at = 0;
+	ID	key = 0;
+	SZ	asz = 0;
+	BOOL	made = FALSE;
+	ER	er;
+
+	s = skip(s);
+	fd = fs_open(s, O_RDONLY);
+	buf = ( fd >= 0 ) ? (UB *)Kmalloc(65536) : NULL;
+	if ( buf == NULL ) {
+		if ( fd >= 0 ) fs_close(fd);
+		say(( fd < 0 ) ? "err no such file\n" : "err no memory\n");
+		return;
+	}
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)js;
+	c.jsonsz = (SZ)knl_strlen(js);
+	knl_ob_make_for_person(TRUE);
+	er = ob_cre_obj(&c, &u);
+	knl_ob_make_for_person(FALSE);
+	made = (BOOL)( er >= E_OK );
+	if ( er >= E_OK ) {
+		(void)ob_lnk_obj(&u);
+		key = ob_opn_obj(&u, OB_OP_R | OB_OP_WRITE | OB_OP_RECORD | OB_O_EXCL);
+		er = ( key > 0 ) ? E_OK : (ER)key;
+	}
+	if ( er >= E_OK ) er = ob_apd_rec(key, OB_RT_TAD, 0, &rec);
+	if ( er >= E_OK ) er = ob_wri_rec(key, rec, 0, note, (SZ)( sizeof(note) - 1 ), &asz);
+	if ( er >= E_OK ) er = ob_apd_rec(key, OB_RT_SYSDATA, 0, &rec);
+	while ( er >= E_OK && ( n = fs_read(fd, buf, 65536) ) > 0 ) {
+		er = ob_wri_rec(key, rec, at, buf, n, &asz);
+		at += n;
+	}
+	fs_close(fd);
+	Kfree(buf);
+	if ( key > 0 ) (void)ob_cls_obj(key);
+	if ( er < E_OK ) {
+		if ( made ) {
+			(void)ob_unl_obj(&u);
+			(void)ob_del_obj(&u);
+		}
+		say("err not made\n");
+		return;
+	}
+	dt_uitest_put(&u);
+	say_uuid(&u);
+}
+
+/*
+ * "cpfile FROM TO": the file at FROM (/boot, which only the system
+ * sees) copied by the file layer to TO, made by the person logged in
+ * with the mode 0755, so that a program of the test disk's /boot runs
+ * as one the person put in: "ok BYTES"
+ */
+LOCAL void cp_file( CONST char *s )
+{
+	char	from[UT_LINE], to[UT_LINE], b[24];
+	UB	*buf;
+	INT	in, out, n, w, i, k = 0;
+	D	all = 0;
+	ER	er = EX_OK;
+
+	s = skip(s);
+	for ( i = 0; *s != 0 && *s != ' ' && i < UT_LINE - 1; ) from[i++] = *s++;
+	from[i] = 0;
+	s = skip(s);
+	for ( i = 0; *s != 0 && *s != ' ' && i < UT_LINE - 1; ) to[i++] = *s++;
+	to[i] = 0;
+	in = fs_open(from, O_RDONLY);
+	if ( in < 0 || to[0] != '/' ) {
+		if ( in >= 0 ) fs_close(in);
+		say("err no such file\n");
+		return;
+	}
+	knl_ob_make_for_person(TRUE);
+	out = fs_open_mode(to, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	knl_ob_make_for_person(FALSE);
+	buf = ( out >= 0 ) ? (UB *)Kmalloc(65536) : NULL;
+	if ( buf == NULL ) {
+		if ( out >= 0 ) fs_close(out);
+		fs_close(in);
+		say("err not made\n");
+		return;
+	}
+	while ( er >= EX_OK && ( n = fs_read(in, buf, 65536) ) > 0 ) {
+		w = fs_write(out, buf, n);
+		if ( w != n ) er = ( w < 0 ) ? w : EX_NOSPC;
+		all += n;
+	}
+	Kfree(buf);
+	fs_close(in);
+	fs_close(out);
+	/* the mode once the bytes are there: the file layer reads the ELF's head for tessronos.exec */
+	if ( er >= EX_OK ) er = fs_chmod(to, 0755);
+	if ( er < EX_OK ) {
+		say("err not written\n");
+		return;
+	}
+	b[k++] = 'o';  b[k++] = 'k';  b[k++] = ' ';
+	put_num(b, &k, (INT)all);
+	b[k++] = '\n';
+	b[k] = 0;
+	say(b);
+}
+
+/* "lastput": "ok UUID" of the object put (or made by fileobj) last, "err none" before any */
+LOCAL void last_put( void )
+{
+	if ( !ut_put_have ) {
+		say("err none\n");
+		return;
+	}
+	say_uuid(&ut_put);
+}
+
+/*
+ * "mkjunk [perm]": a document of the person's that nothing links to (a
+ * 屑実身, for 屑実身操作), with perm one its attributes say may not be
+ * deleted (OB_A_PERM): "ok UUID"
+ */
+LOCAL void mk_junk( CONST char *s )
+{
+	static CONST char	js[] = "{\"name\":\"試験の屑実身\",\"relationship\":[],\"linktype\":false,\"refCount\":0,\"recordCount\":1,\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":{\"basic-text-editor\":{\"defaultOpen\":true}}}";
+	static CONST char	rec0[] = "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>junk</p></document></tad>";
+	T_OBCRE	c;
+	T_OBPRT	*prt;
+	TS_UUID	u;
+	ER	er;
+
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)js;
+	c.jsonsz = (SZ)knl_strlen(js);
+	knl_ob_make_for_person(TRUE);
+	er = ob_cre_obj(&c, &u);
+	knl_ob_make_for_person(FALSE);
+	if ( er >= E_OK ) er = om_obj_record_put(&u, 0, OB_RT_TAD, 0, (CONST UB *)rec0, (SZ)( sizeof(rec0) - 1 ));
+	if ( er >= E_OK && word(&s, "perm") ) {
+		prt = knl_ob_prt_get(&u);
+		er = ( prt != NULL ) ? E_OK : E_NOMEM;
+		if ( prt != NULL ) {
+			prt->attr |= OB_A_PERM;
+			er = ob_set_prt(&u, prt);
+			Kfree(prt);
+		}
+	}
+	if ( er < E_OK ) {
+		char	t[32];
+
+		(void)tm_sprintf((UB *)t, (UB *)"err %d\n", (INT)er);
+		say(t);
+		return;
+	}
+	say_uuid(&u);
+}
+
+/* "rmobj UUID": the object taken away, as the test agent's rmobj does it: "ok ERCODE" */
+LOCAL void rm_obj( CONST char *s )
+{
+	TS_UUID	u;
+	char	t[32];
+	ER	er = uuid_word(s, &u, NULL) ? E_OK : E_PAR;
+
+	if ( er >= E_OK ) {
+		(void)ob_unl_obj(&u);
+		er = ob_del_obj(&u);
+	}
+	(void)tm_sprintf((UB *)t, (UB *)"ok %d\n", (INT)er);
+	say(t);
+}
+
+/* バックアップ started with its argument for the work without the window */
+LOCAL void backup_run( T_BKARG *a, SZ size )
+{
+	TS_UUID		bu;
+	CONST DTPROG	*p = NULL;
+
+	if ( ts_str_to_uuid(SYSDEF_PROG_BACKUP, &bu) >= E_OK ) p = dt_prog_of(&bu);
+	if ( p == NULL ) {
+		say("err no backup\n");
+		return;
+	}
+	say(( dt_prog_run_arg(NULL, p, a, size) >= E_OK ) ? "ok started\n" : "err not started\n");
+}
+
+/*
+ * "bksave ROOT PARENT [EXCL ...]": the root and what it links to saved by
+ * バックアップ as volume objects in the first cabinet, the root's link in
+ * PARENT kept for a restore to put it back there, the objects EXCL left
+ * out (a link to one stays a link to it). "ok started"; the console says
+ * "backup: saved" when it is done
+ */
+#define UT_BK_EXCL	8
+
+LOCAL void bk_save_ask( CONST char *s )
+{
+	T_BKARG	*a;
+	TS_UUID	ex[UT_BK_EXCL];
+	INT	n = 0, i;
+	SZ	size;
+
+	a = (T_BKARG *)Kcalloc(1, BK_ARG_SIZE(0, UT_BK_EXCL));
+	if ( a == NULL ) {
+		say("err no memory\n");
+		return;
+	}
+	if ( !uuid_word(s, &a->obj, &s) || !uuid_word(s, &a->objparent, &s) ) {
+		Kfree(a);
+		say("err bksave ROOT PARENT [EXCL ...]\n");
+		return;
+	}
+	while ( n < UT_BK_EXCL && uuid_word(s, &ex[n], &s) ) n++;
+	a->magic = BK_ARG_MAGIC;
+	a->op = BK_OP_SAVE;
+	a->nexcl = n;
+	for ( i = 0; i < n; i++ ) BK_ARG_EXCL(a)[i] = ex[i];
+	size = (SZ)BK_ARG_SIZE(0, n);
+	backup_run(a, size);
+	Kfree(a);
+}
+
+/*
+ * "bkrest VOLUME CABINET": the backup the object VOLUME holds (a volume
+ * object, or an object put or made by fileobj) restored by バックアップ:
+ * its root back in the object it was linked from when that is there,
+ * else in CABINET. "ok started"; the console says "backup: restored"
+ */
+LOCAL void bk_rest_ask( CONST char *s )
+{
+	static T_BKARG	a;
+
+	knl_memset(&a, 0, sizeof(a));
+	if ( !uuid_word(s, &a.into, &s) || !uuid_word(s, &a.obj, &s) ) {
+		say("err bkrest VOLUME CABINET\n");
+		return;
+	}
+	a.magic = BK_ARG_MAGIC;
+	a.op = BK_OP_RESTORE;
+	backup_run(&a, (SZ)sizeof(a));
 }
 
 /* ---------------------------------------------------------------- how the pointer keeps up */
@@ -1629,6 +2366,7 @@ EXPORT void dt_uitest_poll( void )
 	if ( ut_sync == 1 ) {
 		ut_sync = 3;
 	}
+	panel_poll();
 	sysup_poll();
 	if ( ut_prog_state == 1 ) {
 		UINT	how = 0;
@@ -2129,6 +2867,87 @@ LOCAL void make_big( CONST char *s )
 	say(b);
 }
 
+/*
+ * "mktacl NEEDS": a TACL script (docs/design/11-desktop.md 11.35.3), a
+ * copy of the template TACL台本 the person's, its tessronos.tacl.needs
+ * the names given parted by commas ("-" none), kept as the large object
+ * made last: xmlbig writes its text, linkbig drops a link to it
+ */
+#define UT_TACL_TPL	"01a0d8c4-5c12-7a03-8b14-3c4d5e6f5c12"
+
+LOCAL void make_tacl( CONST char *s )
+{
+	TS_UUID	tpl, u;
+	UB	*j = NULL, *o = NULL;
+	INT	len, cap = 0, k, n = 0, i;
+	ID	key;
+	char	b[80];
+	ER	er;
+
+	er = ts_str_to_uuid(UT_TACL_TPL, &tpl);
+	knl_ob_make_for_person(TRUE);
+	if ( er >= E_OK ) er = ob_cpy_obj(&tpl, NULL, &u);
+	knl_ob_make_for_person(FALSE);
+	if ( er < E_OK ) {
+		say("err no copy\n");
+		return;
+	}
+	key = ob_opn_obj(&u, OB_OP_ATRRD | OB_OP_ATRWR);
+	len = ( key > 0 ) ? knl_ob_atr_all(key, 64, &j, &cap) : -1;
+	o = ( len > 0 ) ? (UB *)Kmalloc((SZ)len + 256) : NULL;
+	if ( o == NULL ) {
+		if ( j != NULL ) Kfree(j);
+		if ( key > 0 ) ob_cls_obj(key);
+		say("err not opened\n");
+		return;
+	}
+	/* {"tessronos":{"tacl":{"needs":["read",...]}}, and the rest after it */
+	for ( i = 0; i < len && j[i] != '{'; i++ ) o[n++] = j[i];
+	o[n++] = '{';
+	{
+		CONST char	*h = "\"tessronos\":{\"tacl\":{\"needs\":[";
+
+		while ( *h != 0 ) o[n++] = (UB)*h++;
+	}
+	for ( k = 0; s[k] != 0 && s[k] != ' ' && !( s[0] == '-' && s[1] == 0 ) && n < len + 200; ) {
+		o[n++] = '"';
+		while ( s[k] != 0 && s[k] != ',' && s[k] != ' ' ) o[n++] = (UB)s[k++];
+		o[n++] = '"';
+		if ( s[k] == ',' ) {
+			o[n++] = ',';
+			k++;
+		}
+	}
+	o[n++] = ']';
+	o[n++] = '}';
+	o[n++] = '}';
+	o[n++] = ',';
+	for ( i++; i < len; i++ ) o[n++] = j[i];
+	er = ob_set_atr(key, o, n);
+	ob_cls_obj(key);
+	Kfree(j);
+	Kfree(o);
+	om_store_forget(&u);
+	if ( er < E_OK ) {
+		say("err not written\n");
+		return;
+	}
+	if ( ut_big_have ) {
+		for ( k = UT_BIG_BACK - 1; k > 0; k-- ) ut_big_was[k] = ut_big_was[k - 1];
+		ut_big_was[0] = ut_big;
+		if ( ut_big_nwas < UT_BIG_BACK ) ut_big_nwas++;
+	}
+	ut_big = u;
+	ut_big_have = TRUE;
+	k = 0;
+	b[k++] = 'o';  b[k++] = 'k';  b[k++] = ' ';
+	(void)ts_uuid_to_str(&u, b + k, sizeof(b) - k);
+	while ( b[k] != 0 ) k++;
+	b[k++] = '\n';
+	b[k] = 0;
+	say(b);
+}
+
 /* Record 0 of an object, as long as it is and a hash of it */
 /* Record 0 of an object read whole: its bytes (Kfree them) and how many, or NULL */
 LOCAL UB *rec_whole_n( CONST TS_UUID *u, INT recno, SZ *p_len )
@@ -2518,6 +3337,110 @@ LOCAL void sync_desk( CONST char *s )
 	say_ms(ut_now() - ut_mark);
 }
 
+/*
+ * The desktop's loop stopped where the tests stop it (dt_test_stall),
+ * answered once it is seen stopped there, for up to five seconds; and let
+ * go on again
+ */
+LOCAL void stall_desk( BOOL on )
+{
+	UW	start = ut_now();
+
+	if ( !on ) {
+		dt_test_stall = 0;
+		say("ok\n");
+		return;
+	}
+	dt_test_stall = 1;
+	while ( !dt_test_stalled && (INT)( ut_now() - start ) < 5000 ) {
+		tk_dly_tsk(10);
+	}
+	if ( !dt_test_stalled ) {
+		dt_test_stall = 0;
+		say("err desktop not stopped\n");
+		return;
+	}
+	say("ok\n");
+}
+
+/*
+ * A question of the desktop's own up over its first window for ms
+ * milliseconds (dt_confirm_timed, a loop of its own that waits for the
+ * panel), put up by the desktop's loop: answered once the loop has begun
+ * it, while it is up
+ */
+LOCAL volatile INT	ut_panel_state = 0;	/* 1 asked, 3 up, 2 gone */
+LOCAL INT		ut_panel_ms = 0;
+
+LOCAL void panel_poll( void )
+{
+	static CONST char	*CONST lines[] = { "試験のための問い合わせです。" };
+	DTWIN			*d;
+
+	if ( ut_panel_state != 1 ) {
+		return;
+	}
+	ut_panel_state = 3;
+	d = dt_first_win();
+	if ( d != NULL ) {
+		(void)dt_confirm_timed(d, lines, 1, "いいえ", "はい", ut_panel_ms);
+	}
+	ut_panel_state = 2;
+}
+
+LOCAL void panel_up( CONST char *s )
+{
+	INT	ms = 5000;
+	UW	start = ut_now();
+
+	(void)num(&s, &ms, FALSE);
+	if ( ms <= 0 ) ms = 5000;
+	ut_panel_ms = ms;
+	ut_panel_state = 1;
+	while ( ut_panel_state == 1 && (INT)( ut_now() - start ) < 5000 ) {
+		tk_dly_tsk(10);
+	}
+	if ( ut_panel_state != 3 ) {
+		say("err no panel\n");
+		return;
+	}
+	tk_dly_tsk(300);		/* drawn */
+	say("ok\n");
+}
+
+/*
+ * The waits for the window manager's lock since the last lkstat (the
+ * longest since then too), and the inputs put in the desktop's queue and
+ * dropped from it
+ */
+LOCAL void lock_stat( void )
+{
+	static T_WMLKSTAT	was;
+	T_WMLKSTAT		now;
+	char			b[160];
+	INT			k = 0;
+
+	wm_lock_stat(&now);
+	b[k++] = 'o';  b[k++] = 'k';
+#define LK_PUT(v)	do { b[k++] = ' '; put_num(b, &k, (INT)(v)); } while ( 0 )
+	LK_PUT(now.all.n - was.all.n);
+	LK_PUT(now.all.us - was.all.us);
+	LK_PUT(now.all.max_us);
+	LK_PUT(now.cp.n - was.cp.n);
+	LK_PUT(now.cp.us - was.cp.us);
+	LK_PUT(now.cp.max_us);
+	LK_PUT(now.input.n - was.input.n);
+	LK_PUT(now.input.us - was.input.us);
+	LK_PUT(now.input.max_us);
+	LK_PUT(now.queued - was.queued);
+	LK_PUT(now.dropped - was.dropped);
+#undef LK_PUT
+	b[k++] = '\n';
+	b[k] = 0;
+	was = now;
+	say(b);
+}
+
 /* Up to S seconds for the かな漢字変換 engine to be up */
 LOCAL void kanji_up( CONST char *s )
 {
@@ -2631,6 +3554,24 @@ LOCAL void line( CONST char *s )
 		tk_dly_tsk(UT_GAP_MS);
 		ev(HID_EV_BTN_UP, (UINT)b, 0);
 		say("ok\n");
+	} else if ( word(&s, "clickin") && num(&s, &x, FALSE) && num(&s, &y, FALSE) && num(&s, &b, FALSE) ) {
+		/* "clickin DX DY BUTTON TITLE": at DX, DY from the corner of the work area of the window of that name */
+		T_WMWIN	w;
+		INT	wid = 0;
+
+		for ( i = 0; i < 20 && ( wid = ut_named(skip(s)) ) <= 0; i++ ) {
+			tk_dly_tsk(100);
+		}
+		if ( wid <= 0 || wm_ref(wid, &w) < E_OK ) {
+			say("err no such window\n");
+		} else {
+			move(w.work.left + x, w.work.top + y);
+			tk_dly_tsk(UT_GAP_MS);
+			ev(HID_EV_BTN_DOWN, (UINT)b, 0);
+			tk_dly_tsk(UT_GAP_MS);
+			ev(HID_EV_BTN_UP, (UINT)b, 0);
+			say("ok\n");
+		}
 	} else if ( word(&s, "dclick") && num(&s, &x, FALSE) && num(&s, &y, FALSE) ) {
 		move(x, y);
 		for ( i = 0; i < 2; i++ ) {
@@ -2754,16 +3695,47 @@ LOCAL void line( CONST char *s )
 		e.dz = x;
 		inject(&e);
 		say("ok\n");
+	} else if ( ( b = word(&s, "sysnoteo") ) || word(&s, "sysnote") ) {
+		char	key[40];
+		TS_UUID	o;
+		BOOL	has_obj = FALSE, ok = TRUE;
+
+		/* "sysnoteo UUID ...": about that object (its 〈開く〉 opens it) */
+		if ( b ) {
+			ok = has_obj = (BOOL)( token(&s, key, sizeof(key)) && ts_str_to_uuid(key, &o) >= E_OK );
+		}
+		if ( ok && num(&s, &x, FALSE) && token(&s, key, sizeof(key)) && *skip(s) != 0 ) {
+			knl_sys_note(x, key, NULL, has_obj ? &o : NULL, skip(s), "UITEST から出した知らせです");
+			say("ok\n");
+		} else {
+			say("err sysnote LEVEL KEY TITLE\n");
+		}
 	} else if ( word(&s, "accpos") ) {
 		accpos_say(skip(s));
 	} else if ( word(&s, "mkpkg") ) {
 		mkpkg_say();
+	} else if ( word(&s, "mktree") ) {
+		mktree_say();
 	} else if ( word(&s, "proginstq") ) {
 		prog_ask(skip(s), 3);
 	} else if ( word(&s, "proginstf") ) {
 		prog_ask(skip(s), 4);
 	} else if ( word(&s, "sysup") ) {
 		sysup_ask(skip(s));
+	} else if ( word(&s, "fileobj") ) {
+		file_obj(s);
+	} else if ( word(&s, "cpfile") ) {
+		cp_file(s);
+	} else if ( word(&s, "lastput") ) {
+		last_put();
+	} else if ( word(&s, "mkjunk") ) {
+		mk_junk(s);
+	} else if ( word(&s, "rmobj") ) {
+		rm_obj(s);
+	} else if ( word(&s, "bksave") ) {
+		bk_save_ask(s);
+	} else if ( word(&s, "bkrest") ) {
+		bk_rest_ask(s);
 	} else if ( word(&s, "progres") ) {
 		progres_say();
 	} else if ( word(&s, "adminpanels") ) {
@@ -2780,6 +3752,8 @@ LOCAL void line( CONST char *s )
 		ut_emuromx(s);
 	} else if ( word(&s, "linkbig") ) {
 		linkbig(s);
+	} else if ( word(&s, "linkpath") ) {
+		linkpath(s);
 	} else if ( word(&s, "pfig") ) {
 		pfig("basic-figure-editor", skip(s));
 	} else if ( word(&s, "pdoc") ) {
@@ -2788,14 +3762,26 @@ LOCAL void line( CONST char *s )
 		pfig("virtual-object-list", skip(s));
 	} else if ( word(&s, "openapp") ) {
 		open_app(s);
+	} else if ( word(&s, "session") ) {
+		ut_session(s);
+	} else if ( word(&s, "login") ) {
+		ut_login(s);
+	} else if ( word(&s, "mkuser") ) {
+		ut_mkuser(s);
+	} else if ( word(&s, "firstobj") ) {
+		ut_firstobj();
 	} else if ( word(&s, "openputlink") ) {
 		open_put_link();
 	} else if ( word(&s, "openput") ) {
 		open_put();
 	} else if ( word(&s, "open") ) {
 		open_obj(skip(s));
+	} else if ( word(&s, "info") ) {
+		info_obj(skip(s));
 	} else if ( word(&s, "apps") ) {
 		set_apps(s);
+	} else if ( word(&s, "runarg") ) {
+		run_arg(s);
 	} else if ( word(&s, "run") ) {
 		run_prog(s);
 	} else if ( word(&s, "sdnstart") ) {
@@ -2821,6 +3807,8 @@ LOCAL void line( CONST char *s )
 		front_check(s);
 	} else if ( word(&s, "focus") ) {
 		focus_check(s);
+	} else if ( word(&s, "menu") ) {
+		menu_check(s);
 	} else if ( word(&s, "hidden") ) {
 		hidden_check(s);
 	} else if ( word(&s, "wait") && num(&s, &x, FALSE) ) {
@@ -2871,6 +3859,8 @@ LOCAL void line( CONST char *s )
 		redraw_ask();
 	} else if ( word(&s, "mkbig") ) {
 		make_big(s);
+	} else if ( word(&s, "mktacl") ) {
+		make_tacl(skip(s));
 	} else if ( word(&s, "ftdef") ) {
 		ftdef();
 	} else if ( word(&s, "sum") ) {
@@ -2886,6 +3876,14 @@ LOCAL void line( CONST char *s )
 		wait_win(s);
 	} else if ( word(&s, "sync") ) {
 		sync_desk(s);
+	} else if ( word(&s, "stall") ) {
+		stall_desk(TRUE);
+	} else if ( word(&s, "unstall") ) {
+		stall_desk(FALSE);
+	} else if ( word(&s, "lkstat") ) {
+		lock_stat();
+	} else if ( word(&s, "dtpanel") ) {
+		panel_up(s);
 	} else if ( word(&s, "kanji") ) {
 		kanji_up(s);
 	} else if ( word(&s, "wifitest") ) {
@@ -2907,19 +3905,19 @@ LOCAL void line( CONST char *s )
 	}
 }
 
-/* One line at a time, whichever way it came */
+/* One line at a time, whichever way it came (a mutex, TA_INHERIT) */
 LOCAL ID	ut_one = 0;
 
 LOCAL void one_line( CONST char *s, void (*sink)( CONST char *answer ) )
 {
-	if ( ut_one > 0 ) (void)tk_wai_sem(ut_one, 1, TMO_FEVR);
+	if ( ut_one > 0 ) (void)tk_loc_mtx(ut_one, TMO_FEVR);
 	say("> ");			/* what came, in the log beside what was answered */
 	say(s);
 	say("\n");
 	ut_sink = sink;
 	line(s);
 	ut_sink = NULL;
-	if ( ut_one > 0 ) (void)tk_sig_sem(ut_one, 1);
+	if ( ut_one > 0 ) (void)tk_unl_mtx(ut_one);
 }
 
 #ifdef USE_TESTAGENT
@@ -2965,13 +3963,11 @@ EXPORT void dt_uitest_start( void )
 	T_CTSK	ct;
 	ID	tid;
 #endif
-	T_CSEM	cs;
+	T_CMTX	cs;
 
 	knl_memset(&cs, 0, sizeof(cs));
-	cs.sematr = TA_TFIFO | TA_FIRST;
-	cs.isemcnt = 1;
-	cs.maxsem = 1;
-	ut_one = tk_cre_sem(&cs);
+	cs.mtxatr = TA_INHERIT;
+	ut_one = tk_cre_mtx(&cs);
 #ifdef USE_TESTAGENT
 	dt_tagent_start();
 #endif

@@ -1,0 +1,102 @@
+# かな漢字変換 in the boxes of the desktop's panels that ask an object's name (design 10.10,
+# 11.3), for tools/ui_run.py on a build with make MOZC=1. In each, "nihongo" typed in 日本語
+# and Space converts it to 日本語, Enter commits the conversion and the panel stays up
+# (*_commit), and Enter again agrees with the name 日本語.
+# 1. the name of a new object (ask_name): the template of 原紙箱 carried into the BTRON
+#    window, as ui_softkb_dialogs carries it (the 原紙箱 pressed first, in front of the
+#    text 操作説明 opened at the start)
+kanji 60
+click 1000 48
+wait 300
+logmark
+linkdrag 原紙箱 原紙箱 250 60
+wait 2000
+key 88
+text nihongo
+wait 300
+shot pime_new_kana
+key 2c
+wait 500
+shot pime_new_conv
+key 28
+wait 300
+shot pime_new_commit
+logmark
+key 28
+expectsince desktop: 日本語 made from the template
+wait 1500
+#
+# 2. 実身名変更 of the link 操作説明 in the BTRON window, a process (実身操作, its first item):
+#    the desktop's panel over the program's window (dt_pn_run, ask_text). Space twice puts
+#    up the list under the box in a window of its own, all of its rows seen though the panel
+#    is one line high (*_list); its ▽ turns to the page after (*_next), where the list is
+#    as high as a page of all the candidates now counted, and its △ there back (*_back); a press
+#    on its first row chooses 日本語, and Enter commits it
+logmark
+click 90 72 1
+expectsince cabinet: menu
+wait 600
+move 100 214
+wait 200
+move 100 232
+wait 400
+move 180 232
+wait 600
+click 220 232
+expectsince TessronOS desktop: panel up
+wait 500
+text nihongo
+key 2c
+wait 300
+key 2c
+wait 500
+shot pime_ren_list
+click 459 579
+wait 500
+shot pime_ren_next
+click 442 624
+wait 500
+shot pime_ren_back
+wait 500
+click 470 426
+wait 500
+shot pime_ren_chosen
+key 28
+wait 300
+shot pime_ren_commit
+logmark
+key 28
+expectsince cabinet: renamed 日本語
+key 39
+absent !OACV!
+#
+# 3. 検索文字列 of 基本文章編集's 検索/置換 (a process's panel, its box jp): "nihongo" converted
+#    to 日本語 in it (*_doc_conv), and Enter commits it and finds with it (見つかりません,
+#    put away with Enter)
+mkbig doc 30
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 30
+wait 800
+logmark
+click 111 135
+expectsince document: drew
+logmark
+key 09 01
+expectsince document: find panel open
+wait 1000
+key 88
+text nihongo
+key 2c
+wait 500
+shot pime_doc_conv
+logmark
+key 28
+expectsince document: find panel answered
+wait 300
+shot pime_doc_found
+key 28
+wait 300
+key 39
+key 08 01
+expect document: closed

@@ -128,8 +128,14 @@ IMPORT ER  dp_set_visible( INT gid, CONST T_DPRECT *r );
  * Nothing is sent to the screen while the target is not the screen. The
  * pixels belong to whoever set the target, and it decides when they are
  * laid down.
+ *
+ * The target is pitch / 4 pixels wide and 'rows' rows high, in its own
+ * pixels (at a scale, the pixels of the screen). Nothing is written
+ * outside that, whatever the frame and the visible part say: a frame
+ * larger than the target is cut to it (env_clip). A target with no
+ * rows, or a pitch shorter than one pixel, is refused (E_PAR).
  */
-IMPORT ER  dp_set_target( INT gid, void *pixels, UINT pitch,
+IMPORT ER  dp_set_target( INT gid, void *pixels, UINT pitch, INT rows,
 			  INT corner_x, INT corner_y );
 
 /*
@@ -138,10 +144,10 @@ IMPORT ER  dp_set_target( INT gid, void *pixels, UINT pitch,
  * the visible part the whole work area. Set one after another, a draw
  * in between -- from the window's program, while the window is moved --
  * would take the new corner with the old frame and write outside the
- * surface.
+ * surface. 'pitch' and 'rows' bound the surface as for dp_set_target.
  */
-IMPORT ER  dp_set_place( INT gid, void *pixels, UINT pitch, INT corner_x, INT corner_y,
-			 CONST T_DPRECT *work );
+IMPORT ER  dp_set_place( INT gid, void *pixels, UINT pitch, INT rows,
+			 INT corner_x, INT corner_y, CONST T_DPRECT *work );
 
 /*
  * An environment of memory: one that draws into a picture rather than
@@ -211,6 +217,8 @@ IMPORT ER  dp_put_gray_dev( INT gid, INT x, INT y, INT dx, INT dy, CONST UB *cov
 			    INT w, INT h, UW colour );
 IMPORT ER  dp_put_mono_dev( INT gid, INT x, INT y, INT dx, INT dy, CONST UB *bits, INT pitch,
 			    INT w, INT h, UW colour );
+IMPORT ER  dp_put_bgra_dev( INT gid, INT x, INT y, INT dx, INT dy, CONST UW *px, INT pitch,
+			    INT w, INT h );
 IMPORT ER  dp_put_image( INT gid, CONST T_DPRECT *box, CONST UW *px, INT pw, INT ph,
 			 INT pitch, UW clear );
 IMPORT ER  dp_get_dev( INT gid, CONST T_DPRECT *r, UW **p_px, INT *p_w, INT *p_h );
@@ -348,6 +356,13 @@ IMPORT ER  dp_put_argb( INT gid, INT x, INT y, CONST UW *pixels, INT pitch,
 			INT w, INT h, UW clear );
 
 /*
+ * Pixels with their own transparency, premultiplied 0xAARRGGBB, laid
+ * over what is there (a colour letter). 'pitch' is in pixels. Mixed as
+ * the pixels are stored, as a picture is, not as light.
+ */
+IMPORT ER  dp_put_bgra( INT gid, INT x, INT y, CONST UW *px, INT pitch, INT w, INT h );
+
+/*
  * The other way: a rectangle read back into the caller's memory, so
  * that whatever covers it for a while can put it back afterwards.
  */
@@ -470,13 +485,16 @@ typedef struct {
 #define DP_REC_ARGB	0		/* 'px' rows of UW, 'colour' the clear pixel */
 #define DP_REC_MONO	1		/* a bit a pixel, in 'colour' */
 #define DP_REC_GRAY	2		/* a byte of cover a pixel, in 'colour' */
+#define DP_REC_BGRA	3		/* 'px' rows of UW, premultiplied 0xAARRGGBB,
+					   pw by ph of them laid over the box w by h */
 
 typedef struct {
-	UINT		kind;		/* DP_REC_ARGB .. DP_REC_GRAY */
+	UINT		kind;		/* DP_REC_ARGB .. DP_REC_BGRA */
 	INT		x, y, w, h;
 	CONST void	*px;
-	INT		pitch;		/* pixels for ARGB, bytes otherwise */
+	INT		pitch;		/* pixels for ARGB and BGRA, bytes otherwise */
 	UW		colour;
+	INT		pw, ph;		/* DP_REC_BGRA: the pixels across and down */
 } T_DPRECIMG;
 
 /*
@@ -512,6 +530,12 @@ IMPORT INT  dp_open_rec( CONST T_DPREC *ops, void *arg, INT w, INT h );
 IMPORT BOOL dp_is_rec( INT gid );
 /* A glyph passed on through a recording environment; FALSE for any other */
 IMPORT BOOL dp_rec_glyph( INT gid, CONST T_DPRECGLY *g );
+/*
+ * A picture of premultiplied pixels, pw by ph, passed on as laid over
+ * the box r: a colour letter is printed as a picture finer than the
+ * page's pixels. FALSE for an environment that does not record.
+ */
+IMPORT BOOL dp_rec_bgra( INT gid, CONST T_DPRECT *r, CONST UW *px, INT pitch, INT pw, INT ph );
 
 /* What the environments have drawn, for a test or a measurement */
 typedef struct {

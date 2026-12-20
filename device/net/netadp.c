@@ -74,6 +74,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "network/netbsd/netlog.h"	/* the lines timed */
 #include <ts/ob.h>
 #include <ts/uuid.h>
@@ -335,7 +336,7 @@ LOCAL void adp_refresh( void )
 	n = knl_oj_make(adp_make_all, NULL, &t);
 	kn = ( n >= 0 ) ? knl_oj_make(adp_make_told, NULL, &k) : n;
 	if ( n < 0 || kn < 0 ) {
-		tm_printf((UB *)"netadp: the record of the adapters could not be made (%d)\n", ( n < 0 ) ? n : kn);
+		DLOG(NET, (UB *)"netadp: the record of the adapters could not be made (%d)\n", ( n < 0 ) ? n : kn);
 		if ( t != NULL ) Kfree(t);
 		return;
 	}
@@ -409,7 +410,7 @@ LOCAL BOOL setting( INT *p_sel )
 		if ( text != NULL ) Kfree(text);
 		if ( er != said ) {
 			said = er;
-			tm_printf((UB *)"net: the machine's settings not read now (%d): the adapter chosen stays\n", (INT)er);
+			DLOG(NET, (UB *)"net: the machine's settings not read now (%d): the adapter chosen stays\n", (INT)er);
 		}
 		return FALSE;
 	}
@@ -466,7 +467,7 @@ LOCAL INT want( INT cur )
 #if USE_WIFI
 	if ( adp_select == NETSEL_WIFI && knl_netsel_mac(NETSEL_WIFI, m) >= E_OK && !wait_said ) {
 		wait_said = TRUE;
-		tm_printf((UB *)"net: the Wi-Fi chosen, its card not started yet: %s stays in use until it has\n",
+		DLOG(NET, (UB *)"net: the Wi-Fi chosen, its card not started yet: %s stays in use until it has\n",
 			  adp_name[cur]);
 	}
 #endif
@@ -492,7 +493,7 @@ LOCAL void readdress( CONST char *why )
 	if ( knl_so_slaac_relink != NULL ) knl_so_slaac_relink();
 #if !USE_KTEST || WIFI_SIM
 	if ( so_dhcp_on() ) {
-		tm_printf((UB *)"net: %s: the address is asked for again (DHCP)\n", why);
+		DLOG(NET, (UB *)"net: %s: the address is asked for again (DHCP)\n", why);
 		(void)so_dhcp_start();
 	}
 #else
@@ -511,7 +512,7 @@ LOCAL void move( INT from, INT c )
 		INT	er = rump_tswifi_setmac("neta0", m);
 
 		if ( er != 0 ) {
-			tm_printf((UB *)"net: the adapter stays %s: neta0's address could not be changed (%d)\n",
+			DLOG(NET, (UB *)"net: the adapter stays %s: neta0's address could not be changed (%d)\n",
 				  adp_name[from], er);
 			return;
 		}
@@ -523,7 +524,7 @@ LOCAL void move( INT from, INT c )
 	}
 #endif
 	knl_netsel_set(c);
-	tm_printf((UB *)"net: adapter %s -> %s, address %02x:%02x:%02x:%02x:%02x:%02x\n",
+	DLOG(NET, (UB *)"net: adapter %s -> %s, address %02x:%02x:%02x:%02x:%02x:%02x\n",
 		  adp_name[from], adp_name[c], m[0], m[1], m[2], m[3], m[4], m[5]);
 #if !USE_KTEST || WIFI_SIM
 	(void)so_conf(SO_CONF_APPLY);
@@ -567,7 +568,7 @@ LOCAL void adp_task( INT stacd, void *exinf )
 	if ( knl_obdev_add((CONST UB *)"netadp", NULL, &adp_ops, NULL, &adp_uuid) >= E_OK ) {
 		adp_obj = TRUE;
 	}
-	tm_printf((UB *)"net: adapters: %s chosen, %s in use\n",
+	DLOG(NET, (UB *)"net: adapters: %s chosen, %s in use\n",
 		  ( adp_select < 0 ) ? "auto" : adp_name[adp_select], adp_name[knl_netsel_card()]);
 #if USE_WIFI
 	knl_wifi_start();
@@ -597,7 +598,7 @@ LOCAL void adp_task( INT stacd, void *exinf )
 			(void)setting(&w);
 			if ( w != adp_select ) {
 				adp_select = w;
-				tm_printf((UB *)"net: adapter chosen: %s\n", ( w < 0 ) ? "auto" : adp_name[w]);
+				DLOG(NET, (UB *)"net: adapter chosen: %s\n", ( w < 0 ) ? "auto" : adp_name[w]);
 			}
 		}
 		cur = knl_netsel_card();
@@ -618,7 +619,7 @@ LOCAL void adp_task( INT stacd, void *exinf )
 				/* joined with the stack on another card: why it stays there, for the records */
 				lk_gen = g;
 				if ( knl_wifi_connected() ) {
-					tm_printf((UB *)"net: the Wi-Fi joined a network, the stack stays on %s"
+					DLOG(NET, (UB *)"net: the Wi-Fi joined a network, the stack stays on %s"
 						  " (chosen %s, the card's address %s)\n", adp_name[cur],
 						  ( adp_select < 0 ) ? "auto" : adp_name[adp_select],
 						  knl_wifi_mac_known() ? "read" : "not read yet");

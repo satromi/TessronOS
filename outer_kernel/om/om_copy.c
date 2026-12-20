@@ -40,6 +40,9 @@
 #include <ts/tadlnk.h>
 #include <ts/wm.h>
 #include <ts/conf.h>
+#include <ts/json.h>
+#include <ts/dlog.h>
+#include "obj/obj.h"		/* knl_ob_del_sys */
 
 #define CP_ID_LEN	36		/* letters of an identity */
 #define CP_FIRST	32		/* objects the map has room for at first; it grows */
@@ -306,6 +309,58 @@ LOCAL BOOL cp_next_link( CONST UB *buf, SZ len, SZ from, SZ *p_start,
 	}
 
 	return FALSE;
+}
+
+/*
+ * The links an applist keeps in the data of its entries (design
+ * 11.35.3): those of a record's text, in the applist attributes of its
+ * links (JS_APL_XTAD), or those of an object's metadata (JS_APL_META).
+ * Each is read as a link of a record is (cp_next_link).
+ */
+typedef struct {
+	TS_UUID	*ids;
+	INT	max, n;
+} CPAPL;
+
+LOCAL INT cp_apl_id( CONST T_JSAPL *l, void *arg )
+{
+	CPAPL	*a = (CPAPL *)arg;
+	SZ	s, e;
+	TS_UUID	id;
+
+	if ( cp_next_link(l->elem, l->elen, 0, &s, &e, &id) ) {
+		if ( a->ids != NULL && a->n < a->max ) {
+			a->ids[a->n] = id;
+		}
+		a->n++;
+	}
+	return 0;
+}
+
+LOCAL INT cp_apl_links( CONST UB *buf, SZ len, INT form, TS_UUID *ids, INT max )
+{
+	CPAPL	a;
+
+	if ( buf == NULL || len <= 0 || len > 0x7FFFFFF0 ) {
+		return 0;
+	}
+	a.ids = ids;
+	a.max = ( ids != NULL ) ? max : 0;
+	a.n = 0;
+	(void)js_apl_links(buf, (INT)len, form, cp_apl_id, &a);
+	return a.n;
+}
+
+/* Every one of them, in a table of their own (Kfree it): how many, or -1 for no memory */
+LOCAL INT cp_apl_all( CONST UB *buf, SZ len, INT form, TS_UUID **p_ids )
+{
+	INT	n = cp_apl_links(buf, len, form, NULL, 0);
+
+	*p_ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( ( n > 0 ) ? n : 1 ));
+	if ( *p_ids == NULL ) {
+		return -1;
+	}
+	return ( n > 0 ) ? cp_apl_links(buf, len, form, *p_ids, n) : 0;
 }
 
 /*
@@ -664,6 +719,68 @@ LOCAL SZ cp_now( UB *out )
 LOCAL INT cp_tree( CPMAP *m, CONST TS_UUID *src, BOOL root, CONST UB *name );
 
 /*
+ * What the object at map entry 'me' links to, shared by the copy: each
+ * shared object is counted, so that it can be told it is linked to once
+ * more for every link the copy has to it. FALSE for no memory.
+ */
+LOCAL BOOL cp_share( CPMAP *m, INT me, CONST TS_UUID *id )
+{
+	INT	k;
+
+	if ( ts_uuid_cmp(id, &m->from[me]) == 0 ) {
+		return TRUE;
+	}
+	for ( k = 0; k < m->nsh; k++ ) {
+		if ( ts_uuid_cmp(&m->shared[k], id) == 0 ) {
+			break;
+		}
+	}
+	if ( k == m->nsh ) {
+		if ( !cp_shroom(m) ) {
+			return FALSE;
+		}
+		m->shared[k] = *id;
+		m->nshared[k] = 0;
+		m->nsh++;
+	}
+	m->nshared[k]++;
+	return TRUE;
+}
+
+/*
+ * The links an applist keeps in its data, of a record's text or of the
+ * metadata (form): copied with the object when the copy is deep, shared
+ * otherwise, as the links of a record are. One that cannot be copied
+ * stays, a link to the original: the data is the program's own, and is
+ * not cut. When the copy is deep, those to objects of the copy are
+ * counted for them (refs) by the original's identity: the metadata is
+ * written last.
+ */
+LOCAL ER cp_apl_follow( CPMAP *m, INT me, CONST UB *buf, SZ len, INT form, BOOL count )
+{
+	TS_UUID	*ids;
+	INT	n, i, r;
+	ER	er = E_OK;
+
+	n = cp_apl_all(buf, len, form, &ids);
+	if ( n < 0 ) {
+		return E_NOMEM;
+	}
+	for ( i = 0; i < n && er >= E_OK; i++ ) {
+		r = m->deep ? cp_tree(m, &ids[i], FALSE, NULL) : E_NOEXS;
+		if ( r == E_NOEXS ) {
+			if ( !cp_share(m, me, &ids[i]) ) er = E_NOMEM;
+		} else if ( r < 0 ) {
+			er = (ER)r;
+		} else if ( count && !m->bad[r] ) {
+			m->refs[r]++;
+		}
+	}
+	Kfree(ids);
+	return er;
+}
+
+/*
  * One xmlTAD record of the object at map entry 'me' copied: its links
  * followed and copied first, then every copied identity in it changed to
  * the copy's, then written as the copy's record of the same number.
@@ -688,24 +805,9 @@ LOCAL ER cp_record( CPMAP *m, INT me, INT recno, BOOL root, CONST UB *name )
 	 */
 	while ( cp_next_link(buf, len, at, &s, &e, &id) ) {
 		if ( !m->deep ) {
-			if ( ts_uuid_cmp(&id, &m->from[me]) != 0 ) {
-				INT	k;
-
-				for ( k = 0; k < m->nsh; k++ ) {
-					if ( ts_uuid_cmp(&m->shared[k], &id) == 0 ) {
-						break;
-					}
-				}
-				if ( k == m->nsh ) {
-					if ( !cp_shroom(m) ) {
-						Kfree(buf);
-						return E_NOMEM;
-					}
-					m->shared[k] = id;
-					m->nshared[k] = 0;
-					m->nsh++;
-				}
-				m->nshared[k]++;
+			if ( !cp_share(m, me, &id) ) {
+				Kfree(buf);
+				return E_NOMEM;
 			}
 			at = e;
 			continue;
@@ -724,6 +826,12 @@ LOCAL ER cp_record( CPMAP *m, INT me, INT recno, BOOL root, CONST UB *name )
 		}
 		at = e;
 	}
+	/* and what the applists of its links keep in their data */
+	er = cp_apl_follow(m, me, buf, len, JS_APL_XTAD, FALSE);
+	if ( er < E_OK ) {
+		Kfree(buf);
+		return er;
+	}
 
 	/* every identity the copy has made, changed to its copy's */
 	for ( i = 0; i < m->n; i++ ) {
@@ -734,7 +842,7 @@ LOCAL ER cp_record( CPMAP *m, INT me, INT recno, BOOL root, CONST UB *name )
 	if ( root && name != NULL ) {
 		er = cp_set_filename(&buf, &len, name);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"om: no memory for the copy's name in its record\n");
+			DLOG(OB, (UB *)"om: no memory for the copy's name in its record\n");
 			Kfree(buf);
 			return er;
 		}
@@ -749,6 +857,20 @@ LOCAL ER cp_record( CPMAP *m, INT me, INT recno, BOOL root, CONST UB *name )
 			m->refs[k]++;
 		}
 		at = e;
+	}
+	{
+		TS_UUID	*ids;
+		INT	n = cp_apl_all(buf, len, JS_APL_XTAD, &ids), k;
+
+		if ( n < 0 ) {
+			Kfree(buf);
+			return E_NOMEM;
+		}
+		for ( i = 0; i < n; i++ ) {
+			k = cp_find_new(m, &ids[i]);
+			if ( k >= 0 ) m->refs[k]++;
+		}
+		Kfree(ids);
 	}
 
 	/* the copy may be on another volume: where each link says its object is, made right */
@@ -968,6 +1090,17 @@ LOCAL INT cp_tree( CPMAP *m, CONST TS_UUID *src, BOOL root, CONST UB *name )
 	if ( er >= E_OK ) {
 		er = cp_resources(m, me);
 	}
+	/* what the applist of its metadata keeps in its data (design 11.35.3) */
+	if ( er >= E_OK ) {
+		UB	*meta;
+		SZ	mlen = 0;
+
+		meta = om_obj_meta(src, &mlen);
+		if ( meta != NULL ) {
+			er = cp_apl_follow(m, me, meta, mlen, JS_APL_META, TRUE);
+			Kfree(meta);
+		}
+	}
 	if ( er < E_OK || got == 0 ) {
 		m->bad[me] = TRUE;	/* met again, it is still not there */
 		(void)ob_del_obj(&m->to[me]);
@@ -976,6 +1109,62 @@ LOCAL INT cp_tree( CPMAP *m, CONST TS_UUID *src, BOOL root, CONST UB *name )
 	m->done[me] = TRUE;
 
 	return me;
+}
+
+LOCAL INT cp_apl_vol_fix( UB **p_buf, SZ *p_len, INT form, CONST TS_UUID *host );
+
+typedef struct {
+	CPMAP	*m;
+	UB	*buf;
+} CPSWAP;
+
+/*
+ * A link in the data of an applist pointed at the copy of what it
+ * pointed at, in place: the identity is 36 letters, past the volume and
+ * the machine the id may name.
+ */
+LOCAL INT cp_apl_swap( CONST T_JSAPL *l, void *arg )
+{
+	CPSWAP	*w = (CPSWAP *)arg;
+	SZ	s, e;
+	TS_UUID	id;
+	INT	k, at, q;
+
+	if ( l->id_at < 0 || !l->id_plain || !cp_next_link(l->elem, l->elen, 0, &s, &e, &id) ) {
+		return 0;
+	}
+	k = cp_find(w->m, &id);
+	if ( k < 0 || w->m->bad[k] ) {
+		return 0;
+	}
+	at = l->id_at + ts_lnk_split(w->buf + l->id_at, l->id_len, NULL, NULL);
+	if ( at + CP_ID_LEN > l->id_at + l->id_len ) {
+		return 0;
+	}
+	for ( q = 0; q < CP_ID_LEN; q++ ) {
+		w->buf[at + q] = (UB)w->m->to_s[k][q];
+	}
+	return 0;
+}
+
+/*
+ * The metadata written as it is given, through the object layer: the
+ * links its applist keeps in its data are among those the copy counts
+ * itself (cp_meta), so the counts are not moved for them
+ * (om_obj_meta_put moves them).
+ */
+LOCAL ER cp_meta_write( CONST TS_UUID *id, CONST UB *buf, SZ size )
+{
+	ID	key;
+	ER	er;
+
+	key = ob_opn_obj(id, OB_OP_ATRRD | OB_OP_ATRWR);
+	if ( key < E_OK ) {
+		return (ER)key;
+	}
+	er = ob_set_atr(key, buf, size);
+	ob_cls_obj(key);
+	return er;
 }
 
 /*
@@ -990,8 +1179,7 @@ LOCAL ER cp_meta( CPMAP *m, INT me, BOOL root, CONST UB *name )
 	SZ	len = 0, n;
 	ER	er;
 	INT	refs = m->refs[me];
-	char	num[12];
-	INT	k = 0, i;
+	INT	i;
 
 	buf = om_obj_meta(&m->to[me], &len);
 	if ( buf == NULL ) {
@@ -1004,10 +1192,19 @@ LOCAL ER cp_meta( CPMAP *m, INT me, BOOL root, CONST UB *name )
 	}
 	val[n++] = '"';
 	cp_json_set(&buf, &len, "realId", val, n);
+	/* the links in the data of its applist: to the copies, and saying on which volume (design 11.35.3) */
+	{
+		CPSWAP	w;
+
+		w.m = m;
+		w.buf = buf;
+		(void)js_apl_links(buf, (INT)len, JS_APL_META, cp_apl_swap, &w);
+	}
+	(void)cp_apl_vol_fix(&buf, &len, JS_APL_META, &m->to[me]);
 	if ( root && name != NULL ) {
 		er = cp_json_set_str(&buf, &len, "name", name);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"om: the copy's name was not written (%d)\n", er);
+			DLOG(OB, (UB *)"om: the copy's name was not written (%d)\n", er);
 			Kfree(buf);
 			return er;
 		}
@@ -1023,14 +1220,6 @@ LOCAL ER cp_meta( CPMAP *m, INT me, BOOL root, CONST UB *name )
 	if ( refs < 0 ) {
 		refs = 0;
 	}
-	do {
-		num[k++] = (char)( '0' + refs % 10 );
-		refs /= 10;
-	} while ( refs > 0 && k < 11 );
-	for ( i = 0; i < k; i++ ) {
-		val[i] = (UB)num[k - 1 - i];
-	}
-	cp_json_set(&buf, &len, "refCount", val, (SZ)k);
 	n = cp_now(val);
 	cp_json_set(&buf, &len, "makeDate", val, n);
 	cp_json_set(&buf, &len, "updateDate", val, n);
@@ -1040,9 +1229,18 @@ LOCAL ER cp_meta( CPMAP *m, INT me, BOOL root, CONST UB *name )
 	/* the file an import made the original from is the original's, not the copy's */
 	cp_json_drop_in(&buf, &len, "tessronos", "file");
 
-	er = om_obj_meta_put(&m->to[me], buf, len);
+	er = cp_meta_write(&m->to[me], buf, len);
 	Kfree(buf);
 
+	/*
+	 * The count is the volume's to keep, not a member the text can set:
+	 * set as what the links in the copy come to, in one hold of the
+	 * volume's lock; the shared ones are counted after. A store that
+	 * counts the links itself has counted them as the records were written.
+	 */
+	if ( er >= E_OK && !om_store_counts(&m->to[me]) ) {
+		er = knl_ob_set_ref(&m->to[me], refs);
+	}
 	return er;
 }
 
@@ -1130,7 +1328,7 @@ EXPORT ER om_store_set_maker( CONST TS_UUID *id )
 {
 	T_OBCRD	*crd;
 	UB	*name = NULL, *buf;
-	UB	un[CF_NAME_MAX * 4 + 1];	/* ユーザ環境設定's name: twelve letters of UTF-8 */
+	UB	un[CF_VAL_MAX];		/* ユーザ環境設定's name: a value of its line, whole */
 	SZ	len = 0;
 	ER	er;
 
@@ -1230,6 +1428,9 @@ EXPORT INT om_store_links( CONST UB *buf, SZ len, TS_UUID *ids, INT max )
 		n++;
 		at = e;
 	}
+	/* and those the applists of its links keep in their data (design 11.35.3) */
+	n += cp_apl_links(buf, len, JS_APL_XTAD, ( ids != NULL && n < max ) ? ids + n : NULL,
+			  ( ids != NULL && n < max ) ? max - n : 0);
 
 	return n;
 }
@@ -1246,24 +1447,26 @@ LOCAL INT links_all( CONST UB *buf, SZ len, TS_UUID **p_ids )
 	return ( n > 0 ) ? om_store_links(buf, len, *p_ids, n) : 0;
 }
 
+IMPORT void knl_objal_note( CONST TS_UUID *box, CONST TS_UUID *u );	/* peripheral_kernel/fs/objalias.c */
+
 /*
  * A record's text replaced: every object gains the links to it that
  * the new text has and the old did not, and loses those it had and has
  * no more. Either text may be missing -- a record written for the first
  * time, or one thrown away.
  */
-EXPORT void om_store_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CONST UB *now,
-			     SZ now_len )
+LOCAL void relink_texts( CONST TS_UUID *host, CONST UB *was, SZ was_len, CONST UB *now,
+			 SZ now_len, BOOL meta )
 {
 	TS_UUID	*a, *b, hv, tv;
 	INT	na, nb, i, k;
 	BOOL	known;
 
 	/* every link of both texts, however many: a count left short would let an object go */
-	na = links_all(was, was_len, &a);
-	nb = links_all(now, now_len, &b);
+	na = meta ? cp_apl_all(was, was_len, JS_APL_META, &a) : links_all(was, was_len, &a);
+	nb = meta ? cp_apl_all(now, now_len, JS_APL_META, &b) : links_all(now, now_len, &b);
 	if ( na < 0 || nb < 0 ) {
-		tm_printf((UB *)"om: no memory to count the links of a record: the counts are as they were\n");
+		DLOG(OB, (UB *)"om: no memory to count the links of a record: the counts are as they were\n");
 		if ( a != NULL ) Kfree(a);
 		if ( b != NULL ) Kfree(b);
 		return;
@@ -1291,6 +1494,7 @@ EXPORT void om_store_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CON
 	for ( i = 0; i < na; i++ ) {
 		if ( !known || knl_obfile_vuuid_of(&a[i], &tv) < E_OK || ts_uuid_cmp(&tv, &hv) == 0 ) {
 			cp_bump(&a[i], -1);
+			if ( !meta && host != NULL ) knl_objal_note(host, &a[i]);	/* the box's second names of it go too */
 		} else {
 			(void)knl_obxref_move(&hv, host, &a[i], -1);
 		}
@@ -1304,6 +1508,19 @@ EXPORT void om_store_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CON
 	}
 	Kfree(a);
 	Kfree(b);
+}
+
+EXPORT void om_store_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CONST UB *now,
+			     SZ now_len )
+{
+	relink_texts(host, was, was_len, now, now_len, FALSE);
+}
+
+/* The same for the links the applist of host's metadata keeps in its data (design 11.35.3) */
+EXPORT void om_store_meta_relink( CONST TS_UUID *host, CONST UB *was, SZ was_len, CONST UB *now,
+				  SZ now_len )
+{
+	relink_texts(host, was, was_len, now, now_len, TRUE);
 }
 
 /*
@@ -1341,12 +1558,138 @@ EXPORT INT om_link_fix( UB **p_buf, SZ *p_len, CONST TS_UUID *host )
 	nlen = tad_lnk_vol_fix(*p_buf, *p_len, nb, &hv, &mine, cp_vol_of, &hv, &n);
 	if ( n == 0 ) {
 		Kfree(nb);
+	} else {
+		Kfree(*p_buf);
+		*p_buf = nb;
+		*p_len = nlen;
+	}
+	/* and the links the applists of its links keep in their data (design 11.35.3) */
+	return n + cp_apl_vol_fix(p_buf, p_len, JS_APL_XTAD, host);
+}
+
+/*
+ * The links in the data of an applist made to say where their objects
+ * are, as om_link_fix makes those of a record: each id taken alone into
+ * a link of its own and fixed with the same source (tad_lnk_vol_fix),
+ * then put back where it stood. An id written with an escape in it is
+ * left as it is. Answers how many changed.
+ */
+typedef struct {
+	SZ	at, len;		/* where the id's value stands, and its length */
+	UB	id[3 * TS_LNK_PART + 16];	/* what it becomes */
+	INT	idlen;
+} CPFIX;
+
+#define CP_FIX_ID	( 3 * TS_LNK_PART + 8 )	/* the longest id looked at: machine, volume, object, record */
+
+typedef struct {
+	CONST UB	*text;
+	CPFIX		*f;		/* NULL: only counted */
+	INT		n, max;
+	CONST TS_UUID	*hv, *mine;
+} CPFIXS;
+
+LOCAL INT cp_apl_fix_one( CONST T_JSAPL *l, void *arg )
+{
+	CPFIXS		*x = (CPFIXS *)arg;
+	CONST char	*head = "<link id=\"";
+	UB		in[CP_FIX_ID + 16], out[CP_FIX_ID + TS_LNK_PART + 16];
+	SZ		n = 0, o, e;
+	INT		changed = 0, k;
+
+	if ( l->id_at < 0 || !l->id_plain || l->id_len <= 0 || l->id_len > CP_FIX_ID ) {
 		return 0;
 	}
+	if ( x->f == NULL ) {
+		x->n++;
+		return 0;
+	}
+	if ( x->n >= x->max ) {
+		return 0;
+	}
+	for ( k = 0; head[k] != 0; k++ ) in[n++] = (UB)head[k];
+	for ( k = 0; k < l->id_len; k++ ) in[n++] = x->text[l->id_at + k];
+	in[n++] = '"';
+	in[n++] = '/';
+	in[n++] = '>';
+	if ( tad_lnk_vol_room(in, n) > (SZ)sizeof(out) ) {
+		return 0;
+	}
+	(void)tad_lnk_vol_fix(in, n, out, x->hv, x->mine, cp_vol_of, (void *)x->hv, &changed);
+	if ( changed == 0 ) {
+		return 0;
+	}
+	/* the id it became: from past the head to its closing quote */
+	o = 10;
+	for ( e = o; out[e] != 0 && out[e] != '"'; e++ ) ;
+	if ( out[e] != '"' || e - o > (SZ)sizeof(x->f[0].id) ) {
+		return 0;
+	}
+	x->f[x->n].at = l->id_at;
+	x->f[x->n].len = l->id_len;
+	x->f[x->n].idlen = (INT)( e - o );
+	knl_memcpy(x->f[x->n].id, out + o, (INT)( e - o ));
+	x->n++;
+	return 0;
+}
+
+LOCAL INT cp_apl_vol_fix( UB **p_buf, SZ *p_len, INT form, CONST TS_UUID *host )
+{
+	CPFIXS	x;
+	TS_UUID	hv, mine;
+	UB	*nb, *b = *p_buf;
+	SZ	len = *p_len, nlen, at, k;
+	INT	i, q;
+
+	if ( b == NULL || host == NULL || len <= 0 || len > 0x7FFFFFF0
+	  || knl_obfile_vuuid_of(host, &hv) < E_OK ) {
+		return 0;
+	}
+	if ( knl_obfile_machine(&mine) < E_OK ) {
+		knl_memset(&mine, 0, sizeof(mine));
+	}
+	knl_memset(&x, 0, sizeof(x));
+	x.text = b;
+	x.hv = &hv;
+	x.mine = &mine;
+	(void)js_apl_links(b, (INT)len, form, cp_apl_fix_one, &x);
+	if ( x.n == 0 ) {
+		return 0;
+	}
+	x.max = x.n;
+	x.n = 0;
+	x.f = (CPFIX *)Kmalloc(sizeof(CPFIX) * (SZ)x.max);
+	if ( x.f == NULL ) {
+		return 0;
+	}
+	(void)js_apl_links(b, (INT)len, form, cp_apl_fix_one, &x);
+	if ( x.n == 0 ) {
+		Kfree(x.f);
+		return 0;
+	}
+	/* the text again, each id in its place given what it became: they come in the order they stand */
+	nlen = len;
+	for ( i = 0; i < x.n; i++ ) nlen += (SZ)x.f[i].idlen - x.f[i].len;
+	nb = (UB *)Kmalloc(nlen + 1);
+	if ( nb == NULL ) {
+		Kfree(x.f);
+		return 0;
+	}
+	for ( at = 0, k = 0, i = 0; at < len; ) {
+		if ( i < x.n && at == x.f[i].at ) {
+			for ( q = 0; q < x.f[i].idlen; q++ ) nb[k++] = x.f[i].id[q];
+			at += x.f[i].len;
+			i++;
+		} else {
+			nb[k++] = b[at++];
+		}
+	}
+	nb[k] = 0;
+	Kfree(x.f);
 	Kfree(*p_buf);
 	*p_buf = nb;
-	*p_len = nlen;
-	return n;
+	*p_len = k;
+	return x.n;
 }
 
 /*
@@ -1385,35 +1728,93 @@ EXPORT INT om_store_objects( TS_UUID *ids, INT max )
  * What its records linked to is linked to that much less. What the
  * store holds of it in memory is let go first.
  */
-EXPORT ER om_store_delete( CONST TS_UUID *id )
+/*
+ * The links of an object's records and of its metadata's applist
+ * taken away from the counts of what they point at (gone), or given
+ * back to them (!gone), for a store that does not count them itself
+ */
+LOCAL void delete_relink( CONST TS_UUID *id, BOOL gone )
 {
 	T_OBREC	*rec;
 	INT	n, i;
+	SZ	len;
+	UB	*buf;
+
+	if ( om_store_counts(id) ) {
+		return;				/* the native store moves them as the object goes or stays */
+	}
+	n = om_obj_records_all(id, &rec);
+	for ( i = 0; i < n; i++ ) {
+		if ( rec[i].rt != OB_RT_TAD ) continue;
+		len = 0;
+		buf = om_obj_record(id, rec[i].recno, &len);
+		if ( buf != NULL ) {
+			if ( gone ) om_store_relink(id, buf, len, NULL, 0);
+			else om_store_relink(id, NULL, 0, buf, len);
+			Kfree(buf);
+		}
+	}
+	if ( n >= 0 ) Kfree(rec);
+	len = 0;
+	buf = om_obj_meta(id, &len);
+	if ( buf != NULL ) {
+		if ( gone ) om_store_meta_relink(id, buf, len, NULL, 0);
+		else om_store_meta_relink(id, NULL, 0, buf, len);
+		Kfree(buf);
+	}
+}
+
+/*
+ * An object nothing links to deleted: what its records link to loses
+ * those links, the holds on it are let go, and the object goes. When it
+ * does not go (no right to delete it, it says it may not go, a fault of
+ * the medium), every count is put back as it was, so that a failed
+ * deletion leaves no object with a count too low. One that something
+ * still links to is not deleted (E_OBJ). sys: judged with the system's
+ * rights (knl_ob_del_sys) instead of the caller's.
+ */
+LOCAL ER store_delete( CONST TS_UUID *id, BOOL sys )
+{
+	INT	held = 0, refs;
+	ER	er;
 
 	if ( id == NULL ) {
 		return E_PAR;
 	}
-	om_store_forget(id);
-	n = om_obj_records_all(id, &rec);
-	if ( n < 0 ) {
-		return E_NOEXS;
-	}
-	for ( i = 0; i < n && !om_store_counts(id); i++ ) {
-		SZ	len = 0;
-		UB	*buf;
+	refs = om_store_refs(id);
+	if ( refs < 0 ) {
+		T_OBREF	r;
 
-		if ( rec[i].rt != OB_RT_TAD ) continue;
-		buf = om_obj_record(id, rec[i].recno, &len);
-		if ( buf != NULL ) {
-			om_store_relink(id, buf, len, NULL, 0);
-			Kfree(buf);
+		if ( ob_ref_obj(id, &r) < E_OK ) {
+			return E_NOEXS;
 		}
 	}
-	Kfree(rec);
-	/* nothing may still count it: it is being thrown away */
-	while ( ob_unl_obj(id) >= E_OK ) ;
+	om_store_forget(id);
+	delete_relink(id, TRUE);
+	/* the holds: the count of a 屑実身 is its holds alone */
+	while ( ob_unl_obj(id) >= E_OK ) held++;
+	if ( refs > held ) {
+		er = E_OBJ;			/* links counted besides the holds */
+	} else {
+		er = sys ? knl_ob_del_sys(id) : ob_del_obj(id);
+	}
+	if ( er < E_OK ) {
+		for ( ; held > 0; held-- ) {
+			if ( ob_lnk_obj(id) < E_OK ) break;
+		}
+		delete_relink(id, FALSE);
+	}
+	return er;
+}
 
-	return ob_del_obj(id);
+EXPORT ER om_store_delete( CONST TS_UUID *id )
+{
+	return store_delete(id, FALSE);
+}
+
+EXPORT ER om_store_delete_sys( CONST TS_UUID *id )
+{
+	return store_delete(id, TRUE);
 }
 
 /*
@@ -1484,9 +1885,33 @@ EXPORT ER om_store_recount( CONST TS_UUID *roots, INT nroot, INT *p_total,
 			Kfree(lk);
 		}
 		if ( nr >= 0 ) Kfree(rec);
+
+		/* and those the applist of its metadata keeps in its data (design 11.35.3) */
+		if ( !missed ) {
+			UB	*meta;
+			SZ	mlen = 0;
+			INT	n, j;
+
+			meta = om_obj_meta(&obj[i], &mlen);
+			n = ( meta != NULL ) ? cp_apl_all(meta, mlen, JS_APL_META, &lk) : 0;
+			if ( meta != NULL ) Kfree(meta);
+			if ( n < 0 ) {
+				missed = TRUE;
+			} else if ( meta != NULL ) {
+				for ( j = 0; j < n; j++ ) {
+					for ( k = 0; k < nobj; k++ ) {
+						if ( ts_uuid_cmp(&lk[j], &obj[k]) == 0 ) {
+							cnt[k]++;
+							break;
+						}
+					}
+				}
+				Kfree(lk);
+			}
+		}
 	}
 	if ( missed ) {
-		tm_printf((UB *)"om: no memory to read every record: the counts are left as they are\n");
+		DLOG(OB, (UB *)"om: no memory to read every record: the counts are left as they are\n");
 		Kfree(obj);
 		Kfree(cnt);
 		return E_NOMEM;
@@ -1508,8 +1933,8 @@ EXPORT ER om_store_recount( CONST TS_UUID *roots, INT nroot, INT *p_total,
 			continue;
 		}
 		was = om_store_refs(&obj[k]);
-		if ( was != cnt[k] ) {
-			cp_bump(&obj[k], cnt[k] - ( ( was < 0 ) ? 0 : was ));
+		/* set as a whole in one hold of the volume's lock: a link that comes meanwhile is not lost */
+		if ( was != cnt[k] && knl_ob_set_ref(&obj[k], cnt[k]) >= E_OK ) {
 			changed++;
 		}
 	}

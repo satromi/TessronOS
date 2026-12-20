@@ -27,6 +27,20 @@ Noinit(EXPORT FP knl_intvec_tbl[N_INTVEC]);
 Noinit(EXPORT FP knl_hll_inthdr_tbl[N_INTVEC]);
 
 /*
+ * Every TA_HLNG handler is called through rng_inthdr, which gives the
+ * random source the interrupt's time and number (rng.c) first: the
+ * handlers themselves are kept here.
+ */
+IMPORT void knl_rng_irq( UINT intno );
+Noinit(LOCAL FP rng_hdr_tbl[N_INTVEC]);
+
+LOCAL void rng_inthdr( UINT intno, UW iar )
+{
+	knl_rng_irq(intno);
+	(*(void (*)( UINT, UW ))rng_hdr_tbl[intno])(intno, iar);
+}
+
+/*
  * SVC handler table (indexed by SVC number)
  */
 EXPORT const FP knl_svcvec_tbl[N_SVCHDR] = {
@@ -45,7 +59,8 @@ EXPORT const FP knl_svcvec_tbl[N_SVCHDR] = {
 EXPORT ER knl_define_inthdr( INT intno, ATR intatr, FP inthdr )
 {
 	if ( (inthdr != NULL) && ((intatr & TA_HLNG) != 0) ) {
-		knl_hll_inthdr_tbl[intno] = inthdr;
+		rng_hdr_tbl[intno] = inthdr;
+		knl_hll_inthdr_tbl[intno] = (FP)rng_inthdr;
 		inthdr = knl_hll_inthdr;
 	}
 	knl_intvec_tbl[intno] = inthdr;
@@ -67,6 +82,23 @@ EXPORT void knl_gic_cpuif_note( void )
 	if ( prc >= 1 && prc <= CNF_MAX_PRCID ) {
 		gic_cpuif[prc - 1] = (UB)( in_w(GICD_ITARGETSR(0)) & 0xff );
 	}
+}
+
+/*
+ * The target list of an SGI (GICD_SGIR bits 16-23) for the processors
+ * of prcmask (bit n: PRC n + 1): each one's CPU interface bit, as for
+ * the SPIs. A processor whose interface is not yet known (not started)
+ * is left out.
+ */
+EXPORT UW knl_gic_sgi_targets( UW prcmask )
+{
+	UW	t = 0;
+	INT	i;
+
+	for ( i = 0; i < CNF_MAX_PRCID && prcmask != 0; i++, prcmask >>= 1 ) {
+		if ( ( prcmask & 1 ) != 0 ) t |= gic_cpuif[i];
+	}
+	return t;
 }
 
 EXPORT BOOL knl_int_is_dev( UINT intno )

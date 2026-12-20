@@ -167,6 +167,9 @@ LOCAL const APPLMAP applmap[] = {
 };
 #define NAPPL	( (INT)( sizeof(applmap) / sizeof(applmap[0]) ) )
 
+/* every program the table knows, which is all an applist can name in an archive (bpk.h) */
+typedef char	appl_map_n_is_right[( NAPPL == BPK_APPL_MAP_N ) ? 1 : -1];
+
 LOCAL const APPLMAP *appl_find( const UH *appl )
 {
 	INT	i;

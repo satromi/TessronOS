@@ -28,6 +28,8 @@
 #include <ts/sysdef.h>
 #include <ts/ser.h>
 #include "../lterm/lterm.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		30
 #define READ_MAX	512
@@ -432,7 +434,7 @@ int main( void )
 
 	lt_clear(&term);
 	if ( lt_open(&win, "シリアル通信", win_json) < E_OK ) {
-		tm_putstring((CONST UB *)"serial: no window\n");
+		DLOG(APP, (CONST UB *)"serial: no window\n");
 		return 1;
 	}
 	{

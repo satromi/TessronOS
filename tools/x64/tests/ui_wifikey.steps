@@ -1,4 +1,4 @@
-# The Wi-Fi's saved networks in ネットワーク設定 on the x64 PC (docs/tessronos/09-network.md
+# The Wi-Fi's saved networks in ネットワーク設定 on the x64 PC (docs/design/09-network.md
 # 9.6.6, 9.6.7), for tools/x64/ui_run64.py with the image of make TARGET=_X64_ DESKTOP=1 UITEST=1
 # sdimg (WIFI=1 is the x64 build's own). QEMU's machine has no Wi-Fi card: the UI test's wifitest
 # gives the Wi-Fi manager a card for the tests. The places, the waits and what is seen are those

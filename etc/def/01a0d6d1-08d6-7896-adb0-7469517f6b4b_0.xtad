@@ -2,5 +2,6 @@
 <document>
 <p>屑実身操作</p>
 <p>どの仮身からも参照されなくなった実身(屑実身)を一覧するシステムの道具。仮身を運び出すと、その実身はまた参照されて屑実身でなくなる。削除で完全に削除し、再探索で全実身の参照数を数え直す。プロセスとして動く(application/systool/tr_main.c)。</p>
+<p>操作説明：<link id="019ab4c0-8d40-7590-89a9-cde7934a6a2b_0.xtad" vobjid="01a0d6d1-08d6-74b7-8d52-455df4159c67" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

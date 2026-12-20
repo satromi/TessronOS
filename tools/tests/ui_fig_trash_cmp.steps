@@ -1,7 +1,7 @@
 # 基本図形編集のメニューの屑実身操作を、デスクトップの図形編集とプロセスの図形編集で同じに使う
 # (design 11.3), for tools/ui_run.py. A figure (mkbig fig 1 2 0) opened at 100,100 to
 # 900,700; its menu opens with the item chosen last on the pointer's row, the rows 20 apart:
-# in the desktop's figure 閉じる, 屑実身操作 ten rows under; in the process's, the system's
+# in the desktop's figure 閉じる, 屑実身操作 eleven rows under; in the process's, the system's
 # menus remembering, 屑実身操作. Either brings up the desktop's 屑実身操作 window, which is
 # closed again.
 # Keys: Ctrl+E 08 01.
@@ -16,10 +16,10 @@ logmark
 click 600 400 1
 expectsince figure: menu
 wait 500
-move 610 600
+move 610 620
 wait 400
 shot trc_p_menu
-click 610 600
+click 610 620
 expectsince figure: trash asked 0
 wait 800
 sync 600

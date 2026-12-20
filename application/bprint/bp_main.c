@@ -44,6 +44,8 @@
 #include <ts/print.h>
 #include <ts/look.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* the panels of the data box */
 #define PN_PRINT	1		/* 印刷設定 */
@@ -136,7 +138,7 @@ static const PAPER	papers[] = {
 
 static UI	g;			/* the data box, and the channel the panels tell */
 static T_PRNSET	set;			/* 印刷の指定 as the panels leave it */
-static char	jname[DT_TEXT_MAX];	/* what is printed */
+static char	*jname = "";	/* what is printed, whole */
 static INT	npage;			/* pages of layout paper */
 static BOOL	can_show;		/* 画面表示 is offered */
 
@@ -154,7 +156,7 @@ static void note( const char *fmt, ... )
 	vsnprintf(s + n, sizeof(s) - (size_t)n - 1, fmt, ap);
 	va_end(ap);
 	strncat(s, "\n", sizeof(s) - strlen(s) - 1);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* ---------------------------------------------------------------- asking the desktop */
@@ -588,6 +590,11 @@ static void preview( void )
 			done = pv_key(&v, m.code);
 			break;
 		case OB_E_PRESS:
+			if ( m.code == 1 ) {
+				/* the window's default menu: 閉じる ends the showing */
+				if ( ui_plain_menu(v.kw, &m) ) done = TRUE;
+				break;
+			}
 			if ( m.recno >= 0 || m.code != 0 || m.y < PV_BAND ) break;
 			if ( ( m.mods & MOD_ALT ) != 0 ) {
 				/* Alt and a press: magnified about where it was pressed */
@@ -644,8 +651,12 @@ int main( void )
 		return 0;
 	}
 	tab = strchr(jt, '\t');
-	snprintf(jname, sizeof(jname), "%s", ( tab != NULL ) ? tab + 1 : "");
-	if ( tab != NULL ) *tab = 0;
+	if ( tab != NULL ) {
+		char	*nm = strdup(tab + 1);
+
+		if ( nm != NULL ) jname = nm;
+		*tab = 0;
+	}
 	ok = text_set(jt, &set);
 	free(jt);
 	if ( !ok ) {

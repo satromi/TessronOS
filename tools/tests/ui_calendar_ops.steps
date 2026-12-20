@@ -22,7 +22,7 @@ logmark
 open 019a4370-3819-79a2-9758-881e1e0de90a
 expectsince cabinet: opened 仮身サンプル
 wait 500
-# TADjsについて is pressed 77 across and 11 down from its corner, and lands where its outline
+# 操作説明 is pressed 77 across and 11 down from its corner, and lands where its outline
 # is let go: at 775,526, 132 by 19, as the steps below have it
 drag 400 414 852 537
 expect calendar: dropped 1
@@ -206,7 +206,7 @@ up
 expect (0) as a copy
 wait 800
 shot ops_copied_out
-# the link moved into the 4th (its left at 712: closed and as wide as TADjsについて, it is not pushed back from the month's edge)
+# the link moved into the 4th (its left at 712: closed and as wide as 操作説明, it is not pushed back from the month's edge)
 click 720 598
 down
 move 650 400

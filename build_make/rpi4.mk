@@ -3,7 +3,7 @@
 #
 #   命令セットの基準は ARMv8.0-A に CRC32 を足したもの(common.mk)。NetBSD のスタックと
 #   mozc もその基準で作った別の置き場のもの(~/tessronos-netbsd-v80、~/tessronos-mozc-v80)を
-#   結ぶ。ブラウザ(BROWSER=1)は組み込まない(docs/tessronos/03-platform.md 3.6)
+#   結ぶ。ブラウザ(BROWSER=1)は組み込まない(docs/design/03-platform.md 3.6)
 #
 
 LNKFILE := $(TOP)/etc/linker/rpi4/tkernel_map.ld

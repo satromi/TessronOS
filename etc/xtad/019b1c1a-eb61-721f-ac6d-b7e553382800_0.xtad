@@ -3,22 +3,68 @@
 <docScale hunit="-72" vunit="-72"/>
 <text lang="0" bpat="0"/>
 <p>
-<font size="28"><font color="#51aefb"><font color="#51aefb"><bold>□仮身ネットワーク</bold></font></font></font>
+<font size="28"><font color="#51aefb"><bold>□仮身ネットワーク</bold></font></font>
 </p>
 <p>
-<font size="14">仮身ネットワークは、選択した仮身を起点とした仮身のネットワークを参照できる機能です。</font>
+<font size="18">□仮身ネットワークとは</font>
 </p>
 <p>
-<font size="18">□使い方</font>
+実身の中に仮身を置くと、その仮身が指す実身とつながります。つながった実身の中にも仮身があれば、つながりはさらに先へ続きます。このつながりを仮身ネットワークといいます(<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019b1c1a-eb61-7a6f-b092-8d5845a9a4e0" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="97" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>)。
 </p>
 <p>
-1.仮身一覧プラグイン等のウインドウで一つの仮身を選択する。
+システムの道具「仮身ネットワーク」は、ある実身を起点にして、その中の仮身が指す実身を段ごとにたどり、つながりを図にして見せます。
 </p>
 <p>
-2.右クリックメニューから実身操作、仮身ネットワークを選択する。
+<font size="18">□仮身ネットワークを開く</font>
 </p>
 <p>
-3.ウインドウが開いて、選択した仮身を起点とした仮身ネットワークが表示される。仮身をダブルクリックすると対象の実身を開くことができる。また、仮身をドラッグ、仮身をクリップボードへコピーすると仮身をコピーすることができる。
+1. 起点にしたい実身の仮身を選びます。<br/>
+2. 右ボタンのメニューの〈実身操作〉の〈仮身ネットワーク〉を選びます。
+</p>
+<p>
+起点の実身を題名にしたウインドウが開きます。プログラムだけを起動しても、起点がないので何も表示されません。たどるのは、使っている人が読むことのできる実身だけです。
+</p>
+<p>
+仮身ネットワークのウインドウは1つだけ開きます。開いているときに、ほかの仮身でもう一度〈仮身ネットワーク〉を選ぶと、そのウインドウが前に出て、選んだ仮身の実身が新しい起点になります。
+</p>
+<p>
+<font size="18">□2つの表示</font>
+</p>
+<p>
+メニューの〈操作〉で表示の仕方を選びます。選んでいる方にチェックが付きます。
+</p>
+<p>
+・〈仮身ネットワーク表示〉(Ctrl+N):起点から段ごとに列を作って仮身を並べ、仮身と仮身を90度に折れる線で結びます。線は親の仮身の右端から出て、子の仮身の左端に入ります。同じ親から出る線は途中の縦の線が重なるので、ツリーの形に見えます。同じ列や左の列へ戻るつながりは、仮身の下端から出る線で結びます。題名は「仮身ネットワーク: 名前」です。<br/>
+・〈仮身グラフ表示〉(Ctrl+G):実身を丸で、つながりを線で表し、ばねでつないだように配置します。題名は「仮身グラフ: 名前」です。
+</p>
+<p>
+仮身ネットワーク表示の線は図形として描くので、印刷しても画面と同じ形で出ます。
+</p>
+<p>
+<font size="18">□起点を変える</font>
+</p>
+<p>
+・仮身の上で〈表示〉の〈この仮身を起点にする〉を選ぶと、その仮身の実身を起点にして表示し直します。仮身の上でないときは、この項目は選べません。<br/>
+・〈表示〉の〈再表示〉で、今の起点のまま表示し直します。実身の中の仮身を足したり消したりしたあとに使います。<br/>
+・〈表示〉の〈全画面表示〉(Ctrl+L)で、ウインドウを画面いっぱいに広げます。
+</p>
+<p>
+<font size="18">□仮身を使う</font>
+</p>
+<p>
+・仮身をダブルクリックすると、その実身が開きます。<br/>
+・仮身をほかのウインドウへ運んで離すと、そこに仮身が置かれます。仮身ネットワークの図からは消えません。<br/>
+・仮身を選んで〈編集〉の〈トレーへ複写〉(Ctrl+C)を選ぶと、仮身がトレーに複写されます。<br/>
+・仮身の右ボタンのメニューの〈仮身操作〉〈実身操作〉〈実行〉も使えます。
+</p>
+<p>
+図の中で仮身を動かしたり、端を引いて大きさを変えたりしても、何も変わりません。図は実身のつながりから作るもので、保存されません。
+</p>
+<p>
+<font size="18">□関連</font>
+</p>
+<p>
+名前や本文の文字で実身を探すときは<link id="019b1c1a-3ad9-7b3d-b9b9-13b190692d05_0.xtad" vobjid="019b1c1a-eb61-7872-aecf-0f569d3c51a9" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="125" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を使います。実身から辿れる実身をまとめて書庫にするときは<link id="019aafb3-2536-74e0-8f32-52673733bf21_0.xtad" vobjid="019b1c1a-eb61-7a21-b87c-f34618a32bee" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="91" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を使います。
 </p>
 </document>
 </tad>

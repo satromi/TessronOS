@@ -1,4 +1,4 @@
-# 〈ＶＰＮ〉 and 〈企業向け〉 of ネットワーク設定 (docs/tessronos/09-network.md), for tools/ui_run.py with
+# 〈ＶＰＮ〉 and 〈企業向け〉 of ネットワーク設定 (docs/design/09-network.md), for tools/ui_run.py with
 # the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 WG=1 and the test disk of a KTEST=1 WG=1
 # build. A key is made, the settings saved and read back: the private key's marks and its public
 # half shown; a tunnel asked for and left.

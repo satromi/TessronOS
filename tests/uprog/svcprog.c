@@ -34,7 +34,8 @@
  *		so_accept on a socket listening there (arg[1] 1).
  *	SP_USER	log in as the user whose UUID is arg[1..4] (password
  *		"ktest-pw") and try, as someone who is not an administrator,
- *		what only one may do; then mount the disk named in arg[5..7]
+ *		what only one may do (among it, any use of /boot and /tslog);
+ *		then mount the disk named in arg[5..7]
  *		through a key the test hands over in a message, as far as
  *		that key's rights go.
  *	SP_LIMITS open as many files as a process may, and one more; wait
@@ -116,6 +117,41 @@
  *		also with the stack pointer 8 off a multiple of 16, the red
  *		zone below it kept), and the entry taken away leaves it as
  *		before.
+ *	SP_BEHIND started for a session left behind (ktest_cred): the
+ *		active session's process arg[1] is not there for it, and
+ *		the converter, the person's look setting arg[2] (set to
+ *		arg[3]) and the whole sound's volume are not worked from it.
+ *	SP_PEEK	another program's part (its UUID in arg[1..4]), worked and
+ *		watched (docs/design/10-display.md 10.11.1). arg[5] 0: as a
+ *		program allowed to -- pushed through OB_WR_OPE, its panel
+ *		watched with OB_N_WHO, the value written back without the
+ *		writer being told, then a message from the test and two
+ *		writes of the test's told with who wrote them and serials that
+ *		move on. arg[5] 1: as one that may not -- every one of those
+ *		refused. arg[5] 2: pushed once, whatever the person answers:
+ *		0 when it was allowed, 2 when refused.
+ *	SP_FUNC the side of a function of 〈機能〉 (10.11.4): an item put and its
+ *		call taken, a declared call taken and what it lends tried,
+ *		ended by a fault or without its end, with the sandbox shut
+ *		(ktest_func, ktest_funcdt; the modes FN_M_* at funcs()).
+ *	SP_STICK a program's window for a script to be stuck on
+ *		(docs/design/11-desktop.md 11.34.1, ktest_stick): "ktstick",
+ *		with a switch "turn" and a box "memo" on a panel. What happens to
+ *		the switch is said on the console as "ktstick: told E by P how
+ *		H" (the event, the process that worked it, OB_BY_*), as any
+ *		program hears it. It ends with 0 when its window is asked to
+ *		close (and closes it), 1 when nothing asks it to in arg[1] s.
+ *	SP_IDS windows worked by what a script names their panels, parts
+ *		and menu items by (docs/design/10-display.md 10.11.5,
+ *		ktest_tacl's group taclid): "ktids", showing the object
+ *		arg[10..13], with panels 1 (tags over two sheets, a 〈確認〉 22
+ *		on each, a box 3 on both) and 3 (a box 3 of its own) of the data
+ *		box arg[2..5], and "ktids-dlg" with its panel 2. The second
+ *		button opens the menu of the definition arg[6..9], its list
+ *		"kt.list" filled with alpha and beta. Said on the console:
+ *		"ktids: chose CODE VALUE INDEX", "ktids: pushed NUM SHEET" (the
+ *		part's number and sheet as its metadata says them; "side" and
+ *		"dlg" for panels 3 and 2). Ends as SP_STICK does.
  *	SP_USBDEV a USB device of the program's own (us_, class 12): the
  *		FTDI serial converter the test plugged in is listed and its
  *		device descriptor read; opened (and not twice); a vendor
@@ -155,7 +191,8 @@
  *		bit 1, and refused otherwise. With no user, as the
  *		administrator, they are let. What is set is set as it was.
  *	SP_CRED	started as the desktop starts a program (ktest_cred): it
- *		acts as 利用者, not as an administrator; the time, the
+ *		acts as the person logged in (their UUID in arg[2..5]), not
+ *		as an administrator; the time, the
  *		network, the volumes, the clock and the network's settings
  *		are refused it, and what is the person's to set -- the zone,
  *		the key layouts, an entry of ユーザ環境設定, the user
@@ -170,7 +207,9 @@
  *	SP_OBSTUCK with a window ("ktstuck") and made ready, it opens a
  *		key to a real object and closes it every 10 ms, without
  *		end: once the test holds the objects' lock it stays inside
- *		that call (ktest_fq, the second step of 強制終了).
+ *		that call (ktest_fq, the second step of 強制終了). With
+ *		arg[1] 1 it keeps one key open and calls ob_syn_obj on it
+ *		every 10 ms instead (ktest_fq test_stuck_hold).
  *	SP_TONE	a tone of arg[1] Hz for arg[2] ms, played on the sound
  *		device's object with a channel of its own, over and over
  *		(ui_sndmix: two of these at once are two programs to the
@@ -213,6 +252,7 @@
 #include <ts/dt.h>
 #include <ts/hid.h>
 #include <ts/usb.h>
+#include <ts/kconv.h>
 #include <ts/svc.h>
 #include <ts/tray.h>
 #include <ts/wm.h>
@@ -225,6 +265,7 @@
 #include <ts/time.h>
 #include <ts/tad.h>
 #include <ts/tadview.h>
+#include <ts/sbx.h>
 
 IMPORT ER ts_get_mono( UD *p_ns );
 
@@ -278,6 +319,14 @@ IMPORT ER ts_get_mono( UD *p_ns );
 #define SP_FNFACE	48
 #define SP_RECORD	49
 #define SP_SOLIM	50
+#define SP_KCMANY	51
+#define SP_USRMETA	52
+#define SP_LOGIN	53
+#define SP_BEHIND	54
+#define SP_PEEK		70
+#define SP_STICK	71
+#define SP_FUNC		72
+#define SP_IDS		73
 #define LIST_MAX	128
 #define MNT_MAX		32		/* mounts looked at: the system's few and a test's */
 #define BIG_SZ		( 160 * 1024 )
@@ -286,7 +335,7 @@ IMPORT ER ts_get_mono( UD *p_ns );
 #define PROG		"/boot/HELLO.ELF"
 #define KERNEL_PTR	((void *)0xFFFF000000100000UL)	/* not the process's */
 
-LOCAL UINT	arg[8];
+LOCAL UINT	arg[16];		/* 8 at least; SP_FUNC is given 12 */
 LOCAL T_FSMNT	mnt[MNT_MAX];
 LOCAL T_TSMSG	msg;
 LOCAL TS_UUID	list[LIST_MAX];
@@ -639,10 +688,11 @@ LOCAL BOOL disk_named( CONST char *name, TS_UUID *u )
 
 LOCAL INT user( void )
 {
+	T_FSTAT	st;
 	TS_UUID	me, dev;
 	char	name[16], f[64], g[64];
 	UB	b[4];
-	INT	fd;
+	INT	fd, n, i;
 	ID	key;
 
 	memcpy(&me, &arg[1], sizeof(me));
@@ -653,6 +703,22 @@ LOCAL INT user( void )
 	if ( ob_login(&me, (CONST UB *)"wrong") != E_OACV ) return 400;
 	if ( ob_login(&me, (CONST UB *)"ktest-pw") != E_OK ) return 401;
 	if ( ob_get_crd(&crd) != E_OK || !same_uuid(&crd.user, &me) ) return 402;
+
+	/* what the system mounted (the boot partition, the log's) is the administrators' alone */
+	if ( fs_open(PROG, O_RDONLY) != EX_ACCES ) return 420;
+	if ( fs_stat(PROG, &st) != EX_ACCES ) return 421;
+	if ( fs_open("/boot/cmdline.txt", O_WRONLY | O_CREAT | O_TRUNC) != EX_ACCES ) return 422;
+	if ( fs_open("/boot/USER.TXT", O_WRONLY | O_CREAT | O_TRUNC) != EX_ACCES ) return 423;
+	if ( fs_unlink(PROG) != EX_ACCES ) return 424;
+	if ( fs_rename(PROG, "/boot/USER.ELF") != EX_ACCES ) return 425;
+	if ( fs_mkdir("/boot/USERDIR") != EX_ACCES ) return 426;
+	if ( fs_truncate(PROG, 0) != EX_ACCES ) return 427;
+	if ( fs_open("/boot/efi/../cmdline.txt", O_WRONLY) != EX_ACCES ) return 428;
+	n = fs_mounts(mnt, MNT_MAX);
+	for ( i = 0; i < n && i < MNT_MAX; i++ ) {
+		if ( same(mnt[i].path, "/tslog")
+		  && fs_open("/tslog/USER.TXT", O_WRONLY | O_CREAT | O_TRUNC) != EX_ACCES ) return 429;
+	}
 
 	/* what only an administrator may do */
 	if ( so_setifaddr(SO_IPADDR(10, 9, 8, 7), SO_IPADDR(255, 0, 0, 0), 0, 0) != E_OACV ) return 403;
@@ -671,6 +737,7 @@ LOCAL INT user( void )
 	if ( fd < 0 ) return 410;
 	if ( fs_read(fd, b, 1) != 1 || b[0] != 'T' ) return 411;
 	if ( fs_close(fd) != EX_OK ) return 412;
+	if ( fs_stat(f, &st) != EX_OK ) return 414;	/* the medium it mounted is its own */
 	if ( fs_detach_dev(key) != EX_OK ) return 413;
 	return 0;
 }
@@ -1435,10 +1502,53 @@ LOCAL INT tkhold( void )
 	return ( got == 1 ) ? 0 : 1510 + got;
 }
 
+/* Whether proc's table (OB_PRC_TABLE) has a line for pid: 1 yes, 0 no, -1 not read */
+LOCAL INT table_has( ID pid )
+{
+	static UB	t[16384];
+	CONST TS_UUID	proc = OB_UUID_PROC_INIT;
+	SZ		asz = 0;
+	INT		i, v;
+	ID		key = ob_opn_obj(&proc, OB_OP_READ);
+
+	if ( key <= 0 ) return -1;
+	if ( ob_rea_rec(key, OB_PRC_TABLE, 0, t, sizeof(t) - 1, &asz) != E_OK ) {
+		ob_cls_obj(key);
+		return -1;
+	}
+	ob_cls_obj(key);
+	t[asz] = 0;
+	for ( i = 0; i < (INT)asz; ) {
+		for ( v = 0; t[i] >= '0' && t[i] <= '9'; i++ ) v = v * 10 + ( t[i] - '0' );
+		if ( v == (INT)pid && t[i] == '\t' ) return 1;
+		while ( i < (INT)asz && t[i] != '\n' ) i++;
+		i++;
+	}
+	return 0;
+}
+
+/* The process object of pid, as proc links to it by its number */
+LOCAL ER proc_link( ID pid, TS_UUID *u )
+{
+	CONST TS_UUID	proc = OB_UUID_PROC_INIT;
+	UB		name[16], r[16];
+	INT		n = 0, k = 0;
+
+	do {
+		r[n++] = (UB)( '0' + pid % 10 );
+		pid /= 10;
+	} while ( pid > 0 );
+	while ( n > 0 ) name[k++] = r[--n];
+	name[k] = 0;
+	return ob_fnd_lnk(&proc, name, u);
+}
+
 LOCAL INT tkatk( void )
 {
 	CONST TS_UUID	clock = OB_UUID_CLOCK_INIT;
-	TS_UUID		u;
+	TS_UUID		u, pu;
+	T_PSXREF	px;
+	ID		pids[256];
 	T_RTSK		rt;
 	T_RSEM		rs;
 	T_RPRC		rp;
@@ -1478,16 +1588,33 @@ LOCAL INT tkatk( void )
 	if ( ts_snd_msg(id[0], &msg, TMO_POL) != E_OK ) return 1631;
 	if ( ts_ter_prc(id[4], -9) != E_OK ) return 1632;
 	if ( ts_wai_prc(id[0], &ps, TMO_POL) != E_OACV ) return 1633;	/* not its child */
+	if ( table_has(id[0]) != 1 ) return 1634;			/* proc lists it */
+	if ( proc_link(id[0], &pu) != E_OK ) return 1635;
+	key = ob_opn_obj(&pu, OB_OP_ATRRD);
+	if ( key <= 0 ) return 1636;
+	(void)ob_cls_obj(key);
 
 	/* a user who is not an administrator */
 	if ( ob_login(&u, (CONST UB *)"ktest-pw") != E_OK ) return 1640;
-	if ( ts_ter_prc(id[0], -9) != E_OACV ) return 1641;
-	if ( ts_snd_msg(id[0], &msg, TMO_POL) != E_OACV ) return 1642;
-	if ( ts_ref_prc(id[0], &rp) != E_OK ) return 1643;		/* anyone may look */
-	if ( ts_wai_prc(id[0], &ps, TMO_POL) != E_OACV ) return 1644;
+	/* another user's process is not there for it (design 8.5), whatever is asked of it */
+	if ( ts_ter_prc(id[0], -9) != E_NOEXS ) return 1641;
+	if ( ts_snd_msg(id[0], &msg, TMO_POL) != E_NOEXS ) return 1642;
+	if ( ts_ref_prc(id[0], &rp) != E_NOEXS ) return 1643;
+	if ( ts_wai_prc(id[0], &ps, TMO_POL) != E_NOEXS ) return 1644;
+	if ( ts_ref_psx(id[0], &px) != E_NOEXS ) return 1650;
+	if ( ts_get_pgid(id[0]) != E_NOEXS || ts_get_sid(id[0]) != E_NOEXS ) return 1651;
+	k = ts_lst_prc(pids, 256);
+	if ( k <= 0 ) return 1652;
+	while ( k > 0 && pids[k - 1] != (ID)id[0] ) k--;
+	if ( k > 0 ) return 1653;					/* not listed */
+	if ( table_has(id[0]) != 0 || table_has(ts_get_pid()) != 1 ) return 1654;
+	if ( proc_link(id[0], &u) != E_NOEXS ) return 1655;		/* nor linked */
+	if ( ob_opn_obj(&pu, OB_OP_ATRRD) != E_NOEXS ) return 1656;	/* nor found by its UUID */
+	if ( ob_acc_obj(&pu, OB_OP_ATRRD) != E_NOEXS ) return 1657;
+	if ( ob_del_obj(&pu) != E_NOEXS ) return 1658;
 	key = ob_opn_obj(&clock, OB_OP_READ);
 	if ( key <= 0 ) return 1645;
-	if ( ob_dup_key(key, OB_OP_READ, id[0]) != E_OACV ) return 1646;
+	if ( ob_dup_key(key, OB_OP_READ, id[0]) != E_NOEXS ) return 1646;
 	k2 = ob_dup_key(key, OB_OP_READ, ts_get_pid());
 	if ( k2 <= 0 ) return 1647;
 	(void)ob_cls_obj(k2);
@@ -2334,6 +2461,37 @@ LOCAL INT tray( void )
 
 	/* and the set as it was: no set went in for any of them */
 	if ( tr_get_sts(&s) != E_OK || s.hand != 1 || !same(s.set[1].name, "プロセスの組") ) return 2818;
+
+	/* a set of 40 records with a name of 300 bytes, and the tray whole through tr_get_stsv */
+	{
+		static T_TRREC	many[40];
+		static UB	name[301];
+		T_TRSTSV	*v = (T_TRSTSV *)rbuf, head;
+		ER		need;
+
+		for ( i = 0; i < 300; i++ ) name[i] = (UB)( 'a' + i % 26 );
+		name[300] = 0;
+		for ( i = 0; i < 40; i++ ) {
+			many[i].kind = TR_TAD;
+			many[i].rt = many[i].sub = 0;
+			many[i].data = frag;
+			many[i].size = n;
+		}
+		if ( tr_psh_dat(many, 40, name) != 40 ) return 2819;
+		if ( tr_ref_rec(TR_HAND, 39, &inf) != E_OK || inf.size != n ) return 2820;
+		if ( tr_ref_rec(TR_HAND, 40, &inf) != E_NOEXS ) return 2821;
+		need = tr_get_stsv(NULL, 0);
+		if ( need <= (ER)TR_STSV_HEAD ) return 2822;
+		memset(&head, 0, sizeof(head));
+		if ( tr_get_stsv(&head, TR_STSV_HEAD) != need || head.size != need || head.hand != 1 ) return 2823;
+		if ( tr_get_stsv(v, need) != need || v->nlevel < 2 || v->set[1].nrec != 40 ) return 2824;
+		if ( v->set[1].namelen != 300 || !same(TR_STSV_NAME(v, 1), (CONST char *)name) ) return 2825;
+		if ( !same(TR_STSV_NAME(v, 2), "プロセスの組") ) return 2826;
+		if ( tr_get_stsv(KERNEL_PTR, need) != E_MACV ) return 2827;
+		/* the first form: the name cut to 63 bytes */
+		if ( tr_get_sts(&s) != E_OK || s.set[1].name[TR_NAME_MAX - 2] != name[TR_NAME_MAX - 2]
+		  || s.set[1].name[TR_NAME_MAX - 1] != 0 ) return 2828;
+	}
 	return 0;
 }
 
@@ -2500,14 +2658,16 @@ LOCAL BOOL wait_admin( INT ms )
 LOCAL INT credtest( void )
 {
 	T_KMSTATE	*ks = (T_KMSTATE *)rbuf;
-	CONST TS_UUID	person = OB_USER_PERSON_INIT, clock = OB_UUID_CLOCK_INIT;
+	CONST TS_UUID	clock = OB_UUID_CLOCK_INIT;
+	TS_UUID		person;
 	CONST TS_UUID	system = OB_UUID_SYSTEM_INIT;
 	TS_TIME		t = 0;
 	INT		z = 0;
 	UW		kana;
 	ID		k;
 
-	/* 利用者, of no administrators' group */
+	/* the person logged in, of no administrators' group */
+	memcpy(&person, &arg[2], sizeof(person));
 	if ( ob_get_crd(&crd) != E_OK || !same_uuid(&crd.user, &person) ) return 3200;
 	if ( is_admin() ) return 3201;
 	if ( dt_gettime(&t) != E_OK || dt_getsystz(&z) != E_OK || km_get(ks) != E_OK ) return 3202;
@@ -2648,6 +2808,15 @@ LOCAL INT obstuck( void )
 	for ( c.jsonsz = 0; j[c.jsonsz] != '\0'; c.jsonsz++ ) ;
 	if ( ob_cre_obj(&c, &win) != E_OK ) return 3402;
 	if ( !ready() ) return 3400;
+	if ( arg[1] == 1 ) {
+		/* one key kept, and a call on it over and over: each holds the object while it lasts */
+		k = ob_opn_obj(&devlist, OB_OP_R);
+		if ( k <= 0 ) return 3403;
+		for ( ;; ) {
+			(void)ob_syn_obj(k);
+			tk_dly_tsk(10);
+		}
+	}
 	for ( ;; ) {
 		/* opening and closing a key take the objects' lock */
 		k = ob_opn_obj(&devlist, OB_OP_R);
@@ -2982,6 +3151,35 @@ LOCAL BOOL bytes_same( CONST UB *a, CONST char *b, INT n )
  * name, which a short room cuts; a place past them is none, and what
  * is wrong is refused.
  */
+/*
+ * SP_KCMANY: arg[1] sessions of かな漢字変換 open at once through the
+ * gateway, more than the 16 it once kept for all the processes; each
+ * takes a letter, and each is closed. 0, or the step that went wrong.
+ */
+#define KC_MANY_MAX	64
+
+LOCAL INT kcmany( UW n )
+{
+	INT	kid[KC_MANY_MAX], i, r;
+	T_KCOUT	out;
+
+	if ( n > KC_MANY_MAX ) n = KC_MANY_MAX;
+	for ( i = 0; i < (INT)n; i++ ) {
+		kid[i] = kc_open();
+		if ( kid[i] <= 0 ) return 1;
+	}
+	for ( i = 0; i < (INT)n; i++ ) {
+		memset(&out, 0, sizeof(out));
+		r = kc_hid_key(kid[i], 0x04, 0, 0, &out);	/* the A key (a HID usage) */
+		if ( r == E_ID ) return 2;
+	}
+	for ( i = 0; i < (INT)n; i++ ) kc_close(kid[i]);
+	/* closed: a key to one of them is no session any more */
+	memset(&out, 0, sizeof(out));
+	if ( n > 0 && kc_hid_key(kid[0], 0x04, 0, 0, &out) != E_ID ) return 3;
+	return 0;
+}
+
 LOCAL INT fnface( UW n_k, UW first_k )
 {
 	UB	name[64], cut[4];
@@ -3302,13 +3500,980 @@ LOCAL INT dpmem( void )
 	return 0;
 }
 
+/* SP_PEEK: another program's part worked and watched */
+/*
+ * The metadata of the users' objects (the salt and the hash of their
+ * passwords) is the system's alone: a program of an ordinary user may
+ * not open, look at or copy the object of another user (arg[1..4]) nor
+ * its own (arg[5..8]), which the system owns too
+ */
+LOCAL INT usrmeta( void )
+{
+	TS_UUID	u, copy;
+	ID	key;
+	INT	i;
+
+	for ( i = 0; i < 2; i++ ) {
+		memcpy(&u, &arg[1 + 4 * i], sizeof(u));
+		key = ob_opn_obj(&u, OB_OP_ATRRD);
+		if ( key > 0 ) (void)ob_cls_obj(key);
+		if ( key != E_OACV ) return 1 + 10 * i;
+		key = ob_opn_obj(&u, OB_OP_READ);
+		if ( key > 0 ) (void)ob_cls_obj(key);
+		if ( key != E_OACV ) return 2 + 10 * i;
+		if ( ob_acc_obj(&u, OB_OP_ATRRD) != E_OACV ) return 3 + 10 * i;
+		if ( ob_dup_obj(&u, NULL, &copy) >= E_OK ) {
+			(void)ob_del_obj(&copy);
+			return 4 + 10 * i;
+		}
+	}
+	return 0;
+}
+
+/*
+ * SP_LOGIN: logged in as a user of the administrators' group (arg[1..4],
+ * password "ktest-sec4"), the process acts as that user without the
+ * group; an empty password is refused it
+ */
+LOCAL INT loginas( void )
+{
+	TS_UUID	u;
+
+	memcpy(&u, &arg[1], sizeof(u));
+	if ( ob_login(&u, (CONST UB *)"wrong") != E_OACV ) return 1;
+	if ( ob_login(&u, (CONST UB *)"ktest-sec4") != E_OK ) return 2;
+	if ( ob_get_crd(&crd) != E_OK || !same_uuid(&crd.user, &u) ) return 3;
+	if ( is_admin() ) return 4;
+	if ( ob_set_pwd(&u, (CONST UB *)"") != E_PAR ) return 5;
+	return 0;
+}
+
+/*
+ * SP_BEHIND: started for a session left behind while another person's is
+ * the active one (ktest_cred, the bounds between the sessions). arg[1]
+ * is a process of the active session: it is not there for this one.
+ * What is kept for the person at the machine is not worked from here:
+ * the converter answers E_BUSY, the person's look setting arg[2] set to
+ * arg[3] is kept and not applied (the test reads it unchanged), and the
+ * whole sound's volume is refused, whether at the device's object or at
+ * the setting.
+ */
+LOCAL INT behind( void )
+{
+	T_RPRC		rp;
+	T_KCOUT		out;
+	SDMixSet	m;
+	TS_UUID		dev;
+	UB		b[256];
+	INT		kid, cnt = 0, first = 0, total = 0, r;
+	SZ		asz = 0;
+	ID		k;
+	ER		er;
+
+	if ( ts_ref_prc((ID)arg[1], &rp) != E_NOEXS ) return 1;
+	if ( ts_ter_prc((ID)arg[1], TS_ABORT_TERM) != E_NOEXS ) return 2;
+	kid = kc_open();
+	if ( kid >= 0 ) {
+		r = kc_hid_key(kid, 0x04, 0, 0, &out);		/* the A key, in 日本語 */
+		cnt = kc_list(kid, b, (INT)sizeof(b), &cnt, &first, &total);
+		kc_close(kid);
+		if ( r != E_BUSY ) return 3;
+		if ( cnt != E_BUSY ) return 4;
+	}
+	er = wm_set_look((UINT)arg[2], (UW)arg[3]);
+	if ( er != E_OK && er != E_OACV ) return 5;
+	cnt = 0;
+	if ( ob_lst_obj(OB_T_DEVICE, OB_S_SOUND, NULL, &dev, 1, &cnt) >= E_OK && cnt > 0 ) {
+		k = ob_opn_obj(&dev, OB_OP_R | OB_OP_WRITE);
+		if ( k > 0 ) {
+			memset(&m, 0, sizeof(m));
+			m.what = SND_MIX_ALL;
+			m.lv = m.rv = 1;
+			er = ob_wri_rec(k, OB_SND_MIXSET, 0, &m, sizeof(m), &asz);
+			ob_cls_obj(k);
+			if ( er >= E_OK ) return 6;
+		}
+	}
+	return 0;
+}
+
+LOCAL INT peek( void )
+{
+	TS_UUID		part;
+	T_OBWPOS	wp;
+	T_OBWOPE	op;
+	T_OBNTF		req;
+	T_OBNTMW	m;
+	T_OBCRE		c;
+	TS_UUID		ch;
+	SZ		asz = 0;
+	ID		kp, kpn, port;
+	UW		ser1;
+	INT		v;
+	ER		er;
+
+	memcpy(&part, &arg[1], sizeof(part));
+	kp = ob_opn_obj(&part, OB_OP_READ | OB_OP_WRITE);
+	if ( kp <= 0 ) return 1;
+	memset(&op, 0, sizeof(op));
+	op.op = OB_OPE_PUSH;
+	er = ob_wri_rec(kp, OB_WR_OPE, 0, &op, sizeof(op), &asz);
+	if ( arg[5] == 2 ) return ( er >= E_OK ) ? 0 : ( er == E_OACV ) ? 2 : 3;
+	if ( arg[5] == 1 ) {
+		if ( er != E_OACV ) return 2;
+	} else if ( er < E_OK ) {
+		return 3;
+	}
+	if ( ob_rea_rec(kp, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) < E_OK ) return 4;
+	kpn = ob_opn_obj(&wp.parent, OB_OP_READ | OB_OP_ATRRD);
+	if ( kpn <= 0 ) return 5;
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &ch) < E_OK ) return 6;
+	port = ob_opn_obj(&ch, OB_OP_READ | OB_OP_WRITE);
+	if ( port <= 0 ) return 7;
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE;
+	req.flags = OB_N_WHO;
+	er = ob_ntf_evt(kpn, OB_REC_ANY, &req, port);
+	v = 0;
+	if ( arg[5] == 1 ) {
+		if ( er != E_OACV ) return 8;
+		return ( ob_wri_rec(kp, OB_WR_STATE, 0, &v, sizeof(v), &asz) == E_OACV ) ? 0 : 9;
+	}
+	if ( er <= 0 ) return 10;
+	/* its own write is not told back to it */
+	if ( ob_wri_rec(kp, OB_WR_STATE, 0, &v, sizeof(v), &asz) < E_OK ) return 11;
+	if ( ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, 300) != E_TMOUT ) return 12;
+	if ( ts_rcv_msg(&msg, 20000) != E_OK ) return 13;
+	/* the test writes the value twice: each told, with who wrote it, the serial moving on */
+	if ( ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, 5000) < E_OK ) return 14;
+	if ( asz != (SZ)sizeof(T_OBNTMW) || m.n.event != OB_E_CHANGE || m.n.recno != OB_WR_KIND ) return 15;
+	if ( m.by != 0 || m.how != OB_BY_WRITE || m.n.serial == 0 ) return 16;
+	ser1 = m.n.serial;
+	if ( ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, 5000) < E_OK ) return 17;
+	if ( asz != (SZ)sizeof(T_OBNTMW) || m.n.event != OB_E_CHANGE || m.n.serial == ser1 ) return 18;
+	ob_cls_obj(port);
+	(void)ob_del_obj(&ch);
+	ob_cls_obj(kpn);
+	ob_cls_obj(kp);
+	return 0;
+}
+
+/* A part of the panel pk: made from its kind and name, placed at x, y; its key */
+LOCAL ID stick_part( ID pk, CONST char *name, CONST char *json, INT x, INT y, TS_UUID *u )
+{
+	T_OBCRE	c;
+	T_OBMAP	m;
+	ID	k;
+
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_WINDOW;
+	c.sub = OB_S_PART;
+	c.name = (CONST UB *)name;		/* its label */
+	c.json = (CONST UB *)json;
+	for ( c.jsonsz = 0; json[c.jsonsz] != '\0'; c.jsonsz++ ) ;
+	if ( ob_cre_obj(&c, u) < E_OK ) return E_OBJ;
+	k = ob_opn_obj(u, OB_OP_R | OB_OP_W);
+	if ( k <= 0 ) return E_OBJ;
+	memset(&m, 0, sizeof(m));
+	m.x = x;
+	m.y = y;
+	return ( ob_map_rec(k, 0, pk, &m) >= E_OK ) ? k : E_OBJ;
+}
+
+LOCAL INT stickapp( void )
+{
+	CONST char	*wj = "{\"rect\":[120,120,720,400],\"attr\":7}";
+	CONST char	*pj = "{\"rect\":[0,0,380,200]}";
+	TS_UUID		win, pnl, turn, memo, ch;
+	T_OBCRE		c;
+	T_OBMAP		m;
+	T_OBNTF		req;
+	T_OBNTMW	n;
+	SZ		asz = 0;
+	ID		kw, kp, kt, km, port;
+	UD		ns = 0, until;
+
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &ch) < E_OK ) return 2;
+	port = ob_opn_obj(&ch, OB_OP_READ | OB_OP_WRITE);
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_WINDOW;
+	c.sub = OB_S_WINDOW;
+	c.name = (CONST UB *)"ktstick";
+	c.json = (CONST UB *)wj;
+	for ( c.jsonsz = 0; wj[c.jsonsz] != '\0'; c.jsonsz++ ) ;
+	if ( port <= 0 || ob_cre_obj(&c, &win) < E_OK ) return 3;
+	kw = ob_opn_obj(&win, OB_OP_R | OB_OP_W);
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_WINDOW;
+	c.sub = OB_S_PANEL;
+	c.json = (CONST UB *)pj;
+	for ( c.jsonsz = 0; pj[c.jsonsz] != '\0'; c.jsonsz++ ) ;
+	if ( kw <= 0 || ob_cre_obj(&c, &pnl) < E_OK ) return 4;
+	kp = ob_opn_obj(&pnl, OB_OP_R | OB_OP_W);
+	memset(&m, 0, sizeof(m));
+	m.x = 10;
+	m.y = 10;
+	if ( kp <= 0 || ob_map_rec(kp, 0, kw, &m) < E_OK ) return 5;
+	kt = stick_part(kp, "turn", "{\"name\":\"turn\",\"tessronos\":{\"part\":{\"kind\":5,\"rect\":[0,0,80,24]}}}",
+			20, 20, &turn);
+	km = stick_part(kp, "memo", "{\"name\":\"memo\",\"tessronos\":{\"part\":{\"kind\":1,\"rect\":[0,0,160,24]}}}",
+			20, 60, &memo);
+	if ( kt <= 0 || km <= 0 ) return 6;
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CLOSE | OB_E_DELETE;
+	if ( ob_ntf_evt(kw, OB_REC_ANY, &req, port) <= 0 ) return 7;
+	req.events = OB_E_PRESS | OB_E_RELEASE | OB_E_CHANGE;
+	req.flags = OB_N_WHO;
+	if ( ob_ntf_evt(kt, OB_REC_ANY, &req, port) <= 0 ) return 8;
+	(void)tm_putstring((CONST UB *)"ktstick: up\n");
+	(void)ts_get_mono(&ns);
+	until = ns + (UD)arg[1] * 1000000000ULL;
+	for ( ;; ) {
+		(void)ts_get_mono(&ns);
+		if ( ns >= until ) return 1;
+		memset(&n, 0, sizeof(n));
+		if ( ob_rea_tmo(port, 0, 0, &n, sizeof(n), &asz, 500) < E_OK ) continue;
+		if ( n.n.event == OB_E_CLOSE || n.n.event == OB_E_DELETE ) break;
+		say("ktstick: told ", (INT)n.n.event);
+		say("ktstick: by ", (INT)n.by);
+		say("ktstick: how ", (INT)n.how);
+	}
+	ob_cls_obj(kt);
+	ob_cls_obj(km);
+	ob_cls_obj(kp);
+	ob_cls_obj(kw);
+	(void)ob_del_obj(&win);
+	ob_cls_obj(port);
+	(void)ob_del_obj(&ch);
+	return 0;
+}
+
+/*
+ * SP_FUNC: 〈機能〉 from the side of the process that provides a function
+ * (docs/design/10-display.md 10.11.4, tests/ktest/ktest_func.c and
+ * ktest_funcdt.c). arg[1..4] the window's UUID, arg[5] what to do
+ * (FN_M_*), arg[6] the call's number, arg[7] a flag of the step,
+ * arg[8..11] another window's UUID, one that lends it nothing. The exit
+ * code is 0, or the step that went otherwise.
+ */
+#define FN_M_ITEM	1	/* put item "kt.item", take the call OB_E_FUNC tells, end it once woken (tk_wup_tsk); arg[7] 1: take the item away */
+#define FN_M_TAKE	2	/* take declared call arg[6], and try what it lends and what it does not */
+#define FN_M_STRANGER	3	/* try to take call arg[6], not being its program: refused */
+#define FN_M_CRASH	4	/* take it and fault */
+#define FN_M_QUIT	5	/* take it and end without OB_FN_END */
+#define FN_M_WINEND	6	/* take it and wait for the window to go */
+#define FN_M_SBX	7	/* as FN_M_TAKE, shut out of the objects and the windows first */
+#define FN_M_PROVIDE	8	/* a declared function's provider: take call arg[6], read the content, end with E_OK */
+
+LOCAL ER fn_set( ID kw, INT call, UINT op, INT value )
+{
+	T_OBWFSET	s;
+	SZ		asz = 0;
+
+	memset(&s, 0, sizeof(s));
+	s.call = call;
+	s.op = op;
+	s.value = value;
+	return ob_wri_rec(kw, OB_WR_FCALL, 0, &s, sizeof(s), &asz);
+}
+
+/* A port of its own that needs no object made by name: a sandbox shut out of them keeps it */
+LOCAL ID fn_port( void )
+{
+	T_OBCRE	c;
+	TS_UUID	u;
+	ID	k[2] = { 0, 0 };
+
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	c.sub = OB_S_QUEUE;
+	return ( ob_cre_key(&c, OB_OP_R | OB_OP_W, k, &u) >= E_OK ) ? k[0] : E_OBJ;
+}
+
+/* The next notice of event in tmo ms, the others passed over */
+LOCAL BOOL fn_told( ID port, UINT event, TMO tmo, T_OBNTM *out )
+{
+	T_OBNTM	m;
+	SZ	asz = 0;
+
+	while ( ob_rea_tmo(port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK ) {
+		if ( m.event == event ) {
+			if ( out != NULL ) *out = m;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* A UUID as text, as the metadata's "sub" takes it: n bytes put at out */
+LOCAL INT fn_uuid_text( CONST TS_UUID *u, char *out )
+{
+	CONST char	*hex = "0123456789abcdef";
+	INT		i, n = 0;
+
+	for ( i = 0; i < 16; i++ ) {
+		if ( i == 4 || i == 6 || i == 8 || i == 10 ) out[n++] = '-';
+		out[n++] = hex[u->b[i] >> 4];
+		out[n++] = hex[u->b[i] & 0x0F];
+	}
+	return n;
+}
+
+/*
+ * The steps of a declared call once taken, from 10 up: what the call
+ * lends is open to it, the rest of the window and the other window are
+ * not, and after OB_FN_END the lending is gone but the keys opened stay
+ */
+LOCAL INT fn_lent( ID kw, INT call, CONST TS_UUID *win, CONST TS_UUID *other, BOOL sbx )
+{
+	T_OBWFCALL	fc[2];
+	T_OBWCONT	ct;
+	T_OBWOPE	op;
+	T_OBNTF		req;
+	T_OBCRE		c;
+	TS_UUID		sub;
+	UB		b[16];
+	char		js[160];
+	SZ		asz = 0;
+	ID		kc, kq, ko, port, ks;
+	INT		n;
+	CONST char	*h;
+	struct { T_OBWFUNC f; char name[8]; } it;
+
+	if ( ob_rea_rec(kw, OB_WR_FCALL, 0, fc, sizeof(fc), &asz) < E_OK ) return 10;
+	if ( asz != (SZ)sizeof(T_OBWFCALL) || fc[0].call != call || fc[0].state != OB_FN_RUN
+	  || fc[0].pid != ts_get_pid() ) return 11;
+	asz = 0;
+	if ( ob_rea_rec(kw, OB_WR_CONTENT, 0, &ct, sizeof(ct), &asz) < E_OK || asz != (SZ)sizeof(ct) ) return 12;
+	kc = ob_opn_obj(&ct.content, OB_OP_READ);
+	if ( kc <= 0 ) return 13;
+	kq = ob_opn_obj(&ct.reqq, OB_OP_WRITE);
+	if ( kq <= 0 ) return 14;
+	if ( ob_opn_obj(&ct.reqq, OB_OP_READ) != E_OACV ) return 15;	/* what is asked is the owner's to read */
+	memset(&op, 0, sizeof(op));
+	op.op = OB_OPE_PUSH;
+	if ( ob_wri_rec(kw, OB_WR_OPE, 0, &op, sizeof(op), &asz) != E_OACV ) return 16;
+	memset(&it, 0, sizeof(it));
+	it.f.op = OB_FN_ADD;
+	memcpy(it.f.code, "kt.no", 6);
+	if ( ob_wri_rec(kw, OB_WR_FUNC, 0, &it, sizeof(it), &asz) != E_OACV ) return 17;
+	/* the other window: nothing of it lent */
+	ko = ob_opn_obj(other, OB_OP_READ);
+	if ( sbx ) {
+		if ( ko != E_OACV ) return 18;		/* the sandbox's: the objects are shut out */
+	} else {
+		if ( ko <= 0 ) return 18;
+		asz = 0;
+		if ( ob_rea_rec(ko, OB_WR_CONTENT, 0, b, sizeof(b), &asz) != E_OACV ) return 19;
+		(void)ob_cls_obj(ko);
+	}
+	port = fn_port();
+	if ( port <= 0 ) return 20;
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_DELETE | OB_E_CLOSE | OB_E_FUNC;
+	if ( ob_ntf_evt(kw, OB_REC_ANY, &req, port) <= 0 ) return 21;
+	req.events = OB_E_KEY;
+	if ( ob_ntf_evt(kw, OB_REC_ANY, &req, port) != E_OACV ) return 22;
+	/* a window of its own under the window lent it */
+	n = 0;
+	for ( h = "{\"rect\":[10,10,110,60],\"hidden\":1,\"sub\":\""; *h != 0; h++ ) js[n++] = *h;
+	n += fn_uuid_text(win, js + n);
+	js[n++] = '"';
+	js[n++] = '}';
+	js[n] = 0;
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_WINDOW;
+	c.sub = OB_S_WINDOW;
+	c.name = (CONST UB *)"ktfunc-sub";
+	c.json = (CONST UB *)js;
+	c.jsonsz = n;
+	if ( ob_cre_obj(&c, &sub) < E_OK ) return 23;
+	ks = ob_opn_obj(&sub, OB_OP_READ | OB_OP_WRITE);
+	if ( ks <= 0 ) return 24;
+	(void)ob_cls_obj(ks);
+	(void)ob_del_obj(&sub);
+	if ( sbx ) {
+		/* an object of its own made by name: still shut out */
+		memset(&c, 0, sizeof(c));
+		c.type = OB_T_CHANNEL;
+		if ( ob_cre_obj(&c, &sub) != E_OACV ) return 25;
+	}
+	if ( fn_set(kw, call, OB_FN_STEP, 500) < E_OK ) return 26;
+	asz = 0;
+	if ( ob_rea_rec(kw, OB_WR_FCALL, 0, fc, sizeof(fc), &asz) < E_OK || fc[0].permille != 500 ) return 27;
+	if ( fn_set(kw, call + 1000, OB_FN_STEP, 1) != E_NOEXS ) return 28;
+	if ( fn_set(kw, call, OB_FN_END, E_OK) < E_OK ) return 29;
+	/* the lending is over: the record and the content are not open to it; the keys it has are */
+	asz = 0;
+	if ( ob_rea_rec(kw, OB_WR_FCALL, 0, fc, sizeof(fc), &asz) != E_OACV ) return 30;
+	if ( ob_opn_obj(&ct.content, OB_OP_READ) != E_OACV ) return 31;
+	if ( fn_set(kw, call, OB_FN_STEP, 1) != E_NOEXS ) return 32;
+	asz = 0;
+	if ( ob_rea_rec(kc, 0, 0, b, sizeof(b), &asz) < E_OK || asz < 4 ) return 33;
+	if ( b[0] != 'T' || b[1] != 'S' || b[2] != 'H' || b[3] != 'C' ) return 34;	/* SHC_MAGIC, little end first */
+	(void)ob_cls_obj(kc);
+	(void)ob_cls_obj(kq);
+	(void)ob_cls_obj(port);
+	return 0;
+}
+
+/*
+ * A call taken on the window of key kw, said on the console as
+ * "svcprog: func took <call> <code>", the content read and the call
+ * ended with E_OK: what a declared function's program does
+ */
+LOCAL INT fn_provide( ID kw, INT call, CONST UB *code )
+{
+	T_OBWCONT	ct;
+	char		line[96];
+	char		d[12];
+	SZ		asz = 0;
+	ID		kc;
+	INT		n = 0, i;
+	UINT		u = ( call < 0 ) ? 0 : (UINT)call;
+	CONST char	*h;
+
+	if ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) return 4;
+	for ( h = "svcprog: func took "; *h != 0; h++ ) line[n++] = *h;
+	i = 0;
+	do { d[i++] = (char)( '0' + u % 10 ); u /= 10; } while ( u != 0 );
+	while ( i > 0 ) line[n++] = d[--i];
+	line[n++] = ' ';
+	for ( i = 0; code != NULL && code[i] != 0 && i < 32; i++ ) line[n++] = (char)code[i];
+	line[n++] = '\n';
+	line[n] = 0;
+	(void)tm_putstring((CONST UB *)line);
+	if ( ob_rea_rec(kw, OB_WR_CONTENT, 0, &ct, sizeof(ct), &asz) < E_OK ) return 5;
+	if ( asz == (SZ)sizeof(ct) ) {
+		kc = ob_opn_obj(&ct.content, OB_OP_READ);
+		if ( kc <= 0 ) return 6;
+		(void)ob_cls_obj(kc);
+	}
+	return ( fn_set(kw, call, OB_FN_END, E_OK) < E_OK ) ? 7 : 0;
+}
+
+/* The same on the window win: opened for it and closed after */
+LOCAL INT fn_provide_on( CONST TS_UUID *win, INT call, CONST UB *code )
+{
+	ID	kw = ob_opn_obj(win, OB_OP_R | OB_OP_WRITE);
+	INT	r;
+
+	if ( kw <= 0 ) return 3;
+	r = fn_provide(kw, call, code);
+	(void)ob_cls_obj(kw);
+	return r;
+}
+
+LOCAL INT fn_hexval( char c )
+{
+	if ( c >= '0' && c <= '9' ) return c - '0';
+	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
+	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
+	return -1;
+}
+
+/* A UUID read from its text (dashes passed over): the bytes after it, NULL not one */
+LOCAL CONST UB *fn_uuid_read( CONST UB *t, CONST UB *end, TS_UUID *u )
+{
+	INT	i = 0, hi, lo;
+
+	while ( i < 16 && t + 1 < end ) {
+		if ( *t == '-' ) { t++; continue; }
+		hi = fn_hexval((char)t[0]);
+		lo = fn_hexval((char)t[1]);
+		if ( hi < 0 || lo < 0 ) return NULL;
+		u->b[i++] = (UB)( ( hi << 4 ) | lo );
+		t += 2;
+	}
+	return ( i == 16 ) ? t : NULL;
+}
+
+/*
+ * The channel ch named for the program id with DT_RQ_TELL: the desktop
+ * tells a "once" program the later calls there (DT_HOW_FUNC)
+ */
+LOCAL ER fn_tell( CONST char *id, CONST TS_UUID *ch )
+{
+	static UB	buf[sizeof(T_DTREQ) + 256];
+	static T_DTANS	an;
+	T_DTREQ		*rq = (T_DTREQ *)buf;
+	T_OBCRE		c;
+	TS_UUID		d, reply;
+	char		t[40];
+	SZ		asz = 0, il;
+	ID		k, ka;
+	INT		n;
+	ER		er;
+
+	if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) != E_OK ) return E_NOEXS;
+	n = fn_uuid_text(ch, t);
+	t[n] = 0;
+	for ( il = 0; id[il] != 0; il++ ) ;
+	memset(buf, 0, sizeof(buf));
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &reply) != E_OK ) return E_NOMEM;
+	ka = ob_opn_obj(&reply, OB_OP_READ | OB_O_NOWAIT);
+	if ( ka <= 0 ) return ka;
+	rq->req = DT_RQ_TELL;
+	rq->seq = 1;
+	rq->reply = reply;
+	(void)dt_tail_put(buf + sizeof(T_DTREQ), &rq->tailsz, (SZ)sizeof(buf) - (SZ)sizeof(T_DTREQ),
+			  DT_TAIL_NAME, (CONST UB *)id, il);
+	(void)dt_tail_put(buf + sizeof(T_DTREQ), &rq->tailsz, (SZ)sizeof(buf) - (SZ)sizeof(T_DTREQ),
+			  DT_TAIL_TEXT, (CONST UB *)t, n);
+	k = ob_opn_obj(&d, OB_OP_WRITE);
+	er = ( k > 0 ) ? ob_wri_rec(k, 0, 0, rq, (SZ)sizeof(T_DTREQ) + (SZ)rq->tailsz, &asz) : (ER)k;
+	if ( k > 0 ) (void)ob_cls_obj(k);
+	if ( er >= E_OK ) {
+		asz = 0;
+		er = ob_rea_tmo(ka, 0, 0, &an, sizeof(an), &asz, 20000);
+		if ( er == E_LIMIT && asz >= (SZ)sizeof(an) ) er = E_OK;	/* a tail after it */
+		if ( er >= E_OK ) er = an.er;
+	}
+	(void)ob_cls_obj(ka);
+	(void)ob_del_obj(&reply);
+	return er;
+}
+
+/*
+ * Started by the desktop for a declared function: the start-up argument
+ * is a T_DTFUNC (ts/dtreq.h), not SP_FUNC's. The call is taken and ended
+ * as FN_M_PROVIDE does. A function of code "once" names a channel of
+ * DT_RQ_TELL for "ktfn-once" first, and after the first call waits up to
+ * 60 s for one more told there (DT_HOW_FUNC: the window's UUID, the call
+ * and the code, split by tabs), which it takes and ends the same way.
+ */
+LOCAL INT funcdt( void )
+{
+	static UB	got[sizeof(T_DTANS) + 256];
+	T_DTFUNC	f;
+	T_DTANS		*an = (T_DTANS *)got;
+	T_OBCRE		c;
+	TS_UUID		ch, win;
+	CONST UB	*t, *end, *p;
+	UB		code[DT_FUNC_CODE_MAX];
+	SZ		asz, tl;
+	ID		kt = 0;
+	INT		r, call, i;
+	BOOL		once;
+	ER		er;
+
+	memset(&f, 0, sizeof(f));
+	memcpy(&f, arg, ( sizeof(f) < sizeof(arg) ) ? sizeof(f) : sizeof(arg));
+	f.code[DT_FUNC_CODE_MAX - 1] = 0;
+	once = (BOOL)( f.code[0] == 'o' && f.code[1] == 'n' && f.code[2] == 'c' && f.code[3] == 'e' && f.code[4] == 0 );
+	if ( once ) {
+		memset(&c, 0, sizeof(c));
+		c.type = OB_T_CHANNEL;
+		if ( ob_cre_obj(&c, &ch) != E_OK ) return 40;
+		kt = ob_opn_obj(&ch, OB_OP_READ | OB_OP_ATRRD);
+		if ( kt <= 0 ) return 41;
+		if ( fn_tell("ktfn-once", &ch) != E_OK ) return 42;
+	}
+	r = fn_provide_on(&f.win, f.call, f.code);
+	if ( r != 0 || !once ) {
+		if ( kt > 0 ) {
+			(void)ob_cls_obj(kt);
+			(void)ob_del_obj(&ch);
+		}
+		return r;
+	}
+	for ( ;; ) {
+		asz = 0;
+		er = ob_rea_tmo(kt, 0, 0, got, sizeof(got), &asz, 60000);
+		if ( er < E_OK ) {
+			r = 43;			/* nothing told in 60 s */
+			break;
+		}
+		if ( asz < (SZ)sizeof(T_DTANS) || an->how != DT_HOW_FUNC ) {
+			continue;		/* another of what the desktop tells */
+		}
+		t = dt_tail_get(got + sizeof(T_DTANS), an->tailsz, DT_TAIL_TEXT, &tl);
+		if ( t == NULL ) {
+			t = an->text;
+			for ( tl = 0; tl < DT_TEXT_MAX && t[tl] != 0; tl++ ) ;
+		}
+		end = t + tl;
+		memset(&win, 0, sizeof(win));
+		p = fn_uuid_read(t, end, &win);
+		if ( p == NULL || p >= end || *p != '\t' ) {
+			r = 44;
+			break;
+		}
+		for ( p++, call = 0; p < end && *p >= '0' && *p <= '9'; p++ ) call = call * 10 + ( *p - '0' );
+		if ( p >= end || *p != '\t' ) {
+			r = 45;
+			break;
+		}
+		/* the code up to the tab before what the call works on */
+		for ( p++, i = 0; p < end && i < DT_FUNC_CODE_MAX - 1 && *p != 0 && *p != '\t'; p++ ) code[i++] = *p;
+		code[i] = 0;
+		r = fn_provide_on(&win, call, code);
+		break;
+	}
+	(void)ob_cls_obj(kt);
+	(void)ob_del_obj(&ch);
+	return r;
+}
+
+LOCAL INT funcs( void )
+{
+	TS_UUID		win, other;
+	T_OBWFCALL	fc;
+	T_OBNTM		m;
+	T_OBNTF		req;
+	SZ		asz = 0;
+	ID		kw, port;
+	INT		call = (INT)arg[6];
+	INT		r;
+	struct { T_OBWFUNC f; char name[16]; } it;
+
+	memcpy(&win, &arg[1], sizeof(win));
+	memcpy(&other, &arg[8], sizeof(other));
+	if ( arg[5] == FN_M_SBX ) {
+		/* as the desktop shuts a declared function's program in (tessronos.program.sandbox) */
+		if ( ts_set_sbx(TS_SBX_OBJ | TS_SBX_WIN | TS_SBX_NET | TS_SBX_DEV | TS_SBX_PROC | TS_SBX_SYS,
+				TS_SBX_REFUSE) < E_OK ) return 2;
+	}
+	kw = ob_opn_obj(&win, OB_OP_R | OB_OP_WRITE);
+	if ( kw <= 0 ) return 3;
+	switch ( arg[5] ) {
+	  case FN_M_ITEM:
+		port = fn_port();
+		if ( port <= 0 ) return 4;
+		memset(&req, 0, sizeof(req));
+		req.events = OB_E_FUNC;
+		if ( ob_ntf_evt(kw, OB_REC_ANY, &req, port) <= 0 ) return 5;
+		memset(&it, 0, sizeof(it));
+		it.f.op = OB_FN_ADD;
+		it.f.flags = OB_FN_SELECTION;
+		memcpy(it.f.code, "kt.item", 8);
+		memcpy(it.name, "\xE9\xA0\x85\xE7\x9B\xAE", 7);	/* 項目 */
+		if ( ob_wri_rec(kw, OB_WR_FUNC, 0, &it, sizeof(it), &asz) < E_OK ) return 6;
+		if ( !fn_told(port, OB_E_FUNC, 20000, &m) ) return 7;
+		if ( m.recno != OB_WR_FCALL || m.code == 0 ) return 8;
+		call = (INT)m.code;
+		if ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) return 9;
+		asz = 0;
+		if ( ob_rea_rec(kw, OB_WR_FCALL, 0, &fc, sizeof(fc), &asz) < E_OK || asz != (SZ)sizeof(fc)
+		  || fc.state != OB_FN_RUN || fc.pid != ts_get_pid() || fc.prog.d.hi != 0 || fc.prog.d.lo != 0 ) return 10;
+		/*
+		 * The call is kept running until the test, which calls the item
+		 * again meanwhile and is refused, wakes the process: ended at once,
+		 * the second call could come after it and be taken.
+		 */
+		if ( tk_slp_tsk(20000) != E_OK ) return 13;
+		if ( fn_set(kw, call, OB_FN_END, E_OK) < E_OK ) return 11;
+		if ( arg[7] == 1 ) {
+			it.f.op = OB_FN_DEL;
+			if ( ob_wri_rec(kw, OB_WR_FUNC, 0, &it, sizeof(it.f), &asz) < E_OK ) return 12;
+		}
+		(void)ob_cls_obj(port);
+		r = 0;
+		break;
+	  case FN_M_TAKE:
+	  case FN_M_SBX:
+		/* before it is taken nothing is lent */
+		asz = 0;
+		if ( ob_rea_rec(kw, OB_WR_FCALL, 0, &fc, sizeof(fc), &asz) != E_OACV ) return 4;
+		if ( fn_set(kw, call, OB_FN_STEP, 1) != E_OACV ) return 5;
+		if ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) return 6;
+		if ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) return 7;	/* taken again by its taker: as it was */
+		r = fn_lent(kw, call, &win, &other, (BOOL)( arg[5] == FN_M_SBX ));
+		break;
+	  case FN_M_STRANGER:
+		r = ( fn_set(kw, call, OB_FN_TAKE, 0) == E_OACV ) ? 0 : 4;
+		break;
+	  case FN_M_CRASH:
+		if ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) return 4;
+		*(volatile INT *)0 = 1;			/* a fault: it ends abnormally */
+		r = 5;
+		break;
+	  case FN_M_QUIT:
+		r = ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) ? 4 : 0;
+		break;
+	  case FN_M_WINEND:
+		port = fn_port();
+		if ( port <= 0 ) return 4;
+		/* the window is lent once the call is taken: watched from then */
+		if ( fn_set(kw, call, OB_FN_TAKE, 0) < E_OK ) return 5;
+		memset(&req, 0, sizeof(req));
+		req.events = OB_E_DELETE;
+		if ( ob_ntf_evt(kw, OB_REC_ANY, &req, port) <= 0 ) return 6;
+		/* watched: said by the step, which the test waits for before it deletes the window */
+		if ( fn_set(kw, call, OB_FN_STEP, 1) < E_OK ) return 9;
+		if ( !fn_told(port, OB_E_DELETE, 20000, NULL) ) return 7;
+		/* the window and its calls went with it */
+		r = ( fn_set(kw, call, OB_FN_END, E_OK) == E_OK ) ? 8 : 0;
+		(void)ob_cls_obj(port);
+		break;
+	  case FN_M_PROVIDE:
+		r = fn_provide(kw, call, NULL);
+		break;
+	  default:
+		r = 99;
+		break;
+	}
+	(void)ob_cls_obj(kw);
+	return r;
+}
+
+/*
+ * SP_IDS: a program whose windows a script works by what it names their
+ * panels, parts and menu items by (docs/design/10-display.md 10.11.5;
+ * ktest_tacl's group taclid). See the list of modes at the top.
+ */
+#define ID_PANELS	3		/* panel 1 and panel 3 on "ktids", panel 2 on "ktids-dlg" */
+
+/* What part i of a panel is: its number and its sheet, from its metadata */
+typedef struct {
+	ID	key;
+	INT	num;
+	INT	sheet;
+} IDPART;
+
+/* The number after "name": in the metadata text j, -1 none */
+LOCAL INT id_meta_num( CONST UB *j, SZ n, CONST char *name )
+{
+	SZ	i, k, len = 0;
+	INT	v = 0;
+	BOOL	neg = FALSE;
+
+	while ( name[len] != '\0' ) len++;
+	for ( i = 0; i + len < n; i++ ) {
+		for ( k = 0; k < len && j[i + k] == (UB)name[k]; k++ ) ;
+		if ( k < len ) continue;
+		i += len;
+		if ( i < n && j[i] == '-' ) { neg = TRUE; i++; }
+		if ( i >= n || j[i] < '0' || j[i] > '9' ) return -1;
+		while ( i < n && j[i] >= '0' && j[i] <= '9' ) v = v * 10 + ( j[i++] - '0' );
+		return neg ? -v : v;
+	}
+	return -1;
+}
+
+/* A line on the console: the words, then each of the n numbers after a space */
+LOCAL void id_say( CONST char *w, CONST UB *s, INT n, INT v1, INT v2, INT v3 )
+{
+	char	b[128];
+	INT	at = 0, k, vs[3];
+
+	vs[0] = v1;
+	vs[1] = v2;
+	vs[2] = v3;
+	while ( *w != '\0' && at < 60 ) b[at++] = *w++;
+	while ( s != NULL && *s != 0 && at < 100 ) b[at++] = (char)*s++;
+	for ( k = 0; k < n; k++ ) {
+		char	d[12];
+		INT	i = 0, neg = ( vs[k] < 0 );
+		UINT	u = neg ? (UINT)-vs[k] : (UINT)vs[k];
+
+		b[at++] = ' ';
+		if ( neg ) b[at++] = '-';
+		do { d[i++] = (char)( '0' + u % 10 ); u /= 10; } while ( u != 0 );
+		while ( i > 0 ) b[at++] = d[--i];
+	}
+	b[at++] = '\n';
+	b[at] = 0;
+	(void)tm_putstring((CONST UB *)b);
+}
+
+/* A window of the program's: titled name, showing the object shows when it is not all nought */
+LOCAL ER id_window( CONST char *name, CONST char *rect, CONST TS_UUID *shows, TS_UUID *win )
+{
+	char	j[160];
+	INT	n = 0, i;
+	T_OBCRE	c;
+	BOOL	has = FALSE;
+
+	for ( i = 0; i < 16; i++ ) {
+		if ( shows->b[i] != 0 ) has = TRUE;
+	}
+	while ( *rect != '\0' ) j[n++] = *rect++;
+	if ( has ) {
+		CONST char *s = ",\"shows\":\"";
+
+		while ( *s != '\0' ) j[n++] = *s++;
+		n += fn_uuid_text(shows, j + n);
+		j[n++] = '"';
+	}
+	j[n++] = '}';
+	j[n] = 0;
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_WINDOW;
+	c.sub = OB_S_WINDOW;
+	c.name = (CONST UB *)name;
+	c.json = (CONST UB *)j;
+	c.jsonsz = n;
+	return ob_cre_obj(&c, win);
+}
+
+/* Panel num of the data box placed on the window kw at (x, y): its key */
+LOCAL ID id_panel( CONST TS_UUID *box, INT num, ID kw, INT x, INT y )
+{
+	char	j[160];
+	INT	n = 0;
+	CONST char *s = "{\"tessronos\":{\"part\":{\"box\":\"";
+	T_OBCRE	c;
+	T_OBMAP	m;
+	TS_UUID	u;
+	ID	k;
+
+	while ( *s != '\0' ) j[n++] = *s++;
+	n += fn_uuid_text(box, j + n);
+	s = "\",\"num\":";
+	while ( *s != '\0' ) j[n++] = *s++;
+	j[n++] = (char)( '0' + num );
+	s = "}}}";
+	while ( *s != '\0' ) j[n++] = *s++;
+	j[n] = 0;
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_WINDOW;
+	c.sub = OB_S_PANEL;
+	c.json = (CONST UB *)j;
+	c.jsonsz = n;
+	if ( ob_cre_obj(&c, &u) < E_OK ) return E_OBJ;
+	k = ob_opn_obj(&u, OB_OP_R | OB_OP_W);
+	if ( k <= 0 ) return E_OBJ;
+	memset(&m, 0, sizeof(m));
+	m.x = x;
+	m.y = y;
+	return ( ob_map_rec(k, 0, kw, &m) >= E_OK ) ? k : E_OBJ;
+}
+
+/* The parts of panel pk opened and told to port with the id (panel << 12) + their place: how many */
+LOCAL INT id_parts( ID pk, INT panel, ID port, IDPART *out, INT room )
+{
+	TS_UUID	pu;
+	T_OBNTF	req;
+	UB	j[2048];
+	SZ	asz = 0;
+	INT	i;
+
+	for ( i = 0; i < room; i++ ) {
+		if ( ob_rea_rec(pk, OB_WR_KIND + i, 0, &pu, sizeof(pu), &asz) < E_OK || asz < (SZ)sizeof(pu) ) break;
+		out[i].key = ob_opn_obj(&pu, OB_OP_R);
+		out[i].num = out[i].sheet = -1;
+		if ( out[i].key <= 0 ) continue;
+		asz = 0;
+		if ( ob_get_atr(out[i].key, j, sizeof(j), &asz) >= E_OK && asz <= (SZ)sizeof(j) ) {
+			out[i].num = id_meta_num(j, asz, "\"part\":");
+			out[i].sheet = id_meta_num(j, asz, "\"sheet\":");
+		}
+		memset(&req, 0, sizeof(req));
+		req.events = OB_E_RELEASE;
+		req.id = (UINT)( ( panel << 12 ) + i );
+		(void)ob_ntf_evt(out[i].key, OB_REC_ANY, &req, port);
+	}
+	return i;
+}
+
+LOCAL INT idsapp( void )
+{
+	static IDPART	parts[ID_PANELS][32];
+	TS_UUID		box, def, shows, none, win, dlg, ch;
+	INT		nparts[ID_PANELS], p, i;
+	ID		kw, kd, kp[ID_PANELS], port;
+	T_OBCRE		c;
+	T_OBNTF		req;
+	T_OBNTMW	n;
+	SZ		asz = 0;
+	UD		ns = 0, until;
+
+	memcpy(&box, &arg[2], sizeof(box));
+	memcpy(&def, &arg[6], sizeof(def));
+	memcpy(&shows, &arg[10], sizeof(shows));
+	memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &ch) < E_OK ) return 2;
+	port = ob_opn_obj(&ch, OB_OP_READ | OB_OP_WRITE);
+	if ( port <= 0 ) return 3;
+	if ( id_window("ktids", "{\"rect\":[120,120,660,400],\"attr\":7", &shows, &win) < E_OK ) return 4;
+	memset(&none, 0, sizeof(none));
+	if ( id_window("ktids-dlg", "{\"rect\":[680,140,960,300],\"attr\":7", &none, &dlg) < E_OK ) return 5;
+	kw = ob_opn_obj(&win, OB_OP_R | OB_OP_W);
+	kd = ob_opn_obj(&dlg, OB_OP_R | OB_OP_W);
+	if ( kw <= 0 || kd <= 0 ) return 6;
+	kp[0] = id_panel(&box, 1, kw, 0, 0);
+	kp[1] = id_panel(&box, 3, kw, 370, 10);
+	kp[2] = id_panel(&box, 2, kd, 0, 0);
+	for ( p = 0; p < ID_PANELS; p++ ) {
+		if ( kp[p] <= 0 ) return 7;
+		nparts[p] = id_parts(kp[p], p, port, parts[p], 32);
+	}
+	memset(&req, 0, sizeof(req));
+	req.events = OB_E_CLOSE | OB_E_DELETE | OB_E_PRESS;
+	req.id = 0xF000;
+	if ( ob_ntf_evt(kw, OB_REC_ANY, &req, port) <= 0 ) return 8;
+	req.events = OB_E_CLOSE | OB_E_DELETE;
+	if ( ob_ntf_evt(kd, OB_REC_ANY, &req, port) <= 0 ) return 9;
+	(void)tm_putstring((CONST UB *)"ktids: up\n");
+	(void)ts_get_mono(&ns);
+	until = ns + (UD)arg[1] * 1000000000ULL;
+	for ( ;; ) {
+		(void)ts_get_mono(&ns);
+		if ( ns >= until ) return 1;
+		memset(&n, 0, sizeof(n));
+		if ( ob_rea_tmo(port, 0, 0, &n, sizeof(n), &asz, 500) < E_OK ) continue;
+		if ( n.n.event == OB_E_CLOSE || n.n.event == OB_E_DELETE ) break;
+		if ( n.n.id == 0xF000 && n.n.event == OB_E_PRESS && n.n.code == 1 ) {
+			/* the second button: the menu of the definition, its list filled */
+			T_MNSEL	sel;
+			ID	mid = 0;
+			ER	er;
+
+			if ( mn_cre_men(&def, &mid) < E_OK ) {
+				(void)tm_putstring((CONST UB *)"ktids: no menu\n");
+				continue;
+			}
+			(void)mn_set_lst(mid, &def, "kt.list", (CONST UB *)"alpha\0beta", 0, 2);
+			memset(&sel, 0, sizeof(sel));
+			er = mn_pop_men(mid, kw, n.n.x, n.n.y, n.n.when, &sel);
+			if ( er >= E_OK ) id_say("ktids: chose ", sel.code, 2, (INT)sel.value, sel.index, 0);
+			else id_say("ktids: chose nothing", NULL, 1, (INT)er, 0, 0);
+			(void)mn_del_men(mid);
+			continue;
+		}
+		p = (INT)( n.n.id >> 12 );
+		i = (INT)( n.n.id & 0xFFF );
+		if ( n.n.event == OB_E_RELEASE && p < ID_PANELS && i < nparts[p] ) {
+			id_say(( p == 2 ) ? "ktids: dlg pushed" : ( p == 1 ) ? "ktids: side pushed" : "ktids: pushed",
+			       NULL, 2, parts[p][i].num, parts[p][i].sheet, 0);
+		}
+	}
+	for ( p = 0; p < ID_PANELS; p++ ) {
+		for ( i = 0; i < nparts[p]; i++ ) {
+			if ( parts[p][i].key > 0 ) ob_cls_obj(parts[p][i].key);
+		}
+		ob_cls_obj(kp[p]);
+	}
+	ob_cls_obj(kd);
+	ob_cls_obj(kw);
+	(void)ob_del_obj(&dlg);
+	(void)ob_del_obj(&win);
+	ob_cls_obj(port);
+	(void)ob_del_obj(&ch);
+	return 0;
+}
+
 int main( void )
 {
 	SZ	n = ts_get_arg(arg, sizeof(arg));
 
 	/* no argument: 100 and the error, or 200 and the size there was */
-	if ( n < (SZ)sizeof(arg) ) {
+	if ( n < (SZ)( sizeof(UINT) * 8 ) ) {
 		return ( n < 0 ) ? 100 - (INT)n : 200 + (INT)n;
+	}
+	/* started by the desktop for a declared function of 〈機能〉: its argument is a T_DTFUNC */
+	if ( ( (CONST UB *)arg )[0] == 'T' && ( (CONST UB *)arg )[1] == 'S' && ( (CONST UB *)arg )[2] == 'F'
+	  && ( (CONST UB *)arg )[3] == 'U' && ( (CONST UB *)arg )[4] == 'N' && ( (CONST UB *)arg )[5] == 'C'
+	  && ( (CONST UB *)arg )[6] == '0' && ( (CONST UB *)arg )[7] == '1' ) {
+		return funcdt();
 	}
 	switch ( arg[0] ) {
 	  case SP_HOLD:	return hold();
@@ -3361,6 +4526,14 @@ int main( void )
 	  case SP_TVSVC: return tvsvc();
 	  case SP_DPMEM: return dpmem();
 	  case SP_FNFACE: return fnface(arg[1], arg[2]);
+	  case SP_KCMANY: return kcmany(arg[1]);
+	  case SP_USRMETA: return usrmeta();
+	  case SP_LOGIN: return loginas();
+	  case SP_BEHIND: return behind();
+	  case SP_PEEK:	return peek();
+	  case SP_STICK: return stickapp();
+	  case SP_FUNC:	return funcs();
+	  case SP_IDS:	return idsapp();
 	  default:	return 101;
 	}
 }

@@ -65,6 +65,11 @@ extern "C" {
 #define OB_S_SOCKET	2		/* channel: a socket of the network */
 #define OB_S_STREAM	3		/* channel: one end of a pair of streams between processes */
 #define OB_S_POLL	4		/* channel: keys waited on together (a poll set) */
+#define OB_S_PRCLIST	1		/* process: the list of the processes, "proc" (obprc.c) */
+#define OB_S_PRCFILE	2		/* process: what a process or the system is, as text in record 1 */
+#define OB_S_PRCLINK	3		/* process: another name of one object, its one link in record 0 */
+#define OB_S_PRCDIR	4		/* process: the descriptors of a process, a link for each */
+#define OB_S_SESSION	5		/* process: a session, the people at the machine (obsess.c) */
 #define OB_S_WINDOW	1		/* window: drawn in freely */
 #define OB_S_PANEL	2		/* window: holds parts */
 #define OB_S_MENU	3		/* window: a column of items */
@@ -140,6 +145,22 @@ extern "C" {
 #define OB_O_EXCLS	( OB_O_EXCL | OB_O_WEXCL | OB_O_NOEXCL )
 
 /*
+ * ob_opn_obj, the kernel's own: a writer kept open between its writes,
+ * as an open file of the POSIX layer keeps its object (objfs.c). A key
+ * opened later with OB_O_WEXCL does not count it as a writer, so that a
+ * program of the system that reads, changes and writes back an object
+ * (the code editor saving, xf_refresh, a copy) is not kept out while a
+ * process has the file open; it is still kept out by such a key opened
+ * before it, as any writer is, and by OB_O_EXCL. Each of its writes is
+ * whole, as every write is. A reader kept open so (an open file read
+ * only) keeps nobody out: a key opened later with OB_O_EXCL is let in,
+ * and the kept reader's reads answer E_BUSY while that key is open, so
+ * that the open file reads again through a key of its own, which waits.
+ * Processes cannot ask for it.
+ */
+#define OB_O_KEPT	0x08000000
+
+/*
  * The records of a sound device (design 18.7): record 0 says what it
  * is, record 1 is the PCM -- written, it plays; read, it gives what was
  * recorded -- and the rest are its attributes, each read or written
@@ -186,6 +207,36 @@ extern "C" {
 #define OB_CAM_NREC	7
 
 /*
+ * The list of the processes, "proc" (ob_uuid_proc, OB_S_PRCLIST, design
+ * 18.8): record 0 links to every process whose end has not been told
+ * yet, each named by its number, to each session (OB_S_SESSION, named
+ * as its owner) and to the files of the whole system (meminfo,
+ * cpuinfo, stat, uptime, version, loadavg). A process or a session made
+ * is told to whoever watches the list as OB_E_CHANGE on record 0, one
+ * ended or gone as OB_E_EXIT, the notice naming it. Record 1 is a
+ * table, a line for each of those processes after a line of the
+ * names of the columns, the columns divided by tabs: the number, the
+ * parent's, the state (R running, X ending, Z ended), the flags (s
+ * the system needs it, e asked to end, k ended by force, - none),
+ * the calls of its tasks under way in the kernel, its tasks, the
+ * bytes mapped, the milliseconds its tasks have run, the number of
+ * the user it acts for, the number of its session, its role and its
+ * name, whole (a tab or a line feed in it as a space). A session's
+ * record 0 links to its owner's user object, the owner's own object
+ * in USRES and its processes; its metadata says its number, owner,
+ * state, and when it logged in and was last locked
+ * (tessronos.session), and a change of its state is told as
+ * OB_E_CHANGE of record -1, its going as OB_E_EXIT. Each process links to exe (its
+ * program, OB_S_PRCLINK), cmdline, status, statm, stat and maps
+ * (OB_S_PRCFILE: Linux's text in record 1, the same as xmlTAD in
+ * record 0) and fd (OB_S_PRCDIR: a link named by each descriptor's
+ * number to the object it opens). All of them are read only.
+ */
+#define OB_PRC_LIST	0		/* links to the processes and the system's files */
+#define OB_PRC_TABLE	1		/* the table of the processes */
+#define OB_PRC_TEXT	1		/* OB_S_PRCFILE: its text */
+
+/*
  * The records of the system object (ob_uuid_system, design 18.7): each
  * is "key value" lines of text (include/ts/conf.h), read to learn and,
  * where it may be, written to change.
@@ -200,7 +251,8 @@ extern "C" {
 #define OB_SYS_SOUND	8		/* what plays sound */
 #define OB_SYS_HW	9		/* the state of the hardware: temperature and clocks */
 #define OB_SYS_LOG	10		/* the console's log: where it ends (tm_log_read reads it) */
-#define OB_SYS_NREC	11
+#define OB_SYS_NOTE	11		/* システムの知らせ: the notices of failures (ts/sysnote.h) */
+#define OB_SYS_NREC	12
 
 /*
  * The records of an input device (OB_S_INPUT, design 18.7): each
@@ -295,6 +347,20 @@ extern "C" {
  * room enough (as recvmsg tells MSG_TRUNC).
  */
 #define OB_CH_BYTES	( 1024 * 1024 )	/* bytes the messages waiting on a channel take */
+/*
+ * Record OB_CH_FROM of a queue, read only: an ID, the process that wrote
+ * the message the last read took (0 the kernel), so that a reader that
+ * acts on what it is asked knows who asked without taking the asker's
+ * word for it. It is the channel's, not the key's: a queue that more
+ * than one task reads cannot tell which read it was.
+ *
+ * A queue told OB_E_CHANGE on record 0 (ob_ntf_evt) is told once each
+ * time a message comes after a read of it found nothing (E_TMOUT), as
+ * the edges of design 8.8.1 are: the reader that is told reads until
+ * it finds nothing again. Asked for once, it is told for as long as the
+ * queue is there.
+ */
+#define OB_CH_FROM	1
 
 /*
  * A socket (OB_S_SOCKET, design 18.8): there from so_socket or so_accept
@@ -513,13 +579,14 @@ typedef struct {
 	UINT	flags;			/* OB_TAG_* */
 } T_OBTAG;
 #define OB_TAG_OFF	0x0001		/* it cannot be chosen (inact) */
-#define OB_TAG_MAX	32		/* tags read at most */
+#define OB_TAG_MAX	32		/* tags a reader first gives room for: OB_WR_TAGS answers all of them, and a longer list is read again */
 
 /* A menu item's state, in its record's subtype */
 #define OB_MI_GREY	0x0001		/* shown, but cannot be chosen */
 #define OB_MI_TICK	0x0002		/* shown with a mark */
 #define OB_MI_LINE	0x0004		/* a line between items */
 #define OB_MI_SUB	0x0008		/* opens a menu beside it */
+#define OB_MI_NOW	0x0010		/* the one in use now: its words underlined */
 
 /* Where a window is: record OB_WR_PLACE */
 #define OB_WP_SHOWN	0x0001
@@ -673,8 +740,69 @@ typedef struct {
 #define OB_ASK_LETTERS	0x00040000
 
 /*
+ * An operation (docs/design/10-display.md 10.11.1): record OB_WR_OPE
+ * of a part, a panel, a menu or a window, written only (nothing is read
+ * from it), with a T_OBWOPE and, for OB_OPE_TEXT, the letters after it.
+ * The window manager works it on the same path as the person's press
+ * on the screen: the part is drawn as it would be, and the notices that
+ * follow (OB_E_PRESS, OB_E_RELEASE, OB_E_CHANGE, OB_E_CLOSE) are those a
+ * press would raise, so the program the part is of tells them from the
+ * person's only by asking who did it (OB_N_WHO). The keys and the front
+ * stay where they are.
+ *
+ *   OB_OPE_PUSH	a part pressed and let go over its middle: a switch
+ *			turned, a button pushed. On a menu, the item value
+ *			(0 up, as its record OB_WR_KIND + value) chosen: one
+ *			with a menu under it opens that, held open, as a
+ *			click on its row does. On a panel, its part value
+ *			(0 up, as its link record).
+ *   OB_OPE_CHOOSE	the choice value made of a part of several: a switch
+ *			of several (its number, 1 up), a list, a pop-up's
+ *			name, a tag, a slider's value
+ *   OB_OPE_TEXT	a box's text set to the letters after the structure
+ *			(UTF-8, up to a nought or the end of what is written)
+ *   OB_OPE_CLOSE	a window asked to close, as its close box asks it. On
+ *			a menu, put away as Esc or a press off it puts it
+ *			away: nothing chosen
+ *   OB_OPE_MENU	a window's menu asked for, as the person's right
+ *			button on the middle of its work area asks for it:
+ *			the program is told that press and its release
+ *			(OB_E_PRESS, OB_E_RELEASE, code 1) and opens its menu
+ *			as for the person's click, which then stays open
+ *			until an item is chosen (OB_OPE_PUSH of the menu) or
+ *			it is put away
+ *
+ * E_OBJ: the part is grey or not shown, the item grey, the window has no
+ * close box, or no menu (a pop-up); E_BUSY: the person holds it down now (a knob or a list
+ * being dragged), the operation not done; E_NOSPT: the operation is not
+ * one for that kind of part. Another program's parts are worked only by
+ * a program allowed to (10.11.1): E_OACV otherwise.
+ *
+ * With OB_OPE_SERIAL in flags, a UINT follows the structure (before the
+ * letters of OB_OPE_TEXT): the change serial the writer read of the
+ * object it writes to (tessronos.window.serial, or a notice's serial).
+ * The operation is done only while the serial is still that, looked at
+ * under the same lock as the operation itself, so that what the writer
+ * read is what it works on: E_CTX, nothing done, when it has moved on
+ * since. Serials share slots, so E_CTX may come when nothing changed;
+ * read again and work again.
+ */
+#define OB_WR_OPE	0x20000		/* above every link record a panel or a menu can have */
+#define OB_OPE_PUSH	1
+#define OB_OPE_CHOOSE	2
+#define OB_OPE_TEXT	3
+#define OB_OPE_CLOSE	4
+#define OB_OPE_MENU	5
+#define OB_OPE_SERIAL	0x0001		/* flags: the serial read follows the structure */
+typedef struct {
+	UINT	op;			/* OB_OPE_* */
+	INT	value;
+	UINT	flags;			/* OB_OPE_SERIAL, or 0 */
+} T_OBWOPE;
+
+/*
  * Buffers of the GPU a plain window's work area is shown from (record
- * OB_WR_GSURF; docs/tessronos/10-display.md 10.2.4): a program whose
+ * OB_WR_GSURF; docs/design/10-display.md 10.2.4): a program whose
  * pictures are drawn by the GPU into BOs gives the window two of them,
  * by keys to their objects (OB_S_GPUBO of include/ts/gpuapp.h), and says
  * which to show each time one is drawn. The window then shows that
@@ -742,6 +870,140 @@ typedef struct {
 } T_OBWGSTAT;
 
 /*
+ * A plain window's content object (ts/shc.h, design 10.11.3): what the
+ * program that owns the window is editing in it, kept where other
+ * processes may read it. Written by the owner alone, a T_OBWCONT, its
+ * UUID zero when there is none; read by another program only when it may
+ * look at other programs' windows (knl_wmobj_peek), and so opened: the
+ * object is found by this record and opened, read or watched only under
+ * the same leave. It is cleared when the window closes.
+ */
+#define OB_WR_CONTENT	9
+
+typedef struct {
+	TS_UUID	content;		/* the memory object (OB_S_MEMORY, OB_F_TRANSIENT); zero none */
+	UINT	kind;			/* SHC_C_* */
+	UINT	rsv;
+	/*
+	 * Where other processes ask the program for changes (a queue,
+	 * OB_S_QUEUE; zero none, as T_SHCHEAD.reqq says it). Another
+	 * program opens it only to write, and only with the leave to look
+	 * at other programs' windows; reading it is the owner's alone
+	 */
+	TS_UUID	reqq;
+} T_OBWCONT;
+
+/*
+ * The functions of 〈機能〉 (docs/design/10-display.md 10.11.4): items
+ * that other programs add to a plain window's menu, and the calls made
+ * when one is chosen.
+ *
+ * Record OB_WR_FUNC of a plain window holds the items running processes
+ * put there for that window alone. A T_OBWFUNC written with op
+ * OB_FN_ADD adds the writer's item code, its name following the
+ * structure (UTF-8, up to a nought or the end of what is written, less
+ * than OB_FN_NAME_MAX bytes); OB_FN_DEL takes the writer's item of that
+ * code away. Read, the record answers the items there now, a T_OBWFITEM
+ * each, in the order they were put. Writing asks the leave to work
+ * other programs' windows, as OB_WR_OPE does (knl_wmobj_peek). A window
+ * holds OB_FN_ITEMS of them (E_LIMIT past that); they go when the
+ * process that put them ends and when the window closes, and are never
+ * kept in an object.
+ *
+ * Record OB_WR_FCALL holds the calls of the window that have not ended
+ * (OB_FN_CALLS at most), a T_OBWFCALL each when read. Only the process
+ * that is to take a call writes it, a T_OBWFSET: OB_FN_TAKE takes it
+ * (the first such process to write it does), OB_FN_STEP says how far it
+ * has come (value per mille, -1 not known), OB_FN_END ends it (value the
+ * ER it ended with). A call made, changed and ended is told as
+ * OB_E_CHANGE on the record; the process that put the item is told the
+ * call as OB_E_FUNC (recno OB_WR_FCALL, code the call's number). A call
+ * not taken in OB_FN_WAIT_MS ms is taken away.
+ */
+#define OB_WR_FUNC	10
+#define OB_WR_FCALL	11
+#define OB_FN_ITEMS	32		/* items put on one window */
+#define OB_FN_CALLS	8		/* calls of one window not ended */
+#define OB_FN_WAIT_MS	30000		/* a call not taken in this long is taken away */
+#define OB_FN_CODE_MAX	32		/* bytes of a code with its nought: as MN_CODE_MAX of ts/mn.h */
+#define OB_FN_NAME_MAX	64		/* bytes of an item's name with its nought */
+
+/*
+ * The other objects a plain window shows (design 10.4.11): besides the one
+ * "shows" of its metadata names, those its program has open in it at the
+ * same time, as コード編集 has the files of its tags. Record OB_WR_ALSO
+ * holds their UUIDs one after another, OB_ALSO_MAX at most; the process
+ * that made the window writes it whole each time (an empty write: none),
+ * and anyone who may read the window reads it. wm_obj_showing finds a
+ * window by these too, so that opening such an object again brings its
+ * window forward instead of opening a second one.
+ */
+#define OB_WR_ALSO	12
+#define OB_ALSO_MAX	256
+
+/* T_OBWFUNC.op */
+#define OB_FN_ADD	1
+#define OB_FN_DEL	2
+/* T_OBWFUNC.flags, T_OBWFITEM.flags: what the function asks of the window */
+#define OB_FN_CHANGES	0x0001		/* it asks for changes: grey without a queue of requests */
+#define OB_FN_SELECTION	0x0002		/* it works on what is selected: grey with nothing selected */
+
+typedef struct {
+	UINT	op;			/* OB_FN_ADD, OB_FN_DEL */
+	UINT	flags;			/* OB_FN_CHANGES, OB_FN_SELECTION */
+	UB	code[OB_FN_CODE_MAX];	/* ending in a nought */
+} T_OBWFUNC;
+
+typedef struct {
+	ID	pid;			/* the process that put it */
+	UINT	flags;			/* OB_FN_CHANGES, OB_FN_SELECTION */
+	UB	code[OB_FN_CODE_MAX];
+	UB	name[OB_FN_NAME_MAX];
+} T_OBWFITEM;
+
+/* T_OBWFCALL.state */
+#define OB_FN_WAIT	0		/* waiting for the process that is to take it */
+#define OB_FN_RUN	1		/* taken */
+/*
+ * T_OBWFCALL.target: what the call works on, by the selection of the
+ * window when it was chosen. With letters selected (links among them
+ * or not) it is the letters: a function that changes the content leaves
+ * the links among them as they are, one that reads takes each as the
+ * letters of its name. With links alone selected it is the real objects
+ * they point at, whose keys the desktop gives the process that takes
+ * the call (T_DTFNKEYS of ts/dtreq.h). With nothing selected it is the
+ * whole content. The field was a reserved one, nought, before: a reader
+ * built before it reads the whole, and the size is as it was.
+ */
+#define OB_FN_T_WHOLE	0
+#define OB_FN_T_RANGE	1
+#define OB_FN_T_OBJS	2
+/* T_OBWFSET.op */
+#define OB_FN_TAKE	1
+#define OB_FN_STEP	2
+#define OB_FN_END	3
+
+typedef struct {
+	INT	call;			/* the call's number: from 1 up for each window, never used again */
+	UINT	state;			/* OB_FN_WAIT, OB_FN_RUN */
+	ID	pid;			/* the process that took it, 0 before */
+	ID	by;			/* who chose it, as T_OBNTMW: 0 the person */
+	UINT	how;			/* OB_BY_PERSON, OB_BY_OPE */
+	INT	permille;		/* how far it has come, 0 to 1000; -1 not known */
+	UW	serial;			/* the content header's serial when it was chosen (T_SHCHEAD.serial) */
+	UINT	target;			/* what it works on, OB_FN_T_* (0 before it was said: the whole) */
+	UD	when;			/* ns since the machine started, when it was chosen */
+	TS_UUID	prog;			/* the program object that declared it; zero an item a process put */
+	UB	code[OB_FN_CODE_MAX];	/* the function's code */
+} T_OBWFCALL;
+
+typedef struct {
+	INT	call;
+	UINT	op;			/* OB_FN_TAKE, OB_FN_STEP, OB_FN_END */
+	INT	value;			/* OB_FN_STEP: per mille; OB_FN_END: the ER */
+} T_OBWFSET;
+
+/*
  * The scroll bars of a plain window: record OB_WR_BARS, one T_OBWBAR
  * for each side in OB_BAR_* order. A window has the bars its "attr"
  * asked for (WM_ATTR_RBAR, BBAR, LBAR); what its owner writes here is
@@ -781,14 +1043,32 @@ typedef struct {
  * composition -- the box from x across, top to bottom, in the window's
  * work area -- or over it where there is no room below. n names, each
  * ending in a nought, one after another; chosen is the one chosen of
- * them (0 up, -1 none), first where they start among all total. n 0
- * takes the list away; so does closing the window. A press on a name
- * is told to the window as OB_E_PRESS on the record OB_WR_CAND (a press
- * on the window itself is on no record), its code the name's number
- * (0 up) on the page.
+ * them (0 up, -1 none), first where they start among all total (from
+ * 1, as kc_list counts). n 0 takes the list away; so does closing the
+ * window. The list is a window with the standard frame and a scroll
+ * bar down its right side, the bar's knob over the names shown among
+ * all total. A press on a name is told to the window as OB_E_PRESS on
+ * the record OB_WR_CAND (a press on the window itself is on no record),
+ * its code the name's number (0 up) on the page. The bar worked is told
+ * the same way with a code no name has: OB_CAND_PREV or OB_CAND_NEXT
+ * for the track before or after the knob, OB_CAND_TO with the number
+ * of the candidate (as first counts) the knob was carried to. The
+ * program turns its converter's list that many pages with the page keys
+ * (OB_CAND_PGUP, OB_CAND_PGDN) and writes the list again; ob_cand_pages
+ * says how many pages on (or back, below nought) the code asks for. A program built before these codes takes them for a name
+ * past the page and does nothing.
  */
 #define OB_CAND_MAX	9		/* names on a page */
 #define OB_CAND_BYTES	1024		/* bytes of them together */
+
+#define OB_CAND_PREV	0x00000100U	/* the page before */
+#define OB_CAND_NEXT	0x00000101U	/* the page after */
+#define OB_CAND_TO	0x00010000U	/* | k: the page candidate k is on */
+#define OB_CAND_POS	0x0000FFFFU	/* the k of OB_CAND_TO */
+
+/* The keys (HID usages) that turn the list's pages in the converter (kc_hid_key) */
+#define OB_CAND_PGUP	0x4B		/* Page Up: a page back */
+#define OB_CAND_PGDN	0x4E		/* Page Down: a page on */
 
 typedef struct {
 	INT	x, top, bottom;
@@ -906,6 +1186,8 @@ typedef struct {
 				    0xb4, 0x08, 0x5d, 0xc2, 0x39, 0x7a, 0xe6, 0x50 } }
 #define OB_UUID_DISPLAY_INIT	{ { 0x01, 0xa0, 0xd6, 0x80, 0x3a, 0xa9, 0x7d, 0x84, \
 				    0x93, 0x6e, 0x21, 0xfa, 0x0c, 0x57, 0xb8, 0x4d } }
+#define OB_UUID_PROC_INIT	{ { 0x01, 0xa0, 0xd6, 0x80, 0x3a, 0xae, 0x72, 0xc4, \
+				    0x9b, 0x13, 0x5f, 0x6e, 0x88, 0x2d, 0xa1, 0x7c } }
 
 /*
  * The users there are before anyone logs in (design 18.10). 利用者 is
@@ -931,6 +1213,7 @@ IMPORT CONST TS_UUID	ob_uuid_domain;		/* a volume's protection domain, on each v
 IMPORT CONST TS_UUID	ob_uuid_random;		/* the random source, 乱数 */
 IMPORT CONST TS_UUID	ob_uuid_input;		/* the input the keyboards and pointers feed, 入力 */
 IMPORT CONST TS_UUID	ob_uuid_display;	/* the screen, 画面 */
+IMPORT CONST TS_UUID	ob_uuid_proc;		/* the list of the processes, proc (obprc.c) */
 IMPORT CONST TS_UUID	ob_user_person;		/* the ordinary user, 利用者 */
 IMPORT CONST TS_UUID	ob_group_users;		/* the ordinary users' group, 利用者 */
 IMPORT CONST TS_UUID	ob_user_admin;		/* the administrator's account, 管理者 */
@@ -990,11 +1273,16 @@ typedef struct {
  * A button or a key pressed anywhere -- on another window, a menu, a
  * panel or the ground as well as on the window itself -- told to a
  * window that asked for it, before the press itself is told; code is
- * the button or the key, x and y are 0. A program that shows something
- * by turns, as the frames of what is taken in a figure, counts the turn
- * again from it, as the desktop does for its own windows at every press.
- * A notice of its own, so that what waits for a press of the window's
- * does not take it for one.
+ * the button, or 0 for a key (which key, and the modifiers, are not
+ * told: they were typed into another program's window), x and y are 0.
+ * A program that shows something by turns, as the frames of what is
+ * taken in a figure, counts the turn again from it, as the desktop does
+ * for its own windows at every press. Told only to a window the input
+ * could reach -- shown, of the active session or the system's, nothing
+ * while the screens of the login and the lock are up but to theirs --,
+ * and while a password is typed (WM_PT_SECRET) to the windows of the
+ * program typed into alone (design 10.4.12). A notice of its own, so
+ * that what waits for a press of the window's does not take it for one.
  */
 #define OB_E_PRESSED	0x20000
 /* Asked whether links would be taken where the hand is (OB_WR_ASK) */
@@ -1011,7 +1299,28 @@ typedef struct {
  * part, are pulled out; on any other a press that moves still chooses.
  */
 #define OB_E_PULL	0x80000
-#define OB_E_ALL	0xFFFFF
+/*
+ * Asked of the screen (ob_uuid_display): the keys went to another window
+ * (uuid that window, code OB_FC_WINDOW) or to another part of a panel
+ * (uuid that part, code OB_FC_PART), recno -1. A screen reader follows
+ * the person with it (docs/design/11-desktop.md 11.34.2). Only a
+ * program allowed to watch other programs' windows (10.11.1,
+ * tessronos.program.peek) may ask it, E_OACV otherwise; a request that
+ * does not ask it is never told it.
+ */
+#define OB_E_FOCUS	0x100000
+#define OB_FC_WINDOW	1
+#define OB_FC_PART	2
+/*
+ * A function of 〈機能〉 was chosen on a window, and a call made there
+ * for an item a process put (OB_WR_FUNC): recno OB_WR_FCALL, code the
+ * call's number (docs/design/10-display.md 10.11.4). Asked of
+ * another program's window, it needs the leave to watch other programs'
+ * windows (10.11.1) or an item of the asker's on the window; a request
+ * that does not ask it is never told it.
+ */
+#define OB_E_FUNC	0x200000
+#define OB_E_ALL	0x3FFFFF
 
 #define OB_E_INPUT	( OB_E_PRESS | OB_E_RELEASE | OB_E_MOVE | OB_E_KEY \
 			| OB_E_ENTER | OB_E_LEAVE | OB_E_REDRAW | OB_E_CLOSE | OB_E_DROP \
@@ -1022,6 +1331,8 @@ typedef struct {
 #define OB_N_KEYUP	0x0002		/* with OB_E_KEY: a key let go is told too, OB_KEY_UP in mods */
 #define OB_N_KEYSEEN	0x0004		/* with OB_E_KEY, on a window that never has the keys
 					   (WM_ATTR_NOFOCUS): every key, OB_KEY_SEEN in mods */
+#define OB_N_SELF	0x0010		/* with OB_E_CHANGE: what the requester's own process wrote is told too
+					   (Linux's inotify tells a process of its own writes) */
 
 /*
  * In a notice's mods beside the shifts (HID_MOD_*): OB_E_KEY for a key
@@ -1052,6 +1363,18 @@ typedef struct {
 	UINT	mods;
 	INT	x, y;			/* in the window's work area */
 	UINT	lost;			/* notices dropped before this one */
+	/*
+	 * The change serial of the object where it happened (uuid) once it
+	 * had happened. The metadata of a window, a panel, a part or a menu
+	 * says the serial now ("serial" in tessronos.window, ob_get_atr): a
+	 * reader that finds it moved on since the notice knows something
+	 * else changed in between, and reads again before it acts. Serials
+	 * share slots (docs/design/08-object.md 8.8.2), so it may move
+	 * when nothing changed; it never stays when something did. It sits
+	 * where the structure was padded to the next UD, so the notice is
+	 * as large as before.
+	 */
+	UINT	serial;
 	UD	when;			/* ns since the machine started */
 	INT	dz;			/* a wheel: the notches it turned */
 	/*
@@ -1064,6 +1387,24 @@ typedef struct {
 	UINT	imode;
 } T_OBNTM;
 
+/*
+ * A request with OB_N_WHO is sent this larger notice: the T_OBNTM as any
+ * request has it, and after it who did what it tells of. Only who asks
+ * gets it, so a program that reads sizeof(T_OBNTM) bytes of every
+ * notice is not given more than it reads. by is the process that wrote
+ * the record or the operation, 0 for the person at the screen and for
+ * the system's own tasks.
+ */
+#define OB_N_WHO	0x0008		/* the notice is a T_OBNTMW */
+#define OB_BY_PERSON	0		/* the person, through the keyboard and the pointer */
+#define OB_BY_WRITE	1		/* a program wrote the record: a part's value, place or names */
+#define OB_BY_OPE	2		/* a program worked it through OB_WR_OPE */
+typedef struct {
+	T_OBNTM	n;
+	ID	by;			/* the process, 0 the person or the system */
+	UINT	how;			/* OB_BY_* */
+} T_OBNTMW;
+
 /* ---------------------------------------------------------------- calls */
 
 IMPORT ID  ob_opn_obj( CONST TS_UUID *uuid, UINT ops );
@@ -1072,9 +1413,10 @@ IMPORT ER  ob_cre_obj( CONST T_OBCRE *pk_cre, TS_UUID *p_uuid );
 /*
  * An object without a name made and opened at once, as memfd_create and
  * socketpair give descriptors and no names: a queue or a pair of
- * streams (OB_T_CHANNEL), or memory that goes with its last key
- * (OB_T_STORAGE, OB_S_MEMORY, OB_F_TRANSIENT), with nothing else said
- * of it (E_PAR otherwise). Its keys, opened with ops, come back in
+ * streams (OB_T_CHANNEL), memory that goes with its last key
+ * (OB_T_STORAGE, OB_S_MEMORY, OB_F_TRANSIENT), or a BO of the GPU
+ * (OB_T_STORAGE, OB_S_GPUBO, with only its T_OBGBMAKE in arg; it goes
+ * with its last key), with nothing else said of it (E_PAR otherwise). Its keys, opened with ops, come back in
  * keys: one, or both ends of a pair; its UUID in p_uuid when that is
  * not NULL. A restricted process (include/ts/sbx.h), which opens
  * nothing by its UUID, makes them so.
@@ -1103,6 +1445,46 @@ IMPORT UB *knl_ob_name( CONST TS_UUID *uuid, SZ *p_len, ER *p_er );
  * noted on the console as a refusal is.
  */
 IMPORT ER  ob_acc_obj( CONST TS_UUID *uuid, UINT ops );
+
+/*
+ * The times of a stored object to the nanosecond (design 7.3): seconds
+ * since 1985-01-01 UTC, signed, and the nanoseconds within that second.
+ * The metadata's makeDate, updateDate and accessDate are the same times
+ * to the second. updated moves only when the records or the resources
+ * change; changed (Linux's ctime) moves with any change of the object,
+ * and is updated on a volume of the format's version 4 or 5, which
+ * keeps no time of its own for it.
+ *
+ * ob_ref_tim answers them to whoever may read the attributes
+ * (OB_OP_ATRRD). ob_set_tim sets those of mask (OB_TIM_MADE,
+ * OB_TIM_UPDATED, OB_TIM_READ): to now with OB_TIM_NOW, which whoever
+ * may write the object or change its protection may do, else to what
+ * pk holds, which only one who may change its protection (its owner,
+ * an administrator) may do -- the rule of Linux's utimensat. E_OACV
+ * when the caller may not, E_PAR for nsec past 999999999, E_RONLY on a
+ * volume opened to read. A time a volume cannot hold is kept as its
+ * nearer end.
+ */
+typedef struct {
+	D	sec;
+	UW	nsec;
+	UW	resv;
+} T_OBTS;
+
+typedef struct {
+	T_OBTS	made;
+	T_OBTS	updated;
+	T_OBTS	read;
+	T_OBTS	changed;
+} T_OBTIM;
+
+#define OB_TIM_MADE	0x0001
+#define OB_TIM_UPDATED	0x0002
+#define OB_TIM_READ	0x0004
+#define OB_TIM_NOW	0x0100		/* the times of mask set to now; pk may be NULL */
+
+IMPORT ER  ob_ref_tim( CONST TS_UUID *uuid, T_OBTIM *pk );
+IMPORT ER  ob_set_tim( CONST TS_UUID *uuid, UINT mask, CONST T_OBTIM *pk );
 IMPORT ER  ob_lst_obj( UINT type, UINT sub, CONST TS_UUID *from, TS_UUID *buf, INT n,
 			INT *p_cnt );
 IMPORT ER  ob_lnk_obj( CONST TS_UUID *uuid );
@@ -1162,6 +1544,25 @@ static __inline__ ER ob_cand_put( ID key, INT x, INT top, INT bottom, CONST UB *
 	c.n = i;
 	return ob_wri_rec(key, OB_WR_CAND, 0, &c, (SZ)( (UB *)&c.names[at] - (UB *)&c ), &asz);
 }
+
+/*
+ * What a press on the list's bar (code OB_CAND_PREV and above, from
+ * the notice on OB_WR_CAND) asks of the list now starting at first
+ * (from 1) of total: how many pages of OB_CAND_MAX on, back when below
+ * nought, 0 for none (the page shown, or a code of a name).
+ */
+static __inline__ INT ob_cand_pages( UINT code, INT first, INT total )
+{
+	INT	k;
+
+	if ( code == OB_CAND_PREV ) return -1;
+	if ( code == OB_CAND_NEXT ) return 1;
+	if ( ( code & ~OB_CAND_POS ) != OB_CAND_TO || first < 1 ) return 0;
+	k = (INT)( code & OB_CAND_POS );
+	if ( k > total ) k = total;
+	if ( k < 1 ) k = 1;
+	return ( k - 1 ) / OB_CAND_MAX - ( first - 1 ) / OB_CAND_MAX;
+}
 IMPORT ER  ob_apd_rec( ID key, UINT rt, UINT sub, INT *p_recno );
 IMPORT ER  ob_trn_rec( ID key, INT recno, UD size );
 
@@ -1173,6 +1574,17 @@ IMPORT ER  ob_trn_rec( ID key, INT recno, UD size );
  * writes over the record and cuts it to the new size.
  */
 IMPORT ER  ob_rpl_rec( ID key, INT recno, CONST void *buf, SZ size );
+
+/*
+ * A part of an xmlTAD record changed in place (the kernel's own, design
+ * 7.3): the bytes at off replaced by buf -- the record ending after them
+ * with end, else as long as it was -- and the links the record makes
+ * counted with them, in one change that a cut in the power leaves all
+ * old or all new. The record is expect bytes long and the caller keeps
+ * other writers out; the bytes taken out and put in hold whole elements.
+ * E_NOSPT when the store cannot: the caller writes the record whole.
+ */
+IMPORT ER  ob_pat_rec( ID key, INT recno, UD expect, UD off, CONST void *buf, SZ size, BOOL end );
 
 /*
  * What has been written through the key made sure to be on the medium
@@ -1327,6 +1739,14 @@ IMPORT ER  ob_fnd_nam( CONST UB *name, TS_UUID *p_uuid );
  */
 IMPORT ER  ob_fnd_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *p_uuid );
 IMPORT ER  ob_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt );
+/*
+ * The links of a box named 'name', named as ob_lst_lnk names them, but
+ * looked up as a name in a directory is: the box's OB_OP_EXEC (x) is
+ * asked instead of its OB_OP_READ (r), so that a box the caller may go
+ * through and not list is gone through. 'name' is needed (E_PAR for
+ * NULL or ""): every link is a listing. E_OACV without OB_OP_EXEC.
+ */
+IMPORT ER  ob_sch_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt );
 
 /*
  * A system object: the one the root システム (SYSDEF_SYSTEM_BOX) links
@@ -1338,9 +1758,105 @@ IMPORT ER  ob_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, 
  */
 IMPORT ER  ob_fnd_sys( CONST char *role, CONST char *dflt, TS_UUID *p_uuid );
 
+/*
+ * The caller's own objects, kept in USRES (design 8.7.7, ts/sysdef.h).
+ * ob_fnd_usr: the object of kind (USRES_K_*) the caller's own object
+ * links to; kind NULL, the caller's own object itself. With
+ * OB_USR_MAKE, one missing is made as a copy of 標準's object of that
+ * kind, the caller's alone, and linked; E_NOEXS when 標準 has none
+ * either (the program makes it and puts it in with ob_put_usr), or when
+ * the caller has no own object yet. An object found is used only when
+ * the caller's user owns it and it gives the group and the others
+ * nothing. ob_put_usr: an object the caller made, theirs alone, linked
+ * from their own object as of kind, in place of the one linked before.
+ * The system has no own object: E_PAR. knl_usres_*: the same for the
+ * kernel, for a user given; knl_usres_ready makes the person's own
+ * object from 標準 when there is none (a task of the kernel only), and
+ * knl_usres_start readies USRES, 標準 and the own objects of 利用者 and
+ * 管理者 once the system volume is there.
+ */
+#define OB_USR_FIND	0
+#define OB_USR_MAKE	1
+
+IMPORT ER  ob_fnd_usr( CONST char *kind, UINT mode, TS_UUID *p_uuid );
+IMPORT ER  ob_put_usr( CONST char *kind, CONST TS_UUID *uuid );
+/*
+ * /etc/passwd and /etc/group written again by the kernel as the accounts
+ * and the programs in /bin are now (design 8.7.10): what a program that
+ * put in a shell calls (lxpkg). Never waits; the files are written by a
+ * task of the kernel's soon after.
+ */
+IMPORT ER  ob_syn_etc( void );
+IMPORT ER  knl_usres_start( void );
+IMPORT ER  knl_usres_ready( CONST TS_UUID *user, TS_UUID *p_uuid );
+IMPORT ER  knl_usres_find( CONST TS_UUID *user, CONST char *kind, UINT mode, TS_UUID *p_uuid );
+IMPORT ER  knl_usres_put( CONST TS_UUID *user, CONST char *kind, CONST TS_UUID *uuid );
+IMPORT BOOL knl_usres_sys( CONST char *role, TS_UUID *p_uuid );	/* a setting of システム that is the person's */
+IMPORT BOOL knl_usres_cabinet( ID sid, TS_UUID *p_uuid );	/* the first window of the owner of session sid */
+/*
+ * knl_usres_users: the persons' accounts the system made (knl_ob_is_user,
+ * as 管理者 keeps the list of them), in memory of its own (Kfree *p_list;
+ * NULL when there are none): how many, or an error when the list could
+ * not be read. knl_usres_adopt: what was 利用者's -- its own
+ * object and what is in it, the objects it owns on the native volumes
+ * attached, its seal key -- made user's, without copying (the first
+ * user, design 8.7.8); once only, E_NOEXS when there is nothing.
+ */
+IMPORT INT  knl_usres_users( TS_UUID **p_list );
+IMPORT ER   knl_usres_adopt( CONST TS_UUID *user );
+/*
+ * knl_usres_drop: an account taken away (knl_ob_user_drop) forgotten by
+ * USRES and, with objs, every object the person owns on the native
+ * volumes attached deleted: how many, E_BUSY while the account is there
+ */
+IMPORT INT  knl_usres_drop( CONST TS_UUID *user, BOOL objs );
+IMPORT BOOL knl_ses_sys( CONST char *role, TS_UUID *p_uuid );	/* SYSROLE_SESSION, SYSROLE_MS_SHARED: the asker's own session's */
+
 IMPORT ER  ob_get_crd( T_OBCRD *pk_crd );
 IMPORT ER  ob_login( CONST TS_UUID *user, CONST UB *password );
 IMPORT ER  ob_set_pwd( CONST TS_UUID *user, CONST UB *password );
+
+/*
+ * Seals (design 8.7.5): HMAC-SHA256 of len bytes of data with a secret
+ * key of the calling user's own, which the object layer makes when the
+ * user first seals and keeps where no process reads it. ob_seal writes
+ * the seal (OB_SEAL_LEN bytes); ob_unseal answers E_OK when the seal is
+ * the one the data has for the calling user, E_OBJ when it is not -- the
+ * data changed, another user or another machine made it, or the key was
+ * made anew. ob_seal_reset makes the key of a user anew (NULL: the
+ * caller's), so that every seal made with it before no longer matches:
+ * the user itself, or an administrator. Up to OB_SEAL_MAX bytes.
+ * knl_ob_seal_as and knl_ob_unseal_as are the kernel's, for a user given.
+ */
+#define OB_SEAL_LEN	32
+#define OB_SEAL_MAX	( 1024 * 1024 )
+
+IMPORT ER  ob_seal( CONST void *data, SZ len, UB seal[OB_SEAL_LEN] );
+IMPORT ER  ob_unseal( CONST void *data, SZ len, CONST UB seal[OB_SEAL_LEN] );
+IMPORT ER  ob_seal_reset( CONST TS_UUID *user );
+
+/*
+ * A file taken in (an object of the file's form, "tessronos.file" in its
+ * metadata) whose record 1 a program has written again: its record 0
+ * (the xmlTAD that shows it) and its metadata (the size, the kind, the
+ * time it was changed) made again from what record 1 now holds, as the
+ * POSIX view does when a file written through it is closed. Only for a
+ * process that may write the object (E_OACV otherwise); E_PAR for an
+ * object not of the file's form. The object is not to be open for
+ * writing by the caller then.
+ */
+IMPORT ER  ts_xf_refresh( CONST TS_UUID *uuid );
+
+/*
+ * An empty object of the file's form made on the volume of box and
+ * linked from it, named by the file's name, as the POSIX view makes one
+ * when a program creates a file there; its UUID in *p_uuid. The bytes
+ * are then written into its record 1 and ts_xf_refresh called. Only for
+ * a process that may write box (E_OACV otherwise).
+ */
+IMPORT ER  ts_xf_create( CONST UB *filename, CONST TS_UUID *box, TS_UUID *p_uuid );
+IMPORT ER  knl_ob_seal_as( CONST TS_UUID *user, CONST void *data, SZ len, UB seal[OB_SEAL_LEN] );
+IMPORT ER  knl_ob_unseal_as( CONST TS_UUID *user, CONST void *data, SZ len, CONST UB seal[OB_SEAL_LEN] );
 
 /*
  * The administrator's rights a process was given for one operation --
@@ -1460,6 +1976,14 @@ IMPORT ER   knl_obfile_vol_label( CONST char *path, UB *buf, SZ size, SZ *p_asiz
  * object that is no volume's top).
  */
 IMPORT ER   knl_obfile_label_sync( CONST TS_UUID *uuid );
+/*
+ * An object's times read and set by the kernel itself, with no rights
+ * asked (OB_TIM_* in mask): for a write the store makes on its own
+ * behalf that is no change of the contents (a record's name for itself
+ * following a rename), whose time of modification is put back after.
+ */
+IMPORT ER   knl_obfile_get_tim( CONST TS_UUID *uuid, T_OBTIM *pk );
+IMPORT ER   knl_obfile_set_tim( CONST TS_UUID *uuid, UINT mask, CONST T_OBTIM *pk );
 /*
  * The top of a native volume just made (knl_tsfs_format) given the
  * default protection of an object crd makes, as ob_cre_obj gives one made
@@ -1605,7 +2129,7 @@ IMPORT ER   knl_obfile_alias( CONST char *path, CONST TS_UUID *orig, TS_UUID *p_
  * not make it the system's.
  */
 IMPORT BOOL knl_obdev_medium_person( CONST UB *name );
-IMPORT void knl_ob_prc_start( ID pid, ID ppid, BOOL person );	/* a process was made */
+IMPORT ER   knl_ob_prc_start( ID pid, ID ppid, BOOL person );	/* a process was made: E_NOEXS, no session to join (knl_ses_join) */
 IMPORT void knl_ob_act_arm( UINT ticket );	/* what this task starts now carries wm_act_ticket's; 0 ends it */
 IMPORT UINT knl_ob_act_take( ID pid );		/* the ticket the process was started with, once; 0 none */
 IMPORT void knl_ob_rank_arm( UINT group, UINT rank );	/* what this task starts now is of a group opened together (wm_set_rank); 0 ends it */
@@ -1636,33 +2160,213 @@ IMPORT T_OBPRT *knl_ob_prt_room( T_OBPRT *p, INT nacl, INT nrmask );
 IMPORT INT  knl_ob_atr_all( ID key, INT room, UB **p_buf, INT *p_cap );
 IMPORT INT  knl_ob_meta_all( CONST TS_UUID *uuid, INT room, UB **p_buf, INT *p_cap );
 
+/*
+ * The kernel's: the count of links to a stored object set to cnt, for
+ * what has counted the links itself -- a copy made (om_copy.c), the
+ * counts made again from the records (om_store_recount) -- in one hold
+ * of its volume's lock (knl_tsfs_set_ref), and told as a change of its
+ * attributes, as ob_lnk_obj tells it. The count is not a member that a
+ * text written by ob_set_atr can change (design 7.2).
+ */
+IMPORT ER   knl_ob_set_ref( CONST TS_UUID *uuid, INT cnt );
+
 /* Who wrote the message last read from a channel (0 the kernel), and whether a process is an administrator */
 IMPORT ID   knl_obchan_last_from( CONST TS_UUID *uuid );
 IMPORT BOOL knl_ob_pid_admin( ID pid );
 
 /*
- * The person at the machine (design 18.10). knl_ob_session: the user
- * logged in at the desktop, whom the programs it starts act for from
- * then on, the administrators' group left out (NULL: no one, 利用者);
- * knl_ob_session_crd what they act as now. knl_ob_admin_check: whether
- * password is the administrator's -- the logged-in user's when that one
- * is of the administrators' group, else 管理者's -- E_OK, E_OACV when
- * not, E_NOEXS when no password has been set for the account yet;
- * password NULL asks only that (E_OK: one has been set).
- * knl_ob_admin_set: the first password of 管理者, set only while it has
- * none. knl_ob_adm_give: process pid an administrator for ms (0:
- * OB_ADM_MS), until ob_end_adm; knl_ob_adm_held whether it is one so.
- * knl_ob_trusted: whether a program the kernel starts is one the system
- * trusts with its own rights (knl_ob_crd_system).
+ * The sessions (design 8.7.8, obsess.c): what one person uses at the
+ * machine from the login to the logout. Session 0 (OB_SES_SYSTEM) is
+ * the system's and is always there; a user has one session at most.
+ * The table has no fixed bound. One session at a time is the active one
+ * (on the screen, given the input): a user's, or the system's when none
+ * is. Every process belongs to one: one the kernel starts as the system
+ * to the system's, one started for the person (TS_PRC_USER) to the
+ * active one, any other to its parent's; changing its credentials does
+ * not change it.
+ *
+ * knl_ses_create: the session of the user crd names, the one they have
+ * or a new one (locked until switched to), its programs acting as crd
+ * without the administrators' group; E_NOMEM for another than the
+ * first while memory is short, E_PAR for the system. knl_ses_switch:
+ * sid made the active one, the one before locked (OB_SES_SYSTEM: the
+ * system's alone on the screen). knl_ses_lock: sid locked, the system's
+ * active when it was. knl_ses_end: sid ending, gone with its last
+ * process. knl_ses_front: the active one. knl_ses_of: a process's, for
+ * a task of the kernel (pid 0) the one it works for (the one it set by
+ * knl_ses_work, else the active one); E_NOEXS for none. knl_ses_work:
+ * the calling task of the kernel works for session sid until it sets
+ * another, a negative sid for none (the active one again); the one set
+ * before, negative for none, E_CTX for a process's task. knl_ses_crd: what the programs of sid act as (the
+ * system for OB_SES_SYSTEM), a kept set never freed; NULL for no such
+ * session. knl_ses_uuid: its object's UUID (OB_S_SESSION). knl_ses_find:
+ * the number of the session of an object. knl_ses_info: what it is, the
+ * name in memory of its own (Kfree it). knl_ses_list: the numbers there
+ * are, at most max put in buf; how many there are.
  */
-IMPORT CONST T_OBCRD knl_ob_crd_person;
-IMPORT ER   knl_ob_session( CONST T_OBCRD *crd );
-IMPORT CONST T_OBCRD *knl_ob_session_crd( void );
+#define OB_SES_SYSTEM	0		/* the system's session */
+
+#define OB_SES_ACTIVE	1		/* on the screen, given the input */
+#define OB_SES_LOCKED	2		/* logged in, not on the screen */
+#define OB_SES_ENDING	3		/* logging out: gone with its last process */
+
+typedef struct {
+	ID		sid;		/* its number */
+	TS_UUID		uuid;		/* its object; zero before there was a clock */
+	TS_UUID		user;		/* its owner */
+	CONST T_OBCRD	*crd;		/* what its programs act as */
+	UINT		state;		/* OB_SES_* */
+	INT		nprc;		/* its processes */
+	D		login;		/* when it was made, seconds since 1970 */
+	D		locked;		/* when it was last locked, 0 never */
+	UB		*name;		/* its owner's name (Kfree it); NULL for no memory */
+} T_SESINFO;
+
+IMPORT ID   knl_ses_create( CONST T_OBCRD *crd );
+IMPORT ER   knl_ses_switch( ID sid );
+IMPORT ER   knl_ses_lock( ID sid );
+IMPORT ER   knl_ses_end( ID sid );
+IMPORT ID   knl_ses_front( void );
+IMPORT ID   knl_ses_of( ID pid );
+IMPORT ID   knl_ses_work( ID sid );
+IMPORT CONST T_OBCRD *knl_ses_crd( ID sid );
+IMPORT ER   knl_ses_uuid( ID sid, TS_UUID *p_uuid );
+IMPORT ID   knl_ses_find( CONST TS_UUID *uuid );
+IMPORT ER   knl_ses_info( ID sid, T_SESINFO *p );
+IMPORT INT  knl_ses_list( ID *buf, INT max );
+
+/*
+ * knl_ses_of_user: the number of the session user has, one that is not
+ * ending; E_NOEXS when they have none (OB_SES_SYSTEM for the system).
+ *
+ * knl_ses_hook: fn is called from then on whenever the sessions change,
+ * as the subsystems that keep something of the person at the machine
+ * (かな漢字変換, the person's settings, the networks saved, the media)
+ * follow them. OB_SES_EV_SWITCH: sid made the active session, other the
+ * one before, user sid's owner (the system for OB_SES_SYSTEM). It is
+ * called for every change of the active one, by knl_ses_switch,
+ * knl_ses_lock and knl_ses_end alike. OB_SES_EV_END: sid began to end
+ * (the logout), user its owner. OB_SES_EV_GONE: sid went from the table,
+ * user its owner. fn is called in the task that changed the session,
+ * after the lock of the sessions is let go, and the windows have
+ * followed (knl_wm_ses_switched); it does little and does not wait for
+ * anything slow: reading and writing objects is handed to a task of the
+ * subsystem's own. A hook is never taken back; there is no bound on how
+ * many there are.
+ */
+#define OB_SES_EV_SWITCH	1
+#define OB_SES_EV_END		2
+#define OB_SES_EV_GONE		3
+
+typedef void (*FP_SESHOOK)( UINT ev, ID sid, ID other, CONST TS_UUID *user );
+
+IMPORT ID   knl_ses_of_user( CONST TS_UUID *user );
+IMPORT ER   knl_ses_hook( FP_SESHOOK fn );
+
+/*
+ * The seat (design 8.7.8 安全の境目), as logind's active session of a
+ * seat. knl_ses_bound: the session that bounds process pid on the screen
+ * and at the devices -- knl_ses_of, but E_NOEXS for a process of the
+ * system's session that does not act as the system, which is shown on
+ * no screen rather than on every one. knl_ses_at_front: whether pid acts
+ * for the person at the machine now -- a process of the active session,
+ * or the system's (a task of the kernel working for no other session, a
+ * process of the system's session acting as the system); かな漢字変換,
+ * the look table, the sound of the whole machine, the wireless network
+ * and the raw USB devices are worked by these alone. knl_ses_power_may:
+ * whether pid may put the machine to sleep or set its power policy --
+ * E_OK at the front or with no other person logged in, else for an
+ * administrator alone (E_OACV).
+ */
+IMPORT ID   knl_ses_bound( ID pid );
+IMPORT BOOL knl_ses_at_front( ID pid );
+IMPORT ER   knl_ses_power_may( ID pid );
+
+/*
+ * The bounds between the sessions (design 8.7.8, 安全の境目).
+ * knl_ses_tag: the tag of what the processes of sid write to the
+ * console (tm_putstring_tag), a serial never given to another session;
+ * TM_LOG_ALL for none. knl_ses_admin: whether sid's owner logged in as
+ * one of the administrators' group. knl_ses_log_view: what of the
+ * console process pid may read (tm_log_read_tag): everything for an
+ * administrator, the system, a task of the kernel and a session of a
+ * person of the administrators' group, else its own session's lines
+ * alone. knl_ses_mem_short: free memory is short of what another login
+ * needs while a user's session other than the active one is kept.
+ */
+IMPORT UW   knl_ses_tag( ID sid );
+IMPORT BOOL knl_ses_admin( ID sid );
+IMPORT UW   knl_ses_log_view( ID pid );
+IMPORT BOOL knl_ses_mem_short( void );
+
+/*
+ * The person at the machine (design 18.10, 8.7.8). Nobody uses the
+ * machine without logging in: the desktop logs a person in by making
+ * their session (knl_ses_create) and switching to it (knl_ses_switch).
+ * knl_ob_crd_users: the ordinary users' group alone, for judging what
+ * that group may do (its user is 利用者, whom no process acts as).
+ * knl_ob_user_make: a person's account made (a task of the kernel only),
+ * of the ordinary users' group and, with admin, the administrators'.
+ * knl_ob_is_user: whether an account is a person's (none of the system,
+ * 管理者, 利用者), *p_admin whether of the administrators' group.
+ * knl_ob_admin_self: whether the owner of the session the asker works for
+ * is of the administrators' group and has a password.
+ * knl_ob_admin_check: whether password is that owner's own, for one who
+ * is (E_OK; E_OACV when not, and for anyone else, who is asked the name
+ * too); E_NOEXS when there is nobody to ask; password NULL asks only
+ * that (E_OK: there is). knl_ob_admin_check_as: whether name (UTF-8) and
+ * password are a person's of the administrators' group (E_OK; E_OACV
+ * when not, the name and the password not told apart; E_NOEXS none to
+ * ask). 管理者 is the system's own account and makes nobody an
+ * administrator. knl_ob_admin_old: whether
+ * password is 管理者's as a system before R1.600 set it (E_NOEXS none),
+ * for the first user to take over. knl_ob_seal_move: the seal key of
+ * one user kept as another's too. knl_ob_adm_give: process pid an
+ * administrator for ms (0: OB_ADM_MS), until ob_end_adm; knl_ob_adm_give_to
+ * the same only while pid is still the process of UUID proc (E_NOEXS
+ * when it is gone, its number another's now); knl_ob_adm_held
+ * whether it is one so. knl_ob_trusted: whether a program the kernel
+ * starts is one the system trusts with its own rights (knl_ob_crd_system).
+ */
+IMPORT CONST T_OBCRD knl_ob_crd_users;
+IMPORT ER   knl_ob_user_make( CONST UB *name, CONST UB *password, BOOL admin, TS_UUID *p_user );
+IMPORT BOOL knl_ob_is_user( CONST TS_UUID *user, BOOL *p_admin );
+IMPORT BOOL knl_ob_admin_self( void );
 IMPORT ER   knl_ob_admin_check( CONST UB *password );
-IMPORT ER   knl_ob_admin_set( CONST UB *password );
+IMPORT ER   knl_ob_admin_check_as( CONST UB *name, CONST UB *password );
+IMPORT ER   knl_ob_admin_old( CONST UB *password );
+IMPORT ER   knl_ob_seal_move( CONST TS_UUID *from, CONST TS_UUID *to );
 IMPORT ER   knl_ob_adm_give( ID pid, UINT ms );
+IMPORT ER   knl_ob_adm_give_to( ID pid, CONST TS_UUID *proc, UINT ms );
 IMPORT BOOL knl_ob_adm_held( ID pid );
 IMPORT BOOL knl_ob_trusted( CONST TS_UUID *prog );
+/*
+ * The persons' accounts changed for an administrator (システム環境設定's
+ * 〈ユーザ管理〉, design 8.7.8), by a task of the kernel only (E_OACV for
+ * a process): the desktop checks first that the asker is a person of the
+ * administrators' group. knl_ob_user_admin: user made one of the
+ * administrators' group, or taken out of it. knl_ob_user_drop: user's
+ * account taken away. Both answer E_LIMIT for the last person of the
+ * administrators' group taken out or away; knl_ob_user_drop answers
+ * E_BUSY while the person has a session. E_PAR for none of the persons'
+ * accounts.
+ */
+IMPORT ER   knl_ob_user_admin( CONST TS_UUID *user, BOOL admin );
+IMPORT ER   knl_ob_user_drop( CONST TS_UUID *user );
+
+/*
+ * A user's own password, for the desktop that asks the person for it
+ * (DT_RQ_PASSWORD). knl_ob_pwd_state: 1 when user has a password, 0
+ * when not, E_PAR for the system,
+ * E_OBJ when user is no account. knl_ob_pwd_change: the password set to
+ * password (not empty: E_PAR); when one was set before, old must be it
+ * (E_OACV when it is not, or NULL), and when none was, old is not
+ * looked at. 利用者's account is made then, owned by the system as
+ * 管理者's is. Who may change whose is the caller's to decide: these ask
+ * no credentials.
+ */
+IMPORT INT  knl_ob_pwd_state( CONST TS_UUID *user );
+IMPORT ER   knl_ob_pwd_change( CONST TS_UUID *user, CONST UB *old, CONST UB *password );
 
 /*
  * A call of a process refused for want of a right (E_OACV): told on the
@@ -1678,7 +2382,8 @@ IMPORT void knl_ob_deny_note( CONST char *at, CONST TS_UUID *u, UINT want, UINT 
 /*
  * The calling task of the kernel makes objects for the person at the
  * machine (on) or as the system (off): a real object it makes with no
- * protection given is the person's (knl_ob_session_crd) -- what the
+ * protection given is the owner's of the session the task works for
+ * (knl_ses_of, knl_ses_crd) -- what the
  * desktop's tasks make as the person works.
  */
 IMPORT void knl_ob_make_for_person( BOOL on );
@@ -1754,6 +2459,36 @@ IMPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 			    UINT event, CONST T_OBNTM *n );
 
 /*
+ * The same with who did it (T_OBNTMW, for a request with OB_N_WHO): by
+ * the process, how OB_BY_*. A change written (OB_BY_WRITE), called in
+ * the writer's task, is not told back to the writer: what it wrote it
+ * knows. A process is known by its number (by), and the system's tasks,
+ * all process 0, each by the task that made the request. knl_ob_post
+ * and knl_ob_post_as tell OB_BY_PERSON, by 0.
+ */
+IMPORT void knl_ob_post_by( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno,
+			    UINT event, CONST T_OBNTM *n, ID by, UINT how );
+
+/*
+ * An input's notice to the object uuid, as knl_ob_post tells it (record
+ * -1, by the person), whose first copy that goes into a channel of a
+ * request of process pid is marked: when that process's reader takes it
+ * off the channel, mark is told in the reader's task before the read
+ * returns, or, when the channel goes with it still on it, that it was
+ * thrown away (knl_obchan_hooks). TRUE when a copy went in marked; FALSE
+ * when none did (no such request, a port that is not a channel, a full
+ * channel), and nothing will be told of the mark.
+ */
+IMPORT BOOL knl_ob_post_mark( CONST TS_UUID *uuid, UINT event, CONST T_OBNTM *n, ID pid, UW mark );
+IMPORT void knl_obchan_hooks( void (*taken)( UW mark ), void (*dropped)( UW mark ) );
+
+/*
+ * The change serial of an object moved on (8.8.2) for a change that did
+ * not come through a record written: a part's value the person changed.
+ */
+IMPORT void knl_ob_chg_bump( CONST TS_UUID *uuid );
+
+/*
  * Whether anyone asked to be told 'event' on the object, and which
  * process asked first (0: the kernel): the one something handed to the
  * object with that event goes to (a drop, OB_E_DROP).
@@ -1783,7 +2518,10 @@ IMPORT void knl_obdev_changed( void );
 /*
  * Whether a process with these credentials may name a path through
  * fs_: only a plain path, and not into an object store's directory
- * unless it is an administrator (design 18.9).
+ * unless it is an administrator (design 18.9); a volume the system
+ * mounted for itself (/boot, /tslog) not at all unless it is one, and a
+ * medium under FS_MEDIA_DIR only when it mounted it (knl_fs_mount_kind,
+ * design 7.2).
  */
 IMPORT BOOL knl_fs_path_let( CONST char *path, CONST T_OBCRD *crd );
 
@@ -1802,6 +2540,14 @@ IMPORT ER   knl_ob_key_rec( ID key, UINT ops, INT recno, TS_UUID *p_uuid );
 IMPORT ER   knl_obdev_uuid( CONST UB *devnm, TS_UUID *p_uuid );
 
 /*
+ * The name of the disk (a device of the device management with blocks
+ * larger than a byte, a partition among them) whose object u is: E_OK,
+ * the name in name (L_DEVNM bytes and a subunit's number, at most max
+ * with its nought); E_NOEXS for another device or none.
+ */
+IMPORT ER   knl_obdev_disk_name( CONST TS_UUID *u, UB *name, INT max );
+
+/*
  * A device the device management does not have: a keyboard, the
  * screen, a bank of pins, a device on the USB bus, the random source.
  * Whoever serves it adds it under a name and says in T_OBDVOPS what its
@@ -1811,7 +2557,9 @@ IMPORT ER   knl_obdev_uuid( CONST UB *devnm, TS_UUID *p_uuid );
  *
  * The ops are called holding none of the manager's locks. 'pos' is a
  * word of the key's own, zero when the key was opened, for a record
- * read as a stream; 'ops' are what the key may do.
+ * read as a stream or for what the device keeps for that key (opened
+ * may set it; closed is called once when the key is closed, its process
+ * ending included); 'ops' are what the key may do.
  */
 #define OB_DV_NAME	32		/* bytes of a name */
 
@@ -1828,6 +2576,14 @@ typedef struct {
 	ER	(*wri)( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize );
 	UD	(*size)( void *ctx, INT recno );
 	void	(*opened)( void *ctx, UD *pos );		/* a key opened: where it starts */
+	void	(*closed)( void *ctx, UD *pos );		/* a key closed: what it held let go */
+	/*
+	 * the user who owns the device, in place of the system: a device
+	 * made for one process's use (the slave of a pseudo terminal, owned
+	 * by whoever opened its master). E_OK with *p_user set; anything
+	 * else, or NULL, leaves the system the owner
+	 */
+	ER	(*owner)( void *ctx, TS_UUID *p_user );
 } T_OBDVOPS;
 
 IMPORT ER   knl_obdev_add( CONST UB *name, CONST TS_UUID *fixed, CONST T_OBDVOPS *ops, void *ctx,

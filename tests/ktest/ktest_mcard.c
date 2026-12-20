@@ -44,14 +44,34 @@
 
 /* ---------------------------------------------------------------- what the engine asks */
 
+/*
+ * The engine's memory: the kernel's heap (Kmalloc), or a pool of its own
+ * while mc_pool is set. The kernel's heap is a fixed area (CNF_IMALLOC_SIZE)
+ * that the whole kernel shares, and what the other groups of a run hold
+ * of it when this one comes is not known; a database of tens of thousands
+ * of cards, which the program has in its process's heap, is given a pool
+ * of pages of its own (test_many_records) so that its size is what it
+ * asks of the engine, whatever ran before it.
+ */
+LOCAL ID	mc_pool = 0;
+
 EXPORT void *mc_alloc( INT size )
 {
-	return Kmalloc((SZ)( size > 0 ? size : 1 ));
+	void	*p = NULL;
+
+	if ( size <= 0 ) size = 1;
+	if ( mc_pool > 0 ) {
+		return ( tk_get_mpl(mc_pool, (SZ)size, &p, TMO_POL) >= E_OK ) ? p : NULL;
+	}
+	return Kmalloc((SZ)size);
 }
 
 EXPORT void mc_free( void *p )
 {
-	if ( p != NULL ) Kfree(p);
+	if ( p == NULL ) return;
+	/* one taken before the pool was made is not the pool's (E_PAR) */
+	if ( mc_pool > 0 && tk_rel_mpl(mc_pool, p) >= E_OK ) return;
+	Kfree(p);
 }
 
 EXPORT INT mc_link_name( CONST UB *el, INT len, UB *out, INT max )
@@ -163,6 +183,7 @@ LOCAL void db_fields( MCDB *db, CONST char *CONST *names, CONST INT *types, CONS
 	INT	k;
 
 	mc_init(db);
+	if ( !mc_fields_room(db, n) ) return;
 	for ( k = 0; k < n; k++ ) {
 		MCFIELD	*f = &db->f[k];
 		INT	i;
@@ -197,12 +218,15 @@ LOCAL CONST UB *val( MCDB *db, INT i, INT f )
 /* The search with one field's condition: how many found */
 LOCAL INT find1( MCDB *db, INT f, CONST char *cond, INT how )
 {
-	CONST UB	*c[MC_FIELD_MAX];
-	INT		k, at = -1;
+	CONST UB	**c = Kmalloc(sizeof(UB *) * (SZ)( db->nf + 1 ));
+	INT		k, at = -1, n;
 
-	for ( k = 0; k < MC_FIELD_MAX; k++ ) c[k] = NULL;
+	if ( c == NULL ) return -1;
+	for ( k = 0; k < db->nf; k++ ) c[k] = NULL;
 	c[f] = (CONST UB *)cond;
-	return mc_search(db, c, how, &at);
+	n = mc_search(db, c, how, &at);
+	Kfree(c);
+	return n;
 }
 
 /* The sample people: 氏名, 年齢, 住所 */
@@ -512,6 +536,333 @@ LOCAL void test_records_out( void )
 		if ( bin[sub] != NULL ) Kfree(bin[sub]);
 	}
 	Kfree(x);
+	Kfree(rd);
+	Kfree(db);
+}
+
+/* ---------------------------------------------------------------- past the records of 超漢字 */
+
+LOCAL void *grow( void *p, SZ size )
+{
+	return Krealloc(p, (size_t)size);
+}
+
+/*
+ * A database's records written and read back into rd: E_OK, or what went
+ * wrong. The database is let go of once written, so that the memory of
+ * the two is not held at once.
+ */
+LOCAL ER round_trip( MCDB *db, MCDB *rd, INT *len, UB **bin )
+{
+	CTBUF	b, x;
+	MCRECS	rs;
+	INT	sub;
+	ER	er;
+
+	for ( sub = 0; sub < MC_SUBS; sub++ ) {
+		bin[sub] = NULL;
+		len[sub] = 0;
+	}
+	for ( sub = 1; sub < MC_SUBS; sub++ ) {
+		ct_buf_grow(&b, 64 * 1024, grow);
+		len[sub] = mc_write_bin(&b, db, sub, FALSE);
+		bin[sub] = b.p;
+		if ( b.fail ) return E_NOMEM;
+	}
+	ct_buf_grow(&x, 64 * 1024, grow);
+	mc_write_x(&x, db, (CONST UB *)"多数", FALSE);
+	if ( x.fail ) {
+		if ( x.p != NULL ) Kfree(x.p);
+		return E_NOMEM;
+	}
+	mc_clear(db);
+	knl_memset(&rs, 0, sizeof(rs));
+	rs.x = x.p;
+	rs.xn = x.n;
+	for ( sub = 1; sub < MC_SUBS; sub++ ) {
+		rs.r[sub] = ( len[sub] > 0 ) ? bin[sub] : NULL;
+		rs.n[sub] = len[sub];
+	}
+	mc_init(rd);
+	er = mc_read(rd, &rs);
+	if ( er < E_OK ) tm_printf((UB *)"  read back %d: %d cards of %d fields\n", (INT)er, rd->n, rd->nf);
+	Kfree(x.p);
+	return er;
+}
+
+LOCAL void bins_free( UB **bin )
+{
+	INT	sub;
+
+	for ( sub = 0; sub < MC_SUBS; sub++ ) {
+		if ( bin[sub] != NULL ) Kfree(bin[sub]);
+		bin[sub] = NULL;
+	}
+}
+
+/*
+ * 70000 cards (past the 32767 the order record's 15 bits hold and the
+ * 65535 of a UH) and a link on every card (past 2000, and their numbers
+ * past a UH): written with version 0x200 and the extension record, and
+ * read back whole. 100 fields (past 64), one a text of 600 letters (past
+ * 500), the same. A database inside the description is written as 0x100
+ * with no extension record (test_records_out has its bytes).
+ */
+#define MANY_CARDS	70000
+#define MANY_FIELDS	100
+#define MANY_POOL	( 96 * 1024 * 1024 )	/* the 70000 cards of one database take about 31MB */
+
+IMPORT SZ	knl_Iused( INT *p_areas );
+
+LOCAL void test_many_records( void )
+{
+	static CONST char *CONST names[3] = { "名前", "番号", "仮身" };
+	static CONST INT types[3] = { MC_T_TEXT, MC_T_NUM, MC_T_LINK };
+	static CONST INT maxes[3] = { 8, 10, 20 };
+	MCDB	*db = Kmalloc(sizeof(MCDB)), *rd = Kmalloc(sizeof(MCDB));
+	UB	*bin[MC_SUBS], t[48], *longt = Kmalloc(600 * 3 + 1);
+	INT	len[MC_SUBS], i, k, bad = 0;
+	char	el[300];
+
+	KT_ASSERT(db != NULL && rd != NULL && longt != NULL);
+	if ( db == NULL || rd == NULL || longt == NULL ) return;
+	{
+		T_CMPL	cm;
+		SZ	u0, u1;
+
+		/*
+		 * the pool's memory, larger than the kernel's heap, is pages of
+		 * the page allocator (knl_Imalloc of 1MB and more): the heap's
+		 * use is about what it was
+		 */
+		knl_memset(&cm, 0, sizeof(cm));
+		cm.mplatr = TA_TFIFO | TA_RNG0;
+		cm.mplsz = MANY_POOL;
+		u0 = knl_Iused(NULL);
+		mc_pool = tk_cre_mpl(&cm);
+		u1 = knl_Iused(NULL);
+		tm_printf((UB *)"  the kernel's heap: %d bytes in use, %d after a pool of %d bytes for the cards (%d)\n",
+			  (INT)u0, (INT)u1, MANY_POOL, (INT)mc_pool);
+		KT_ASSERT(mc_pool > 0);
+		KT_ASSERT(u1 < u0 + 1024 * 1024);
+		if ( mc_pool <= 0 ) {
+			mc_pool = 0;
+			Kfree(longt);
+			Kfree(rd);
+			Kfree(db);
+			return;
+		}
+	}
+	for ( k = 0; k < MC_SUBS; k++ ) bin[k] = NULL;
+	db_fields(db, names, types, maxes, 3);
+	knl_strcpy(el, "<link id=\"" SYSDEF_PROG_BOX "_0.xtad\" vobjid=\"v\" vobjleft=\"0\" vobjtop=\"0\" vobjright=\"150\" "
+		   "vobjbottom=\"25\" chsz=\"14\" frcol=\"#ff0000\" namedisp=\"true\" pictdisp=\"false\"/>");
+	for ( k = 0; k < 600; k++ ) knl_memcpy(longt + 3 * k, "長", 3);
+	longt[600 * 3] = 0;
+	for ( i = 0; i < MANY_CARDS && bad == 0; i++ ) {
+		MCCARD	*c = mc_card_new(db, db->n);
+		INT	n;
+
+		if ( c == NULL ) {
+			bad = 1;
+			break;
+		}
+		n = 0;
+		t[n++] = 'c';
+		for ( k = 100000; k > 0; k /= 10 ) t[n++] = (UB)( '0' + i / k % 10 );
+		t[n] = 0;
+		if ( mc_set(db, c, 0, t, n) < E_OK
+		  || mc_set(db, c, 1, t + 1, n - 1) < E_OK
+		  || mc_set(db, c, 2, (CONST UB *)el, s_len((CONST UB *)el)) < E_OK ) bad = 1;
+	}
+	KT_ASSERT_EQ(bad, 0);
+	KT_ASSERT_EQ(db->n, MANY_CARDS);
+	KT_ASSERT_EQ(mc_link_count(db), MANY_CARDS);
+	KT_ASSERT_ER(round_trip(db, rd, len, bin), E_OK);
+	if ( bin[1] != NULL ) {
+		/* the format in 0x200, its UH words the lower halves; the extension with the words whole */
+		KT_ASSERT_EQ(w16(bin[1] + 6), 0x200);
+		KT_ASSERT_EQ(w16(bin[1] + 8), MANY_CARDS & 0xFFFF);
+		KT_ASSERT(len[MC_SUB_EXT] == 16 + 12 * 3 && bin[MC_SUB_EXT] != NULL);
+		if ( bin[MC_SUB_EXT] != NULL ) {
+			KT_ASSERT_EQ(w16(bin[MC_SUB_EXT]), 0x200);
+			KT_ASSERT_EQ(w16(bin[MC_SUB_EXT] + 4) | ( w16(bin[MC_SUB_EXT] + 6) << 16 ), MANY_CARDS);
+			KT_ASSERT(w16(bin[MC_SUB_EXT] + 20) == 8 && w16(bin[MC_SUB_EXT] + 32) == 10);	/* nchars of the first two */
+		}
+		/* the last card's link (a card of 4 + 18 + 8 + 48 bytes): number 5 + 69999, its upper half after it */
+		KT_ASSERT_EQ(len[MC_SUB_CARDS], MANY_CARDS * 78);
+		if ( bin[MC_SUB_CARDS] != NULL && len[MC_SUB_CARDS] == MANY_CARDS * 78 ) {
+			CONST UB	*lk = bin[MC_SUB_CARDS] + ( MANY_CARDS - 1 ) * 78 + 30;
+
+			KT_ASSERT(w16(lk) == ( ( 5 + MANY_CARDS - 1 ) & 0xFFFF ) && w16(lk + 2) == ( 5 + MANY_CARDS - 1 ) >> 16);
+		}
+		KT_ASSERT_EQ(len[MC_SUB_INDEX], 0);
+	}
+	KT_ASSERT(rd->nf == 3 && rd->n == MANY_CARDS && rd->f[0].max == 8);
+	KT_ASSERT(s_eq(val(rd, 0, 0), "c000000") && s_eq(val(rd, 0, 1), "0"));
+	KT_ASSERT(s_eq(val(rd, 32767, 0), "c032767") && s_eq(val(rd, 32768, 1), "32768"));
+	KT_ASSERT(s_eq(val(rd, MANY_CARDS - 1, 0), "c069999") && s_eq(val(rd, MANY_CARDS - 1, 1), "69999"));
+	for ( i = 0, bad = 0; i < MANY_CARDS; i++ ) {
+		CONST UB	*v = val(rd, i, 2);
+		UB		c[16];
+
+		if ( v == NULL || ct_attr(v, s_len(v), "frcol", c, sizeof(c)) != 7 || !s_eq(c, "#ff0000") ) bad++;
+	}
+	KT_ASSERT_EQ(bad, 0);
+	tm_printf((UB *)"  %d cards: format %d, cards %d, links %d, extension %d bytes\n", MANY_CARDS,
+		  len[MC_SUB_FORMAT], len[MC_SUB_CARDS], len[MC_SUB_VOBJ], len[MC_SUB_EXT]);
+	bins_free(bin);
+	mc_clear(rd);
+	mc_clear(db);
+
+	/* 100 fields */
+	mc_init(db);
+	KT_ASSERT(mc_fields_room(db, MANY_FIELDS));
+	if ( db->fcap >= MANY_FIELDS ) {
+		for ( k = 0; k < MANY_FIELDS; k++ ) {
+			MCFIELD	*f = &db->f[k];
+			UINT	u = 0x4E00 + (UINT)k;	/* a kanji a field, of full width */
+
+			knl_memset(f, 0, sizeof(*f));
+			f->name[0] = (UB)( 0xE0 | ( u >> 12 ) );
+			f->name[1] = (UB)( 0x80 | ( ( u >> 6 ) & 0x3F ) );
+			f->name[2] = (UB)( 0x80 | ( u & 0x3F ) );
+			f->type = ( k == 0 ) ? MC_T_TEXT : MC_T_NUM;
+			f->max = ( k == 0 ) ? 600 : 5;
+			f->width = 4;
+		}
+		db->nf = MANY_FIELDS;
+		for ( i = 0; i < 3; i++ ) {
+			MCCARD	*c = mc_card_new(db, db->n);
+
+			if ( c != NULL ) (void)mc_set(db, c, 0, longt, 600 * 3);
+			for ( k = 1; c != NULL && k < MANY_FIELDS; k++ ) {
+				UB	d[8];
+
+				d[0] = (UB)( '0' + i );
+				d[1] = (UB)( '0' + k / 10 );
+				d[2] = (UB)( '0' + k % 10 );
+				(void)mc_set(db, c, k, d, 3);
+			}
+		}
+		KT_ASSERT_ER(round_trip(db, rd, len, bin), E_OK);
+		KT_ASSERT(bin[1] != NULL && w16(bin[1] + 6) == 0x200 && w16(bin[1] + 30) == MANY_FIELDS);
+		KT_ASSERT(rd->nf == MANY_FIELDS && rd->n == 3);
+		KT_ASSERT(s_eq(val(rd, 2, 99), "299") && s_eq(val(rd, 1, 64), "164") && s_eq(val(rd, 0, 1), "1"));
+		KT_ASSERT(rd->f[0].max == 600 && val(rd, 2, 0) != NULL && s_len(val(rd, 2, 0)) == 600 * 3);
+		KT_ASSERT(rd->f[99].name[0] == 0xE4 && rd->f[99].name[2] == (UB)( 0x80 | ( ( 0x4E00 + 99 ) & 0x3F ) ));
+		bins_free(bin);
+		mc_clear(rd);
+	}
+	mc_clear(db);
+
+	/* a database inside the description: 0x100 and no extension record */
+	people(db);
+	KT_ASSERT_ER(round_trip(db, rd, len, bin), E_OK);
+	KT_ASSERT(bin[1] != NULL && w16(bin[1] + 6) == 0x100 && len[MC_SUB_EXT] == 0);
+	KT_ASSERT(rd->n == 6 && s_eq(val(rd, 1, 0), "鈴木　亨"));
+	/* a version-0x200 format without its extension record is not read */
+	if ( bin[1] != NULL ) {
+		MCRECS	rs;
+
+		bin[1][6] = 0x00;
+		bin[1][7] = 0x02;
+		knl_memset(&rs, 0, sizeof(rs));
+		rs.r[MC_SUB_FORMAT] = bin[1];
+		rs.n[MC_SUB_FORMAT] = len[1];
+		rs.r[MC_SUB_CARDS] = bin[2];
+		rs.n[MC_SUB_CARDS] = len[2];
+		mc_clear(rd);
+		mc_init(rd);
+		KT_ASSERT_ER(mc_read(rd, &rs), E_PAR);
+	}
+	bins_free(bin);
+	mc_clear(rd);
+	mc_clear(db);
+	{
+		T_RMPL	rm;
+
+		/* all the engine took given back to the pool */
+		if ( tk_ref_mpl(mc_pool, &rm) >= E_OK ) {
+			tm_printf((UB *)"  the pool: %d bytes free of %d\n", (INT)rm.frsz, MANY_POOL);
+		}
+		KT_ASSERT_ER(tk_del_mpl(mc_pool), E_OK);
+		mc_pool = 0;
+	}
+	Kfree(longt);
+	Kfree(rd);
+	Kfree(db);
+}
+
+/*
+ * A layout's name, ヘッダ and フッタ of any length: up to the 63 bytes a
+ * 0x100 reader holds the records are as before (version 0x100, no
+ * extension record); past them the format is 0x200 with its extension
+ * record, which the older reader refuses, and every byte comes back.
+ */
+LOCAL void fill_text( UB *t, INT n, INT salt )
+{
+	INT	k;
+
+	for ( k = 0; k < n; k++ ) t[k] = (UB)( 'a' + ( k * 7 + salt ) % 26 );
+	t[n] = 0;
+}
+
+LOCAL BOOL same_bytes( CONST UB *a, CONST UB *b, INT n )
+{
+	INT	k;
+
+	for ( k = 0; k < n; k++ ) {
+		if ( a[k] != b[k] ) return FALSE;
+	}
+	return TRUE;
+}
+
+LOCAL void test_print_long( void )
+{
+	static CONST INT lens[3] = { 63, 64, 300 };
+	MCDB	*db = Kmalloc(sizeof(MCDB)), *rd = Kmalloc(sizeof(MCDB));
+	UB	*bin[MC_SUBS], *lay = Kmalloc(301), *head = Kmalloc(3001), *foot = Kmalloc(301);
+	INT	len[MC_SUBS], i;
+
+	KT_ASSERT(db != NULL && rd != NULL && lay != NULL && head != NULL && foot != NULL);
+	if ( db == NULL || rd == NULL || lay == NULL || head == NULL || foot == NULL ) return;
+	mc_init(db);
+	for ( i = 0; i < 3; i++ ) {
+		MCPRINT	*p;
+		INT	hn = ( i == 2 ) ? 3000 : 63;
+
+		people(db);
+		fill_text(lay, lens[i], 1);
+		fill_text(head, hn, 2);
+		fill_text(foot, ( i == 2 ) ? 300 : 10, 3);
+		p = mc_print_of(db, lay);
+		KT_ASSERT(mc_print_text(&p->head, head, hn));
+		KT_ASSERT(mc_print_text(&p->foot, foot, s_len(foot)));
+		p->across = 2;
+		KT_ASSERT_ER(round_trip(db, rd, len, bin), E_OK);
+		if ( bin[1] != NULL ) {
+			KT_ASSERT_EQ(w16(bin[1] + 6), ( i == 0 ) ? 0x100 : 0x200);
+			KT_ASSERT_EQ(len[MC_SUB_EXT] > 0, i != 0);
+		}
+		KT_ASSERT_EQ(rd->npr, 1);
+		if ( rd->npr == 1 ) {
+			KT_ASSERT_EQ(s_len(rd->pr[0]->layout), lens[i]);
+			KT_ASSERT(same_bytes(rd->pr[0]->layout, lay, lens[i]));
+			KT_ASSERT_EQ(s_len(rd->pr[0]->head), hn);
+			KT_ASSERT(same_bytes(rd->pr[0]->head, head, hn));
+			KT_ASSERT_EQ(s_len(rd->pr[0]->foot), s_len(foot));
+			KT_ASSERT(same_bytes(rd->pr[0]->foot, foot, s_len(foot)));
+			KT_ASSERT_EQ(rd->pr[0]->across, 2);
+			/* the same layout asked for by its whole name is the one read, not a new one */
+			KT_ASSERT(mc_print_of(rd, lay) == rd->pr[0] && rd->npr == 1);
+		}
+		bins_free(bin);
+		mc_clear(rd);
+	}
+	Kfree(foot);
+	Kfree(head);
+	Kfree(lay);
 	Kfree(rd);
 	Kfree(db);
 }
@@ -1023,10 +1374,29 @@ LOCAL void test_merge( void )
 	KT_ASSERT_ER(mc_merge(db, &p, NULL, 0, idx, n, &mi, &sink, work, BUF_MAX), E_OK);
 	KT_ASSERT_EQ(ts.pages, 1);
 	KT_ASSERT(holds(b.p, b.n, "<p><tab/>氏名<tab/>年齢<tab/>住所</p>") && holds(b.p, b.n, "<p>2<tab/>鈴木　亨<tab/>100<tab/>神奈川県横浜市</p>"));
-	/* more than 500 pages are not made */
+	/* more than 500 pages are made too (there is no limit of pages) */
 	for ( i = 0; i < 501; i++ ) idx[i] = 0;
 	mc_print_default(&p, (CONST UB *)"案内");
-	KT_ASSERT_ER(mc_merge(db, &p, (CONST UB *)doc, sizeof(doc) - 1, idx, 501, &mi, &sink, work, BUF_MAX), E_LIMIT);
+	ct_buf(&b, t, BUF_MAX);
+	KT_ASSERT_ER(mc_merge(db, &p, (CONST UB *)doc, sizeof(doc) - 1, idx, 501, &mi, &sink, work, BUF_MAX), E_OK);
+	KT_ASSERT_EQ(ts.pages, 501);
+	/* a page longer than the work given: made in memory of its own */
+	{
+		UB	*big = Kmalloc(10000 * 3 + 1);
+		INT	k;
+
+		if ( big != NULL ) {
+			db->f[0].max = 10000;
+			for ( k = 0; k < 10000; k++ ) knl_memcpy(big + 3 * k, "長", 3);
+			big[3 * 10000] = 0;
+			KT_ASSERT_ER(mc_set(db, db->c[0], 0, big, 3 * 10000), E_OK);
+			idx[0] = 0;
+			ct_buf(&b, t, BUF_MAX);
+			KT_ASSERT_ER(mc_merge(db, &p, (CONST UB *)doc, sizeof(doc) - 1, idx, 1, &mi, &sink, work, 4096), E_OK);
+			KT_ASSERT(ts.pages == 1 && !b.fail && b.n > 2 * 10000 * 3);
+			Kfree(big);
+		}
+	}
 	/* the paper */
 	{
 		INT	w, h, m[4];
@@ -1123,6 +1493,8 @@ EXPORT void ktest_mcard( void )
 	KT_RUN(test_numbers);
 	KT_RUN(test_records_in);
 	KT_RUN(test_records_out);
+	KT_RUN(test_many_records);
+	KT_RUN(test_print_long);
 	KT_RUN(test_format);
 	KT_RUN(test_input);
 	KT_RUN(test_search);

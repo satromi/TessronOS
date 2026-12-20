@@ -187,6 +187,8 @@ IMPORT ER  knl_prc_set_role( ID pid, CONST UB *role, INT len );
 IMPORT ER  knl_prc_map_shared( ID pid, UBINT va, UD pa, UD size, BOOL write );
 IMPORT ER  knl_prc_unmap_shared( ID pid, UBINT va, UD size );
 IMPORT UD  knl_prc_lookup( ID pid, UBINT va );
+/* A page the caller made mapped in its own process where none is: E_OBJ when one is there (proc.c) */
+IMPORT ER  knl_prc_map_page( UBINT va, UD pa, UD attr );
 
 /*
  * Pages the kernel holds at kva (knl_vmap: each page wherever it lies)
@@ -229,6 +231,43 @@ IMPORT ID  knl_prc_self( ID *p_main, PRI *p_base );
 IMPORT INT knl_prc_list( ID *pids, INT n );
 /* All of them, however many, in memory to Kfree: how many */
 IMPORT INT knl_prc_list_all( ID **p_pids );
+/* Its role (knl_prc_set_role), at most max - 1 bytes and a nought: the length, E_NOEXS none */
+IMPORT INT knl_prc_role( ID pid, UB *buf, INT max );
+
+/*
+ * The stretches of a process's space that are mapped (proc's maps): at
+ * most max of them, from the lowest, each pages that follow one another
+ * allowing the same (prot: TS_MEM_READ, TS_MEM_WRITE, TS_MEM_EXEC); how
+ * many there are, E_NOEXS for no such process. *p_brk is where its
+ * image ends (the image starts at the lowest address a process has).
+ */
+IMPORT INT knl_prc_runs( ID pid, UBINT *s, UBINT *e, UINT *prot, INT max, UBINT *p_brk );
+
+/*
+ * What proc shows of a process and the layer keeping its own table of
+ * it knows (the Linux compatibility): fds puts at most max of the
+ * process's descriptors, every one, each its number and the object it
+ * opens (all zero for one that opens none: a pipe, a terminal, a file of
+ * another volume), and answers how many there are; cmdline puts its
+ * arguments, and environ its environment, each string ended by a
+ * nought, and answer their length, more than max when they did not fit;
+ * cwd gives the object of its working directory; fdpath puts what
+ * readlink of /proc/<pid>/fd/num says (num -1: of /proc/<pid>/cwd) --
+ * the path that names the file now, or pipe:[N], socket:[N],
+ * anon_inode:[N] --, ended by a nought, into buf of max bytes, and
+ * answers its length. Each answers E_NOEXS for a process that is not of
+ * the layer: proc shows its sockets as its descriptors then, its file
+ * as its arguments, and no environment and no working directory.
+ * Registered once, NULL to take it back.
+ */
+typedef struct {
+	INT	(*fds)( ID pid, INT *nums, TS_UUID *objs, INT max );
+	INT	(*cmdline)( ID pid, UB *buf, INT max );
+	INT	(*environ)( ID pid, UB *buf, INT max );
+	ER	(*cwd)( ID pid, TS_UUID *obj );
+	INT	(*fdpath)( ID pid, INT num, char *buf, INT max );
+} T_PRCVIEW;
+IMPORT void knl_prc_view_hook( CONST T_PRCVIEW *v );
 /* The machine going off: every process but the system's told to end, then ended by force: how many are left */
 IMPORT INT knl_prc_end_all( UW term_ms, void (*tick)( void ) );
 
@@ -389,6 +428,10 @@ typedef struct {
 	INT	ntsk;
 	UD	memsz;			/* bytes mapped */
 	UD	cpu_ms;			/* the time its tasks have run */
+	ID	pgid, sid;		/* its group and session */
+	INT	ctty;			/* the terminal of its session (devfs's number), -1 none */
+	BOOL	stopped;		/* stopped by a signal */
+	UD	start_ms;		/* when it was made, in ms since the start of the system */
 } T_PRCINFO;
 
 IMPORT ER   knl_prc_info( ID pid, T_PRCINFO *pi );
@@ -405,6 +448,12 @@ IMPORT ER   knl_prc_info( ID pid, T_PRCINFO *pi );
  */
 IMPORT ER   knl_prc_call_enter( void );
 IMPORT void knl_prc_call_leave( BOOL entered );
+
+/*
+ * A Linux call of the calling task has ended: the stretches it was let
+ * write (knl_prc_user_ok) are no longer kept from a fork's sharing
+ */
+IMPORT void knl_prc_wr_end( void );
 IMPORT BOOL knl_prc_ending( void );
 
 /*

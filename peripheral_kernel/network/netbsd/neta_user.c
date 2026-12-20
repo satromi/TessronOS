@@ -29,6 +29,7 @@
 
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include "tstdlib.h"
 #include "rumpglue.h"
@@ -119,7 +120,7 @@ EXPORT int rumpcomp_neta_open( UB *mac, int *mtu )
 	ctsk.stksz   = NETA_TX_STKSZ;
 	tskid = ( tx_ring != NULL && tx_sem > 0 && tx_room > 0 ) ? tk_cre_tsk(&ctsk) : E_NOMEM;
 	if ( tskid <= 0 || tk_sta_tsk(tskid, 0) < E_OK ) {
-		tm_printf((UB *)"neta: no sender for the card (%d)\n", tskid);
+		DLOG(NET, (UB *)"neta: no sender for the card (%d)\n", tskid);
 		tk_cls_dev(neta_dd, 0);
 		neta_dd = 0;
 		return 6;

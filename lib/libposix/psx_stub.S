@@ -67,3 +67,6 @@
 	SVCSTUB	fs_poll,	TSN_FS_POLL
 	SVCSTUB	fs_link,	TSN_FS_LINK
 	SVCSTUB	fs_chmod,	TSN_FS_CHMOD
+	SVCSTUB	fs_symlink,	TSN_FS_SYMLINK
+	SVCSTUB	fs_readlink,	TSN_FS_READLINK
+	SVCSTUB	fs_lxstat,	TSN_FS_LXSTAT

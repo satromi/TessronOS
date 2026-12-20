@@ -1,0 +1,10 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集の改行">
+<document>
+<p>コード編集の改行</p>
+<p>コード編集のメニューの〈改行〉。表示しているファイルのすべての行の改行をそろえる。メニューの定義。</p>
+</document>
+<menu>
+<item code="eol.lf">LF</item>
+<item code="eol.crlf">CR+LF</item>
+</menu>
+</tad>

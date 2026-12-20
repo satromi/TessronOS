@@ -871,6 +871,46 @@ LOCAL void test_msr_safe( void )
 	KT_ASSERT(knl_msr_refused - before >= 2);
 }
 
+/*
+ * The configuration a sleep saves: every MSI-X table whole, however
+ * large (QEMU's NVMe has 65 entries, past the 64 once kept)
+ */
+IMPORT INT knl_pm_save_test( INT *p_most, INT *p_short );
+
+LOCAL void test_msix_save( void )
+{
+	INT	most = 0, shortn = -1, n = knl_pm_save_test(&most, &shortn);
+
+	tm_printf((UB *)"  %d PCI functions saved, the largest MSI-X table %d entries\n", n, most);
+	KT_ASSERT(n > 0);
+	KT_ASSERT_EQ(shortn, 0);
+	if ( most <= 64 ) KT_SKIP("no MSI-X table of more than 64 entries in use here");
+	KT_ASSERT(most > 64);
+}
+
+/*
+ * S3 refused (pm.c): the other processors parked as before S3, in the
+ * HLT with their interrupts off where there is no MWAIT (QEMU), are all
+ * let go, by the NMI that ends that HLT, and the system goes on
+ */
+IMPORT INT knl_pm_park_test( INT *p_lost, BOOL *p_hlt );
+
+LOCAL void test_park_s3( void )
+{
+	INT	k, lost, n;
+	BOOL	hlt = FALSE;
+
+	for ( k = 0; k < 2; k++ ) {		/* twice: nothing of the first left behind */
+		lost = -2;
+		n = knl_pm_park_test(&lost, &hlt);
+		if ( n == E_NOSPT ) KT_SKIP("the machine does not sleep");
+		tm_printf((UB *)"  %d of %d processors let go by an NMI (%s), %d did not go on\n",
+			  n, knl_num_prc - 1, hlt ? "HLT" : "MWAIT", lost);
+		KT_ASSERT_EQ(lost, 0);
+		if ( hlt ) KT_ASSERT_EQ(n, knl_num_prc - 1);	/* only the NMI ends the HLT */
+	}
+}
+
 EXPORT void ktest_pcdev( void )
 {
 	INT	fd = fs_open(UUID_FILE, 0);
@@ -897,6 +937,8 @@ EXPORT void ktest_pcdev( void )
 	KT_RUN(test_nvme);
 	KT_RUN(test_nvme_lost);
 	KT_RUN(test_nvme_4k);
+	KT_RUN(test_msix_save);
+	KT_RUN(test_park_s3);
 	fd = fs_open(UUID_FILE, O_WRONLY | O_CREAT | O_TRUNC);
 	if ( fd >= 0 ) {
 		(void)fs_write(fd, now, now_len);

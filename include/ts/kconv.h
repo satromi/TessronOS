@@ -89,12 +89,38 @@ IMPORT INT  kc_list( INT kid, UB *buf, INT size, INT *p_count, INT *p_first,
 		     INT *p_total );
 
 /*
- * The user dictionary (SYSDEF_DICT_USER, ts/udic.h) read again and given
+ * The user dictionary of the person at the machine (USRES_K_USERDIC in
+ * USRES, ts/udic.h) read again and given
  * to the converter. The converter reads it as it starts and watches its
  * object, so a program that writes the object need not call this; the
  * kernel's test does, so as not to wait for the notice.
  */
 IMPORT ER   kc_words_reload( void );
+
+/*
+ * The person's settings of the conversion (record UD_REC_CONF of the
+ * same dictionary object, ts/udic.h) read again and given to mozc. The
+ * converter reads them as mozc starts and whenever the record is
+ * written, as it does the words, so ユーザ環境設定 only writes the
+ * record; the kernel's test calls this so as not to wait for the
+ * notice. E_NOSPT when mozc is not converting.
+ */
+IMPORT ER   kc_config_reload( void );
+
+/*
+ * What mozc has learnt from the conversions and the predictions
+ * forgotten (ユーザ環境設定's 学習の消去), for user: their own 学習箱
+ * alone, which the engine learns into while they are the person at the
+ * machine. E_OK; E_BUSY while it learns for another person or for
+ * nobody; E_NOSPT when mozc is not converting.
+ */
+IMPORT ER   kc_learn_clear( CONST TS_UUID *user );
+
+/* Whether mozc converts: built in and up, still starting, or not there (not built in, or it could not start) */
+#define KC_ENGINE_NONE		0
+#define KC_ENGINE_STARTING	1
+#define KC_ENGINE_UP		2
+IMPORT INT  kc_engine( void );
 
 #ifdef __cplusplus
 }

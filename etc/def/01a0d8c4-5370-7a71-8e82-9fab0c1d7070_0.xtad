@@ -2,5 +2,6 @@
 <document>
 <p>書庫管理</p>
 <p>仮身で結ばれた実身のまとまりを、BTRON の書庫(BPK)の書籍として一つの書庫実身にまとめ、LH5 で圧縮する。書籍は取り出して元の実身のまとまりに戻せる。原紙の空書庫を開き、まとめたい実身の仮身を置いて開始する。書籍情報と実身名一覧を見られ、書籍を削除すると空の書庫に戻る。プロセスとして動くアプリ。実行形式はレコード1</p>
+<p>操作説明：<link id="019aafb3-2536-74e0-8f32-52673733bf21_0.xtad" vobjid="01a0d8c4-5370-74b6-a9fc-e15f12410c9c" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

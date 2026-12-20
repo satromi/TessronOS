@@ -31,6 +31,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- values */
 
@@ -498,9 +500,9 @@ void rt_error( const char *msg )
 	mb_putc(&b, '\n');
 	ms_message(b.s);
 	mb_free(&b);
-	tm_putstring((const UB *)"microscript: ");
-	tm_putstring((const UB *)msg);
-	tm_putstring((const UB *)"\n");
+	DLOG(APP, (const UB *)"microscript: ");
+	DLOG(APP, (const UB *)msg);
+	DLOG(APP, (const UB *)"\n");
 }
 
 /* An error in a thread: it stops, and the message says where */

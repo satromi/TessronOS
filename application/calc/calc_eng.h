@@ -60,6 +60,25 @@ extern int  ce_reset( void );
  */
 extern int  ce_bulk( int on );
 
+/*
+ * While ce_bulk(0) works the formulas out, fn(done, total, arg) is called
+ * every so many of them (done of total formulas); its answering 0 stops
+ * the working out there, and ce_bulk answers -2, the formulas not reached
+ * left as they were: for a sheet being read that is to be thrown away
+ * when its reading is stopped. NULL calls none. The V8 engine works its
+ * formulas out in one call into the script and does not call it.
+ */
+typedef int (*CE_POLL)( int done, int total, void *arg );
+extern void ce_poll( CE_POLL fn, void *arg );
+
+/*
+ * The engine kept by the calling thread across many calls (on 1), and let
+ * go (on 0): a thread that is about to make thousands of calls in a row
+ * (reading a sheet) takes it once rather than at each call. Another
+ * thread's call waits meanwhile. The C engine has nothing to keep.
+ */
+extern void ce_hold( int on );
+
 /* The cells whose words changed since last asked, told one by one; how many */
 typedef void (*CE_FN)( int col, int row, const unsigned char *shown, int len, void *arg );
 extern int  ce_taken( CE_FN fn, void *arg );

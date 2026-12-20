@@ -289,7 +289,10 @@ LOCAL void test_control( void )
  * pressed through the QEMU monitor, where there is one, makes it signal
  * resume and the manager bring it back; else it is resumed as a driver
  * with something to send would. Then a control transfer goes through.
+ * The manager's own records are read, so where they are known
+ * (usbdev.h, included above for these machines) only.
  */
+#if defined(_QEMU_VIRT_) || defined(X64)
 IMPORT USBDEV *knl_usb_test_dev( INT handle );
 
 LOCAL void test_suspend( void )
@@ -336,6 +339,7 @@ LOCAL void test_suspend( void )
 	KT_ASSERT_EQ(ts_usb_get_desc(d->dev, 1, 0, desc, sizeof(desc)), 18);
 	while ( ts_hid_read(&ev, TMO_POL) >= E_OK ) ;
 }
+#endif
 
 #if defined(RPI4) || defined(RPI5)
 IMPORT BOOL knl_dwc2_probing( void );
@@ -1574,8 +1578,34 @@ LOCAL void test_hid_padded( void )
 }
 #endif /* KT_VHC */
 
+/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
+IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
+
+IMPORT D knl_hid_arr_usage( INT lmin, INT lmax, BOOL range, UW umin, UW umax, INT nus, INT v );
+
+/*
+ * An array's value turned into the usage it names: a Logical Minimum of
+ * -2^31 does not make the place among the usages negative, so a value
+ * far above it names nothing rather than a usage before the list; a
+ * value past the usages listed or past Usage Maximum names nothing; the
+ * values inside name their usages.
+ */
+LOCAL void test_hid_array_range( void )
+{
+	KT_ASSERT_EQ(knl_hid_arr_usage(0, 3, FALSE, 0x70004, 0, 4, 2), (D)0x70006);
+	KT_ASSERT_EQ(knl_hid_arr_usage(0, 3, FALSE, 0x70004, 0, 4, 4), (D)-1);
+	KT_ASSERT_EQ(knl_hid_arr_usage((INT)0x80000000, 0x7FFFFFFF, FALSE, 0x70004, 0, 4, 5), (D)-1);
+	KT_ASSERT_EQ(knl_hid_arr_usage((INT)0x80000000, 0x7FFFFFFF, FALSE, 0x70004, 0, 4, (INT)0x80000001),
+		     (D)0x70005);
+	KT_ASSERT_EQ(knl_hid_arr_usage((INT)0x80000000, 0x7FFFFFFF, TRUE, 0x70000, 0x700FF, 0, 0x7FFFFFFF), (D)-1);
+	KT_ASSERT_EQ(knl_hid_arr_usage(1, 255, TRUE, 0x70000, 0x700FF, 0, 255), (D)0x700FE);
+	KT_ASSERT_EQ(knl_hid_arr_usage(0, 255, TRUE, 0x70000, 0x7000F, 0, 16), (D)-1);
+	KT_ASSERT_EQ(knl_hid_arr_usage(0, 255, TRUE, 0x70000, 0x7000F, 0, -1), (D)-1);
+}
+
 EXPORT void ktest_usb( void )
 {
+	knl_wm_input_hold(TRUE);
 #if defined(RPI4) || defined(RPI5)
 	{
 		/* what the USB-C port has is found behind the first scan */
@@ -1591,11 +1621,14 @@ EXPORT void ktest_usb( void )
 	KT_RUN_QEMU_DEVS(test_ports, "the ports the QEMU machine has in use");
 	KT_RUN_QEMU_DEVS(test_tree, "the devices the QEMU machine has");
 	KT_RUN(test_control);
+#if defined(_QEMU_VIRT_) || defined(X64)
 	KT_RUN(test_suspend);
+#endif
 #if defined(RPI4) || defined(RPI5)
 	KT_RUN(test_dwc2);
 #endif
 	KT_RUN(test_hid_desc);
+	KT_RUN(test_hid_array_range);
 #if KT_VHC
 	KT_RUN(test_hid_padded);
 #endif
@@ -1608,4 +1641,5 @@ EXPORT void ktest_usb( void )
 	KT_RUN_QEMU_DEVS(test_hotplug, "devices are taken out through the QEMU monitor");
 	KT_RUN_QEMU_DEVS(test_hotplug_disk, "devices are taken out through the QEMU monitor");
 	KT_RUN_QEMU_DEVS(test_usb_prog, "a device is plugged in through the QEMU monitor");
+	knl_wm_input_hold(FALSE);
 }

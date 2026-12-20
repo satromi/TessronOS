@@ -10,7 +10,7 @@
 /*
  *	tsfsck.h
  *	The check and repair of a native TSFS volume, on the machine itself
- *	(docs/tessronos/07-filesystem.md 7.5, the accessory ディスク修復 in
+ *	(docs/design/07-filesystem.md 7.5, the accessory ディスク修復 in
  *	11-desktop.md 11.25)
  *
  *	The check walks the volume by its structure: the superblocks and the
@@ -87,7 +87,13 @@ extern "C" {
 #define TSFSCK_K_RELINK		20	/* a link table marked to be made again, with nothing to do it */
 #define TSFSCK_K_XREF		21	/* the record of links from other volumes wrong: b why
 					   (TSFSCK_X_*), a the count recorded, blk the count found */
-#define TSFSCK_NKIND		22
+#define TSFSCK_K_FIELD		22	/* version 6: a field of an object block wrong, b what (TSFSCK_H_*) */
+#define TSFSCK_NKIND		23
+
+/* What of an object block of version 6 was found wrong (T_TSFSCKEV.b of K_FIELD) */
+#define TSFSCK_H_TIME		0	/* a time's nanoseconds or seconds out of range, or its kept bytes not 0 */
+#define TSFSCK_H_ZERO		1	/* a field kept 0 is not */
+#define TSFSCK_H_FEATURE	2	/* a feature of its own not known: not repaired */
 
 /* Why the record of links from other volumes was found wrong (T_TSFSCKEV.b of K_XREF) */
 #define TSFSCK_X_TARGET		0	/* the object linked to is not on the volume */
@@ -187,7 +193,7 @@ IMPORT INT ts_obj_drop_cycles( ID bvol, CONST TS_UUID *from, INT nfrom );
  * whole.
  */
 #define TSFSCK_F_LABELCUT	0x0001
-/* TSFSCK_F_CONVREQ: the volume is to be converted to version 5 at the next start (TSFSBLK_COMPAT_CONVREQ) */
+/* TSFSCK_F_CONVREQ: the volume is to be converted to the newest version at the next start (TSFSBLK_COMPAT_CONVREQ) */
 #define TSFSCK_F_CONVREQ	0x0002
 
 typedef struct {
@@ -197,7 +203,7 @@ typedef struct {
 	BOOL	attached;		/* its objects are in use */
 	BOOL	system;			/* the volume the system runs on */
 	UINT	flags;			/* TSFSCK_F_* */
-	UINT	format;			/* the version of its format: TSFSBLK_VERSION (4) or TSFSBLK_VERSION5 */
+	UINT	format;			/* the version of its format: TSFSBLK_VERSION (4), TSFSBLK_VERSION5 or TSFSBLK_VERSION6 */
 } T_TSFSCKDEV;
 
 /* Every volume there is: up to max of them into buf, and how many there are (ask again with more room when more) */
@@ -257,12 +263,12 @@ IMPORT void knl_ob_chk_boot_forget( void );
 IMPORT BOOL knl_ob_chk_busy( CONST char *devnm );
 
 /*
- * The conversion of a version 4 volume to version 5 (docs/tessronos 7.3):
- * what it did, the check it made first (step 3) and how long it took.
+ * The conversion of a volume of version 4 or 5 to the newest, 6 (docs/design
+ * 7.3): what it did, the check it made first (step 3) and how long it took.
  */
 #define TSFSCNV_S_NONE		0	/* nothing was tried */
-#define TSFSCNV_S_DONE		1	/* converted: the volume is of version 5 now */
-#define TSFSCNV_S_NOTV4		2	/* not converted: not a version 4 volume (version 5 already, or a feature not known) */
+#define TSFSCNV_S_DONE		1	/* converted: the volume is of version 6 now */
+#define TSFSCNV_S_NOTV4		2	/* not converted: not of version 4 or 5 (version 6 already, or a feature not known) */
 #define TSFSCNV_S_DAMAGE	3	/* not converted: the check found damage, nothing was written */
 #define TSFSCNV_S_FAILED	4	/* the device failed (er): before step 5 the volume is as it was, after it converted */
 
@@ -277,11 +283,11 @@ typedef struct {
 /*
  * A volume of the block layer (ts_obj_mount: its log replayed and its
  * orphans finished, steps 1 and 2) that nothing else has open, checked
- * whole without a repair (step 3) and converted to version 5 (steps 4
+ * whole without a repair (step 3) and converted to version 6 (steps 4
  * to 6, ts_blk_convert). mode is the check's (TSFSCK_QUICK,
  * TSFSCK_FULL; 0 the usual one), events of the check go to fn. A volume
  * the check finds anything on is not written at all (TSFSCNV_S_DAMAGE),
- * nor one that is not of version 4 (TSFSCNV_S_NOTV4). Answers what
+ * nor one that is not of version 4 or 5 (TSFSCNV_S_NOTV4). Answers what
  * res->er says; a volume not converted is E_OK with res->state saying
  * why.
  */
@@ -289,7 +295,7 @@ IMPORT ER  ts_cnv_vol( ID bvol, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn, void *c
 
 /*
  * At start, after knl_ob_chk_boot and before the system volume is
- * attached: the system volume converted when it is of version 4, with
+ * attached: the system volume converted when it is of version 4 or 5, with
  * or without CONVREQ, and every other native volume there is that has
  * TSFSBLK_COMPAT_CONVREQ. A volume not converted has CONVREQ taken off,
  * so that it is attached as it is and not tried at every start; the
@@ -331,15 +337,15 @@ IMPORT ER  ob_cnv_run( CONST char *devnm, UINT mode, T_TSFSCNV *res, FP_TSFSCK f
 IMPORT ER  ob_cnv_vol( CONST char *devnm, UINT mode, T_TSFSCNV *res, T_TSFSCKEV *ev, INT max, INT *p_told );
 
 /*
- * CONVREQ set (on) or taken off on a native volume of version 4, open or
- * not: the next start that has the volume converts it. The update of
- * the system (to a package of a newer format) and システム登録's 上書き set
- * it. E_OBJ on a volume of version 5, E_NOEXS when the device has no
- * native volume.
+ * CONVREQ set (on) or taken off on a native volume of version 4 or 5,
+ * open or not: the next start that has the volume converts it. The
+ * update of the system (to a package of a newer format) and システム登録's
+ * 上書き set it. E_OBJ on a volume of version 6, E_NOEXS when the device
+ * has no native volume.
  */
 IMPORT ER  ob_cnv_request( CONST char *devnm, BOOL on );
 
-/* The version of the format of a native volume (4, 5), E_NOEXS when there is none; *p_req whether CONVREQ is set */
+/* The version of the format of a native volume (4, 5, 6), E_NOEXS when there is none; *p_req whether CONVREQ is set */
 IMPORT INT knl_ob_cnv_form( CONST char *devnm, BOOL *p_req );
 
 /*

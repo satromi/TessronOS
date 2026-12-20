@@ -54,6 +54,8 @@
 #include <ts/pm.h>
 #include "sysman/pfalloc.h"
 #include "nvme.h"
+#include <ts/dlog.h>
+#include <ts/sysnote.h>
 
 #if defined(PCIE_ECAM_PA) || defined(PCIE_CFG_BOARD)
 
@@ -103,6 +105,10 @@ IMPORT void	knl_int_count_at( UINT intno, volatile UW *cnt );	/* kernel/tkernel/
 #define IO_FLUSH		0x00
 #define IO_WRITE		0x01
 #define IO_READ			0x02
+#define IO_DSM			0x09		/* Dataset Management */
+#define DSM_AD			0x00000004U	/* CDW11: the ranges deallocated */
+#define ONCS_DSM		0x0004		/* Identify: the controller takes Dataset Management */
+#define CNS_CS_CTRL		0x06		/* Identify: the controller's, of one I/O command set */
 
 #define NV_QSIZE		32		/* entries of each queue */
 #define NV_BUF_PAGES		32		/* the driver's buffer: 128KB */
@@ -165,6 +171,8 @@ typedef struct {
 	UW		blksz;		/* bytes of a logical block */
 	UW		max_sect;	/* blocks of one command through the buffer */
 	UW		max_dsect;	/* blocks of one command straight from the caller's memory */
+	BOOL		dsm;		/* Dataset Management taken (ONCS) */
+	UD		dsc_max;	/* blocks one deallocation request takes */
 	UB		apsta, npss;	/* Identify: autonomous power state transitions supported, the last power state */
 	UB		ps_flags[NV_PS_N];	/* each power state's flags (bit 1: not operational), its entry and exit latency (us) */
 	UW		ps_enlat[NV_PS_N], ps_exlat[NV_PS_N];
@@ -297,13 +305,13 @@ LOCAL void nv_tally( NV_DEV *d )
 
 	if ( d->intno == 0 ) return;
 	if ( n >= d->int_mark ) {
-		tm_printf((UB *)"nvme: %s: %u interrupts arrived (%s, interrupt %d, PRC %d); %u commands,"
+		DLOG(FS, (UB *)"nvme: %s: %u interrupts arrived (%s, interrupt %d, PRC %d); %u commands,"
 			  " %u of them found without their interrupt\n", d->devnm, n, ts_pcie_irq_name(d->irqkind),
 			  d->intno, (INT)GetIntTarget(d->intno), d->ncmd, d->nlate);
 		while ( d->int_mark <= n && d->int_mark < 1000000000U ) d->int_mark *= 10;
 	} else if ( n == 0 && d->ncmd >= 100 && !d->silent_told ) {
 		d->silent_told = TRUE;
-		tm_printf((UB *)"nvme: %s: no interrupt arrived in %u commands (%s, interrupt %d):"
+		DLOG(FS, (UB *)"nvme: %s: no interrupt arrived in %u commands (%s, interrupt %d):"
 			  " each was found by the look every %d ms\n", d->devnm, d->ncmd,
 			  ts_pcie_irq_name(d->irqkind), d->intno, NV_LOOK_MS);
 	}
@@ -315,7 +323,7 @@ LOCAL void nv_late( NV_DEV *d )
 	d->nlate++;
 	if ( !d->late_told ) {
 		d->late_told = TRUE;
-		tm_printf((UB *)"nvme: %s: a completion was there with no interrupt for it after %d ms"
+		DLOG(FS, (UB *)"nvme: %s: a completion was there with no interrupt for it after %d ms"
 			  " (%s, interrupt %d, %u interrupts so far)\n", d->devnm, NV_LOOK_MS,
 			  ts_pcie_irq_name(d->irqkind), d->intno, d->nint);
 	}
@@ -341,7 +349,7 @@ LOCAL ER nv_issue( NV_DEV *d, NV_QUEUE *q, NV_SQE *c, UW *p_dw0, UW tmo, BOOL *p
 
 	*p_broken = FALSE;
 	if ( (UH)( ( q->sq_tail + 1 ) % NV_QSIZE ) == q->sq_head ) {
-		tm_printf((UB *)"nvme: %s: queue %d is full of commands not taken back\n", d->devnm, q->qid);
+		DLOG(FS, (UB *)"nvme: %s: queue %d is full of commands not taken back\n", d->devnm, q->qid);
 		*p_broken = TRUE;
 		return E_IO;
 	}
@@ -378,7 +386,7 @@ LOCAL ER nv_issue( NV_DEV *d, NV_QUEUE *q, NV_SQE *c, UW *p_dw0, UW tmo, BOOL *p
 			if ( looked && d->intno != 0 ) nv_late(d);
 			nv_tally(d);
 			if ( st != 0 ) {
-				tm_printf((UB *)"nvme: %s command %02x failed: status %03x\n",
+				DLOG(FS, (UB *)"nvme: %s command %02x failed: status %03x\n",
 					  d->devnm, c->cdw0 & 0xff, st & 0x7ff);
 				return E_IO;
 			}
@@ -387,7 +395,7 @@ LOCAL ER nv_issue( NV_DEV *d, NV_QUEUE *q, NV_SQE *c, UW *p_dw0, UW tmo, BOOL *p
 		if ( looked ) {
 			csts = nv_rd(d, NV_CSTS);
 			if ( csts == NV_GONE || ( csts & CSTS_CFS ) != 0 ) {
-				tm_printf((UB *)"nvme: %s: %s while command %02x was out (CSTS %08x)\n", d->devnm,
+				DLOG(FS, (UB *)"nvme: %s: %s while command %02x was out (CSTS %08x)\n", d->devnm,
 					  ( csts == NV_GONE ) ? "the controller is gone (its registers read all ones)"
 							      : "the controller says it failed (CSTS.CFS)",
 					  c->cdw0 & 0xff, csts);
@@ -396,7 +404,7 @@ LOCAL ER nv_issue( NV_DEV *d, NV_QUEUE *q, NV_SQE *c, UW *p_dw0, UW tmo, BOOL *p
 			}
 			if ( (UW)( nv_ms() - t0 ) >= tmo ) {
 				d->ntmo++;
-				tm_printf((UB *)"nvme: %s: command %02x (id %d) on queue %d not answered in %d ms"
+				DLOG(FS, (UB *)"nvme: %s: command %02x (id %d) on queue %d not answered in %d ms"
 					  " (CSTS %08x, %u interrupts so far)\n", d->devnm, c->cdw0 & 0xff, cid,
 					  q->qid, tmo, csts, d->nint);
 				*p_broken = TRUE;
@@ -423,6 +431,15 @@ LOCAL ER nv_admin( NV_DEV *d, NV_SQE *c, UW *p_dw0, UW tmo )
 
 LOCAL void nv_recover( NV_DEV *d );
 LOCAL ER nv_apst( NV_DEV *d );
+
+/* The person told that the disk is not usable any more; from a task, with the queues' locks maybe held */
+LOCAL void nv_note_dead( void )
+{
+	knl_sys_note(SN_ERROR, "disk.dead", NULL, NULL, "NVMeのディスクが使えなくなりました",
+		     "ディスクが応答しなくなったため、以後このディスクには読み書きできません。\n"
+		     "保存していない変更は、保存できない恐れがあります。\n"
+		     "コンピュータを再起動してください。");
+}
 
 /*
  * A command on the I/O queue: its error, E_IO when it was not answered,
@@ -574,6 +591,53 @@ LOCAL ER nv_readfn( void *exinf, UD start, UD nsect, void *buf )
 	return nv_rw((NV_DEV *)exinf, FALSE, start, buf, nsect, 0);
 }
 
+/*
+ * Blocks deallocated: Dataset Management with the deallocate attribute,
+ * one range of at most dsc_max blocks a command, the range list in the
+ * driver's buffer (16 bytes: context attributes, the count, the first
+ * block)
+ */
+LOCAL ER nv_discard( NV_DEV *d, UD lba, UD nblk )
+{
+	ER	er = E_OK;
+
+	tk_loc_mtx(d->bufmtx, TMO_FEVR);
+	while ( nblk > 0 && er == E_OK ) {
+		UD	n = ( nblk < d->dsc_max ) ? nblk : d->dsc_max;
+		UB	*r = d->buf;
+		NV_SQE	c;
+
+		if ( d->closing ) {
+			er = E_IO;
+			break;
+		}
+		knl_memset(r, 0, 16);
+		r[4] = (UB)n;
+		r[5] = (UB)( n >> 8 );
+		r[6] = (UB)( n >> 16 );
+		r[7] = (UB)( n >> 24 );
+		r[8] = (UB)lba;
+		r[9] = (UB)( lba >> 8 );
+		r[10] = (UB)( lba >> 16 );
+		r[11] = (UB)( lba >> 24 );
+		r[12] = (UB)( lba >> 32 );
+		r[13] = (UB)( lba >> 40 );
+		r[14] = (UB)( lba >> 48 );
+		r[15] = (UB)( lba >> 56 );
+		knl_memset(&c, 0, sizeof(c));
+		c.cdw0 = IO_DSM;
+		c.nsid = d->nsid;
+		c.cdw10 = 0;				/* one range (0's based) */
+		c.cdw11 = DSM_AD;
+		nv_prp(d, &c, 16);
+		er = nv_cmd(d, &c);
+		lba += n;
+		nblk -= n;
+	}
+	tk_unl_mtx(d->bufmtx);
+	return er;
+}
+
 LOCAL ER nv_flush( NV_DEV *d )
 {
 	NV_SQE	c;
@@ -642,6 +706,53 @@ LOCAL ER nv_attr( NV_DEV *d, INT unitno, T_DEVREQ *req )
 	return E_OK;
 }
 
+/*
+ * TDN_DISCARD: read, how much one request takes and that any block is
+ * forgotten on its own (the logical block is the unit of deallocation);
+ * written, the blocks of the unit to deallocate. A controller without
+ * Dataset Management answers E_PAR to both.
+ */
+LOCAL ER nv_dscreq( NV_DEV *d, INT unitno, T_DEVREQ *req )
+{
+	UD	start, nsect;
+	ER	er;
+
+	if ( !d->dsm ) {
+		return E_PAR;
+	}
+	if ( req->cmd == TDC_READ ) {
+		T_DEVDSCINFO	*di = (T_DEVDSCINFO *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSCINFO) ) {
+			return E_PAR;
+		}
+		di->maxblk = d->dsc_max;
+		di->gran   = 1;
+		di->resv   = 0;
+		req->asize = sizeof(T_DEVDSCINFO);
+		return E_OK;
+	}
+	{
+		CONST T_DEVDSC	*ds = (CONST T_DEVDSC *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSC) || ds->start < 0 || ds->count <= 0 ) {
+			return E_PAR;
+		}
+		er = nv_unit_range(d, unitno, &start, &nsect);
+		if ( er < E_OK ) {
+			return er;
+		}
+		if ( (UD)ds->start >= nsect || (UD)ds->count > nsect - (UD)ds->start ) {
+			return E_PAR;
+		}
+		er = nv_discard(d, start + (UD)ds->start, (UD)ds->count);
+		if ( er == E_OK ) {
+			req->asize = req->size;
+		}
+		return er;
+	}
+}
+
 LOCAL ER nv_define( NV_DEV *d );
 
 LOCAL ER nv_exec( T_DEVREQ *req, TMO tmout, void *exinf )
@@ -663,6 +774,10 @@ LOCAL ER nv_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 			  : knl_part_rescan(nv_readfn, d, d->capacity, &d->tbl);
 
 		req->error = ( n < E_OK ) ? n : nv_define(d);
+		return E_OK;
+	}
+	if ( req->start == TDN_DISCARD ) {
+		req->error = nv_dscreq(d, unitno, req);
 		return E_OK;
 	}
 	if ( req->start == TDN_FUAWRITE && req->cmd == TDC_WRITE ) {
@@ -876,7 +991,7 @@ LOCAL void nv_hmb_alloc( NV_DEV *d, UW hmpre, UW hmmin, UW hmminds, UW hmmaxd )
 	}
 	if ( want > NV_HMB_MAX ) want = NV_HMB_MAX;
 	if ( want < least || piece_min > ( (UD)PAGE_SIZE << PF_MAX_ORDER ) ) {
-		tm_printf((UB *)"nvme: %s: the host memory buffer it asks for is not given"
+		DLOG(FS, (UB *)"nvme: %s: the host memory buffer it asks for is not given"
 			  " (at least %u KB, in pieces of %u KB)\n", d->devnm, hmmin * 4, hmminds * 4);
 		return;
 	}
@@ -910,7 +1025,7 @@ LOCAL void nv_hmb_alloc( NV_DEV *d, UW hmpre, UW hmmin, UW hmminds, UW hmmaxd )
 			while ( ( (UD)1 << o ) < pages ) o++;
 			knl_free_pages(knl_pa_to_pf(d->hmb_desc[2 * i]), o);
 		}
-		tm_printf((UB *)"nvme: %s: no host memory buffer: %ld KB had of the %u KB at least it takes\n",
+		DLOG(FS, (UB *)"nvme: %s: no host memory buffer: %ld KB had of the %u KB at least it takes\n",
 			  d->devnm, (D)( got >> 10 ), hmmin * 4);
 		d->hmb_n = 0;
 		return;
@@ -955,7 +1070,7 @@ LOCAL ER nv_start_io( NV_DEV *d, BOOL again )
 	if ( d->hmb_n > 0 ) {
 		er = nv_hmb_set(d, TRUE, again, NV_TMO_MS);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"nvme: %s: the host memory buffer not taken (%d)\n", d->devnm, er);
+			DLOG(FS, (UB *)"nvme: %s: the host memory buffer not taken (%d)\n", d->devnm, er);
 		}
 	}
 	knl_memset(&c, 0, sizeof(c));
@@ -993,10 +1108,11 @@ LOCAL void nv_recover( NV_DEV *d )
 		s = nv_rd(d, NV_CSTS);
 		if ( s == NV_GONE ) {
 			d->state = NV_DEAD;
-			tm_printf((UB *)"nvme: %s: the controller is gone; its requests fail from now on\n", d->devnm);
+			DLOG(FS, (UB *)"nvme: %s: the controller is gone; its requests fail from now on\n", d->devnm);
+			nv_note_dead();
 		} else {
 			d->nreset++;
-			tm_printf((UB *)"nvme: %s: the controller reset (CSTS %08x, reset %u), its queues made again\n",
+			DLOG(FS, (UB *)"nvme: %s: the controller reset (CSTS %08x, reset %u), its queues made again\n",
 				  d->devnm, s, d->nreset);
 			if ( d->hmb_on && ( s & CSTS_CFS ) == 0 ) {
 				(void)nv_hmb_set(d, FALSE, FALSE, NV_HMB_OFF_MS);
@@ -1009,13 +1125,14 @@ LOCAL void nv_recover( NV_DEV *d )
 			if ( er >= E_OK ) {
 				(void)nv_apst(d);
 				d->state = NV_LIVE;
-				tm_printf((UB *)"nvme: %s: back after the reset%s\n", d->devnm,
+				DLOG(FS, (UB *)"nvme: %s: back after the reset%s\n", d->devnm,
 					  d->hmb_on ? ", with its host memory buffer" : "");
 			} else {
 				d->state = NV_DEAD;
 				(void)nv_disable(d);
-				tm_printf((UB *)"nvme: %s: not back after the reset (%d); its requests fail from now on\n",
+				DLOG(FS, (UB *)"nvme: %s: not back after the reset (%d); its requests fail from now on\n",
 					  d->devnm, er);
+				nv_note_dead();
 			}
 		}
 	}
@@ -1126,7 +1243,7 @@ LOCAL ER nv_apst( NV_DEV *d )
 
 	if ( !d->apsta ) return E_OK;
 	if ( d->npss > 31 ) {
-		tm_printf((UB *)"nvme: %s: NPSS %d not valid: APST not used\n", d->devnm, d->npss);
+		DLOG(FS, (UB *)"nvme: %s: NPSS %d not valid: APST not used\n", d->devnm, d->npss);
 		return E_OK;
 	}
 	knl_memset(tab, 0, NV_PS_N * sizeof(UD));
@@ -1162,7 +1279,7 @@ LOCAL ER nv_apst( NV_DEV *d )
 	c.cdw11 = apste;
 	er = nv_admin(d, &c, NULL, NV_TMO_MS);
 	d->apst_max = ( er >= E_OK && apste ) ? max_ps : -2;
-	tm_printf((UB *)"nvme: %s: APST %s (%d power states, quirks %x), deepest state %d: %d\n", d->devnm,
+	DLOG(FS, (UB *)"nvme: %s: APST %s (%d power states, quirks %x), deepest state %d: %d\n", d->devnm,
 		  apste ? "on" : "off", d->npss + 1, d->quirks, max_ps, er);
 	return er;
 }
@@ -1171,7 +1288,7 @@ LOCAL ER nv_identify( NV_DEV *d, UW *p_hm )
 {
 	UB	*id = d->buf, *ns = d->buf, *lbaf, model[41], fw[9];
 	NV_SQE	c;
-	UW	vs, mdts, nn, vwc, flbas, lbads;
+	UW	vs, mdts, nn, vwc, flbas, lbads, oncs, dmrsl;
 	UD	lim;
 	ER	er;
 
@@ -1202,19 +1319,20 @@ LOCAL ER nv_identify( NV_DEV *d, UW *p_hm )
 		d->quirks = nv_quirks(d, (UH)( id[0] | ( id[1] << 8 ) ), id + 24);
 	}
 	nn = nv_le32(id + 516);
+	oncs = (UW)id[520] | ( (UW)id[521] << 8 );
 	vwc = id[525] & 1;
 	p_hm[0] = nv_le32(id + 272);			/* HMPRE, pages */
 	p_hm[1] = nv_le32(id + 276);			/* HMMIN */
 	p_hm[2] = nv_le32(id + 316);			/* HMMINDS */
 	p_hm[3] = (UW)id[320] | ( (UW)id[321] << 8 );	/* HMMAXD */
 	vs = nv_rd(d, NV_VS);
-	tm_printf((UB *)"nvme: %s: \"%s\" firmware %s, NVMe %d.%d, MDTS %d, %u namespaces,"
+	DLOG(FS, (UB *)"nvme: %s: \"%s\" firmware %s, NVMe %d.%d, MDTS %d, %u namespaces,"
 		  " %s, RTD3E %u us, host memory buffer %u KB preferred (%u KB at least)\n",
 		  d->devnm, model, fw, vs >> 16, ( vs >> 8 ) & 0xff, mdts, nn,
 		  vwc ? "a volatile write cache" : "no volatile write cache",
 		  d->rtd3e, p_hm[0] * 4, p_hm[1] * 4);
 	if ( nn == 0 ) {
-		tm_printf((UB *)"nvme: %s: the controller has no namespace\n", d->devnm);
+		DLOG(FS, (UB *)"nvme: %s: the controller has no namespace\n", d->devnm);
 		return E_NOEXS;
 	}
 	/* MDTS: 2^n of the smallest page (4KB, CAP.MPSMIN 0), 0 no limit */
@@ -1234,17 +1352,17 @@ LOCAL ER nv_identify( NV_DEV *d, UW *p_hm )
 	d->capacity = nv_le64(ns + 0);			/* NSZE */
 	flbas = ns[26] & 0xf;
 	if ( d->capacity == 0 ) {
-		tm_printf((UB *)"nvme: %s: namespace 1 is not there (no blocks)\n", d->devnm);
+		DLOG(FS, (UB *)"nvme: %s: namespace 1 is not there (no blocks)\n", d->devnm);
 		return E_NOEXS;
 	}
 	if ( flbas > ns[25] ) {
-		tm_printf((UB *)"nvme: %s: namespace 1 names LBA format %d of %d\n", d->devnm, flbas, ns[25] + 1);
+		DLOG(FS, (UB *)"nvme: %s: namespace 1 names LBA format %d of %d\n", d->devnm, flbas, ns[25] + 1);
 		return E_NOSPT;
 	}
 	lbaf = ns + 128 + 4 * flbas;
 	lbads = lbaf[2];
 	if ( lbads < 9 || lbads > 12 || ( lbaf[0] | lbaf[1] ) != 0 ) {
-		tm_printf((UB *)"nvme: %s: namespace 1 has blocks of 2^%d bytes with %d bytes of metadata;"
+		DLOG(FS, (UB *)"nvme: %s: namespace 1 has blocks of 2^%d bytes with %d bytes of metadata;"
 			  " only 512 to 4096 bytes without metadata are taken\n", d->devnm, lbads,
 			  (INT)( lbaf[0] | ( lbaf[1] << 8 ) ));
 		return E_NOSPT;
@@ -1252,6 +1370,35 @@ LOCAL ER nv_identify( NV_DEV *d, UW *p_hm )
 	d->blksz = 1U << lbads;
 	d->max_sect = (UW)( ( ( lim < (UD)NV_BUF_PAGES * PAGE_SIZE ) ? lim : (UD)NV_BUF_PAGES * PAGE_SIZE ) / d->blksz );
 	d->max_dsect = (UW)( ( ( lim < (UD)NV_PRPL_N * PAGE_SIZE ) ? lim : (UD)NV_PRPL_N * PAGE_SIZE ) / d->blksz );
+
+	/*
+	 * Deallocation (Dataset Management), when ONCS says the controller
+	 * takes it. One request covers 2^32 - 1 sectors of 512 bytes, or the
+	 * Dataset Management Range Size Limit of the NVM command set's
+	 * controller data (NVMe 2.0) when the controller gives one that is
+	 * smaller. That data is asked for of a controller of 1.2 or later,
+	 * where CNS is a whole byte; one that refuses it gives no limit.
+	 */
+	d->dsm = ( oncs & ONCS_DSM ) != 0;
+	d->dsc_max = 0;
+	if ( d->dsm ) {
+		UD	most = 0xFFFFFFFFULL >> ( lbads - 9 );
+
+		dmrsl = 0;
+		if ( vs >= 0x00010200 ) {
+			knl_memset(&c, 0, sizeof(c));
+			c.cdw0 = ADM_IDENTIFY;
+			c.prp1 = d->buf_pa;
+			c.cdw10 = CNS_CS_CTRL;		/* CNTID 0 */
+			c.cdw11 = 0;			/* CSI 0: the NVM command set */
+			if ( nv_admin(d, &c, NULL, NV_TMO_MS) >= E_OK ) {
+				dmrsl = nv_le32(id + 4);
+			}
+		}
+		d->dsc_max = ( dmrsl != 0 && dmrsl <= most ) ? dmrsl : most;
+		DLOG(FS, (UB *)"nvme: %s: Dataset Management, %u blocks a request (DMRSL %u)\n",
+			  d->devnm, (UW)d->dsc_max, dmrsl);
+	}
 	return E_OK;
 }
 
@@ -1270,14 +1417,14 @@ LOCAL ER nv_setup( NV_DEV *d )
 	}
 	cap = nv_rd64(d, NV_CAP);
 	if ( cap == ~(UD)0 || nv_rd(d, NV_CSTS) == NV_GONE ) {
-		tm_printf((UB *)"nvme: %s: its registers read all ones: not there\n", d->devnm);
+		DLOG(FS, (UB *)"nvme: %s: its registers read all ones: not there\n", d->devnm);
 		return E_NOEXS;
 	}
 	d->dstrd = CAP_DSTRD(cap);
 	d->to_ms = CAP_TO(cap) * 500 + 500;
 	mqes = CAP_MQES(cap) + 1;
 	if ( mqes < NV_QSIZE || CAP_CSS_NVM(cap) == 0 || CAP_MPSMIN(cap) != 0 ) {
-		tm_printf((UB *)"nvme: %s: CAP %08x%08x: queues of %d, NVM command set %d, pages from %d KB\n",
+		DLOG(FS, (UB *)"nvme: %s: CAP %08x%08x: queues of %d, NVM command set %d, pages from %d KB\n",
 			  d->devnm, (UW)( cap >> 32 ), (UW)cap, mqes, CAP_CSS_NVM(cap), 4 << CAP_MPSMIN(cap));
 		return E_NOSPT;
 	}
@@ -1304,7 +1451,7 @@ LOCAL ER nv_setup( NV_DEV *d )
 	/* disabled before its messages are turned on: one an earlier system left running sends none meanwhile */
 	er = nv_disable(d);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"nvme: %s: the controller did not stop (%d, CSTS %08x)\n", d->devnm, er, nv_rd(d, NV_CSTS));
+		DLOG(FS, (UB *)"nvme: %s: the controller did not stop (%d, CSTS %08x)\n", d->devnm, er, nv_rd(d, NV_CSTS));
 		return er;
 	}
 
@@ -1333,7 +1480,7 @@ LOCAL ER nv_setup( NV_DEV *d )
 	tk_loc_mtx(d->adm.mtxid, TMO_FEVR);
 	er = nv_start_admin(d);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"nvme: %s: the controller did not become ready (%d, CSTS %08x)\n",
+		DLOG(FS, (UB *)"nvme: %s: the controller did not become ready (%d, CSTS %08x)\n",
 			  d->devnm, er, nv_rd(d, NV_CSTS));
 	}
 	if ( er >= E_OK ) {
@@ -1364,7 +1511,7 @@ EXPORT INT knl_nvme_init( void )
 		NV_DEV	*d = nv_new();
 
 		if ( d == NULL ) {
-			tm_printf((UB *)"nvme: no memory for one more controller\n");
+			DLOG(FS, (UB *)"nvme: no memory for one more controller\n");
 			break;
 		}
 		knl_memset(d, 0, sizeof(*d));
@@ -1373,7 +1520,7 @@ EXPORT INT knl_nvme_init( void )
 		__atomic_add_fetch(&nv_ndev, 1, __ATOMIC_RELEASE);	/* before its interrupt can come */
 		er = nv_setup(d);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"nvme: %04x:%04x at %d:%d.%d not taken (%d)\n",
+			DLOG(FS, (UB *)"nvme: %04x:%04x at %d:%d.%d not taken (%d)\n",
 				  p.vendor, p.device, p.bus, p.dev, p.fn, er);
 			if ( d->base != 0 ) (void)nv_disable(d);	/* nothing it was told carried out later */
 			if ( d->intno != 0 ) DisableInt(d->intno);
@@ -1385,25 +1532,25 @@ EXPORT INT knl_nvme_init( void )
 			knl_read_parttbl(nv_readfn, d, d->capacity, &d->tbl);
 		} else {
 			knl_memset(&d->tbl, 0, sizeof(d->tbl));
-			tm_printf((UB *)"nvme: %s: blocks of %d bytes: its partition table is not read"
+			DLOG(FS, (UB *)"nvme: %s: blocks of %d bytes: its partition table is not read"
 				  " (GPT and MBR are read on sectors of 512 bytes)\n", d->devnm, d->blksz);
 		}
 		er = nv_define(d);
 		if ( er < E_OK ) {
 			return er;
 		}
-		tm_printf((UB*)"TessronOS: %s %ld blocks of %d bytes (%d MB), %d partitions (%s), interrupt %d (%s)%s\n",
+		DLOG(FS, (UB*)"TessronOS: %s %ld blocks of %d bytes (%d MB), %d partitions (%s), interrupt %d (%s)%s\n",
 			d->devnm, (D)d->capacity, d->blksz, (UW)( ( d->capacity * d->blksz ) >> 20 ),
 			d->tbl.n, d->tbl.gpt ? "GPT" : "MBR", d->intno, ts_pcie_irq_name(d->irqkind),
 			d->hmb_on ? ", host memory buffer" : "");
 		if ( d->hmb_n > 0 ) {
-			tm_printf((UB *)"nvme: %s: host memory buffer of %ld KB in %d pieces %s\n", d->devnm,
+			DLOG(FS, (UB *)"nvme: %s: host memory buffer of %ld KB in %d pieces %s\n", d->devnm,
 				  (D)( d->hmb_bytes >> 10 ), d->hmb_n, d->hmb_on ? "given" : "NOT taken");
 		} else {
-			tm_printf((UB *)"nvme: %s: no host memory buffer\n", d->devnm);
+			DLOG(FS, (UB *)"nvme: %s: no host memory buffer\n", d->devnm);
 		}
 		for ( i = 0; i < d->tbl.n; i++ ) {
-			tm_printf((UB*)"TessronOS:   %s%d %d+%d\n", d->devnm, i,
+			DLOG(FS, (UB*)"TessronOS:   %s%d %d+%d\n", d->devnm, i,
 				(UW)d->tbl.part[i].start, (UW)d->tbl.part[i].nsect);
 		}
 	}
@@ -1508,7 +1655,7 @@ EXPORT void knl_nvme_report( void )
 	for ( i = 0; i < nv_ndev; i++ ) {
 		NV_DEV	*d = nv_dev[i];
 
-		tm_printf((UB *)"nvme: %s: %u commands, %u interrupts (%s, interrupt %d), %u found without"
+		DLOG(FS, (UB *)"nvme: %s: %u commands, %u interrupts (%s, interrupt %d), %u found without"
 			  " their interrupt, %u not answered, %u resets, host memory buffer %ld KB%s\n",
 			  d->devnm, d->ncmd, d->nint, ts_pcie_irq_name(d->irqkind), d->intno, d->nlate,
 			  d->ntmo, d->nreset, (D)( d->hmb_bytes >> 10 ), d->hmb_on ? " in use" : "");
@@ -1567,9 +1714,9 @@ LOCAL void nv_shutdown_held( NV_DEV *d )
 	cc = nv_rd(d, NV_CC);
 	s = nv_rd(d, NV_CSTS);
 	if ( cc == NV_GONE || s == NV_GONE ) {
-		tm_printf((UB *)"nvme: %s: gone: no shutdown to tell it\n", d->devnm);
+		DLOG(FS, (UB *)"nvme: %s: gone: no shutdown to tell it\n", d->devnm);
 	} else if ( ( cc & CC_EN ) == 0 || ( s & CSTS_RDY ) == 0 ) {
-		tm_printf((UB *)"nvme: %s: not enabled (CC %08x, CSTS %08x): no shutdown to tell it\n", d->devnm, cc, s);
+		DLOG(FS, (UB *)"nvme: %s: not enabled (CC %08x, CSTS %08x): no shutdown to tell it\n", d->devnm, cc, s);
 	} else {
 		tmo = nv_shn_ms(d);
 		nv_wr(d, NV_CC, ( cc & ~CC_SHN_MASK ) | CC_SHN_NORMAL);
@@ -1583,7 +1730,7 @@ LOCAL void nv_shutdown_held( NV_DEV *d )
 			tk_dly_tsk(1);
 		}
 		d->shst_ms = (UW)( nv_ms() - t0 ) + 1;
-		tm_printf((UB *)"nvme: %s: shutdown %s in %u ms (of %u; CSTS %08x): flush %d, I/O queues deleted %d,"
+		DLOG(FS, (UB *)"nvme: %s: shutdown %s in %u ms (of %u; CSTS %08x): flush %d, I/O queues deleted %d,"
 			  " host memory buffer taken back %d\n", d->devnm,
 			  ( s != NV_GONE && ( s & CSTS_SHST_MASK ) == CSTS_SHST_DONE ) ? "complete" : "NOT complete",
 			  d->shst_ms - 1, tmo, s, fl, dq, hm);
@@ -1640,13 +1787,14 @@ LOCAL void nv_pm_resume( void *arg, INT how )
 		if ( er >= E_OK ) {
 			(void)nv_apst(d);
 			d->state = NV_LIVE;
-			tm_printf((UB *)"nvme: %s: back from the sleep%s\n", d->devnm,
+			DLOG(FS, (UB *)"nvme: %s: back from the sleep%s\n", d->devnm,
 				  d->hmb_on ? ", with its host memory buffer" : "");
 		} else {
 			d->state = NV_DEAD;
 			(void)nv_disable(d);
-			tm_printf((UB *)"nvme: %s: not back from the sleep (%d); its requests fail from now on\n",
+			DLOG(FS, (UB *)"nvme: %s: not back from the sleep (%d); its requests fail from now on\n",
 				  d->devnm, er);
+			nv_note_dead();
 		}
 		nv_unhold(d);
 	}

@@ -1250,6 +1250,12 @@ EXPORT ER tad_lnk_reorder( T_TAD *doc, CONST TS_UUID *order, INT n )
 		for ( c = to->first; c != NULL; c = c->next ) {
 			c->parent = to;
 		}
+		/*
+		 * The element stays where it was but holds another link now:
+		 * whoever keeps what it made of this element by the element and
+		 * its generation (the content object, tv_shc) must make it again
+		 */
+		tad_touch(to);
 	}
 	return renumber_z(doc, slot, n);
 }

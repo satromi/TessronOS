@@ -33,6 +33,7 @@
 #include <ts/ob.h>
 #include <ts/print.h>
 #include <ts/fs.h>
+#include <ts/json.h>
 
 /*
  * The desktop's windows are as many as are open (the table grows):
@@ -156,6 +157,43 @@ IMPORT ER     dt_open_as( DTWIN *from, CONST T_VOBJ *v, CONST UB *app );
 IMPORT void   dt_exec( DTWIN *from, CONST T_VOBJ *v, INT index );
 
 /*
+ * dtstick.c: スクリプトの付箋 (11.34.1). dt_stick_able: the link's object
+ * is a script, one マイクロスクリプト opens. dt_stick_on: it stuck on
+ * window wid, a program's window of its own; said on the message line.
+ * dt_stick_choose: the window picked from a list in a panel over host
+ * (〈実行〉's 付箋として貼る, the entry DT_STICK_APP of its list).
+ * dt_stick_carry: a program's link carried (DT_RQ_CARRY) let go at px,
+ * py: TRUE when that is the band of another program's window and the
+ * link is a script, which is then stuck there and the link stays.
+ */
+#define DT_STICK_APP	"-stick"
+#define DT_STICK_NAME	"付箋として貼る"
+IMPORT BOOL   dt_stick_able( CONST T_VOBJ *v );
+IMPORT ER     dt_stick_on( CONST T_VOBJ *v, INT wid );
+IMPORT void   dt_stick_choose( DTWIN *host, CONST T_VOBJ *v );
+IMPORT BOOL   dt_stick_carry( CONST T_DTREQ *rq, INT px, INT py );
+/* 付箋として貼る asked by a program: its panel put up from the loop once the request is answered */
+IMPORT ER     dt_stick_later( CONST TS_UUID *win, CONST TS_UUID *script );
+IMPORT void   dt_stick_later_run( void );
+/*
+ * The link the next dt_stick_on sticks (its record's object and vobjid),
+ * given to TACL for the leave of the script to be kept in its 付箋
+ * (T_DTSTICKL); forgotten once it is stuck
+ */
+IMPORT void   dt_stick_link( CONST TS_UUID *parent, CONST TS_UUID *vobjid );
+/*
+ * The link named in a program's request (DT_F_LINK) kept as dt_plink_*
+ * keep the links windows are opened from (dt_plink_name), the one named
+ * while such a request is done (dt_plink_now), and a link's applist
+ * written wherever its record is (dt_link_apl_write: told to the program
+ * holding it, chan or the one that named it, or written by the desktop)
+ */
+IMPORT BOOL   dt_plink_name( T_DTREQ *rq, ID asker, TS_UUID *p_parent, TS_UUID *p_vobjid );
+IMPORT BOOL   dt_plink_now( TS_UUID *p_parent, TS_UUID *p_vobjid );
+IMPORT ER     dt_link_apl_write( CONST TS_UUID *parent, CONST TS_UUID *vobjid, CONST TS_UUID *chan,
+				 CONST UB *apl, SZ al );
+
+/*
  * Links let go of over a window that is not the desktop's (design
  * 16.5.21): handed to the program there when it takes drops, and a
  * word on the message line when it does not. TRUE when it was such a
@@ -168,40 +206,66 @@ IMPORT BOOL   dt_drop_links_at( DTWIN *d, INT sx, INT sy, INT ax, INT ay, CONST 
 /* The desktop run in a task of its own, and stopped again (the tests) */
 IMPORT ER     dt_start( void );
 IMPORT void   dt_quit( void );
-#if USE_KTEST
-/* The tests stop the desktop's loop: 1 waits there, 2 runs on the spot, 0 lets it go on */
+/* The short requests of programs, done from the desktop's loops that wait for a menu or a panel of its own */
+IMPORT void   dt_requests_short( void );
+#if USE_KTEST || defined(USE_UITEST)
+/* The tests stop the desktop's loop: 1 waits there, 2 runs on the spot, 3 waits holding the USB lock, 4 waits in a request to mozc (kc_test_hold), 0 lets it go on */
 IMPORT volatile INT dt_test_stall;
+IMPORT volatile BOOL dt_test_stalled;	/* the loop has stopped there */
 #endif
 #if USE_KTEST || defined(USE_UITEST)
 IMPORT UW dt_test_loops( void );
+/* Whether the start of the desktop started last is over: the windows it opened by itself are up */
+IMPORT BOOL dt_test_settled( void );
 #endif
 
 
 /* The programs as real objects (dtprog.c, design 18.12) */
-#define DT_PROG_ID	40
-#define DT_PROG_BASE	4
-#define DT_VER_MAX	16		/* the system's version as a list or a package gives it (dtpkg.c, dtsysup.c) */
-#define DT_PROG_ALIAS	2		/* ids a program was known by before */
+/*
+ * The bytes of a version as dt_ver_num reads it, with its terminator:
+ * R, up to 13 digits, a dot and 3 digits. A longer one is no version
+ * (dt_ver_num answers -1), so it is refused, not cut.
+ */
+#define DT_VER_MAX	20
 #define DT_PK_APP	1		/* an application: templates, opens objects */
 #define DT_PK_ACCESSORY	2		/* 小物: no data of its own */
 #define DT_PK_UTILITY	3		/* a tool of the system */
 #define DT_PK_COMMAND	4		/* no window of its own: run in a コンソール */
 
+/*
+ * A function a program declares for 〈機能〉 (tessronos.program.functions,
+ * docs/design/10-display.md 10.11.4), as dtfunc.c reads it
+ */
+#define DT_FN_PER_PROG	16		/* functions read of one program; those after are said on the console */
+#define DT_FN_C(kind)	( 1U << (kind) )	/* DTFUNC.contents: a content kind SHC_C_* of ts/shc.h */
 typedef struct {
-	UB	id[DT_PROG_ID];		/* what an applist names it by */
+	UB	code[OB_FN_CODE_MAX];	/* "code", ending in a nought */
+	UB	*label;			/* "label", whole (Kmalloc) */
+	UINT	contents;		/* "contents": DT_FN_C() of each kind; 0 any content */
+	UB	*programs;		/* "programs": the ids split by ',' (Kmalloc); NULL any program */
+	UINT	flags;			/* OB_FN_CHANGES ("changes"), OB_FN_SELECTION ("selection") */
+} DTFUNC;
+
+typedef struct {
+	UB	*id;			/* what an applist names it by; whole (Kmalloc), never NULL once read */
 	UB	*name;			/* whole (Kmalloc), never NULL once read: dt_prog_clear lets it go */
 	UINT	kind;			/* DT_PK_* */
 	TS_UUID	uuid;			/* the program object */
 	INT	nbase;
-	TS_UUID	base[DT_PROG_BASE];	/* its templates (原紙) */
+	TS_UUID	*base;			/* its templates (原紙), nbase of them (Kmalloc); NULL none */
 	BOOL	builtin;		/* carried in the desktop: not replaced or deleted */
 	BOOL	menu;			/* an accessory shown in the 小物 menu */
 	UB	*version;		/* R1.000, whole (Kmalloc), never NULL once read; empty when its metadata says none */
 	UB	*types;			/* the kinds of object 実行 offers it for (fileTypes): "xtad,tad"; whole (Kmalloc), never NULL once read */
 	INT	nalias;
-	UB	alias[DT_PROG_ALIAS][DT_PROG_ID];	/* the ids it had before ("aliases"): an applist naming one opens it */
+	UB	**alias;		/* the ids it had before ("aliases"), nalias of them, each whole (Kmalloc):
+				   an applist naming one opens it; NULL none */
 	BOOL	open_link;		/* "openArg": "link": started with the link it was opened from (T_PRCOPEN) */
 	BOOL	once;			/* "once": one window whatever it is run on: run again, that window told */
+	BOOL	nowin;			/* "window": false: no window of its own, used from 〈機能〉 alone */
+	INT	nfunc;
+	DTFUNC	*func;			/* its functions of 〈機能〉, nfunc of them (Kmalloc); NULL none */
+	UINT	sbx;			/* "sandbox": the groups (TS_SBX_*) closed when it is started for a function */
 } DTPROG;
 
 IMPORT ER     dt_prog_start( void );
@@ -209,6 +273,15 @@ IMPORT ER     dt_prog_start( void );
 IMPORT void   dt_prog_clear( DTPROG *p );
 /* The program an applist names by id: the one with that id, else the one that had it before */
 IMPORT CONST DTPROG *dt_prog_find( CONST UB *id );
+IMPORT CONST DTPROG *dt_prog_find_n( CONST UB *id, INT len );	/* the same, for len bytes of id */
+/*
+ * The program id at a place of a link's applist (index from 0), or the
+ * one it opens with (index -1), whole in memory of its own (Kfree it);
+ * NULL when there is none or no memory
+ */
+IMPORT UB    *dt_link_app( CONST T_VOBJ *v, INT index );
+/* A string member of a json object, whole and unescaped, in memory of its own (Kfree it); NULL none */
+IMPORT UB    *dt_js_dup( CONST T_JSON *obj, CONST char *key );
 IMPORT CONST DTPROG *dt_prog_of( CONST TS_UUID *uuid );
 IMPORT ER     dt_command_run( CONST TS_UUID *target );	/* a command run in a コンソール; E_NOEXS: none */
 IMPORT CONST DTPROG *dt_prog_at( INT i );
@@ -223,13 +296,16 @@ IMPORT INT    dt_prog_count( UINT kind );		/* how many dt_prog_list has to give 
  * was taken in from). Each program once, under the id and name the system has it by.
  * dt_app_list with out NULL answers how many entries are room enough;
  * else how many it gave, and *p_dflt (when not NULL) the place of the
- * one the object opens with, -1 none.
+ * one a double click opens it with (om_link_default_app; for one that
+ * names none, the program of its kind, dt_kind_prog), -1 none.
  */
+IMPORT CONST DTPROG *dt_kind_prog( CONST T_VOBJ *v );
 typedef struct {
-	UB	id[DT_PROG_ID];		/* the program's id */
-	UB	raw[DT_PROG_ID];	/* as the applist writes it (another id it had); "" not in the applist */
-	UB	*name;			/* whole (Kmalloc), never NULL: dt_app_free lets it go */
+	UB	*id;			/* the program's id, whole (Kmalloc), never NULL */
+	UB	*raw;			/* as the applist writes it (another id it had); "" not in the applist; whole (Kmalloc) */
+	UB	*name;			/* whole (Kmalloc), never NULL: dt_app_free lets them go */
 	BOOL	listed;			/* named by the applist; FALSE: offered for the object's kind */
+	BOOL	own;			/* a TACL 付箋 of the link's own applist, not the object's */
 } DTAPP;
 IMPORT INT    dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt );
 /* The n entries dt_app_list gave, their names and the table (Kmalloc) let go; a NULL: nothing */
@@ -240,6 +316,7 @@ IMPORT ER     dt_apps_req( CONST T_DTREQ *rq, T_DTANS *an );
 IMPORT ER     dt_link_state_req( CONST T_DTREQ *rq, T_DTANS *an );
 IMPORT INT    dt_prog_roots( TS_UUID *ids, INT max );
 IMPORT CONST char *dt_prog_base_name( CONST TS_UUID *target );
+IMPORT BOOL   dt_prog_base_many( CONST TS_UUID *target );	/* a template of a program with two or more */
 IMPORT BOOL   dt_base_box( TS_UUID *p_box );
 IMPORT void   dt_base_box_put( CONST TS_UUID *prog, BOOL add );
 /* An object made from a template made the person's; a new 原紙箱 given the system's templates */
@@ -263,6 +340,9 @@ IMPORT ER     dt_prog_open( DTWIN *from, CONST DTPROG *p, CONST T_VOBJ *v );
  * TS_SPN_ARG_MAX): ディスク操作 is told so what it is to do (T_DTDISKARG)
  */
 IMPORT ER     dt_prog_run_arg( DTWIN *from, CONST DTPROG *p, CONST void *arg, SZ size );
+IMPORT void   dt_tacl_start( void );		/* お回しマネージャ of each person's session, ended with it */
+/* Started for the call call of 〈機能〉 on window wid, arg its T_DTFUNC, its sandbox shut: a failed start takes the call away */
+IMPORT ER     dt_prog_run_func( CONST DTPROG *p, CONST void *arg, SZ size, INT wid, INT call );
 IMPORT BOOL   dt_prog_opening( CONST TS_UUID *obj );
 IMPORT void   dt_prog_opening_keys( CONST TS_UUID *obj );	/* asked again: its window takes the keys when up */
 IMPORT void   dt_prog_opening_poll( void );
@@ -285,6 +365,22 @@ IMPORT void   dt_prog_watch( BOOL on );
 /* The starts asked now are of a group opened together, at this place in it (wm_set_rank); 0 ends it */
 IMPORT void   dt_prog_rank( UINT group, UINT rank );
 IMPORT BOOL   dt_prog_settled( INT *p_drawn, INT *p_gone, INT *p_all );
+/* The watch let go of as the session ends: the next start counts what it opens from nothing */
+IMPORT void   dt_prog_watch_reset( void );
+/*
+ * What each file's variables alone point at let go, with the desktop's
+ * tasks stopped, as 強制終了 starts it again (fquit.c, desktop.c): the
+ * variables are put back to the machine's start right after, and what
+ * they pointed at would stay taken. dtprog.c: the programs read from
+ * the box, the watch, the objects being opened, the starter's queue
+ * with the starts in it, what was kept for the next start. dtdisk.c:
+ * the windows looked at, the records waiting for their disks, the
+ * connect panel's lists. dtfunc.c: the menus' lists, the calls not yet
+ * made, and their mutex.
+ */
+IMPORT void   dt_prog_release( void );
+IMPORT void   dt_disk_release( void );
+IMPORT void   dt_func_release( void );
 /*
  * An answer written at a channel (desktop.c), in the form of the request
  * it answers: 'size' is sizeof(T_DTANS) for a request that had the tail's
@@ -376,6 +472,24 @@ IMPORT INT    dt_admin_panels( void );
 IMPORT ER     dt_pkg_install( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
 			      TS_UUID *p_prog, UINT *p_how );
 IMPORT ER     dt_prog_remove( CONST TS_UUID *prog );
+/*
+ * A package of a tree ("kind": "tree") is installed and deleted in steps,
+ * so that the desktop answers other requests between them (design
+ * 12.1.1). dt_pkg_install_begin installs an application's package whole
+ * (*p_left 0) and begins a tree's, *p_left steps left; dt_pkg_remove_begin
+ * takes a program out at once and begins the delete of a tree's top;
+ * dt_pkg_step does the next of them, as many as take a moment, for the
+ * process that began it (*p_done of *p_total done; over when they are
+ * all done). dt_pkg_install and dt_pkg_remove do all of them in the
+ * caller's task. dt_pkg_said tells what the last install begun said of a
+ * tree's package: "NAME<tab>VERSION<tab>VERSION THERE<tab>ARCH".
+ */
+IMPORT ER     dt_pkg_install_begin( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
+				    TS_UUID *p_prog, UINT *p_how, INT *p_left );
+IMPORT ER     dt_pkg_remove_begin( CONST TS_UUID *u, ID pid, INT *p_left );
+IMPORT ER     dt_pkg_remove( CONST TS_UUID *u, ID pid );
+IMPORT ER     dt_pkg_step( ID pid, INT *p_done, INT *p_total );
+IMPORT BOOL   dt_pkg_said( UB *t, INT max );
 IMPORT ER     dt_prog_drop( CONST TS_UUID *prog );
 IMPORT BOOL   dt_prog_read( CONST TS_UUID *uuid, DTPROG *p );
 
@@ -394,7 +508,14 @@ IMPORT INT    dt_acc_pos( CONST UB *id, INT *p_n, BOOL *p_show );
  * (force: even when it is not newer), the steps there are in *p_total;
  * dt_sysup_step does the next of them for that process; dt_sysup_run
  * does them all; dt_sysup_req answers DT_RQ_SYSUP; dt_sysup_resume, at
- * the start, does again an update that was begun and not ended.
+ * the start, does again an update that was begun and not ended (the
+ * note of the system box says which: dt_sysup_noted gives its package,
+ * FALSE when there is none).
+ * dt_sysup_fill, at the first start of a version (dt_sysup_resume when
+ * no update is under way), gives each box of the list's "links" the
+ * links of its "outer_links" it lacks whose objects there are now --
+ * those the system that did the update did not have -- and notes the
+ * version so that it is done once: how many it gave, or the error.
  * dt_sysup_need: the bytes of the boot partition the package's boot
  * files take more than now, and the bytes free there. dt_sysup_test,
  * for the tests: the boot partition's root taken to be root (NULL:
@@ -406,6 +527,8 @@ IMPORT ER     dt_sysup_step( ID pid, INT *p_done, INT *p_total );
 IMPORT ER     dt_sysup_run( CONST TS_UUID *pkg, BOOL force );
 IMPORT ER     dt_sysup_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid );
 IMPORT void   dt_sysup_resume( DTWIN *d );
+IMPORT BOOL   dt_sysup_noted( TS_UUID *p_pkg );
+IMPORT INT    dt_sysup_fill( void );
 IMPORT ER     dt_sysup_need( CONST TS_UUID *pkg, UD *p_need, UD *p_free );
 IMPORT void   dt_sysup_test( CONST char *root, INT cut );
 
@@ -487,15 +610,95 @@ IMPORT void   dt_sys_prt( T_OBPRT *prt );		/* owned by the system, read by all *
  * does one of them and answers TRUE, FALSE when the item is not one.
  */
 IMPORT void   dt_get_vmn( DTWIN *d, ID mid, BOOL on_vobj, CONST T_VOBJ *v );
-IMPORT void   dt_tail_fill( ID mid );		/* 小物 and 実行 of SYSDEF_MENU_TAIL */
-IMPORT BOOL   dt_tail_do( CONST T_MNSEL *sel );
+IMPORT void   dt_tail_fill( ID mid, INT wid );	/* 機能, 小物 and 実行 of SYSDEF_MENU_TAIL, for window wid */
+IMPORT BOOL   dt_tail_do( CONST T_MNSEL *sel, INT wid );
 IMPORT void   dt_tail_poll( void );
 IMPORT void   dt_tail_start( void );
 IMPORT void   dt_tail_stop( void );
+/*
+ * dtfunc.c: 〈機能〉 (docs/design/10-display.md 10.11.4, 11-desktop.md
+ * 11.34.3). dt_func_read reads "functions" and "sandbox" of a program's
+ * tessronos.program into p, and dt_func_clear lets them go; dt_func_fill
+ * fills 〈機能〉 of menu mid for window wid, hiding it when there is
+ * nothing; dt_func_do makes the call of the item chosen and answers
+ * TRUE, FALSE when it is no item of 〈機能〉; dt_func_poll starts from
+ * the desktop's loop the programs of the calls made.
+ */
+IMPORT ER     dt_func_read( DTPROG *p, CONST T_JSON *prog );
+IMPORT void   dt_func_clear( DTPROG *p );
+IMPORT void   dt_func_fill( ID mid, INT wid );
+IMPORT BOOL   dt_func_do( CONST T_MNSEL *sel, INT wid );
+IMPORT void   dt_func_poll( void );
+/*
+ * Every declared function in the order 〈機能〉 lists them (機能の設定,
+ * then the programs it does not name by their names; within a program
+ * as it declares them), with whether 機能の設定 shows it: a table of
+ * its own (*p_r, Kfree it), how many. Its pointers are good until the
+ * programs are read again: for the desktop's task.
+ */
+typedef struct {
+	CONST DTPROG	*p;
+	INT		fi;		/* p->func[fi] */
+	BOOL		show;
+} DTFNREF;
+IMPORT INT    dt_func_all( DTFNREF **p_r );
+#if USE_KTEST
+IMPORT INT    dt_func_test_list( INT wid, UB *buf, INT max );	/* the items for wid, a line each */
+/*
+ * What a call chosen on wid now would work on (OB_FN_T_* in *p_target),
+ * and with links alone selected the objects (the first max, with what
+ * each holds, SHC_C_*): how many
+ */
+IMPORT INT    dt_func_test_target( INT wid, UINT *p_target, TS_UUID *objs, UINT *kinds, INT max );
+/* The question of changing objects answered by the tests (on), yes or no, without the panel */
+IMPORT void   dt_func_test_ask( BOOL on, BOOL yes );
+/* The function code of the program id chosen on wid as 〈機能〉 chooses it: E_NOEXS not there, E_OBJ grey */
+IMPORT ER     dt_func_test_choose( INT wid, CONST UB *id, CONST UB *code );
+#endif
+/*
+ * dtfuncset.c: 機能の設定 (SYSDEF_CONF_FUNC). Its record 1 whole
+ * (Kfree it; NULL none); the place among its lines of the first that
+ * names the program id (-1 none); whether it shows the function code of
+ * id (TRUE with no line); and its panel put up over window wid (0: in
+ * the middle of the screen).
+ */
+IMPORT UB    *dt_func_conf_text( SZ *p_size );
+IMPORT INT    dt_func_conf_rank( CONST UB *text, SZ size, CONST UB *id );
+IMPORT BOOL   dt_func_conf_shown( CONST UB *text, SZ size, CONST UB *id, CONST UB *code );
+IMPORT void   dt_func_set_open( INT wid );
+/*
+ * A program of functions alone (DTPROG.nowin) opened without a call:
+ * not started; a panel over window wid (0: the screen) tells it is used
+ * from 〈機能〉 and lists its functions. dt_func_only_tell notes it, and
+ * dt_func_only_poll puts the panel up from the desktop's loop, as
+ * dt_func_poll does 機能の設定, not inside the start that asked.
+ */
+IMPORT void   dt_func_only_tell( CONST DTPROG *p, INT wid );
+IMPORT void   dt_func_only_poll( void );
+/*
+ * A TACL script that declares functions (tessronos.tacl.functions) kept
+ * on 〈機能〉 by a link to it in record 0 of the person's 機能の設定, or
+ * no more: offered by 〈実行〉 after 付箋として貼る (the entry
+ * DT_FUNC_APP of its list). dt_func_keep_state: -1 the link's object is
+ * no such script, 0 not kept, 1 kept; dt_func_keep_name the words of the
+ * entry for that; dt_func_keep_toggle keeps it, or no more.
+ */
+/* DT_RQ_USERS (dtadmin.c): a line "UUID<tab>name" a person, the asker first */
+IMPORT ER     dt_users_req( T_DTANS *an, ID asker );
+/* DT_RQ_ACCOUNT: the persons' accounts listed, made, changed and taken away for an administrator */
+IMPORT ER     dt_account_req( CONST T_DTREQ *rq, T_DTANS *an, ID asker );
+#define DT_FUNC_APP		"-func"
+#define DT_FUNC_KEEP_NAME	"機能に常設する"
+#define DT_FUNC_UNKEEP_NAME	"機能の常設をやめる"
+IMPORT INT    dt_func_keep_state( CONST T_VOBJ *v );
+IMPORT CONST char *dt_func_keep_name( INT state );
+IMPORT ER     dt_func_keep_toggle( CONST T_VOBJ *v );
 IMPORT BOOL   dt_exe_vmn( DTWIN *d, CONST T_MNSEL *sel, BOOL on_vobj,
 			  CONST T_VOBJ *v );
 IMPORT BOOL   dt_app_locked( CONST T_VOBJ *v );
 IMPORT BOOL   dt_app_lockable( CONST T_VOBJ *v );
+/* 起動固定 set or let go on v, and the applist it then has, whole (Kfree it; NULL none) */
+IMPORT ER     dt_app_keep_list( T_VOBJ *v, BOOL keep, UB **p_out, SZ *p_len );
 IMPORT ER     dt_req_applist( CONST T_DTREQ *rq, T_VOBJ *v );	/* the applist a program carried of its link */
 
 /*
@@ -531,6 +734,10 @@ IMPORT ER     dt_plink_add( CONST TS_UUID *parent, CONST TS_UUID *vobjid, CONST 
  * of the process made for place slot (dtprog.c, dt_prog_start_info).
  */
 IMPORT void   dt_real_info( DTWIN *d, CONST T_VOBJ *v );
+/* the same for a program's link, which the program may name (DT_F_LINK) to be told 起動固定 */
+IMPORT void   dt_real_info_req( DTWIN *d, CONST T_VOBJ *v, CONST T_DTREQ *rq, ID from );
+/* The process of the request being done */
+IMPORT ID     dt_req_from( void );
 IMPORT void   dt_info_started( INT slot, ER er, CONST TS_UUID *proc );
 IMPORT ER     dt_info_req( CONST T_DTREQ *rq, T_DTANS *an, ID from );
 IMPORT ER     dt_prog_start_info( DTWIN *from, CONST DTPROG *p, CONST T_VOBJ *v, INT slot );
@@ -545,6 +752,54 @@ IMPORT void   dt_uitest_line( CONST char *s, void (*sink)( CONST char *answer ) 
 /* dtuitest.c: the desktop driven over the second serial port (make UITEST=1) */
 IMPORT void   dt_uitest_start( void );
 IMPORT void   dt_uitest_poll( void );
+
+/*
+ * The screens of the login, the lock and the first user (dtlogin.c,
+ * design 8.7.8). dt_login: the screen put up (locked: the session locked,
+ * 0 none) until a person's session is the active one, its number; 0 when
+ * the desktop's session ended meanwhile. dt_login_up: whether it is up.
+ * dt_login_test: the steps' login (UITEST), the boxes filled and the
+ * button pressed on its next turn. What the session is to do is done by
+ * the loop: dt_ses_take answers what was asked (DT_SES_*) once;
+ * dt_ses_ask asks it (the first window closed, 自動ロック, the lid, the
+ * steps); dt_ses_others_for asks DT_SES_OTHERS for the sessions of the
+ * person user alone (〈ユーザ管理〉's ログアウト, DT_ACC_LOGOUT).
+ * dt_user_name_bad: what is wrong with name as a new person's, NULL
+ * when nothing is. dt_power_ask: the machine off (0) or started again
+ * (1), as the power record asks it.
+ */
+#define DT_SES_NONE	0
+#define DT_SES_LOCK	1
+#define DT_SES_LOGOUT	2
+#define DT_SES_SWITCH	3	/* ユーザの切り替え */
+#define DT_SES_OTHERS	4	/* ほかの利用者をログアウト... */
+
+IMPORT ID     dt_login( ID locked );
+IMPORT BOOL   dt_login_up( void );
+IMPORT ER     dt_login_test( CONST UB *name, CONST UB *pw );
+IMPORT void   dt_ses_others_for( CONST TS_UUID *user );
+IMPORT CONST char *dt_user_name_bad( CONST UB *name );
+IMPORT void   dt_ses_ask( INT what );
+IMPORT INT    dt_ses_take( void );
+IMPORT ER     dt_power_ask( INT how );
+IMPORT BOOL   dt_power_button_take( void );	/* the power button pressed: TRUE once ("ASK" of the power record) */
+IMPORT BOOL   dt_ending( void );		/* the power asked, or the desktop let go of */
+/*
+ * Other persons logged in (design 8.7.8 電源とシステムのバージョンアップ).
+ * dt_ses_others_names: those logged in beside session asker's person
+ * (every person's for OB_SES_SYSTEM), as one line "山田さん、佐藤さん" in
+ * memory of its own (Kfree it), how many in *p_n; NULL when there is
+ * nobody, or no memory (*p_n not 0). dt_power_others_ok: the machine to
+ * go off (restart FALSE) or start again, asked by session asker: TRUE
+ * when nobody else is logged in, or when the person was told who is and
+ * that what they have not saved is lost, agreed, and gave the password
+ * of one of the administrators' group (8.7.2), over host.
+ * dt_ses_others_end: every other person's session logged out of, as
+ * ほかの利用者をログアウト does it (desktop.c).
+ */
+IMPORT UB    *dt_ses_others_names( ID asker, INT *p_n );
+IMPORT BOOL   dt_power_others_ok( DTWIN *host, ID asker, BOOL restart );
+IMPORT void   dt_ses_others_end( ID asker );
 IMPORT void   dt_uitest_idle( void );
 
 /*
@@ -560,6 +815,7 @@ IMPORT void   dt_fault_close_all( void );
 IMPORT INT    dt_fault_wid( void );
 IMPORT INT    dt_fault_lines( UB *buf, INT max );
 IMPORT DTWIN *dt_first_win( void );	/* the first window, for a panel over it; NULL while there is none */
+IMPORT BOOL dt_first_obj( TS_UUID *p );	/* the first window's cabinet: the person at the machine's (USRES) */
 IMPORT DTWIN *dt_win_at( INT i );		/* the table's place i, used or not */
 
 /*
@@ -590,8 +846,43 @@ IMPORT void   dt_close_vobj( CONST T_VOBJ *v );
 #define DT_PN_IN	8		/* contents stand in this far from the outline */
 #define DT_PN_CANCEL	90		/* the part numbers of the two buttons */
 #define DT_PN_OK	91
+#define DT_PN_FH	16		/* the size the words of a panel's parts are written at */
 IMPORT void   dt_pn_text( UB *to, INT max, CONST char *s );
-IMPORT T_WMPANEL *dt_pn_new( INT w, INT h );
+/*
+ * How wide a panel of one or two lines of labels must be for them to
+ * fit, never narrower than 'least'; and a name put on a line of its own
+ * cut with "…" to 'width', how wide it is then.
+ */
+IMPORT INT    dt_pn_fit_width( CONST char *l1, CONST char *l2, INT least );
+IMPORT INT    dt_pn_fit_name( UB *to, INT max, CONST UB *s, INT width );
+/*
+ * The kinds of panel the desktop builds itself: the number each has
+ * under SYSDEF_PANEL_DESKTOP, which a script finds it by however it is
+ * placed or titled (docs/design/10-display.md 10.11.5). DT_PNL_NONE
+ * says no definition: a panel that asks for a password, or for the leave
+ * to work other programs' windows, is not one a script is to find.
+ */
+#define DT_PNL_NONE	0
+#define DT_PNL_NAME	1		/* a name asked for (dt_ask_name) */
+#define DT_PNL_OFF	2		/* a process's question waited for before the session ends */
+#define DT_PNL_COLOUR	3		/* a colour chosen (dtcolour.c) */
+#define DT_PNL_RESCUE	4		/* where a window's changes go when its disk went */
+#define DT_PNL_FAULT	5		/* a program ended by a fault */
+#define DT_PNL_TIMED	6		/* a question that answers itself (dt_confirm_timed) */
+#define DT_PNL_SCREEN	7		/* a screen's number shown on it */
+#define DT_PNL_LINE	8		/* a line of text asked for */
+#define DT_PNL_CONFIRM	9		/* a question with two answers (dt_confirm) */
+#define DT_PNL_TELL	10		/* something told, and 了解 */
+#define DT_PNL_ALIGN	11		/* 位置あわせ */
+#define DT_PNL_LIST	12		/* one of a list of names chosen (dt_list_form) */
+#define DT_PNL_CHANGE	13		/* the objects of links changed: asked first */
+#define DT_PNL_NOTE	14		/* a notice */
+#define DT_PNL_FONT	15		/* where a font is saved */
+#define DT_PNL_ATTR	16		/* 属性変更 */
+#define DT_PNL_LEAVE	17		/* the first window closed: ロック, ログアウト, OS終了 or 取消 (dt_choose) */
+#define DT_PNL_USERDEL	18		/* a person's account taken away: whether what they own goes too */
+/* A panel of a kind, w by h inside its outline (its frame and the margin added) */
+IMPORT T_WMPANEL *dt_pn_new( INT kind, INT w, INT h );
 IMPORT T_WMPART *dt_pn_add( T_WMPANEL *p, UW type, INT num, INT l, INT t,
 			    INT w, INT h, CONST char *label );
 IMPORT void   dt_pn_buttons( T_WMPANEL *p, CONST char *ok );
@@ -625,6 +916,14 @@ IMPORT BOOL   dt_ask_name( DTWIN *d, CONST char *prompt, CONST UB *start,
 IMPORT UB    *dt_ask_name_all( DTWIN *d, CONST char *prompt, CONST UB *start );
 IMPORT BOOL   dt_confirm( DTWIN *d, CONST char *l1, CONST char *l2,
 			  CONST char *no, CONST char *yes );
+/*
+ * One of n buttons chosen, a panel of the kind given (DT_PNL_*) under the
+ * lines l1 and l2 (l2 may be NULL), 〈取消〉 after them: the place of the
+ * one pressed, from 0, -1 for 〈取消〉 or Escape. Enter presses button
+ * dflt, which stands out.
+ */
+IMPORT INT    dt_choose( DTWIN *d, INT kind, CONST char *l1, CONST char *l2,
+			 CONST char *CONST *btn, INT n, INT dflt );
 IMPORT void   dt_tell( DTWIN *d, CONST char *l1, CONST char *l2 );
 IMPORT void   dt_no_memory( DTWIN *d );
 IMPORT BOOL   dt_ask_text( DTWIN *d, CONST char *p1, CONST char *p2,
@@ -752,6 +1051,8 @@ IMPORT BOOL   dt_prog_data_take( UB **p_data, SZ *p_len );
  * heard. One that asked in the form of now is told with a tail.
  */
 IMPORT BOOL   dt_prog_tell( CONST char *prog, UINT how, CONST TS_UUID *into );
+IMPORT BOOL   dt_pid_tell( ID pid, UINT how, CONST TS_UUID *into );
+IMPORT INT    dt_obj_showing_tell( CONST TS_UUID *obj );
 IMPORT BOOL   dt_prog_tell_text( CONST char *prog, UINT how, CONST TS_UUID *into, CONST UB *text );
 /* The same with a link's name and applist as the tail's DT_TAIL_NAME and DT_TAIL_APPLIST (DT_HOW_LINK_PUT) */
 IMPORT BOOL   dt_prog_tell_link( CONST char *prog, UINT how, CONST TS_UUID *into,
@@ -772,18 +1073,29 @@ IMPORT ER     dt_tool_req( CONST T_DTREQ *rq, T_DTANS *an, ID asker );
 IMPORT ER     dt_scr_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid );	/* DT_RQ_SCRPRINT */
 IMPORT void   dt_scr_poll( void );
 IMPORT BOOL   dt_scr_event( CONST T_WMEV *ev );
+IMPORT UINT   dt_scr_takes( void );	/* the others' input 画面印刷 takes now (WM_GRAB_*) */
 
 
 /* dtnotify.c: 通知, notices of processes in small windows of the desktop's (DT_RQ_NOTIFY) */
-IMPORT ER     dt_note_req( CONST T_DTREQ *rq, T_DTANS *an );
+IMPORT ER     dt_note_req( CONST T_DTREQ *rq, T_DTANS *an, ID asker );
 IMPORT INT    dt_note_wid( INT i );
 IMPORT ER     dt_note_own( INT id, CONST char *name, CONST char *text );
+/* システムの知らせ (knl_sys_note): the task that takes them from the system object and shows them, started at the desktop's start */
+IMPORT void   dt_sysnote_start( void );
+/* the channel the task made, deleted as 強制終了 starts the desktop again with the task stopped */
+IMPORT void   dt_sysnote_release( void );
 
 /*
  * application/sysinst/sysinst.c: what システム登録 (a process, x64 only)
  * asks of the desktop, the system put on an internal disk (DT_RQ_SYSINST)
  */
 IMPORT ER     dt_sysinst_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid );
+
+/*
+ * application/mediawr/mediawr.c: what イメージ書込み (a process) asks of
+ * the desktop, an image written over a medium put in (DT_RQ_MEDIAWR)
+ */
+IMPORT ER     dt_mediawr_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid );
 
 IMPORT ER     dt_scr_grab( UINT area, BOOL pointer, CONST T_DPRECT *range, UW **p_px,
 			   T_DPRECT *p_at );
@@ -814,10 +1126,31 @@ IMPORT ER     dt_scr_loupe( INT x, INT y, UW *out, T_DPRECT *p_at );
 IMPORT void   dt_type_poll( void );
 IMPORT ER     dt_type_req( CONST T_DTREQ *rq, T_DTANS *an );
 
+/*
+ * Leave to watch and work other programs' windows asked of the person
+ * for process pid (dtadmin.c, DT_RQ_PEEK): E_OK allowed, E_OACV not.
+ * dt_peek_init hands the window manager what asks it (wm_obj_peek_asker);
+ * dt_peek_panels counts the panels shown, for the tests.
+ */
+IMPORT ER   dt_peek_req( ID pid );
+IMPORT void dt_peek_init( void );
+IMPORT INT  dt_peek_panels( void );
+/*
+ * The answer asker's person kept for program object prog taken back
+ * (DT_RQ_PEEK_OFF), their own alone: they are asked again the next time
+ * a process of it watches or works another program's window, and the
+ * processes running now are asked too (knl_wmobj_peek_forget_prog).
+ * E_NOEXS when they kept no answer.
+ */
+IMPORT ER   dt_peek_revoke( CONST TS_UUID *prog, ID asker );
+
 /* The administrator's rights asked of the person for a process (dtadmin.c, DT_RQ_ADMIN) */
 IMPORT ER     dt_admin_ask( ID pid, CONST UB *what, CONST TS_UUID *win );
 IMPORT ER     dt_admin_self( CONST char *name, CONST UB *what );
+IMPORT ER     dt_admin_over( DTWIN *host, CONST char *name, CONST UB *what );	/* the same over window host */
 IMPORT ER     dt_admin_req( CONST T_DTREQ *rq, ID pid );
+/* The asking process's user's own password changed in the desktop's panel (dtadmin.c, DT_RQ_PASSWORD) */
+IMPORT ER     dt_pwd_req( CONST T_DTREQ *rq, ID pid );
 IMPORT void   dt_win_icon( INT wid, CONST char *prog );
 
 /* A closed link to a new object sized to the object's name; an opened one kept as it is (dtvmn.c) */

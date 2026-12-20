@@ -25,6 +25,14 @@
  *	"selftest": it works out the sheets of the table with its engine, V8
  *	or its own, draws the charts and compares them, works the panel's
  *	parts, and answers 0 when all match.
+ *
+ *	The record is also written in its pieces (cx_w_*), as the program
+ *	keeps it in its content object, and the pieces put together must be
+ *	cx_write's bytes. Last the desktop opens a sheet with the program,
+ *	and the content object its window says is read from here, outside
+ *	the program: cells found by a point, a region, the selection and
+ *	their IDs, a notice and a serial for each operation as cells are
+ *	selected and typed in, and saving writing what the content holds.
  */
 
 #include "ktest.h"
@@ -36,12 +44,20 @@
 #include <ts/sysdef.h>
 #include <ts/wm.h>
 #include <ts/mn.h>
+#include <ts/hid.h>
+#include <ts/dtreq.h>
+#include <ts/shc.h>
+#include "ktest_shc.h"
+#include "../../peripheral_kernel/obj/obj.h"
+#include "../../outer_kernel/wm/wmobj.h"
+#include "../../application/desktop/desktop.h"
 #include "../../application/calc/calc_tad.h"
 #include "../../application/calc/calc_cases.h"
 
 #define N_OF(a)		( (INT)( sizeof(a) / sizeof((a)[0]) ) )
 #define OUT_MAX		( 256 * 1024 )
 #define SAMPLE		"019b15f8-72b8-7151-a57f-149fb1f59a17"
+#define TEXT_ONE	8192		/* bytes of one cell's piece */
 #define RUN_TMO		600000		/* ms: the program with V8 read in and started under TCG */
 
 EXPORT void *cx_alloc( INT size )
@@ -439,6 +455,784 @@ LOCAL void test_program( void )
 	KT_ASSERT_EQ(psts.exitcd, 0);
 }
 
+/* ---------------------------------------------------------------- the content object */
+
+/*
+ * A sheet's record in its pieces (cx_w_*), each made by itself and put
+ * one after another as the program keeps them in its content object:
+ * the same bytes as cx_write, for every record of the table and the
+ * sample
+ */
+LOCAL BOOL pieces_same( CONST CXSHEET *s, CONST UB *name, UB *whole, UB *cat )
+{
+	CTBUF	b, p;
+	INT	cols, rows, row, col, i, at = 0;
+	BOOL	ok;
+
+	ct_buf(&b, whole, OUT_MAX);
+	cx_write(&b, s, name, NULL, NULL);
+	ct_buf(&p, cat, OUT_MAX);
+	cx_extent(s, &cols, &rows);
+	cx_w_head(&p, name);
+	cx_w_sizes(&p, s);
+	cx_w_row(&p, 1, rows);
+	cx_w_page(&p, s);
+	for ( row = 1; row <= rows; row++ ) {
+		if ( row > 1 ) cx_w_row(&p, row, rows);
+		for ( col = 1; col <= cols; col++ ) {
+			CTBUF	one;
+			LOCAL UB	cell[TEXT_ONE];
+			CONST CXCELL	*c = NULL;
+
+			while ( at < s->n && ( s->c[at]->row < row || ( s->c[at]->row == row && s->c[at]->col < col ) ) ) at++;
+			if ( at < s->n && s->c[at]->row == row && s->c[at]->col == col ) c = s->c[at];
+			/* a cell's piece is its own: made alone, then put on */
+			ct_buf(&one, cell, TEXT_ONE);
+			cx_w_cell(&one, col, row, c);
+			if ( one.fail ) return FALSE;
+			ct_putn(&p, one.p, one.n);
+		}
+	}
+	cx_w_row(&p, rows + 1, rows);
+	for ( i = 0; i < s->nch; i++ ) cx_w_chart(&p, s, i, NULL, NULL);
+	cx_w_tail(&p);
+	ok = (BOOL)( !b.fail && !p.fail && b.n == p.n && differ(p.p, p.n, (CONST char *)b.p) == -1 );
+	if ( !ok ) {
+		INT	d = differ(p.p, p.n, (CONST char *)b.p);
+
+		tm_printf((UB *)"  pieces %d bytes, cx_write %d, differ at %d: \"%.40s\"\n", p.n, b.n, d,
+			  ( d >= 0 && d < p.n ) ? p.p + d : (UB *)"");
+	}
+	return ok;
+}
+
+LOCAL void test_pieces( void )
+{
+	UB	*whole = (UB *)Kmalloc(OUT_MAX), *cat = (UB *)Kmalloc(OUT_MAX), *x;
+	TS_UUID	u;
+	SZ	size = 0;
+	INT	i;
+
+	KT_ASSERT(whole != NULL && cat != NULL);
+	if ( whole == NULL || cat == NULL ) goto out;
+	for ( i = 0; i < N_OF(calc_records); i++ ) {
+		CXSHEET	s;
+
+		cx_init(&s);
+		KT_ASSERT_ER(cx_read(&s, (CONST UB *)calc_records[i].in, s_len(calc_records[i].in)), E_OK);
+		cx_grow(&s, CX_COLS, CX_ROWS);
+		KT_ASSERT(pieces_same(&s, (CONST UB *)"pieces", whole, cat));
+		cx_free_all(&s);
+	}
+	KT_ASSERT_ER(ts_str_to_uuid(SAMPLE, &u), E_OK);
+	x = om_obj_record(&u, 0, &size);
+	if ( x != NULL ) {
+		CXSHEET	s;
+
+		cx_init(&s);
+		KT_ASSERT_ER(cx_read(&s, x, (INT)size), E_OK);
+		cx_grow(&s, CX_COLS, CX_ROWS);
+		KT_ASSERT(pieces_same(&s, (CONST UB *)"基本表計算", whole, cat));
+		cx_free_all(&s);
+		Kfree(x);
+	}
+out:
+	if ( whole != NULL ) Kfree(whole);
+	if ( cat != NULL ) Kfree(cat);
+}
+
+/*
+ * The content object of the running program, read from outside it (the
+ * test's task is not the program's process; design 10.11.3). The
+ * desktop opens a sheet of three columns and three rows -- B wider, row
+ * 2 higher, A3:B3 joined -- with 基本表計算, and its window says where
+ * the content is (shc_open on the window's UUID).
+ *
+ * - read: a cell for each place of the grid the record writes, and the
+ *   sizes and the paper, are its elements; a cell is found by a point
+ *   (a joined one by any point of the join), a region, its ID and the
+ *   selection, with its column and row and its piece of the record; all
+ *   of them together are the record.
+ * - other: a program of its own process, allowed to look at other
+ *   programs' windows, is told of an operation and finds the same cells.
+ * - edit: a press on C3 selects it, and 5 typed and Enter put in it,
+ *   each operation one notice and one serial; the cells it did not
+ *   change are not newer. 7 typed in C4 makes a fourth row of elements.
+ * - save: Ctrl+S writes record 0 the bytes the content object holds and
+ *   the header says the serial saved; closed, the content goes; opened
+ *   again, it holds the same.
+ */
+#define KT_HW		50		/* the rows' numbers' width (calc.h HEAD_W) */
+#define KT_HH		24		/* the columns' letters' height (HEAD_H) */
+#define LOG_MAX		( 128 * 1024 )
+#define IDS_MAX		64
+
+LOCAL UB	*logb;
+LOCAL BOOL	desk, up;
+LOCAL TS_UUID	sheet, swin;
+LOCAL BOOL	sheet_made;
+LOCAL INT	swid = -1;
+LOCAL T_SHCRD	*rd;
+LOCAL UW	ids[IDS_MAX];
+LOCAL UB	*made_rec;		/* the record the sheet was made with */
+LOCAL INT	made_len;
+LOCAL ID	port;
+LOCAL TS_UUID	port_u;
+LOCAL ID	nid;
+
+LOCAL INT find_at( CONST UB *s, INT n, CONST char *w, INT from )
+{
+	INT	i, k, wl = s_len(w);
+
+	for ( i = from; i + wl <= n; i++ ) {
+		for ( k = 0; k < wl && s[i + k] == (UB)w[k]; k++ ) ;
+		if ( k == wl ) return i;
+	}
+	return -1;
+}
+
+LOCAL UD log_now( void )
+{
+	UD	pos = 0;
+
+	while ( tm_log_read(&pos, logb, LOG_MAX) > 0 ) ;
+	return pos;
+}
+
+LOCAL BOOL wait_for( UD pos, CONST char *w, INT tries )
+{
+	INT	i, n, k;
+	UD	p;
+
+	for ( i = 0; i < tries; i++ ) {
+		p = pos;
+		n = 0;
+		while ( n < LOG_MAX && ( k = tm_log_read(&p, logb + n, LOG_MAX - n) ) > 0 ) n += k;
+		if ( find_at(logb, n, w, 0) >= 0 ) return TRUE;
+		tk_dly_tsk(100);
+	}
+	tm_printf((UB *)"  waited in vain for \"%s\"\n", w);
+	return FALSE;
+}
+
+/* The sheet's object: a record 0 that 基本表計算 opens, its panel not shown */
+LOCAL ER sheet_make( TS_UUID *u )
+{
+	static CONST char json[] =
+		"{\"name\":\"KT中身表\",\"applist\":{\"basic-calc-editor\":{\"name\":\"x\",\"defaultOpen\":true}},"
+		"\"window\":{\"pos\":{\"x\":260,\"y\":90},\"width\":560,\"height\":380,\"panel\":false}}";
+	CXSHEET	s;
+	CXCELL	*c;
+	CXSTYLE	st;
+	CXRANGE	r;
+	CTBUF	b;
+	T_OBCRE	cr;
+	TS_UUID	cab0;
+	INT	rec = -1;
+	SZ	asz = 0;
+	ID	k;
+	ER	er;
+
+	cx_init(&s);
+	c = cx_make(&s, 1, 1);	(void)cx_set_text(c, (CONST UB *)"1");
+	c = cx_make(&s, 2, 1);	(void)cx_set_text(c, (CONST UB *)"2");
+	c = cx_make(&s, 3, 1);	(void)cx_set_text(c, (CONST UB *)"=A1+B1");
+	c = cx_make(&s, 1, 2);	(void)cx_set_text(c, (CONST UB *)"x");
+	knl_memset(&st, 0, sizeof(st));
+	st.has = CX_S_BOLD;
+	(void)cx_style_add(c, &st);
+	c = cx_make(&s, 1, 3);	(void)cx_set_text(c, (CONST UB *)"j");
+	(void)cx_make(&s, 2, 3);
+	r.c0 = 1;  r.r0 = 3;  r.c1 = 2;  r.r1 = 3;
+	(void)cx_merge_add(&s, &r);
+	cx_set_width(&s, 2, 120);
+	cx_set_height(&s, 2, 30);
+	cx_grow(&s, CX_COLS, CX_ROWS);
+	made_rec = (UB *)Kmalloc(OUT_MAX);
+	if ( made_rec == NULL ) {
+		cx_free_all(&s);
+		return E_NOMEM;
+	}
+	ct_buf(&b, made_rec, OUT_MAX);
+	cx_write(&b, &s, (CONST UB *)"KT中身表", NULL, NULL);
+	made_len = b.n;
+	cx_free_all(&s);
+
+	(void)ts_str_to_uuid(SYSDEF_CABINET, &cab0);
+	knl_memset(&cr, 0, sizeof(cr));
+	cr.type = OB_T_STORAGE;
+	cr.sub = OB_S_FILE;
+	cr.json = (CONST UB *)json;
+	cr.jsonsz = s_len(json);
+	cr.near = cab0;
+	er = ob_cre_obj(&cr, u);
+	if ( er < E_OK ) return er;
+	k = ob_opn_obj(u, OB_OP_ALL);
+	if ( k <= 0 ) return E_NOEXS;
+	er = ob_apd_rec(k, OB_RT_TAD, 0, &rec);
+	if ( er >= E_OK ) er = ob_wri_rec(k, rec, 0, made_rec, made_len, &asz);
+	ob_cls_obj(k);
+	return er;
+}
+
+/* The window whose attributes say it shows u: its number, its UUID in *win */
+LOCAL INT window_showing( CONST TS_UUID *u, TS_UUID *win )
+{
+	TS_UUID	*list;
+	char	us[40], want[64];
+	UB	j[512];
+	INT	cnt, i, p, wid = -1;
+	SZ	asz = 0;
+	D	d = 0;
+	ID	kw;
+
+	ts_uuid_to_str(u, us, sizeof(us));
+	tm_sprintf((UB *)want, (UB *)"\"shows\":\"%s\"", us);
+	if ( ( cnt = kt_lst_obj(OB_T_WINDOW, 0, &list) ) < 0 ) return -1;
+	for ( i = 0; i < cnt && wid < 0; i++ ) {
+		kw = ob_opn_obj(&list[i], OB_OP_ATRRD);
+		if ( kw <= 0 ) continue;
+		if ( ob_get_atr(kw, j, sizeof(j) - 1, &asz) >= E_OK && find_at(j, (INT)asz, want, 0) >= 0 ) {
+			p = knl_oj_path(j, (INT)asz, "tessronos", "window");
+			p = ( p >= 0 ) ? knl_oj_member(j, (INT)asz, p, "number") : -1;
+			if ( p >= 0 && knl_oj_num(j, (INT)asz, p, &d) ) {
+				wid = (INT)d;
+				*win = list[i];
+			}
+		}
+		ob_cls_obj(kw);
+	}
+	Kfree(list);
+	return wid;
+}
+
+/* The desktop asked to open an object, as a process asks it; its answer */
+LOCAL ER ask_open( CONST TS_UUID *u )
+{
+	TS_UUID	d, reply;
+	T_DTREQ	rq;
+	T_DTANS	an;
+	T_OBCRE	c;
+	SZ	asz = 0;
+	ID	k, ka;
+	INT	i;
+	ER	er;
+
+	if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK ) return E_NOEXS;
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	if ( ob_cre_obj(&c, &reply) < E_OK ) return E_NOMEM;
+	ka = ob_opn_obj(&reply, OB_OP_READ | OB_O_NOWAIT);
+	knl_memset(&rq, 0, sizeof(rq));
+	rq.req = DT_RQ_OPEN;
+	rq.seq = 13;
+	rq.target = *u;
+	rq.recno = -1;
+	rq.reply = reply;
+	k = ob_opn_obj(&d, OB_OP_WRITE);
+	er = ( k > 0 ) ? ob_wri_rec(k, 0, 0, &rq, sizeof(rq), &asz) : (ER)k;
+	if ( k > 0 ) ob_cls_obj(k);
+	for ( i = 0; er >= E_OK && i < 150; i++ ) {
+		if ( ob_rea_rec(ka, 0, 0, &an, sizeof(an), &asz) >= E_OK && asz == (SZ)sizeof(an) && an.seq == rq.seq ) {
+			er = an.er;
+			break;
+		}
+		tk_dly_tsk(20);
+	}
+	if ( i >= 150 ) er = E_TMOUT;
+	if ( ka > 0 ) ob_cls_obj(ka);
+	(void)ob_del_obj(&reply);
+	return er;
+}
+
+/* The sheet opened with 基本表計算 and its window found; the window's number, -1 none */
+LOCAL INT sheet_open( TS_UUID *win )
+{
+	UD	pos = log_now();
+	INT	wid = -1, i;
+
+	if ( ask_open(&sheet) < E_OK ) return -1;
+	if ( !wait_for(pos, "calc: ready KT中身表", 600) ) return -1;
+	for ( i = 0; i < 30 && wid <= 0; i++ ) {
+		wid = window_showing(&sheet, win);
+		if ( wid <= 0 ) tk_dly_tsk(100);
+	}
+	if ( wid > 0 ) (void)wm_focus(wid);
+	tk_dly_tsk(300);
+	return wid;
+}
+
+LOCAL void sheet_close( CONST TS_UUID *win )
+{
+	UD	pos = log_now();
+
+	(void)ob_del_obj(win);
+	(void)wait_for(pos, "calc: closed", 100);
+}
+
+LOCAL void hid( UINT type, INT x, INT y )
+{
+	T_HIDEV	e;
+
+	knl_memset(&e, 0, sizeof(e));
+	e.type = type;
+	e.x = x;
+	e.y = y;
+	(void)kt_inject(&e);
+	tk_dly_tsk(60);
+}
+
+LOCAL void key_to( INT wid, UINT code, UINT mods )
+{
+	T_WMEV	ev;
+
+	knl_memset(&ev, 0, sizeof(ev));
+	ev.type = HID_EV_KEY_DOWN;
+	ev.code = code;
+	ev.mods = mods;
+	ev.wid = wid;
+	knl_wmobj_event(&ev);
+	tk_dly_tsk(30);
+	ev.type = HID_EV_KEY_UP;
+	knl_wmobj_event(&ev);
+	tk_dly_tsk(80);
+}
+
+/* Notices of the content object's operations, to port */
+LOCAL BOOL watch( void )
+{
+	T_OBCRE	c;
+	T_OBNTF	req;
+
+	if ( port <= 0 ) {
+		knl_memset(&c, 0, sizeof(c));
+		c.type = OB_T_CHANNEL;
+		if ( ob_cre_obj(&c, &port_u) < E_OK ) return FALSE;
+		port = ob_opn_obj(&port_u, OB_OP_READ | OB_OP_WRITE | OB_O_NOWAIT);
+		if ( port <= 0 ) return FALSE;
+	}
+	knl_memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE;
+	req.id = 0x5343;
+	nid = ob_ntf_evt(shc_key(rd), SHC_R_HEAD, &req, port);
+	return (BOOL)( nid > 0 );
+}
+
+/* The notices that came, waiting first_ms for the first and quiet_ms after each */
+LOCAL INT notices( INT first_ms, INT quiet_ms )
+{
+	T_OBNTM	m;
+	SZ	asz = 0;
+	INT	n = 0, waited = 0, limit = first_ms;
+
+	while ( waited < limit ) {
+		if ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) >= E_OK && asz == (SZ)sizeof(m) ) {
+			if ( m.event == OB_E_CHANGE && m.recno == SHC_R_HEAD ) n++;
+			waited = 0;
+			limit = quiet_ms;
+			continue;
+		}
+		tk_dly_tsk(20);
+		waited += 20;
+	}
+	return n;
+}
+
+LOCAL void unwatch( void )
+{
+	if ( nid > 0 ) (void)ob_can_evt(nid);
+	nid = 0;
+}
+
+LOCAL CONST T_SHCHEAD *snap_at( UW serial )
+{
+	CONST T_SHCHEAD	*h = NULL;
+	INT		i;
+
+	for ( i = 0; i < 150; i++ ) {
+		if ( shc_snap(rd) >= E_OK && ( h = shc_head(rd) ) != NULL && h->serial >= serial ) return h;
+		tk_dly_tsk(20);
+	}
+	return h;
+}
+
+/* The xmlTAD of element id (0 the whole), in memory of its own ending in 0; NULL none */
+LOCAL UB *text_of( UW id, SZ *p_len )
+{
+	SZ	need = 0;
+	UB	*b;
+
+	*p_len = 0;
+	if ( shc_text(rd, id, NULL, 0, &need) < E_OK && need <= 0 ) return NULL;
+	b = (UB *)Kmalloc(need + 1);
+	if ( b == NULL ) return NULL;
+	if ( shc_text(rd, id, b, need + 1, p_len) < E_OK ) {
+		Kfree(b);
+		return NULL;
+	}
+	b[*p_len] = 0;
+	return b;
+}
+
+LOCAL BOOL bytes_same( CONST UB *a, SZ na, CONST UB *b, SZ nb )
+{
+	SZ	i;
+
+	if ( na != nb ) return FALSE;
+	for ( i = 0; i < na && a[i] == b[i]; i++ ) ;
+	return (BOOL)( i == na );
+}
+
+/* The cell element of col, row: 0 none */
+LOCAL UW cell_id( INT col, INT row )
+{
+	INT	n = shc_find(rd, SHC_A_EVERY, NULL, ids, IDS_MAX), i;
+
+	for ( i = 0; i < n && i < IDS_MAX; i++ ) {
+		CONST T_SHCELEM	*e = shc_elem(rd, ids[i]);
+
+		if ( e != NULL && e->kind == SHC_K_CELL && e->aux[0] == (UW)col && e->aux[1] == (UW)row ) return ids[i];
+	}
+	return 0;
+}
+
+LOCAL INT find_pt( UINT mode, INT x, INT y )
+{
+	T_SHCKEY	k;
+
+	knl_memset(&k, 0, sizeof(k));
+	k.pt.x = x;
+	k.pt.y = y;
+	return shc_find(rd, SHC_A_POINT | mode, &k, ids, IDS_MAX);
+}
+
+LOCAL INT find_rect( UINT mode, INT l, INT t, INT r, INT b )
+{
+	T_SHCKEY	k;
+
+	k.rect.left = l;
+	k.rect.top = t;
+	k.rect.right = r;
+	k.rect.bottom = b;
+	return shc_find(rd, SHC_A_REGION | mode, &k, ids, IDS_MAX);
+}
+
+/* Whether element id's piece begins with w */
+LOCAL BOOL piece_is( UW id, CONST char *w )
+{
+	SZ	n = 0;
+	UB	*t = text_of(id, &n);
+	BOOL	ok = (BOOL)( t != NULL && find_at(t, (INT)n, w, 0) == 0 );
+
+	if ( t != NULL ) {
+		if ( !ok ) tm_printf((UB *)"  element %x is \"%.60s\", not \"%s\"\n", (UINT)id, t, w);
+		Kfree(t);
+	}
+	return ok;
+}
+
+LOCAL void test_shc_setup( void )
+{
+	UD	pos;
+	TS_UUID	d;
+	INT	i;
+
+	if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) >= E_OK ) {
+		up = TRUE;
+	} else {
+		pos = log_now();
+		KT_ASSERT_ER(dt_start(), E_OK);
+		up = desk = wait_for(pos, "TessronOS desktop: start", 100);
+		for ( i = 0; up && i < 50 && ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK; i++ ) tk_dly_tsk(100);
+		/*
+		 * the windows the desktop opens by itself as it starts come up in
+		 * front of what is opened before them: the sheet waits for them,
+		 * since test_shc_edit presses on it
+		 */
+		if ( up ) (void)wait_for(pos, "settled in ", 1300);	/* or "not settled in": DT_SETTLE_MS over */
+		tk_dly_tsk(1000);
+	}
+	KT_ASSERT(up);
+	if ( !up ) return;
+	KT_ASSERT_ER(sheet_make(&sheet), E_OK);
+	sheet_made = TRUE;
+	swid = sheet_open(&swin);
+	KT_ASSERT(swid > 0);
+	if ( swid <= 0 ) return;
+	KT_ASSERT_ER(shc_open(&swin, &rd), E_OK);
+}
+
+LOCAL void test_shc_read( void )
+{
+	CONST T_SHCHEAD	*h;
+	CONST T_SHCELEM	*e;
+	T_SHCKEY	k;
+	UB		*all;
+	SZ		na = 0;
+	UW		b2;
+	INT		n, i;
+
+	if ( rd == NULL ) KT_SKIP("no content object");
+	h = snap_at(1);
+	KT_ASSERT(h != NULL);
+	if ( h == NULL ) return;
+	KT_ASSERT_EQ(h->magic, SHC_MAGIC);
+	KT_ASSERT_EQ(h->kind, SHC_C_CALC);
+	KT_ASSERT_EQ(ts_uuid_cmp(&h->obj, &sheet), 0);
+	KT_ASSERT_EQ(h->view.num, h->view.den);
+
+	/* nine cells, the sizes and the paper */
+	n = shc_find(rd, SHC_A_EVERY | SHC_A_BACK, NULL, ids, IDS_MAX);
+	KT_ASSERT_EQ(n, 11);
+	for ( i = 0, n = 0; i < 11 && i < IDS_MAX; i++ ) {
+		e = shc_elem(rd, ids[i]);
+		if ( e != NULL && e->kind == SHC_K_CELL ) n++;
+	}
+	KT_ASSERT_EQ(n, 9);
+
+	/* B2 by a point: B is 120 wide from 80, row 2 30 high from 22 */
+	b2 = cell_id(2, 2);
+	KT_ASSERT(b2 != 0);
+	KT_ASSERT_EQ(find_pt(0, KT_HW + 100, KT_HH + 30), 1);
+	KT_ASSERT_EQ(ids[0], b2);
+	e = shc_elem(rd, b2);
+	KT_ASSERT(e != NULL && e->box.left == KT_HW + 80 && e->box.right == KT_HW + 200
+		  && e->box.top == KT_HH + 22 && e->box.bottom == KT_HH + 52);
+	KT_ASSERT(piece_is(b2, "\t<calcPos cell=\"B2\"/>"));
+	KT_ASSERT(piece_is(cell_id(1, 2), "<calcPos cell=\"A2\"/><bold>x</bold>"));
+	KT_ASSERT(piece_is(cell_id(3, 1), "\t<calcPos cell=\"C1\"/>=A1+B1"));
+	/* the scroll at 0: the window's work area the same */
+	KT_ASSERT_EQ(find_pt(SHC_A_VIEW, KT_HW + 100 - h->view.sx, KT_HH + 30 - h->view.sy), 1);
+	/* A3:B3 joined: either cell's box is the join's */
+	KT_ASSERT_EQ(find_pt(0, KT_HW + 150, KT_HH + 60), 2);
+	e = shc_elem(rd, cell_id(1, 3));
+	KT_ASSERT(e != NULL && e->box.left == KT_HW && e->box.right == KT_HW + 200);
+	/* a region: the four within A1:B2, and the four that meet the edge of B and C */
+	KT_ASSERT_EQ(find_rect(SHC_A_INSIDE, KT_HW, KT_HH, KT_HW + 200, KT_HH + 52), 4);
+	KT_ASSERT_EQ(find_rect(SHC_A_OVERLAP, KT_HW + 190, KT_HH + 10, KT_HW + 210, KT_HH + 30), 4);
+	/* by its ID */
+	k.id = b2;
+	KT_ASSERT_EQ(shc_find(rd, SHC_A_ID, &k, ids, IDS_MAX), 1);
+	/* the cell in hand when it opens: A1 */
+	KT_ASSERT_EQ(shc_find(rd, SHC_A_SELECT, NULL, ids, IDS_MAX), 1);
+	KT_ASSERT_EQ(ids[0], cell_id(1, 1));
+	/* the whole: the record it was opened from */
+	all = text_of(0, &na);
+	KT_ASSERT(all != NULL && bytes_same(all, na, made_rec, made_len));
+	if ( all != NULL ) Kfree(all);
+}
+
+/* Between the other process's watching and its queries: the cell in hand moved right, one operation */
+LOCAL void other_change( void *arg )
+{
+	key_to(swid, 0x4F, 0);			/* → */
+}
+
+/*
+ * Another process -- a program allowed to look at other programs'
+ * windows -- reads the sheet's content: told of the operation of the
+ * cell in hand moved, then the cells found by a point, a region, the
+ * selection and an ID, and a cell's piece of the record
+ */
+LOCAL void test_shc_other( void )
+{
+	TS_UUID		prog;
+	T_SHPREQ	rq;
+	T_SHPOUT	*out;
+	UW		b2 = ( rd != NULL ) ? cell_id(2, 2) : 0, b1 = ( rd != NULL ) ? cell_id(2, 1) : 0;
+	INT		r;
+
+	if ( rd == NULL || b2 == 0 ) KT_SKIP("no content object");
+	out = (T_SHPOUT *)Kmalloc(sizeof(T_SHPOUT));
+	KT_ASSERT(out != NULL);
+	if ( out == NULL ) return;
+	KT_ASSERT_ER(kt_shc_prog("\"peek\":true,\"peekAnswer\":1", &prog), E_OK);
+	knl_memset(&rq, 0, sizeof(rq));
+	rq.watch = 1;
+	rq.tmo = 8000;
+	rq.text_id = b2;
+	rq.nq = 4;
+	rq.q[0].mode = SHC_A_POINT;
+	rq.q[0].key.pt.x = KT_HW + 100;
+	rq.q[0].key.pt.y = KT_HH + 30;
+	rq.q[1].mode = SHC_A_REGION | SHC_A_INSIDE | SHC_A_BACK;
+	rq.q[1].key.rect.left = KT_HW;
+	rq.q[1].key.rect.top = KT_HH;
+	rq.q[1].key.rect.right = KT_HW + 200;
+	rq.q[1].key.rect.bottom = KT_HH + 52;
+	rq.q[2].mode = SHC_A_SELECT;
+	rq.q[3].mode = SHC_A_ID;
+	rq.q[3].key.id = b2;
+	r = kt_shc_ask(&prog, &swin, &rq, out, other_change, NULL, 15000);
+	KT_ASSERT_EQ(r, 0);
+	KT_ASSERT_ER(out->open, E_OK);
+	KT_ASSERT_EQ(out->nseen, 1);
+	KT_ASSERT(( out->seen_what[0] & SHC_W_SEL ) != 0);
+	KT_ASSERT_EQ(out->head.kind, SHC_C_CALC);
+	KT_ASSERT_EQ(out->n[0], 1);
+	KT_ASSERT_EQ(out->id[0][0], b2);
+	KT_ASSERT_EQ(out->n[1], 4);
+	KT_ASSERT_EQ(out->n[2], 1);
+	KT_ASSERT_EQ(out->id[2][0], b1);		/* A1 to B1 */
+	KT_ASSERT_EQ(out->n[3], 1);
+	KT_ASSERT_ER(out->text, E_OK);
+	KT_ASSERT(out->textlen >= 21 && find_at(out->text_buf, (INT)out->textlen, "\t<calcPos cell=\"B2\"/>", 0) == 0);
+	kt_shc_prog_del(&prog);
+	Kfree(out);
+	key_to(swid, 0x50, 0);			/* ←: A1 in hand again */
+	tk_dly_tsk(300);
+}
+
+LOCAL void test_shc_edit( void )
+{
+	CONST T_SHCHEAD	*h;
+	T_WMWIN		w;
+	UW		s0, c3, ch[16];
+	INT		n, m, i;
+	BOOL		a1;
+
+	if ( rd == NULL || cell_id(3, 3) == 0 ) KT_SKIP("no content object");
+	KT_ASSERT(watch());
+	c3 = cell_id(3, 3);
+	h = snap_at(1);
+	s0 = h->serial;
+	(void)notices(100, 100);
+
+	/* a press on C3: the selection, one operation */
+	KT_ASSERT_ER(wm_ref(swid, &w), E_OK);
+	KT_ASSERT_EQ(wm_at(w.work.left + KT_HW + 240, w.work.top + KT_HH + 63), swid);	/* nothing over C3 */
+	hid(HID_EV_MOVE, w.work.left + KT_HW + 240, w.work.top + KT_HH + 63);
+	hid(HID_EV_BTN_DOWN, w.work.left + KT_HW + 240, w.work.top + KT_HH + 63);
+	hid(HID_EV_BTN_UP, w.work.left + KT_HW + 240, w.work.top + KT_HH + 63);
+	n = notices(3000, 500);
+	h = snap_at(s0 + 1);
+	tm_printf((UB *)"  pressed: %d notices, serial %d to %d, what %x\n", n, (INT)s0, (INT)h->serial, (UINT)h->what);
+	KT_ASSERT(n >= 1);
+	KT_ASSERT_EQ((INT)( h->serial - s0 ), n);
+	KT_ASSERT(( h->what & SHC_W_SEL ) != 0);
+	KT_ASSERT_EQ(shc_find(rd, SHC_A_SELECT, NULL, ids, IDS_MAX), 1);
+	KT_ASSERT_EQ(ids[0], c3);
+	tk_dly_tsk(500);
+
+	/* 5 and Enter: the cell's piece, newer than the others */
+	s0 = h->serial;
+	key_to(swid, 0x22, 0);
+	key_to(swid, 0x28, 0);
+	n = notices(5000, 800);
+	h = snap_at(s0 + 1);
+	tm_printf((UB *)"  typed: %d notices, serial %d to %d, what %x\n", n, (INT)s0, (INT)h->serial, (UINT)h->what);
+	KT_ASSERT(n >= 1);
+	KT_ASSERT_EQ((INT)( h->serial - s0 ), n);
+	KT_ASSERT(( h->what & ( SHC_W_CONTENT | SHC_W_SEL ) ) != 0);
+	KT_ASSERT(piece_is(c3, "\t<calcPos cell=\"C3\"/>5"));
+	m = shc_changed(rd, s0, ch, 16);
+	for ( i = 0, a1 = FALSE; i < m; i++ ) {
+		if ( ch[i] == cell_id(1, 1) ) a1 = TRUE;
+	}
+	KT_ASSERT(m >= 1 && m <= 2);
+	KT_ASSERT(!a1);
+	for ( i = 0; i < m && ch[i] != c3; i++ ) ;
+	KT_ASSERT(i < m);
+
+	/* 7 in C4: a row more */
+	s0 = h->serial;
+	key_to(swid, 0x24, 0);
+	key_to(swid, 0x28, 0);
+	n = notices(5000, 800);
+	h = snap_at(s0 + 1);
+	KT_ASSERT_EQ((INT)( h->serial - s0 ), n);
+	KT_ASSERT_EQ(shc_find(rd, SHC_A_EVERY, NULL, ids, IDS_MAX), 14);
+	KT_ASSERT(cell_id(3, 4) != 0 && piece_is(cell_id(3, 4), "\t<calcPos cell=\"C4\"/>7"));
+	KT_ASSERT(piece_is(cell_id(1, 4), "<calcPos cell=\"A4\"/>"));
+	KT_ASSERT_EQ(find_pt(0, KT_HW + 240, KT_HH + 74 + 11), 1);
+	KT_ASSERT_EQ(ids[0], cell_id(3, 4));
+}
+
+LOCAL void test_shc_save( void )
+{
+	CONST T_SHCHEAD	*h;
+	UB		*all, *rec;
+	SZ		na = 0, nr = 0;
+	UD		pos;
+	ER		er = E_OK;
+	INT		i;
+
+	if ( rd == NULL || swid <= 0 ) KT_SKIP("no content object");
+	pos = log_now();
+	key_to(swid, 0x16, HID_MOD_LCTRL);		/* Ctrl+S */
+	KT_ASSERT(wait_for(pos, "calc: saved", 300));
+	tk_dly_tsk(300);
+	h = snap_at(1);
+	h = snap_at(h->serial);
+	KT_ASSERT_EQ(h->saved, h->serial);
+	all = text_of(0, &na);
+	rec = om_obj_record(&sheet, 0, &nr);
+	KT_ASSERT(all != NULL && rec != NULL);
+	if ( all != NULL && rec != NULL ) KT_ASSERT(bytes_same(all, na, rec, nr));
+	if ( rec != NULL ) Kfree(rec);
+
+	/* closed: the content goes with the window; opened again, the same */
+	unwatch();
+	sheet_close(&swin);
+	for ( i = 0; i < 50 && ( er = shc_snap(rd) ) >= E_OK; i++ ) tk_dly_tsk(100);
+	KT_ASSERT_ER(er, E_NOEXS);
+	shc_close(rd);
+	rd = NULL;
+	swid = sheet_open(&swin);
+	KT_ASSERT(swid > 0);
+	if ( swid > 0 && shc_open(&swin, &rd) >= E_OK ) {
+		UB	*again;
+		SZ	ng = 0;
+
+		(void)snap_at(1);
+		KT_ASSERT_EQ(shc_find(rd, SHC_A_EVERY, NULL, ids, IDS_MAX), 14);
+		again = text_of(0, &ng);
+		KT_ASSERT(again != NULL && all != NULL && bytes_same(again, ng, all, na));
+		if ( again != NULL ) Kfree(again);
+	}
+	if ( all != NULL ) Kfree(all);
+}
+
+LOCAL void test_shc_teardown( void )
+{
+	unwatch();
+	if ( rd != NULL ) shc_close(rd);
+	rd = NULL;
+	if ( swid > 0 ) sheet_close(&swin);
+	swid = -1;
+	if ( port > 0 ) {
+		ob_cls_obj(port);
+		(void)ob_del_obj(&port_u);
+		port = 0;
+	}
+	if ( desk ) {
+		dt_quit();
+		desk = FALSE;
+	}
+	up = FALSE;
+	if ( sheet_made ) (void)ob_del_obj(&sheet);
+	sheet_made = FALSE;
+	if ( made_rec != NULL ) Kfree(made_rec);
+	made_rec = NULL;
+	wm_update();
+}
+
+LOCAL void test_content( void )
+{
+	logb = (UB *)Kmalloc(LOG_MAX);
+	if ( logb == NULL ) return;
+	knl_ob_make_for_person(TRUE);
+	KT_RUN(test_shc_setup);
+	KT_RUN(test_shc_read);
+	KT_RUN(test_shc_other);
+	KT_RUN(test_shc_edit);
+	KT_RUN(test_shc_save);
+	KT_RUN(test_shc_teardown);
+	knl_ob_make_for_person(FALSE);
+	Kfree(logb);
+	logb = NULL;
+}
+
 EXPORT void ktest_calc( void )
 {
 	tm_printf((UB *)"\n[calc] 基本表計算 (design 11.13)\n");
@@ -448,8 +1242,10 @@ EXPORT void ktest_calc( void )
 	KT_RUN(test_old_form);
 	KT_RUN(test_refs);
 	KT_RUN(test_records);
+	KT_RUN(test_pieces);
 	KT_RUN(test_sample);
 	KT_RUN(test_edit);
 	KT_RUN(test_panel);
 	KT_RUN(test_program);
+	test_content();
 }

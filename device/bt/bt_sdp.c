@@ -34,6 +34,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
@@ -278,7 +279,7 @@ LOCAL void put_profile( UH profile, UH ver )
 
 /*
  * The records made, once: FALSE when there was no room for all of them,
- * said on the console, and made again at the next question.
+ * said in the log (DLOG BT), and made again at the next question.
  */
 LOCAL BOOL rec_make( void )
 {
@@ -338,7 +339,7 @@ LOCAL BOOL rec_make( void )
 	/* an answer of every record whole: each in a sequence of three bytes' head, and the sequence of them */
 	for ( i = 0; i < NREC; i++ ) {
 		if ( rec[i].short_of ) {
-			tm_printf((UB *)"bt: no room for this end's service records\n");
+			DLOG(BT, (UB *)"bt: no room for this end's service records\n");
 			return FALSE;
 		}
 		all += 3 + rec[i].n;
@@ -346,7 +347,7 @@ LOCAL BOOL rec_make( void )
 	if ( answer != NULL ) Kfree(answer);
 	answer = (UB *)Kmalloc((SZ)all);
 	if ( answer == NULL ) {
-		tm_printf((UB *)"bt: no room for an answer of this end's service records\n");
+		DLOG(BT, (UB *)"bt: no room for an answer of this end's service records\n");
 		return FALSE;
 	}
 	rec_made = TRUE;
@@ -507,7 +508,7 @@ LOCAL void sdp_error( BTC *c, PEER *p, CONST UB *q, UH code )
 	d[0] = (UB)( code >> 8 );
 	d[1] = (UB)code;
 	sdp_send(c, p, SDP_ERROR_RSP, q, d, 2);
-	tm_printf((UB *)"bt: \"%s\": a question of the service records here (%02x) answered error %d\n", p->name, q[0], code);
+	DLOG(BT, (UB *)"bt: \"%s\": a question of the service records here (%02x) answered error %d\n", p->name, q[0], code);
 }
 
 /*
@@ -780,7 +781,7 @@ LOCAL void hf_done( BOOL ok )
 	}
 	if ( p->rcid_x[XI_SDP_HF] != 0 ) knl_bta_x_close(c, p, CID_SDP_HF);
 	hfq_clear();
-	tm_printf((UB *)"bt: \"%s\": its hands-free service: %s %d, features %04x\n", p->name,
+	DLOG(BT, (UB *)"bt: \"%s\": its hands-free service: %s %d, features %04x\n", p->name,
 		  ( ch != 0 ) ? "server channel" : "none", ch, feat);
 	knl_bth_hf_found(c, p, ch, feat);
 }
@@ -797,7 +798,7 @@ EXPORT void knl_btsd_hf_in( BTC *c, PEER *p, CONST UB *f, INT n )
 	}
 	cnt = ( f[5] << 8 ) | f[6];
 	if ( 7 + cnt >= n ) {
-		tm_printf((UB *)"bt: \"%s\": an answer about hands-free cut short\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": an answer about hands-free cut short\n", p->name);
 		hf_done(FALSE);
 		return;
 	}
@@ -808,7 +809,7 @@ EXPORT void knl_btsd_hf_in( BTC *c, PEER *p, CONST UB *f, INT n )
 		while ( cap < hfq.n + cnt ) cap *= 2;
 		nb = (UB *)Kmalloc((SZ)cap);
 		if ( nb == NULL ) {
-			tm_printf((UB *)"bt: \"%s\": no room for %d bytes of its answer about hands-free\n", p->name, hfq.n + cnt);
+			DLOG(BT, (UB *)"bt: \"%s\": no room for %d bytes of its answer about hands-free\n", p->name, hfq.n + cnt);
 			hf_done(FALSE);
 			return;
 		}
@@ -846,7 +847,7 @@ EXPORT void knl_btsd_gone( BTC *c )
 EXPORT void knl_btsd_tick( BTC *c )
 {
 	if ( hfq.p != NULL && hfq.c == c && (W)( knl_btx_now() - hfq.due ) >= 0 ) {
-		tm_printf((UB *)"bt: \"%s\": its records did not answer about hands-free\n", hfq.p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": its records did not answer about hands-free\n", hfq.p->name);
 		hf_done(FALSE);
 	}
 }

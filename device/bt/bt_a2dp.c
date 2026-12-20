@@ -54,6 +54,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/ob.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
@@ -136,6 +137,7 @@ typedef struct {
 	UB		sig;		/* the command that is out */
 	UW		due;
 	UW		wait_until;	/* the earphones' turn to set up, 0 not */
+	BOOL		our_sig;	/* this end opened the signalling channel: it sets up once that is up */
 	UB		sep[NSEP];	/* the device's sinks */
 	INT		nsep, cur_sep;
 	UB		seid;		/* the device's stream end, set up with this end's */
@@ -186,7 +188,7 @@ LOCAL void av_seid( AV *a, UB sig, UB st )
 
 LOCAL void av_give_up( AV *a, CONST char *why )
 {
-	tm_printf((UB *)"bt: \"%s\": no sound: %s\n", a->p->name, why);
+	DLOG(BT, (UB *)"bt: \"%s\": no sound: %s\n", a->p->name, why);
 	a->st = V_NONE;
 	a->sig = 0;
 	a->due = 0;
@@ -266,7 +268,7 @@ LOCAL void av_answer( AV *a, CONST UB *f, UB type, CONST UB *d, INT n )
 LOCAL void av_refuse( AV *a, CONST UB *f, CONST UB *d, INT n )
 {
 	av_answer(a, f, AVM_REJECT, d, n);
-	tm_printf((UB *)"bt: \"%s\": asks %02x of this end, refused (%02x)\n", a->p->name, f[1] & 0x3f, d[n - 1]);
+	DLOG(BT, (UB *)"bt: \"%s\": asks %02x of this end, refused (%02x)\n", a->p->name, f[1] & 0x3f, d[n - 1]);
 }
 
 /* A command of the device's: what this end does, and no more */
@@ -309,7 +311,7 @@ LOCAL void av_serve( AV *a, CONST UB *f, INT n )
 			a->sig = 0;
 			a->due = 0;
 			av_answer(a, f, AVM_ACCEPT, NULL, 0);
-			tm_printf((UB *)"bt: \"%s\" sets up the stream: SBC %s at %d Hz, bit pool %d\n", a->p->name,
+			DLOG(BT, (UB *)"bt: \"%s\" sets up the stream: SBC %s at %d Hz, bit pool %d\n", a->p->name,
 				  a->joint ? "joint stereo" : "stereo", a->rate48 ? 48000 : 44100, a->bitpool);
 			break;
 		}
@@ -350,7 +352,7 @@ LOCAL void av_serve( AV *a, CONST UB *f, INT n )
 			a->sig = 0;
 			a->due = 0;
 			knl_btr_playing(TRUE);
-			tm_printf((UB *)"bt: \"%s\" started the stream\n", a->p->name);
+			DLOG(BT, (UB *)"bt: \"%s\" started the stream\n", a->p->name);
 		}
 		if ( a->st == V_STREAM ) {
 			av_answer(a, f, AVM_ACCEPT, NULL, 0);
@@ -386,7 +388,7 @@ LOCAL void av_serve( AV *a, CONST UB *f, INT n )
 		break;
 	default:
 		av_answer(a, f, AVM_GEN_REJECT, NULL, 0);
-		tm_printf((UB *)"bt: \"%s\": asks %02x of this end, not known\n", a->p->name, sig);
+		DLOG(BT, (UB *)"bt: \"%s\": asks %02x of this end, not known\n", a->p->name, sig);
 		break;
 	}
 }
@@ -479,6 +481,7 @@ LOCAL AV *av_take( BTC *c, PEER *p )
 	a->sig = 0;
 	a->due = 0;
 	a->wait_until = 0;
+	a->our_sig = FALSE;
 	a->want_play = FALSE;
 	av = a;
 	return a;
@@ -505,13 +508,13 @@ EXPORT void knl_bta_sig_in( BTC *c, PEER *p, CONST UB *f, INT n )
 		if ( a->st == V_CAPS ) {
 			ask_caps(a);		/* another stream end, perhaps */
 		} else if ( a->st == V_STARTING ) {
-			tm_printf((UB *)"bt: \"%s\": refused to start, %02x\n", p->name, ( n > 2 ) ? f[n - 1] : 0);
+			DLOG(BT, (UB *)"bt: \"%s\": refused to start, %02x\n", p->name, ( n > 2 ) ? f[n - 1] : 0);
 			a->st = V_READY;
 			a->want_play = FALSE;
 		} else if ( a->st == V_SUSPENDING ) {
 			a->st = V_READY;
 		} else {
-			tm_printf((UB *)"bt: \"%s\": refused %02x, %02x\n", p->name, f[1] & 0x3f, ( n > 2 ) ? f[n - 1] : 0);
+			DLOG(BT, (UB *)"bt: \"%s\": refused %02x, %02x\n", p->name, f[1] & 0x3f, ( n > 2 ) ? f[n - 1] : 0);
 			av_give_up(a, "its stream was not set up");
 		}
 		return;
@@ -550,12 +553,12 @@ EXPORT void knl_bta_sig_in( BTC *c, PEER *p, CONST UB *f, INT n )
 		a->played = TRUE;
 		knl_usb_unlock();
 		knl_btr_playing(TRUE);
-		tm_printf((UB *)"bt: \"%s\": the stream started\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\": the stream started\n", p->name);
 		break;
 	case V_SUSPENDING:
 		a->st = V_READY;
 		knl_btr_playing(FALSE);
-		tm_printf((UB *)"bt: \"%s\": the stream suspended, %u packets, %u frames lost\n", p->name, a->packets, a->lost);
+		DLOG(BT, (UB *)"bt: \"%s\": the stream suspended, %u packets, %u frames lost\n", p->name, a->packets, a->lost);
 		break;
 	default:
 		break;
@@ -566,7 +569,7 @@ EXPORT void knl_bta_sig_in( BTC *c, PEER *p, CONST UB *f, INT n )
 EXPORT void knl_bta_sdp_answer( BTC *c, PEER *p, INT got )
 {
 	(void)c;
-	tm_printf((UB *)"bt: \"%s\": its audio sink service: %d bytes\n", p->name, got);
+	DLOG(BT, (UB *)"bt: \"%s\": its audio sink service: %d bytes\n", p->name, got);
 }
 
 /* Its services are known: on to its stream ends, and to where its hands-free service is */
@@ -575,13 +578,14 @@ EXPORT void knl_bta_open( BTC *c, PEER *p )
 	AV	*a;
 
 	if ( av != NULL && av->p != p ) {
-		tm_printf((UB *)"bt: \"%s\" left without sound: another device has the stream\n", p->name);
+		DLOG(BT, (UB *)"bt: \"%s\" left without sound: another device has the stream\n", p->name);
 		return;
 	}
 	a = av_take(c, p);
 	if ( a == NULL ) return;
 	knl_btsd_hf_ask(c, p);
 	if ( p->rcid_av == 0 ) {
+		a->our_sig = TRUE;
 		knl_btx_l2_open(c, p, PSM_AVDTP, CID_AV_SIG);
 	} else if ( a->st == V_NONE ) {
 		/* the earphones opened it: their turn first */
@@ -596,7 +600,12 @@ EXPORT void knl_bta_chan_up( BTC *c, PEER *p, UB bits )
 	INT	mtu;
 
 	if ( a == NULL || a->p != p ) return;
-	if ( ( bits & CHB_AV_SIG ) && a->st == V_NONE && p->rcid_av != 0 && a->wait_until == 0 && a->sig == 0 ) {
+	/*
+	 * Only on the channel this end opened: the earphones' own channel can
+	 * come up before their services are known (it is taken once the link
+	 * is secure), and then they have their turn first (knl_bta_open).
+	 */
+	if ( ( bits & CHB_AV_SIG ) && a->our_sig && a->st == V_NONE && p->rcid_av != 0 && a->wait_until == 0 && a->sig == 0 ) {
 		discover(a);
 	}
 	if ( ( bits & CHB_AV_MEDIA ) && a->st == V_MEDIA ) {
@@ -610,7 +619,7 @@ EXPORT void knl_bta_chan_up( BTC *c, PEER *p, UB bits )
 		if ( a->per_packet < 1 ) a->per_packet = 1;
 		a->st = V_READY;
 		knl_usb_unlock();
-		tm_printf((UB *)"bt: \"%s\": a sound output: SBC %s at %d Hz, bit pool %d, %d bytes a frame, %d frames a packet (MTU %d)\n",
+		DLOG(BT, (UB *)"bt: \"%s\": a sound output: SBC %s at %d Hz, bit pool %d, %d bytes a frame, %d frames a packet (MTU %d)\n",
 			  p->name, a->joint ? "joint stereo" : "stereo", a->rate48 ? 48000 : 44100, a->bitpool, a->flen,
 			  a->per_packet, p->media_mtu);
 		knl_btr_want(c, p);
@@ -634,6 +643,7 @@ EXPORT void knl_bta_chan_closed( BTC *c, PEER *p, UH ours )
 		p->cfg_in &= (UB)~CHB_AV_SIG;
 		p->cfg_out &= (UB)~CHB_AV_SIG;
 		if ( a != NULL && a->p == p ) {
+			a->our_sig = FALSE;
 			a->st = V_NONE;
 			a->sig = 0;
 			a->due = 0;
@@ -822,7 +832,7 @@ EXPORT void knl_bta_tick( BTC *c )
 	outside_look();
 	if ( a == NULL || a->c != c ) return;
 	if ( a->due != 0 && (W)( knl_btx_now() - a->due ) >= 0 ) {
-		tm_printf((UB *)"bt: \"%s\": no answer to %02x at step %d\n", a->p->name, a->sig, a->st);
+		DLOG(BT, (UB *)"bt: \"%s\": no answer to %02x at step %d\n", a->p->name, a->sig, a->st);
 		av_give_up(a, "it did not answer");
 		return;
 	}

@@ -25,7 +25,7 @@
  *	up to two name servers are then set (so_api.c). A REQUEST not
  *	answered is sent again with the same transaction ID after 4, 8 and
  *	16 s, each wait made up to a second longer or shorter at random
- *	(RFC 2131 4.1, as Linux's DHCP clients do), and only when the fourth
+ *	(RFC 2131 4.1), and only when the fourth
  *	has gone unanswered as well does the asking start again from a
  *	DISCOVER. A lease is kept for each network it was taken on (the
  *	card, and the SSID for the Wi-Fi's; net_key below): asking again
@@ -49,9 +49,12 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "netlog.h"			/* the lines timed */
 #include <ts/net.h>
 #include <ts/uuid.h>
+#include <ts/sysdef.h>
+#include <ts/sysnote.h>
 #include "tstdlib.h"
 #include "so_nb.h"
 
@@ -123,8 +126,7 @@ LOCAL UB		dhcp_mac[NET_MAC_LEN];
  * The network a lease is of: the card it was taken with (the client
  * identifier carries its address, so another card has a lease of its
  * own) and, for the Wi-Fi's, the SSID of the network joined; a wired
- * card's is the card alone, as dhcpcd keeps one lease file for an
- * interface and one for each SSID on a wireless one. The BSSID is not
+ * card's is the card alone. The BSSID is not
  * a part of it: the access points of one network (one SSID) share its
  * DHCP server and its addresses, and a move between them keeps the
  * lease.
@@ -432,6 +434,19 @@ LOCAL void net_keep( CONST NETKEY *k, CONST LEASE *l, UD got )
 	dhcp_nets[at].at = got;
 }
 
+/*
+ * A failure of the address told to every person (knl_sys_note): the
+ * notice opens ネットワーク設定, where the network's addresses are set
+ */
+LOCAL void dnote( INT level, CONST char *key, CONST char *title, CONST char *text )
+{
+	static TS_UUID	ne;
+	static BOOL	ne_ok = FALSE;
+
+	if ( !ne_ok ) ne_ok = ( ts_str_to_uuid(SYSDEF_PROG_NETENV, &ne) >= E_OK );
+	knl_sys_note(level, key, NULL, ne_ok ? &ne : NULL, title, text);
+}
+
 /* The lease of the network k forgotten: refused, given back, or run out */
 LOCAL void net_drop( CONST NETKEY *k )
 {
@@ -477,8 +492,7 @@ LOCAL void put16( UB *p, UW v )
 /*
  * A message broadcast to the servers: an Ethernet frame to all, an IP
  * header from 'from' to 255.255.255.255 and a UDP header from port 68 to
- * 67 made here and handed to the card past the stack, as BSD's dhclient
- * and dhcpcd write it to BPF and Linux's clients to a packet socket.
+ * 67 made here and handed to the card past the stack.
  * Through a socket of the stack, a datagram to 255.255.255.255 leaves
  * for the broadcast address of the interface's address instead
  * (in_pcbconnect puts it there once the interface has an address): with
@@ -525,18 +539,38 @@ LOCAL INT broadcast( CONST UB *m, INT len, UW from )
 }
 
 /*
+ * Whether an address offered may be this machine's (RFC 1122 3.2.1.3,
+ * RFC 5735): not 0.0.0.0 or this network (0/8), not loopback (127/8),
+ * not multicast (224/4) nor the reserved 240/4 and with it the limited
+ * broadcast.
+ */
+LOCAL BOOL yiaddr_ok( UW a )
+{
+	UB	top = (UB)( so_ntohl(a) >> 24 );
+
+	return (BOOL)( top != 0 && top != 127 && top < 224 );
+}
+
+/*
  * Send the message to 'to' (all ones for a broadcast) and wait up to ms
  * for an answer of one of the two types; FALSE when none came or the
  * asking was stopped. The answers come in through the socket, which is
- * bound to port 68.
+ * bound to port 68. With 'server' not 0 an answer must come from that
+ * server (its Server Identifier), as the ACK or NAK to a REQUEST for
+ * its offer or for the lease it gave (RFC 2131 4.4.1); one without the
+ * option is still taken, as some servers leave it out of the ACK. An
+ * OFFER or ACK whose address cannot be this machine's is not one. The
+ * wait is the time given whatever comes: a flood of other datagrams
+ * does not keep it reading past it.
  */
-LOCAL BOOL exchange( INT s, UB *m, INT len, UW to, UW xid, INT ms, INT type1, INT type2,
-		     LEASE *l, UINT gen )
+LOCAL BOOL exchange_from( INT s, UB *m, INT len, UW to, UW xid, INT ms, INT type1, INT type2,
+			  UW server, LEASE *l, UINT gen )
 {
 	struct sockaddr_in	sa;
 	struct pollfd		p;
 	UB			r[MSG_MAX];
 	UW			ciaddr;
+	UD			end = now_ms() + (UD)( ( ms > 0 ) ? ms : 0 ), t;
 	INT			n;
 
 	if ( to == 0xffffffffU ) {
@@ -551,26 +585,38 @@ LOCAL BOOL exchange( INT s, UB *m, INT len, UW to, UW xid, INT ms, INT type1, IN
 		n = so_sendto(s, m, len, 0, (struct sockaddr *)&sa, sizeof(sa));
 	}
 	if ( n != len ) {
-		tm_printf((UB *)"net: DHCP: not sent (%d)\n", n);
+		DLOG(NET, (UB *)"net: DHCP: not sent (%d)\n", n);
 		(void)nap(ms, gen);
 		return FALSE;
 	}
-	while ( ms > 0 && dhcp_gen == gen ) {
+	while ( ( t = now_ms() ) < end && dhcp_gen == gen ) {
 		p.fd = s;
 		p.events = POLLIN;
 		p.revents = 0;
-		n = so_poll(&p, 1, ( ms > DHCP_SLICE_MS ) ? DHCP_SLICE_MS : ms);
-		ms -= DHCP_SLICE_MS;
+		n = so_poll(&p, 1, ( end - t > DHCP_SLICE_MS ) ? DHCP_SLICE_MS : (INT)( end - t ));
 		if ( n <= 0 ) {
 			continue;
 		}
-		while ( ( n = so_recv(s, r, sizeof(r), MSG_DONTWAIT) ) > 0 ) {
-			if ( read_msg(r, n, xid, l) && ( l->type == type1 || l->type == type2 ) ) {
-				return TRUE;
+		while ( now_ms() < end && ( n = so_recv(s, r, sizeof(r), MSG_DONTWAIT) ) > 0 ) {
+			if ( !read_msg(r, n, xid, l) || ( l->type != type1 && l->type != type2 ) ) {
+				continue;
 			}
+			if ( server != 0 && l->server != 0 && l->server != server ) {
+				continue;		/* another server's */
+			}
+			if ( ( l->type == DHCPOFFER || l->type == DHCPACK ) && !yiaddr_ok(l->yiaddr) ) {
+				continue;
+			}
+			return TRUE;
 		}
 	}
 	return FALSE;
+}
+
+LOCAL BOOL exchange( INT s, UB *m, INT len, UW to, UW xid, INT ms, INT type1, INT type2,
+		     LEASE *l, UINT gen )
+{
+	return exchange_from(s, m, len, to, xid, ms, type1, type2, 0, l, gen);
 }
 
 /* " what a.b.c.d" put after the n bytes of the line in b: its length now */
@@ -614,15 +660,15 @@ LOCAL void take( LEASE *l, UINT gen )
 		if ( l->router != 0 ) n = say_ip(line, n, "gateway", l->router);
 		if ( l->ndns > 0 ) n = say_ip(line, n, "dns", l->dns[0]);
 		line[n] = 0;
-		tm_printf((UB *)"net: DHCP%s lease %d s\n", line, (INT)l->lease);
-		if ( l->ndns > 1 ) tm_printf((UB *)"net: DHCP %d name servers\n", l->ndns);
+		DLOG(NET, (UB *)"net: DHCP%s lease %d s\n", line, (INT)l->lease);
+		if ( l->ndns > 1 ) DLOG(NET, (UB *)"net: DHCP %d name servers\n", l->ndns);
 	}
 }
 
 /*
  * The new address checked against the other machines on the link: the
  * stack probes with ARP before it uses an address it did not have (RFC
- * 5227, in at most 200 ms as NetworkManager does it;
+ * 5227, in at most 200 ms, so that the address is not long in coming;
  * tools/netbsd/patches/if_arp-dad-timeout.patch) and marks it another
  * machine's when one answers. TRUE when it is another's.
  */
@@ -637,7 +683,7 @@ LOCAL BOOL addr_taken( UW addr, UINT gen )
 		st = rump_tsnet_addrstate4(SO_IFNAME, addr);
 	}
 	(void)say_ip(line, 0, "address", addr);
-	tm_printf((UB *)"net: DHCP: the%s checked against the other machines in %d ms: %s\n", line,
+	DLOG(NET, (UB *)"net: DHCP: the%s checked against the other machines in %d ms: %s\n", line,
 		  (INT)( now_ms() - t0 ),
 		  ( st == 0 ) ? "not in use" : ( st == 2 ) ? "another machine's" :
 		  ( st == 1 ) ? "still being checked" : ( st == 3 ) ? "not checked (the link is down)" : "gone");
@@ -688,16 +734,14 @@ LOCAL void dhcp_client( UINT gen )
 	 * of no lease known. The address of a lease taken on another network
 	 * (another SSID, or another card: the stack moved onto another
 	 * adapter) is of no use here: it is taken away, and the asking is
-	 * from no address (RFC 2131 4.1), as dhcpcd drops the lease of the
-	 * network left and Linux leaves an address with the interface it was
-	 * given to. With no address, the interface is made ready for the
+	 * from no address (RFC 2131 4.1). With no address, the interface is made ready for the
 	 * broadcasts. The address of this network's lease, not run out, is
 	 * asked for first, held or not; with none, a DISCOVER is sent at once.
 	 */
 	if ( dhcp_forget ) {
 		dhcp_forget = FALSE;
 		knl_memset(dhcp_nets, 0, sizeof(dhcp_nets));
-		tm_printf((UB *)"net: DHCP: the leases kept for the networks forgotten\n");
+		DLOG(NET, (UB *)"net: DHCP: the leases kept for the networks forgotten\n");
 	}
 	net_key(&key);
 	(void)say_net(net, &key);
@@ -715,7 +759,7 @@ LOCAL void dhcp_client( UINT gen )
 
 			(void)say_net(other, &dhcp_nets[o].key);
 			(void)say_ip(line, 0, "address", addr);
-			tm_printf((UB *)"net: DHCP: the%s was leased on %s, not on %s: taken away\n", line, other, net);
+			DLOG(NET, (UB *)"net: DHCP: the%s was leased on %s, not on %s: taken away\n", line, other, net);
 			addr = 0;
 		}
 		if ( addr == 0 ) {
@@ -725,13 +769,13 @@ LOCAL void dhcp_client( UINT gen )
 			reboot = kept.yiaddr;
 			(void)say_ip(line, 0, "address", reboot);
 			if ( dhcp_nets[k].end == ~(UD)0 ) {
-				tm_printf((UB *)"net: DHCP: asking on %s: a lease kept for it,%s, for ever\n", net, line);
+				DLOG(NET, (UB *)"net: DHCP: asking on %s: a lease kept for it,%s, for ever\n", net, line);
 			} else {
-				tm_printf((UB *)"net: DHCP: asking on %s: a lease kept for it,%s, %d s left\n", net, line,
+				DLOG(NET, (UB *)"net: DHCP: asking on %s: a lease kept for it,%s, %d s left\n", net, line,
 					  (INT)( dhcp_nets[k].end - now_s() ));
 			}
 		} else {
-			tm_printf((UB *)"net: DHCP: asking on %s: no lease kept for it: a DISCOVER at once\n", net);
+			DLOG(NET, (UB *)"net: DHCP: asking on %s: no lease kept for it: a DISCOVER at once\n", net);
 		}
 	}
 
@@ -745,7 +789,7 @@ LOCAL void dhcp_client( UINT gen )
 			(void)ts_get_random(&xid, sizeof(xid));
 			len = make_msg(m, xid, DHCPREQUEST, 0, reboot, 0, 0);
 			(void)say_ip(line, 0, "address", reboot);
-			tm_printf((UB *)"net: DHCP: the lease held asked for first (INIT-REBOOT):%s\n", line);
+			DLOG(NET, (UB *)"net: DHCP: the lease held asked for first (INIT-REBOOT):%s\n", line);
 			ack.type = 0;
 			rwait = fuzzed(DHCP_FIRST_MS);
 			acked = exchange(s, m, len, 0xffffffffU, xid, rwait, DHCPACK, DHCPNAK, &ack, gen)
@@ -762,10 +806,10 @@ LOCAL void dhcp_client( UINT gen )
 				if ( ack.server == 0 ) {
 					ack.server = kept.server;
 				}
-				tm_printf((UB *)"net: DHCP: the address of the lease held acknowledged in %d ms\n",
+				DLOG(NET, (UB *)"net: DHCP: the address of the lease held acknowledged in %d ms\n",
 					  (INT)( now_ms() - round0 ));
 			} else {
-				tm_printf((UB *)"net: DHCP: the address of the lease held %s%s; asked for from a DISCOVER\n",
+				DLOG(NET, (UB *)"net: DHCP: the address of the lease held %s%s; asked for from a DISCOVER\n",
 					  ( ack.type == DHCPNAK ) ? "was refused (NAK), the server's message: " : "was not answered",
 					  ( ack.type == DHCPNAK ) ? ack.msg : "");
 				round0 = 0;		/* a new transaction for the DISCOVER */
@@ -779,8 +823,8 @@ LOCAL void dhcp_client( UINT gen )
 			}
 			/*
 			 * One transaction for the round: a DISCOVER sent again keeps
-			 * it, with secs grown, as systemd-networkd and ISC's dhclient
-			 * send it again (RFC 2131 4.1, 4.4.1); a new one only when the
+			 * it, with secs grown (RFC 2131 4.1, 4.4.1), so that the server
+			 * sees one client asking for longer; a new one only when the
 			 * round begins again (a NAK, an offer not confirmed, a DECLINE,
 			 * a lease lost)
 			 */
@@ -792,7 +836,7 @@ LOCAL void dhcp_client( UINT gen )
 			if ( !exchange(s, m, len, 0xffffffffU, xid, wait, DHCPOFFER, 0, &offer, gen) ) {
 				/* what the asking came to, for the records: nothing answered in the time */
 				if ( dhcp_gen == gen ) {
-					tm_printf((UB *)"net: DHCP: no offer in %d s to a DISCOVER from %02x:%02x:%02x:%02x:%02x:%02x (xid %08x);"
+					DLOG(NET, (UB *)"net: DHCP: no offer in %d s to a DISCOVER from %02x:%02x:%02x:%02x:%02x:%02x (xid %08x);"
 						  " sent again\n", wait / 1000, dhcp_mac[0], dhcp_mac[1], dhcp_mac[2], dhcp_mac[3],
 						  dhcp_mac[4], dhcp_mac[5], (UINT)so_ntohl(xid));
 				}
@@ -809,18 +853,19 @@ LOCAL void dhcp_client( UINT gen )
 			for ( rwait = DHCP_FIRST_MS; ; rwait *= 2 ) {
 				len = make_msg(m, xid, DHCPREQUEST, 0, offer.yiaddr, offer.server, secs_since(round0));
 				sent++;
-				if ( exchange(s, m, len, 0xffffffffU, xid, fuzzed(rwait), DHCPACK, DHCPNAK, &ack, gen) ) {
+				if ( exchange_from(s, m, len, 0xffffffffU, xid, fuzzed(rwait), DHCPACK, DHCPNAK,
+						   offer.server, &ack, gen) ) {
 					break;
 				}
 				if ( dhcp_gen != gen || sent >= DHCP_REQ_TRIES ) {
 					break;
 				}
-				tm_printf((UB *)"net: DHCP: no answer in about %d s to the REQUEST for%s (xid %08x); sent again, %d of %d\n",
+				DLOG(NET, (UB *)"net: DHCP: no answer in about %d s to the REQUEST for%s (xid %08x); sent again, %d of %d\n",
 					  rwait / 1000, line, (UINT)so_ntohl(xid), sent + 1, DHCP_REQ_TRIES);
 			}
 			if ( ack.type != DHCPACK ) {
 				if ( dhcp_gen == gen ) {
-					tm_printf((UB *)"net: DHCP: the offer of%s %s after %d REQUESTs%s%s%s; asked again\n", line,
+					DLOG(NET, (UB *)"net: DHCP: the offer of%s %s after %d REQUESTs%s%s%s; asked again\n", line,
 						  ( ack.type == DHCPNAK ) ? "was refused (NAK)" : "was not confirmed (no ACK)", sent,
 						  ( ack.type == DHCPNAK && ack.msg[0] != 0 ) ? " (the server says \"" : "",
 						  ( ack.type == DHCPNAK ) ? ack.msg : "",
@@ -832,7 +877,7 @@ LOCAL void dhcp_client( UINT gen )
 			if ( ack.server == 0 ) {
 				ack.server = offer.server;
 			}
-			tm_printf((UB *)"net: DHCP: acknowledged %d ms after the first DISCOVER, the REQUEST sent %d time%s\n",
+			DLOG(NET, (UB *)"net: DHCP: acknowledged %d ms after the first DISCOVER, the REQUEST sent %d time%s\n",
 				  (INT)( now_ms() - round0 ), sent, ( sent == 1 ) ? "" : "s");
 		}
 		take(&ack, gen);
@@ -847,14 +892,14 @@ LOCAL void dhcp_client( UINT gen )
 		if ( first && dhcp_gen == gen ) {
 			first = FALSE;
 			(void)say_ip(line, 0, "address", ack.yiaddr);
-			tm_printf((UB *)"net: DHCP: the%s on %s in %d ms from the start of the asking (%s)\n", line, net,
+			DLOG(NET, (UB *)"net: DHCP: the%s on %s in %d ms from the start of the asking (%s)\n", line, net,
 				  (INT)( now_ms() - t_begin ), ( sent == 0 ) ? "INIT-REBOOT" : "DISCOVER");
 		}
 
 		/*
 		 * Another machine's address: given back with a DECLINE from no
 		 * address, and asked for again from a DISCOVER after ten seconds
-		 * (RFC 2131 3.1 and 4.4.1), as NetworkManager does on a conflict
+		 * (RFC 2131 3.1 and 4.4.1)
 		 */
 		if ( dhcp_gen == gen && addr_taken(ack.yiaddr, gen) ) {
 			(void)knl_so_nb_ifaddr(0, 0, 0, TRUE);
@@ -864,8 +909,11 @@ LOCAL void dhcp_client( UINT gen )
 			len = make_msg(m, xid, DHCPDECLINE, 0, ack.yiaddr, ack.server, 0);
 			(void)exchange(s, m, len, 0xffffffffU, xid, 0, 0, 0, &offer, gen);
 			(void)say_ip(line, 0, "address", ack.yiaddr);
-			tm_printf((UB *)"net: DHCP: the%s is another machine's: DECLINE sent; asked again in %d s\n",
+			DLOG(NET, (UB *)"net: DHCP: the%s is another machine's: DECLINE sent; asked again in %d s\n",
 				  line, DHCP_DECLINE_WAIT_MS / 1000);
+			dnote(SN_WARN, "net.dhcp.conflict", "ＩＰアドレスが重なっています",
+			      "ＤＨＣＰで割り当てられたＩＰアドレスを、ほかの機器が使っています。別のアドレスを求め直しています。\n"
+			      "繰り返すときは、ネットワークの管理者に知らせてください。");
 			(void)nap(DHCP_DECLINE_WAIT_MS, gen);
 			continue;
 		}
@@ -887,7 +935,10 @@ LOCAL void dhcp_client( UINT gen )
 				continue;
 			}
 			if ( now >= end ) {
-				tm_printf((UB *)"net: DHCP lease ran out\n");
+				DLOG(NET, (UB *)"net: DHCP lease ran out\n");
+				dnote(SN_ERROR, "net.dhcp.expired", "ＩＰアドレスの期限が切れました",
+				      "ＤＨＣＰのサーバが応答しないため、ＩＰアドレスを使えなくなりました。アドレスを求め直しています。\n"
+				      "ルータの電源とケーブルを確かめてください。");
 				net_drop(&key);
 				break;
 			}
@@ -896,10 +947,13 @@ LOCAL void dhcp_client( UINT gen )
 				renew0 = now_ms();
 			}
 			len = make_msg(m, xid, DHCPREQUEST, ack.yiaddr, 0, 0, secs_since(renew0));
-			answered = exchange(s, m, len, ( now < t2 ) ? ack.server : 0xffffffffU, xid,
-					    DHCP_FIRST_MS, DHCPACK, DHCPNAK, &r, gen);
+			answered = exchange_from(s, m, len, ( now < t2 ) ? ack.server : 0xffffffffU, xid,
+						 DHCP_FIRST_MS, DHCPACK, DHCPNAK, ( now < t2 ) ? ack.server : 0, &r, gen);
 			if ( answered && r.type == DHCPNAK ) {
-				tm_printf((UB *)"net: DHCP lease refused\n");
+				DLOG(NET, (UB *)"net: DHCP lease refused\n");
+				dnote(SN_WARN, "net.dhcp.refused", "ＩＰアドレスの更新を断られました",
+				      "ＤＨＣＰのサーバがＩＰアドレスの更新を断ったため、アドレスを求め直しています。\n"
+				      "接続が切れたままのときは、ネットワーク設定を確かめてください。");
 				net_drop(&key);
 				break;
 			}

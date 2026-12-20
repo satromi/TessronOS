@@ -18,9 +18,8 @@
  *	reading or by letters in them. A word picked in the list is put in
  *	the boxes above, to be changed or deleted.
  *
- *	The words are the user dictionary object's (the person's own when
- *	they are logged in, which the converter makes; SYSDEF_DICT_USER for
- *	利用者; dic_uuid), as
+ *	The words are the user dictionary object's (the one in the person's
+ *	own object in USERS; dic_uuid), as
  *	lines of text (ts/udic.h). Each change is written at once: the
  *	converter watches the object and takes the words again, so a word
  *	registered is converted to from the next key on.
@@ -45,6 +44,8 @@
 #include <ts/sysdef.h>
 #include <ts/udic.h>
 #include <ts/obatr.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 
@@ -147,44 +148,14 @@ LOCAL void key_set( CONST char *s )
 }
 
 /*
- * The dictionary of whoever runs this: a person logged in has their own,
- * linked from 辞書箱 and told by its owner and its metadata
- * (tessronos.userdic). The converter makes it when they log in; until
- * there is one, it is the one 利用者 has.
+ * The dictionary of whoever runs this: the one in their own object in
+ * USERS (USRES_K_USERDIC), which the converter reads -- 利用者's while
+ * nobody is logged in. The machine's, SYSDEF_DICT_USER, should USERS
+ * give none.
  */
 LOCAL ER dic_uuid( TS_UUID *u )
 {
-	T_OBCRD	me;
-	TS_UUID	box, *lk = NULL;
-	INT	n, i;
-
-	if ( ob_get_crd(&me) >= E_OK && ui_uuid(SYSDEF_DICT_BOX, &box) >= E_OK ) {
-		n = ui_lst_lnk(&box, &lk);
-		for ( i = 0; i < n; i++ ) {
-			UB	pbuf[OB_PRT_SIZE(16, 4)];
-			T_OBPRT	*prt = (T_OBPRT *)pbuf;
-			UB	*meta = NULL;
-			SZ	asz = 0;
-			ID	key;
-			BOOL	yes = FALSE;
-
-			if ( ob_get_prt(&lk[i], prt, sizeof(pbuf), &asz) < E_OK
-			  || memcmp(&prt->owner, &me.user, sizeof(TS_UUID)) != 0 ) continue;
-			key = ob_opn_obj(&lk[i], OB_OP_ATRRD);
-			if ( key <= 0 ) continue;
-			if ( ob_atr_read(key, 0, &meta) >= 0 ) {
-				yes = (BOOL)( strstr((CONST char *)meta, "\"userdic\"") != NULL );
-			}
-			free(meta);
-			ob_cls_obj(key);
-			if ( yes ) {
-				*u = lk[i];
-				free(lk);
-				return E_OK;
-			}
-		}
-		free(lk);
-	}
+	if ( ob_fnd_usr(USRES_K_USERDIC, OB_USR_MAKE, u) >= E_OK ) return E_OK;
 	return ui_uuid(SYSDEF_DICT_USER, u);
 }
 
@@ -303,7 +274,7 @@ LOCAL void say( CONST char *fmt, ... )
 	va_start(ap, fmt);
 	vsnprintf(s, (size_t)n + 1, fmt, ap);
 	va_end(ap);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	free(s);
 }
 
@@ -824,7 +795,7 @@ LOCAL void tray_in( void )
 	SZ	asz = 0;
 	INT	i, put = 0, bad = 0, r, x;
 
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
+	for ( i = 0; ; i++ ) {	/* to the last record of the set: tr_ref_rec ends it */
 		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) break;
 		if ( inf.size <= 0 || inf.size > (SZ)0x3FFFFFFF ) continue;	/* lengths are INT */
 		if ( inf.kind != TR_TAD && inf.kind != TR_REC ) continue;
@@ -1024,18 +995,23 @@ int main( void )
 {
 	T_OBNTM	m;
 	INT	id, ev;
+	BOOL	nodic;
 
 	ui_icon(SYSDEF_PROG_WORDDIC);
+	ui_attr(UI_ATTR_HIDDEN);	/* made hidden, the dictionary read and its parts set, and shown once (ui_reveal) */
 	if ( ui_open(&ui, SYSDEF_BOX_WORDDIC, PN_MAIN, wm_new_x(200), wm_new_y(80)) < E_OK ) {
-		tm_putstring((CONST UB *)"worddic: no window\n");
+		DLOG(APP, (CONST UB *)"worddic: no window\n");
 		return 1;
 	}
-	if ( dic_read() < E_OK ) {
-		warn("ユーザ辞書が見つかりません。", NULL);
-	}
+	nodic = (BOOL)( dic_read() < E_OK );
 	pos_names();
 	list_show();
 	handed();
+	ui_reveal(&ui);
+	if ( nodic ) {
+		/* told once the window is up: the warning is placed over it and answered with it in sight */
+		warn("ユーザ辞書が見つかりません。", NULL);
+	}
 	say("worddic: ready %d\n", ud_count(dic, dlen));
 
 	while ( !closing ) {
@@ -1070,6 +1046,6 @@ int main( void )
 		}
 	}
 	ui_close(&ui);
-	tm_putstring((CONST UB *)"worddic: closed\n");
+	DLOG(APP, (CONST UB *)"worddic: closed\n");
 	return 0;
 }

@@ -223,6 +223,32 @@ int main(int ac, char **av)
 	CK(count_dir("/dir2/dir1") == 301);
 	CK(knl_fimp_exfat.rename(&mnt, "/dir2", "/dir2/dir1/x") == EX_INVAL);
 
+	/* the name of an open file now: a directory on the way renamed is followed, one moved away is not */
+	{
+		T_FILE	g;
+		char	nm[FS_PATH_MAX];
+
+		CK(opn("/dir2/dir1/sub/moved.bin", O_RDONLY, &f) == EX_OK);
+		CK(opn("/dir2/dir1/sub", O_RDONLY, &g) == EX_OK);
+		CK(knl_fimp_exfat.name_of(&f, nm, sizeof(nm)) == EX_OK && strcmp(nm, "/dir2/dir1/sub/moved.bin") == 0);
+		CK(knl_fimp_exfat.rename(&mnt, "/dir2", "/dir3") == EX_OK);
+		CK(knl_fimp_exfat.name_of(&f, nm, sizeof(nm)) == EX_OK && strcmp(nm, "/dir3/dir1/sub/moved.bin") == 0);
+		CK(knl_fimp_exfat.name_of(&g, nm, sizeof(nm)) == EX_OK && strcmp(nm, "/dir3/dir1/sub") == 0);
+		CK(knl_fimp_exfat.name_of(&f, nm, 10) == EX_NAMETOOLONG);
+		CK(knl_fimp_exfat.mkdir(&mnt, "/dir4") == EX_OK);
+		CK(knl_fimp_exfat.rename(&mnt, "/dir3/dir1", "/dir4/dir1") == EX_OK);
+		CK(knl_fimp_exfat.name_of(&f, nm, sizeof(nm)) == EX_NOENT);
+		CK(knl_fimp_exfat.rename(&mnt, "/dir4/dir1", "/dir3/dir1") == EX_OK);
+		CK(knl_fimp_exfat.rmdir(&mnt, "/dir4") == EX_OK);
+		CK(knl_fimp_exfat.rename(&mnt, "/dir3", "/dir2") == EX_OK);
+		CK(knl_fimp_exfat.name_of(&f, nm, sizeof(nm)) == EX_OK && strcmp(nm, "/dir2/dir1/sub/moved.bin") == 0);
+		CK(knl_fimp_exfat.close(&g) == EX_OK);
+		CK(knl_fimp_exfat.close(&f) == EX_OK);
+		CK(opn("/", O_RDONLY, &g) == EX_OK);
+		CK(knl_fimp_exfat.name_of(&g, nm, sizeof(nm)) == EX_OK && strcmp(nm, "/") == 0);
+		CK(knl_fimp_exfat.close(&g) == EX_OK);
+	}
+
 	/* removing */
 	CK(knl_fimp_exfat.rmdir(&mnt, "/dir2") == EX_NOTEMPTY);
 	CK(knl_fimp_exfat.unlink(&mnt, "/dir2") == EX_ISDIR);

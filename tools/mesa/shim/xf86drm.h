@@ -10,7 +10,7 @@
 /*
  *	xf86drm.h
  *	The calls of the DRM user library that Mesa makes, for a TessronOS
- *	process (docs/tessronos/13-gpu.md 13.6.2). There is no device file:
+ *	process (docs/design/13-gpu.md 13.6.2). There is no device file:
  *	lib/libgl/gl_drm.c (the DRM shim) gives each request to the GPU
  *	SVCs (gp_, include/ts/gpuapp.h), keeps the synchronisation objects
  *	as fence numbers of its own, and finds no device to enumerate, so

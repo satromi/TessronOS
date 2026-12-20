@@ -2,5 +2,6 @@
 <document>
 <p>マイクロカード</p>
 <p>カード型データベース。カードの設計と入力、一覧表示、検索(異形字ゆらぎ同一視、簡易正規表現、正規表現)、並べ替え、マーク、重複の点検、差し込み印刷(結果を実身に作る)、新しい実身への書き出し(マイクロカード、@形式、表計算、CSV)と読み込み、ドラッグとトレーでのやりとり。超漢字のマイクロカード実身と同じレコードを読み書きする。プロセスとして動くアプリ。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-5330-7b94-82e4-44ff94daab9d" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

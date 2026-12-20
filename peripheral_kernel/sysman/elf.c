@@ -16,8 +16,10 @@
  *	segments into a process space. Each segment is mapped with the
  *	permissions the program header asks for and filled through the
  *	kernel's linear map, so an executable segment is never writable
- *	(W^X, design 5.11). Dynamic linking is not supported; a PT_INTERP
- *	segment is refused.
+ *	(W^X, design 5.11). A TessronOS program is linked statically: one
+ *	with a PT_INTERP segment is refused. A Linux program may name its
+ *	interpreter, and may be placed below USER_TEXT_VA, as Linux places
+ *	it (knl_elf_load_lx, design 5.10).
  *
  *	A program read from a record is kept while a process of it lives,
  *	and another process of it maps the same read only pages instead of
@@ -36,6 +38,8 @@
 #include "pfalloc.h"
 #include "space.h"
 #include <ts/umem.h>
+#include "lx/lx.h"
+#include <ts/dlog.h>
 
 #define EI_NIDENT	16
 #define ET_EXEC		2
@@ -76,7 +80,12 @@ typedef struct {
 	UD	p_align;
 } Elf64_Phdr;
 
-#define PHDR_MAX	8
+/*
+ * A program's headers are as many as e_phnum says, which is 16 bits
+ * (0xFFFF, PN_XNUM, would put the count in a section header: such a
+ * program is not taken). They are read into room made for them.
+ */
+#define PN_XNUM		0xFFFF
 
 /*
  * Where the image is read from: a file or a record. `read` puts `len`
@@ -150,7 +159,6 @@ typedef struct {
 	UD	*pa;			/* the pages (shared), or the copies (writable) */
 } IMGSEG;
 
-#define HEAD_MAX	( sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr) * PHDR_MAX )
 
 typedef struct progimg {
 	struct progimg	*next;
@@ -163,9 +171,9 @@ typedef struct progimg {
 	UD		entry, brk;
 	UD		bytes;		/* of the read only pages */
 	INT		nseg;
-	IMGSEG		seg[PHDR_MAX];
+	IMGSEG		*seg;		/* as many as the headers that load: after the structure, in its block */
 	INT		headsz;
-	UB		head[HEAD_MAX];
+	UB		*head;		/* the ELF header and the program headers: after the segments */
 } PROGIMG;
 
 LOCAL PROGIMG	*img_list = NULL;
@@ -344,9 +352,16 @@ LOCAL PROGIMG *img_new( CONST Elf64_Ehdr *eh, CONST Elf64_Phdr *ph, INT nph )
 			if ( s1 < e2 && s2 < e1 ) return NULL;
 		}
 	}
-	e = (PROGIMG *)Kmalloc(sizeof(PROGIMG));
-	if ( e == NULL ) return NULL;
-	knl_memset(e, 0, sizeof(PROGIMG));
+	/* the structure, a segment for each header, and the headers, in one block */
+	{
+		SZ	segs = sizeof(IMGSEG) * (SZ)nph, heads = sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr) * (SZ)nph;
+
+		e = (PROGIMG *)Kmalloc(sizeof(PROGIMG) + segs + heads);
+		if ( e == NULL ) return NULL;
+		knl_memset(e, 0, sizeof(PROGIMG) + segs + heads);
+		e->seg = (IMGSEG *)( e + 1 );
+		e->head = (UB *)e->seg + segs;
+	}
 	e->users = 1;
 	e->headsz = (INT)( sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr) * nph );
 	knl_memcpy(e->head, eh, sizeof(Elf64_Ehdr));
@@ -437,10 +452,13 @@ LOCAL ER load_bytes( ELFSRC *src, T_SPACE *sp, UBINT va, UD off, UD len, UB *buf
 }
 
 /* The ELF header and the program headers read and checked: their number, or an error */
-LOCAL INT read_heads( ELFSRC *src, Elf64_Ehdr *eh, Elf64_Phdr *ph )
+/* The headers read: the program headers into room made for them (*p_ph, Kfree it); how many, or an error */
+LOCAL INT read_heads( ELFSRC *src, Elf64_Ehdr *eh, Elf64_Phdr **p_ph, BOOL lx )
 {
-	INT	i, nph, n;
+	INT		i, nph, n;
+	Elf64_Phdr	*ph;
 
+	*p_ph = NULL;
 	n = src->read(src->ctx, 0, eh, sizeof(Elf64_Ehdr));
 	if ( n < 0 ) return E_IO;
 	if ( n != (INT)sizeof(Elf64_Ehdr) ) {
@@ -456,19 +474,24 @@ LOCAL INT read_heads( ELFSRC *src, Elf64_Ehdr *eh, Elf64_Phdr *ph )
 	  || (eh->e_type != ET_EXEC && eh->e_type != ET_DYN) ) {
 		return E_OBJ;
 	}
-	if ( eh->e_phentsize != sizeof(Elf64_Phdr) || eh->e_phnum == 0 ) {
+	if ( eh->e_phentsize != sizeof(Elf64_Phdr) || eh->e_phnum == 0 || eh->e_phnum == PN_XNUM ) {
 		return E_OBJ;
 	}
-	nph = ( eh->e_phnum > PHDR_MAX ) ? PHDR_MAX : eh->e_phnum;
+	nph = eh->e_phnum;		/* every one */
+	ph = (Elf64_Phdr *)Kmalloc(sizeof(Elf64_Phdr) * (SZ)nph);
+	if ( ph == NULL ) {
+		return E_NOMEM;
+	}
+	*p_ph = ph;
 
 	if ( src->read(src->ctx, eh->e_phoff, ph, sizeof(Elf64_Phdr) * nph)
 	     != (INT)(sizeof(Elf64_Phdr) * nph) ) {
 		return E_OBJ;			/* the headers are not there */
 	}
 
-	/* A program that needs an interpreter cannot be started */
+	/* A program that needs an interpreter cannot be started, but a Linux one names its own */
 	for ( i = 0; i < nph; i++ ) {
-		if ( ph[i].p_type == PT_INTERP ) return E_NOSPT;
+		if ( ph[i].p_type == PT_INTERP && !lx ) return E_NOSPT;
 		if ( ph[i].p_type == PT_GNU_STACK && (ph[i].p_flags & PF_X) != 0 ) {
 			return E_NOSPT;		/* an executable stack is refused */
 		}
@@ -484,7 +507,7 @@ LOCAL INT read_heads( ELFSRC *src, Elf64_Ehdr *eh, Elf64_Phdr *ph )
  *	and the writable ones copied into it once they are loaded.
  */
 LOCAL ER elf_load( ELFSRC *src, CONST Elf64_Ehdr *eh, CONST Elf64_Phdr *ph, INT nph,
-		   T_SPACE *sp, UD *p_entry, UD *p_brk, PROGIMG *img )
+		   T_SPACE *sp, UD *p_entry, UD *p_brk, PROGIMG *img, UBINT bias, UBINT minva )
 {
 	UB		*buf = NULL;
 	UD		bufsz;
@@ -518,9 +541,9 @@ LOCAL ER elf_load( ELFSRC *src, CONST Elf64_Ehdr *eh, CONST Elf64_Phdr *ph, INT 
 		if ( ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0 ) continue;
 		if ( ph[i].p_filesz > ph[i].p_memsz ) { er = E_OBJ; goto exit; }
 
-		start = (UBINT)ph[i].p_vaddr & PAGE_MASK;
-		end   = ((UBINT)ph[i].p_vaddr + ph[i].p_memsz + PAGE_SIZE - 1) & PAGE_MASK;
-		if ( start < USER_TEXT_VA || end >= USER_STACK_TOP
+		start = ( (UBINT)ph[i].p_vaddr + bias ) & PAGE_MASK;
+		end   = ( (UBINT)ph[i].p_vaddr + bias + ph[i].p_memsz + PAGE_SIZE - 1 ) & PAGE_MASK;
+		if ( start < minva || end <= start || end >= USER_STACK_TOP
 		  || ( end > TS_MEM_BASE && start < TS_MEM_END ) ) {
 			er = E_PAR;		/* outside the area a program may use */
 			goto exit;
@@ -549,7 +572,7 @@ LOCAL ER elf_load( ELFSRC *src, CONST Elf64_Ehdr *eh, CONST Elf64_Phdr *ph, INT 
 		if ( er < E_OK ) goto exit;
 
 		if ( ph[i].p_filesz > 0 ) {
-			er = load_bytes(src, sp, (UBINT)ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz,
+			er = load_bytes(src, sp, (UBINT)ph[i].p_vaddr + bias, ph[i].p_offset, ph[i].p_filesz,
 					buf, bufsz, (BOOL)( ( ph[i].p_flags & PF_X ) != 0 ));
 			if ( er < E_OK ) goto exit;
 		}
@@ -562,7 +585,7 @@ LOCAL ER elf_load( ELFSRC *src, CONST Elf64_Ehdr *eh, CONST Elf64_Phdr *ph, INT 
 	 */
 	knl_icache_sync_all();
 
-	*p_entry = eh->e_entry;
+	*p_entry = eh->e_entry + bias;
 	*p_brk   = brk;
 
 	/* the writable segments as the program finds them, kept in the image for the next load */
@@ -614,12 +637,13 @@ EXPORT ER knl_elf_load( CONST char *path, void *space, UD *p_entry, UD *p_brk )
 	src.read = file_read;
 	src.ctx = &fd;
 	eh = (Elf64_Ehdr *)Kmalloc(sizeof(Elf64_Ehdr));
-	ph = (Elf64_Phdr *)Kmalloc(sizeof(Elf64_Phdr) * PHDR_MAX);
-	if ( eh == NULL || ph == NULL ) {
+	ph = NULL;
+	if ( eh == NULL ) {
 		er = E_NOMEM;
 	} else {
-		nph = read_heads(&src, eh, ph);
-		er = ( nph < 0 ) ? (ER)nph : elf_load(&src, eh, ph, nph, (T_SPACE *)space, p_entry, p_brk, NULL);
+		nph = read_heads(&src, eh, &ph, FALSE);
+		er = ( nph < 0 ) ? (ER)nph : elf_load(&src, eh, ph, nph, (T_SPACE *)space, p_entry, p_brk, NULL,
+						      0, USER_TEXT_VA);
 	}
 	if ( eh != NULL ) Kfree(eh);
 	if ( ph != NULL ) Kfree(ph);
@@ -656,12 +680,12 @@ EXPORT ER knl_elf_load_rec( ID vol, CONST TS_UUID *uuid, INT recno, void *space,
 	src.read = rec_read;
 	src.ctx = &r;
 	eh = (Elf64_Ehdr *)Kmalloc(sizeof(Elf64_Ehdr));
-	ph = (Elf64_Phdr *)Kmalloc(sizeof(Elf64_Phdr) * PHDR_MAX);
-	if ( eh == NULL || ph == NULL ) {
+	ph = NULL;
+	if ( eh == NULL ) {
 		er = E_NOMEM;
 		goto exit;
 	}
-	nph = read_heads(&src, eh, ph);
+	nph = read_heads(&src, eh, &ph, FALSE);
 	if ( nph < 0 ) {
 		er = (ER)nph;
 		goto exit;
@@ -669,11 +693,17 @@ EXPORT ER knl_elf_load_rec( ID vol, CONST TS_UUID *uuid, INT recno, void *space,
 
 	/* the image a process of this program holds: nothing more to read */
 	{
-		UB	head[HEAD_MAX];
+		SZ	hs = sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr) * (SZ)nph;
+		UB	*head = (UB *)Kmalloc(hs);
 
+		if ( head == NULL ) {
+			er = E_NOMEM;
+			goto exit;
+		}
 		knl_memcpy(head, eh, sizeof(Elf64_Ehdr));
 		knl_memcpy(head + sizeof(Elf64_Ehdr), ph, sizeof(Elf64_Phdr) * nph);
-		img = img_find(vol, uuid, recno, head, (INT)( sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr) * nph ));
+		img = img_find(vol, uuid, recno, head, (INT)hs);
+		Kfree(head);
 	}
 	if ( img != NULL ) {
 		ts_cls_obj(r.od);
@@ -686,7 +716,7 @@ EXPORT ER knl_elf_load_rec( ID vol, CONST TS_UUID *uuid, INT recno, void *space,
 			img_hits++;
 			(void)ts_get_mono(&t1);
 			if ( img->bytes >= 8 * 1024 * 1024 ) {
-				tm_printf((UB *)"elf: a program of %d MB shared, its process made in %d ms\n",
+				DLOG(SYS, (UB *)"elf: a program of %d MB shared, its process made in %d ms\n",
 					  (INT)( img->bytes >> 20 ), (INT)( ( t1 - t0 ) / 1000000 ));
 			}
 		}
@@ -699,14 +729,14 @@ EXPORT ER knl_elf_load_rec( ID vol, CONST TS_UUID *uuid, INT recno, void *space,
 		img->uuid = *uuid;
 		img->recno = recno;
 	}
-	er = elf_load(&src, eh, ph, nph, (T_SPACE *)space, p_entry, p_brk, img);
+	er = elf_load(&src, eh, ph, nph, (T_SPACE *)space, p_entry, p_brk, img, 0, USER_TEXT_VA);
 	*p_img = img;
 	img_reads++;
 	if ( er >= E_OK && img != NULL ) {
 		if ( img->whole ) img_add(img);
 		(void)ts_get_mono(&t1);
 		if ( img->bytes >= 8 * 1024 * 1024 ) {
-			tm_printf((UB *)"elf: a program of %d MB read, its process made in %d ms\n",
+			DLOG(SYS, (UB *)"elf: a program of %d MB read, its process made in %d ms\n",
 				  (INT)( img->bytes >> 20 ), (INT)( ( t1 - t0 ) / 1000000 ));
 		}
 	}
@@ -717,4 +747,242 @@ EXPORT ER knl_elf_load_rec( ID vol, CONST TS_UUID *uuid, INT recno, void *space,
 	if ( r.od > 0 ) ts_cls_obj(r.od);
 
 	return er;
+}
+
+/* ---------------------------------------------------------------- Linux programs */
+
+#define PT_PHDR		6
+
+/*
+ * The loadable segments of a Linux program, checked as elf_load checks
+ * them, into el: where each goes (with the bias), how much of it is of
+ * the file and from where, and its permissions. Nothing is mapped: the
+ * pages are read as the program first touches them (lx_load.c).
+ */
+LOCAL ER segs_lx( CONST Elf64_Ehdr *eh, CONST Elf64_Phdr *ph, INT nph, LXELF *el )
+{
+	UD	brk = 0;
+	INT	i;
+
+	el->nseg = 0;
+	for ( i = 0; i < nph; i++ ) {
+		UBINT	start, end;
+
+		if ( ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0 ) continue;
+		if ( ph[i].p_filesz > ph[i].p_memsz || el->nseg == LX_SEG_MAX ) return E_OBJ;
+		start = ( (UBINT)ph[i].p_vaddr + (UBINT)el->bias ) & PAGE_MASK;
+		end   = ( (UBINT)ph[i].p_vaddr + (UBINT)el->bias + ph[i].p_memsz + PAGE_SIZE - 1 ) & PAGE_MASK;
+		if ( start < LX_MIN_VA || end <= start || end >= USER_STACK_TOP
+		  || ( end > TS_MEM_BASE && start < TS_MEM_END ) ) {
+			return E_PAR;		/* outside the area a program may use */
+		}
+		el->seg[el->nseg].va = ph[i].p_vaddr + el->bias;
+		el->seg[el->nseg].memsz = ph[i].p_memsz;
+		el->seg[el->nseg].filesz = ph[i].p_filesz;
+		el->seg[el->nseg].off = ph[i].p_offset;
+		el->seg[el->nseg].flags = ph[i].p_flags;
+		el->nseg++;
+		if ( end > brk ) brk = end;
+	}
+	el->entry = eh->e_entry + el->bias;
+	el->brk = brk;
+	return E_OK;
+}
+
+/*
+ * A Linux program or its interpreter (design 5.10.3), from a file of
+ * the file layer -- objfs names a real object by its path: its segments
+ * from LX_MIN_VA up, an ET_DYN one at dynbase, and a descriptor of the
+ * file the kernel owns (el->fd), which its pages are read through when
+ * first touched (lx_load.c). What the stack the program starts with
+ * tells it of itself goes into *el. The interpreter it names is not
+ * read here: the caller reads it next.
+ */
+EXPORT ER knl_elf_load_lx( CONST char *path, void *space, UD dynbase, LXELF *el )
+{
+	INT	fd;
+	ER	er;
+
+	knl_memset(el, 0, sizeof(*el));
+	el->fd = -1;
+	fd = fs_open(path, O_RDONLY);
+	if ( fd < 0 ) {
+		return fd;			/* EX_*: what the file layer said */
+	}
+	er = knl_elf_load_lx_fd(fd, space, dynbase, el);
+	fs_close(fd);
+	return er;
+}
+
+/* The same from a descriptor the caller opened (objfs: a program object by its UUID); fd stays the caller's */
+EXPORT ER knl_elf_load_lx_fd( INT fd, void *space, UD dynbase, LXELF *el )
+{
+	ELFSRC		src;
+	Elf64_Ehdr	*eh;
+	Elf64_Phdr	*ph = NULL;
+	UD		lo = ~(UD)0;
+	INT		nph, i;
+	ER		er;
+
+	(void)space;
+	knl_memset(el, 0, sizeof(*el));
+	el->fd = -1;
+	src.read = file_read;
+	src.ctx = &fd;
+	eh = (Elf64_Ehdr *)Kmalloc(sizeof(Elf64_Ehdr));
+	if ( eh == NULL ) {
+		return E_NOMEM;
+	}
+	nph = read_heads(&src, eh, &ph, TRUE);
+	if ( nph < 0 ) {
+		er = (ER)nph;
+		goto exit;
+	}
+	el->bias = ( eh->e_type == ET_DYN ) ? ( dynbase & PAGE_MASK ) : 0;
+	for ( i = 0; i < nph; i++ ) {
+		if ( ph[i].p_type == PT_INTERP ) {
+			if ( ph[i].p_filesz < 2 || ph[i].p_filesz > LX_INTERP_MAX ) {
+				er = E_OBJ;
+				goto exit;
+			}
+			if ( src.read(src.ctx, ph[i].p_offset, el->interp, ph[i].p_filesz) != (INT)ph[i].p_filesz ) {
+				er = E_OBJ;
+				goto exit;
+			}
+			el->interp[ph[i].p_filesz - 1] = '\0';
+		}
+		if ( ph[i].p_type == PT_PHDR ) {
+			el->phdr = ph[i].p_vaddr + el->bias;
+		}
+		if ( ph[i].p_type == PT_LOAD && ph[i].p_memsz > 0 ) {
+			if ( ( ph[i].p_vaddr & PAGE_MASK ) < lo ) lo = ph[i].p_vaddr & PAGE_MASK;
+			/* without PT_PHDR: the headers where the segment holding them is mapped */
+			if ( el->phdr == 0 && ph[i].p_offset <= eh->e_phoff
+			  && eh->e_phoff + (UD)nph * sizeof(Elf64_Phdr) <= ph[i].p_offset + ph[i].p_filesz ) {
+				el->phdr = ph[i].p_vaddr + ( eh->e_phoff - ph[i].p_offset ) + el->bias;
+			}
+		}
+	}
+	er = segs_lx(eh, ph, nph, el);
+	if ( er < E_OK ) {
+		goto exit;
+	}
+	el->fd = knl_fs_dup_as(fd, 0);
+	if ( el->fd < 0 ) {
+		er = (ER)el->fd;
+		el->fd = -1;
+		goto exit;
+	}
+	el->lo = lo + el->bias;
+	el->phent = sizeof(Elf64_Phdr);
+	el->phnum = (UD)nph;
+
+    exit:
+	Kfree(eh);
+	if ( ph != NULL ) Kfree(ph);
+	return er;
+}
+
+/* ---------------------------------------------------------------- the kind of a program */
+
+#define PT_NOTE		4
+#define EI_OSABI	7
+#define ELFOSABI_SYSV	0
+#define ELFOSABI_LINUX	3
+#define NT_TESSRONOS_ABI 1
+#define NOTE_MAX	4096		/* bytes of a PT_NOTE looked through */
+
+/* Whether the notes of buf (n bytes) hold the brand: "TessronOS", type NT_TESSRONOS_ABI */
+LOCAL BOOL brand_in( CONST UB *buf, UD n )
+{
+	UD	at = 0;
+	UW	namesz, descsz, type;
+
+	while ( at + 12 <= n ) {
+		knl_memcpy(&namesz, buf + at, 4);
+		knl_memcpy(&descsz, buf + at + 4, 4);
+		knl_memcpy(&type, buf + at + 8, 4);
+		at += 12;
+		if ( namesz > n || descsz > n ) {
+			return FALSE;
+		}
+		if ( type == NT_TESSRONOS_ABI && namesz == 10 && at + 10 <= n
+		  && same_bytes(buf + at, "TessronOS", 10) ) {
+			return TRUE;
+		}
+		at += ( (UD)namesz + 3 ) & ~(UD)3;
+		at += ( (UD)descsz + 3 ) & ~(UD)3;
+	}
+	return FALSE;
+}
+
+/*
+ * The kind of the program in the file at path, or else in the record
+ * recno of the object uuid on vol, by its head (design 5.10.2, lx.h):
+ * the brand note in a PT_NOTE says it is a TessronOS program; without
+ * it, an ELF of this machine whose OS/ABI is System V or Linux is a
+ * Linux program. Anything else is none of the two.
+ */
+EXPORT INT knl_elf_kind( CONST char *path, ID vol, CONST TS_UUID *uuid, INT recno )
+{
+	ELFSRC		src;
+	RECSRC		r;
+	Elf64_Ehdr	*eh;
+	Elf64_Phdr	*ph = NULL;
+	UB		*nb = NULL;
+	INT		fd = -1, nph, i, kind = ELF_KIND_NONE;
+
+	r.od = 0;
+	if ( path != NULL ) {
+		fd = fs_open(path, O_RDONLY);
+		if ( fd < 0 ) {
+			return ELF_KIND_NONE;
+		}
+		src.read = file_read;
+		src.ctx = &fd;
+	} else if ( uuid != NULL && vol > 0 ) {
+		r.od = ts_opn_obj(vol, uuid, TFO_READ);
+		if ( r.od < E_OK ) {
+			return ELF_KIND_NONE;
+		}
+		r.recno = recno;
+		src.read = rec_read;
+		src.ctx = &r;
+	} else {
+		return ELF_KIND_NONE;
+	}
+	eh = (Elf64_Ehdr *)Kmalloc(sizeof(Elf64_Ehdr));
+	if ( eh == NULL ) {
+		goto exit;
+	}
+	nph = read_heads(&src, eh, &ph, TRUE);
+	if ( nph < 0 ) {
+		goto exit;
+	}
+	for ( i = 0; i < nph && kind == ELF_KIND_NONE; i++ ) {
+		if ( ph[i].p_type != PT_NOTE || ph[i].p_filesz < 12 ) continue;
+		if ( nb == NULL ) {
+			nb = (UB *)Kmalloc(NOTE_MAX);
+			if ( nb == NULL ) goto exit;
+		}
+		{
+			UD	n = ( ph[i].p_filesz > NOTE_MAX ) ? NOTE_MAX : ph[i].p_filesz;
+
+			if ( src.read(src.ctx, ph[i].p_offset, nb, n) == (INT)n && brand_in(nb, n) ) {
+				kind = ELF_KIND_NATIVE;
+			}
+		}
+	}
+	if ( kind == ELF_KIND_NONE
+	  && ( eh->e_ident[EI_OSABI] == ELFOSABI_SYSV || eh->e_ident[EI_OSABI] == ELFOSABI_LINUX ) ) {
+		kind = ELF_KIND_LINUX;
+	}
+
+    exit:
+	if ( nb != NULL ) Kfree(nb);
+	if ( ph != NULL ) Kfree(ph);
+	if ( eh != NULL ) Kfree(eh);
+	if ( fd >= 0 ) fs_close(fd);
+	if ( r.od > 0 ) ts_cls_obj(r.od);
+	return kind;
 }

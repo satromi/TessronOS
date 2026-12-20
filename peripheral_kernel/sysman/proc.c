@@ -21,18 +21,23 @@
  *	collects it.
  *
  *	A task of the process inside a call of the files, the sockets, the
- *	objects, drawing or the windows is not stopped there
- *	(knl_prc_call_enter): the process
- *	is marked to end, and the last of its tasks to come out of such a
- *	call finishes it (prc_finish). Whichever way it ends -- by its own
- *	ts_ext_prc, by ts_ter_prc, by a fault -- it ends there.
+ *	objects, drawing, the windows or its own devices is not stopped
+ *	there (knl_prc_call_enter): the process is marked to end, and the
+ *	last of its tasks to come out of such a call finishes it
+ *	(prc_finish). Whichever way it ends -- by its own ts_ext_prc, by
+ *	ts_ter_prc, by a fault -- it ends there.
  *
  *	A process that does not come out of such a call -- its task waits
- *	in a driver for a device that never answers, or for a lock nobody
- *	gives back -- is ended in two more steps when it is ended from the
- *	keyboard a second time (knl_prc_kill, design 5.5.4): the waits that
- *	only wait for something to happen are cut, and what still has not
- *	come out after that is stopped where it stands.
+ *	in a driver for a device that is slow to answer -- is ended in two
+ *	more steps when it is ended from the keyboard a second time
+ *	(knl_prc_kill, design 5.5.4): the waits that only wait for something
+ *	to happen are cut, and its tasks in the program are stopped there.
+ *	A task inside a call of any class is still not stopped: it ends as
+ *	it comes out, as a Linux task ends at its next return from the
+ *	kernel. One that never comes out is counted and said, not stopped:
+ *	stopped, it would leave the kernel's locks held and what they guard
+ *	half changed. execve has the process's other tasks go the same way
+ *	(exec_alone).
  */
 
 #include <sys/machine.h>
@@ -53,9 +58,13 @@
 #include <ts/sbx.h>
 #include "pfalloc.h"
 #include "space.h"
+#include "lx/lx.h"
 #include "umem.h"
 #include "../obj/obj.h"
 #include "cpu_ufault.h"
+#include <ts/dlog.h>
+
+IMPORT INT knl_prc_pri_nice( PRI pri );	/* below: the nice value of a priority */
 
 #define PRC_END_FORCE_MS	3000	/* the machine going off: for those ended by force to be gone */
 
@@ -65,6 +74,7 @@
 #define TSK_STOP_TRIES		200		/* ms to wait for a task to leave another processor */
 #define PRC_KILL_WAIT		1000		/* ms its tasks are given to come out once their waits are cut */
 #define PRC_KILL_STEP		50
+#define PRC_WR_MAX		16		/* stretches written by calls under way kept for fork (T_PCB wr) */
 
 typedef struct {
 	ID	pid;
@@ -73,6 +83,7 @@ typedef struct {
 	INT	exitcd;
 	ID	maintsk;
 	PRI	basepri;		/* the main task's first: no task of it goes above */
+	INT	nice;			/* Linux's nice value (knl_prc_set_nice): the base priority's in the time-shared band */
 	T_SPACE	space;
 	UD	entry;
 	UD	brk;
@@ -151,18 +162,36 @@ typedef struct {
 	 */
 	BOOL	told;
 	UD	told_at;		/* ns (monotonic) its end was told */
+	/*
+	 * Its finishing task still telling the end (prc_finish): to the
+	 * watchers, the pidfds and the parent's SIGCHLD. Until it is done
+	 * nobody releases the process, for that would stop the task in the
+	 * middle of a wake it has begun -- a waiter marked woken whose
+	 * semaphore is never signalled, so that later wakes pass it by.
+	 */
+	BOOL	telling;
 	BOOL	released;
 	UD	zombie_at;		/* ns (monotonic) it became PS_ZOMBIE */
 	INT	waiters;		/* ts_wai_prc waiting for it now */
 
 	/*
-	 * Ended by force (knl_prc_kill): its tasks were stopped where they
-	 * stood. keep_space when one of them was inside a call: a transfer
-	 * the call had started may still write into its pages, which are
-	 * then not given back.
+	 * Ended by force (knl_prc_kill): its waits were cut and its tasks
+	 * in the program stopped there. A task inside a call is never
+	 * stopped: it ends as it comes out of the call (knl_prc_call_leave).
+	 * stuck is how many were still inside when the force was used,
+	 * for the record.
 	 */
 	BOOL	killed;
-	BOOL	keep_space;
+	INT	stuck;
+	UW	stuck_wait;		/* the wait (TTW_*) one of them was in then, 0 running */
+	ID	stuck_wid;		/* and the object it waited for */
+
+	/*
+	 * The task that makes the process run another program (execve,
+	 * exec_others_go), 0 for none: the process's other tasks are let
+	 * into no call meanwhile, and those inside one end as they come out.
+	 */
+	volatile ID	zap_by;
 
 	/*
 	 * The kernel met an address of the process that was not there
@@ -175,6 +204,27 @@ typedef struct {
 	UBINT	kfault_va;
 	UD	kfault_esr, kfault_elr, kfault_lr;	/* the exception, and where the kernel was */
 
+	/*
+	 * The stretches the kernel was let write (knl_prc_user_ok) for the
+	 * Linux calls of the process's tasks still under way, for fork: a
+	 * page of them is copied for the child at once and stays the
+	 * process's own and writable (knl_space_copy), as Linux does with a
+	 * page pinned for I/O, for a call that waits and then writes it (a
+	 * read of a pipe) would otherwise find it read-only and shared, and
+	 * the kernel's own write does not copy a page (knl_prc_kfault).
+	 * wr_all when there was no room for one: every page then.
+	 * wr_forking while fork looks at them: a stretch added meanwhile
+	 * waits for the fork to end, and finds its pages shared. Under
+	 * wr_lock; a task's ones go as its call ends (knl_prc_wr_end).
+	 */
+	struct {
+		ID	tsk;
+		UBINT	va, end;
+	}	wr[PRC_WR_MAX];
+	INT	nwr;
+	BOOL	wr_all;
+	BOOL	wr_forking;
+
 	/* the reservations and pages it asked for (design 9.8.1, umem.c) */
 	T_UMEM	*umem;
 
@@ -184,6 +234,8 @@ typedef struct {
 	/* where a fault of its own goes (ts_def_flt), 0 for none: the process ends */
 	UD	flt_entry;
 	UH	flt_told;		/* how many of those faults the console was told of */
+	UD	nflt[3];		/* faults put right by knl_prc_ufault: copied (shared since
+					   fork), there already, given a page or turned (knl_umem_fault) */
 
 	/*
 	 * What a POSIX program has of a process (design 5.8, include/ts/psx.h):
@@ -198,6 +250,7 @@ typedef struct {
 	volatile UD sig_pend;
 	UD	sig_catch, sig_ign, sig_mask;
 	UD	sig_entry;
+	UW	sig_chld;		/* a Linux process's SIGCHLD flags (PSX_CHLD_*, design 5.10.10), 0 others */
 	BOOL	sus_restore;		/* ts_sig_sus: the mask to put back after the handler */
 	UD	sus_mask;
 	ID	sig_from[TS_NSIG];	/* who sent each pending one, 0 the kernel */
@@ -208,6 +261,15 @@ typedef struct {
 	INT	*inh;			/* descriptors it was given (ts_spn_prc) */
 	INT	ninh;
 	UD	alarm_at;		/* ns (monotonic), 0 none */
+	UD	start_at;		/* ns (monotonic) it was made: Linux's starttime (proc's stat) */
+
+	/*
+	 * A number set aside for a Linux vfork child (knl_prc_reserve): no
+	 * space and no task of its own until the child's execve starts a
+	 * program into it (cre_prc), or its end told when the child ends
+	 * first (knl_prc_reserved_end).
+	 */
+	BOOL	rsv;
 
 	BOOL	used;
 	UW	gen;			/* which process under this number: a waiter looks again by it */
@@ -262,12 +324,15 @@ LOCAL void prc_lock( void )
 #define INCALL(p)	__atomic_load_n(&(p)->incall, __ATOMIC_SEQ_CST)
 #define INDMA(p)	__atomic_load_n(&(p)->indma, __ATOMIC_SEQ_CST)
 #define ENDING(p)	__atomic_load_n(&(p)->ending, __ATOMIC_SEQ_CST)
+/* Another task of p makes it run another program: the task tid is to go (exec_alone) */
+#define ZAPPED(p, tid)	( (p)->zap_by != 0 && (p)->zap_by != (tid) )
 #define FOR_EACH_PCB(p, q) \
 	for ( (q) = prc_all.next; (q) != &prc_all && ( ( (p) = PCB_OF(q) ) != NULL ); (q) = (q)->next )
 
 #define PRC_FLG_EXIT	0x0001
 #define PRC_FLG_CHILD	0x0002		/* a child ended, stopped or went on */
 #define PRC_FLG_SIG	0x0004		/* a signal came to be handed over */
+#define PRC_FLG_TOLD	0x0008		/* its end told to the last (telling over) */
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -349,23 +414,26 @@ EXPORT ER knl_proc_init( void )
 		ctsk.stksz   = 8 * 1024;
 		prc_reaper_tid = tk_cre_tsk(&ctsk);
 		if ( prc_reaper_tid <= 0 || tk_sta_tsk(prc_reaper_tid, 0) < E_OK ) {
-			tm_printf((UB*)"TessronOS: no task to give back what ended processes held (%d)\n",
+			DLOG(SYS, (UB*)"TessronOS: no task to give back what ended processes held (%d)\n",
 				  prc_reaper_tid);
 			prc_reaper_tid = 0;	/* their collectors do it, as before */
 		}
 
-		ctsk.exinf   = NULL;
-		ctsk.tskatr  = TA_HLNG | TA_RNG0;
-		ctsk.task    = (FP)prc_memlog;
-		ctsk.itskpri = PRC_MEMLOG_PRI;
-		ctsk.stksz   = 8 * 1024;
-		memlog_tid = tk_cre_tsk(&ctsk);
-		if ( memlog_tid <= 0 || tk_sta_tsk(memlog_tid, 0) < E_OK ) {
-			tm_printf((UB*)"TessronOS: no task to tell the processes' memory (%d)\n", memlog_tid);
+		/* the memory of the processes is only told on the console: no task without DLOG=sys */
+		if ( DLOG_ON(SYS) ) {
+			ctsk.exinf   = NULL;
+			ctsk.tskatr  = TA_HLNG | TA_RNG0;
+			ctsk.task    = (FP)prc_memlog;
+			ctsk.itskpri = PRC_MEMLOG_PRI;
+			ctsk.stksz   = 8 * 1024;
+			memlog_tid = tk_cre_tsk(&ctsk);
+			if ( memlog_tid <= 0 || tk_sta_tsk(memlog_tid, 0) < E_OK ) {
+				DLOG(SYS, (UB*)"TessronOS: no task to tell the processes' memory (%d)\n", memlog_tid);
+			}
 		}
 	}
 	if ( knl_psx_init() < E_OK ) {
-		tm_printf((UB*)"TessronOS: no task to send SIGALRM\n");
+		DLOG(SYS, (UB*)"TessronOS: no task to send SIGALRM\n");
 	}
 
 	return E_OK;
@@ -420,6 +488,7 @@ LOCAL void prc_close_all( ID pid )
 	if ( pid <= 0 ) {
 		return;
 	}
+	knl_lx_prc_end(pid);		/* its Linux descriptors: those of the file layer go below */
 	knl_ob_prc_end(pid);
 	knl_obmem_prc_end(pid);		/* after its keys: what only it held then goes */
 	knl_wmobj_prc_end(pid);
@@ -433,25 +502,147 @@ LOCAL void prc_close_all( ID pid )
 }
 
 /*
- * A task of a process made dormant, wherever it stands: waiting, ready,
- * or running on another processor, which it is taken off first
- * (tk_ter_tsk does not reach a task there). Not the calling task.
+ * The locks of the kernel's layers each task holds whose holding the
+ * core does not know of or does not undo as the task stops -- a
+ * volume's, the USB manager's, the input layer's, a disk's, the network
+ * stack's --, counted by the layers as they take and give them back.
+ * A task of the system that is stopped from outside (the desktop's, as
+ * it is started again, fquit.c) is stopped only while it holds none.
  */
-LOCAL void tsk_stop( ID tid )
+LOCAL INT	tsk_klocks[CNF_MAX_TSKID];
+
+EXPORT void knl_klock_hold( INT d )
 {
+	ID	tid = tk_get_tid();
+
+	if ( tid > 0 && tid <= CNF_MAX_TSKID ) {
+		(void)__atomic_add_fetch(&tsk_klocks[tid - 1], d, __ATOMIC_SEQ_CST);
+	}
+}
+
+EXPORT INT knl_klock_held( ID tid )
+{
+	return ( tid > 0 && tid <= CNF_MAX_TSKID ) ? __atomic_load_n(&tsk_klocks[tid - 1], __ATOMIC_SEQ_CST) : 0;
+}
+
+/* The message queue's semaphore each task waits for in ts_snd_msg or ts_rcv_msg, 0 none (msg_sem_wait) */
+LOCAL ID	msg_wsem[CNF_MAX_TSKID];
+
+/*
+ * Whether task tid holds a mutex. The core gives a mutex back when its
+ * holder is made dormant, but what the mutex guards is left as the
+ * holder left it; a task is looked at with this only once it is
+ * suspended and off its processor.
+ */
+EXPORT BOOL knl_tsk_holds_mtx( ID tid )
+{
+	TCB	*t = knl_tsk_tcb(tid);
+
+	return (BOOL)( t != NULL && t->mtxlist != NULL );
+}
+
+/*
+ * A task of a process made dormant, but only where that leaves nothing
+ * of the kernel half done. The task is suspended first and looked at
+ * once it is off its processor, so that it cannot go into a call between
+ * the look and the stop. HALT_USER: only in the program (no call of any
+ * class under way, svcdepth and svcin 0). HALT_CALL: also in a call the
+ * process's end does not wait for (svcin 0): the calls of the process's
+ * own objects, of the process layer and of the monitor, which hold no
+ * lock the core does not give back as the task stops. A task found
+ * inside is resumed as it was and left to come out by itself; TRUE when
+ * the task is dormant. Not the calling task.
+ */
+#define HALT_USER	TRUE
+#define HALT_CALL	FALSE
+
+LOCAL BOOL others_inside( T_PCB *p, ID self );
+
+LOCAL BOOL tsk_inside( TCB *t, BOOL user_only )
+{
+	if ( __atomic_load_n(&t->svcin, __ATOMIC_SEQ_CST) > 0 ) {
+		return TRUE;
+	}
+	return user_only && __atomic_load_n(&t->svcdepth, __ATOMIC_SEQ_CST) > 0;
+}
+
+LOCAL BOOL tsk_halt( ID tid, BOOL user_only )
+{
+	TCB	*t = knl_tsk_tcb(tid);
 	T_RTSK	r;
 	INT	n;
 
 	for ( n = 0; n < TSK_STOP_TRIES; n++ ) {
 		if ( tk_ref_tsk(tid, &r) < E_OK || r.tskstat == TTS_DMT ) {
-			return;
+			return TRUE;
+		}
+		if ( t == NULL ) {
+			return FALSE;
+		}
+		if ( tsk_inside(t, user_only) ) {
+			if ( user_only ) {
+				return FALSE;
+			}
+			tk_dly_tsk(1);		/* going out of a call it was refused */
+			continue;
+		}
+		if ( tk_sus_tsk(tid) < E_OK ) {
+			tk_dly_tsk(1);
+			continue;
+		}
+		/* still on another processor: it is taken off at its next dispatch */
+		if ( tk_ref_tsk(tid, &r) >= E_OK && ( r.tskstat & TTS_RUN ) != 0 ) {
+			(void)tk_rsm_tsk(tid);
+			tk_dly_tsk(1);
+			continue;
+		}
+		if ( tsk_inside(t, user_only) ) {
+			(void)tk_rsm_tsk(tid);
+			if ( user_only ) {
+				return FALSE;
+			}
+			tk_dly_tsk(1);
+			continue;
 		}
 		if ( tk_ter_tsk(tid) >= E_OK ) {
-			return;
+			return TRUE;
 		}
-		(void)tk_sus_tsk(tid);
+		(void)tk_rsm_tsk(tid);
 		tk_dly_tsk(1);
 	}
+	return FALSE;
+}
+
+/*
+ * The waits of a task that only wait for something to happen -- an
+ * event flag, a message buffer, a mailbox or a sleep -- cut
+ * (tk_rel_wai): the call it is in sees E_RLWAI and comes out. A wait
+ * for a semaphore or a mutex is left: some of the kernel's layers keep
+ * their locks in semaphores and go on as if they had the lock when the
+ * wait ends, so cutting it would let two into what the lock guards; a
+ * message queue's semaphore (msg_sem_wait) is no lock and is cut. A
+ * delay (tk_dly_tsk) is left too: it ends by itself, and in the layers
+ * it is the step of a loop that looks at a device until it has done or
+ * a count of steps has run out, so cutting steps would end the loop
+ * before its time while the device still reads or writes the buffer.
+ * A wait for a device on an event flag or a sleep sees E_RLWAI as not
+ * done and waits again (docs/design 5.5.4).
+ */
+#define TTW_CUT	( TTW_SLP | TTW_FLG | TTW_MBX | TTW_SMBF | TTW_RMBF )
+
+LOCAL BOOL tsk_cut_wait( ID tid )
+{
+	T_RTSK	r;
+
+	if ( tk_ref_tsk(tid, &r) < E_OK || ( r.tskstat & TTS_WAI ) == 0 ) {
+		return FALSE;
+	}
+	if ( r.tskwait == TTW_SEM && tid > 0 && tid <= CNF_MAX_TSKID && r.wid > 0
+	  && r.wid == __atomic_load_n(&msg_wsem[tid - 1], __ATOMIC_SEQ_CST) ) {
+		return (BOOL)( tk_rel_wai(tid) >= E_OK );	/* a message queue's: only waits (msg_sem_wait) */
+	}
+	return (BOOL)( ( r.tskwait & TTW_CUT ) != 0 && ( r.tskwait & ~TTW_CUT ) == 0
+		    && tk_rel_wai(tid) >= E_OK );
 }
 
 /*
@@ -471,7 +662,7 @@ LOCAL void prc_release( T_PCB *p )
 	p->released = TRUE;
 	n = knl_own_list(TK_OWN_TSK, p->pid, tids, TS_PRC_TSK_MAX);
 	for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
-		tsk_stop(tids[i]);
+		(void)tsk_halt(tids[i], HALT_CALL);
 		if ( tk_del_tsk(tids[i]) < E_OK ) {
 			left++;
 		}
@@ -479,16 +670,13 @@ LOCAL void prc_release( T_PCB *p )
 	p->maintsk = 0;
 	/* The stacks and the program pages all live in the space, so taking
 	   the space down returns them together. */
-	if ( left == 0 && !p->keep_space ) {
+	if ( left == 0 ) {
 		knl_space_delete(&p->space);
 		knl_umem_free(&p->umem);
 		knl_elf_img_put(p->img);	/* after the space: the pages it shares are mapped no more */
 		p->img = NULL;
-	} else if ( left == 0 ) {
-		tm_printf((UB*)"TessronOS: pid %d was stopped inside a call: its pages are kept\n",
-			  p->pid);
 	} else {
-		tm_printf((UB*)"TessronOS: pid %d left %d task(s) behind: its space is kept\n",
+		DLOG(SYS, (UB*)"TessronOS: pid %d left %d task(s) behind: its space is kept\n",
 			  p->pid, left);
 		knl_umem_free(&p->umem);
 	}
@@ -534,7 +722,7 @@ LOCAL BOOL prc_reap_ended( void )
 	(void)ts_get_mono(&now);
 	prc_lock();
 	FOR_EACH_PCB(p, q) {
-		if ( p->used && p->told && !p->released ) {
+		if ( p->used && p->told && !p->telling && !p->released ) {
 			if ( n == PRC_REAP_BATCH ) {
 				more = TRUE;
 				break;
@@ -549,18 +737,32 @@ LOCAL BOOL prc_reap_ended( void )
 
 	/* one whose last task has not ended itself yet is looked at again; none is waited for here */
 	for ( i = 0; i < n; i++ ) {
+		BOOL	done = FALSE;
+
 		if ( !force[i] && !prc_quiet(pids[i]) ) {
 			more = TRUE;
 			continue;
 		}
 		prc_lock();
 		p = pid_to_pcb(pids[i]);
-		if ( p != NULL && p->gen == gens[i] && p->told && !p->released ) {
+		if ( p != NULL && p->gen == gens[i] && p->told && !p->telling && !p->released ) {
 			prc_release(p);
 			p->state = PS_ZOMBIE;
 			p->zombie_at = now;
+			done = TRUE;
 		}
 		tk_unl_mtx(prc_mtxid);
+		/*
+		 * Ended, nothing of it running: out of its session now, so that
+		 * a session logged out of goes with its last program rather than
+		 * when the control block kept for its exit code is freed. Its
+		 * number is not given to another process before the block goes
+		 * (the numbers are handed out in turn), and the session is asked
+		 * again then, which does nothing.
+		 */
+		if ( done ) {
+			knl_ses_leave(pids[i]);
+		}
 	}
 	return more;
 }
@@ -581,7 +783,16 @@ LOCAL BOOL prc_has_collector( T_PCB *p )
 		return FALSE;
 	}
 	pp = pid_to_pcb(p->ppid);
-	return (BOOL)( pp != NULL && pp->used && pp->state == PS_RUNNING );
+	return (BOOL)( pp != NULL && pp->used && pp->state == PS_RUNNING
+		       && ( pp->sig_chld & PSX_CHLD_NOWAIT ) == 0 );
+}
+
+/* Whether p's parent asked its ended children not to be kept (SA_NOCLDWAIT). Under the lock */
+LOCAL BOOL prc_parent_nowait( T_PCB *p )
+{
+	T_PCB	*pp = ( p->ppid > 0 ) ? pid_to_pcb(p->ppid) : NULL;
+
+	return (BOOL)( pp != NULL && pp->used && ( pp->sig_chld & PSX_CHLD_NOWAIT ) != 0 );
 }
 
 /*
@@ -619,7 +830,7 @@ LOCAL BOOL prc_free_orphans( void )
 		}
 		if ( old != NULL ) {
 			age = ( now > old->zombie_at ) ? now - old->zombie_at : 0;
-			if ( age >= keep
+			if ( age >= keep || prc_parent_nowait(old)
 			  || ( n > PRC_ORPHAN_MAX && age >= (UD)PRC_ORPHAN_MIN_MS * 1000000ULL ) ) {
 				FOR_EACH_PCB(c, q2) {
 					if ( c->ppid == old->pid ) {
@@ -684,7 +895,7 @@ LOCAL void prc_end_with_parents( void )
 		}
 		tk_unl_mtx(prc_mtxid);
 		for ( i = 0; i < n; i++ ) {
-			tm_printf((UB *)"TessronOS: pid %d ends with its parent pid %d\n", pids[i], par[i]);
+			DLOG(SYS, (UB *)"TessronOS: pid %d ends with its parent pid %d\n", pids[i], par[i]);
 			(void)ts_ter_prc(pids[i], TS_ABORT_TERM);
 		}
 	} while ( n == PRC_WITHPAR_BATCH );
@@ -775,6 +986,24 @@ EXPORT ER knl_prc_set_sbx( UINT groups, UINT how )
 	}
 	tk_unl_mtx(prc_mtxid);
 	return er;
+}
+
+/*
+ * The groups the process the arming task makes next is shut out of,
+ * before its first instruction runs (a program started for a function
+ * of 〈機能〉, docs/design/10-display.md 10.11.4): written and read
+ * under the lock, so a process another task makes meanwhile is not.
+ */
+LOCAL ID	sbx_arm_tsk = 0;
+LOCAL UINT	sbx_arm_groups = 0;
+
+EXPORT void knl_prc_sbx_arm( UINT groups )
+{
+	prc_lock();
+	groups &= TS_SBX_ALL;
+	sbx_arm_tsk = ( groups != 0 ) ? tk_get_tid() : 0;
+	sbx_arm_groups = groups;
+	tk_unl_mtx(prc_mtxid);
 }
 
 /* The caller's set and how; 0 for the kernel's and the system's tasks */
@@ -946,7 +1175,7 @@ LOCAL void reaper_tell( void )
 
 	if ( n != told ) {
 		told = n;
-		tm_printf((UB *)"TessronOS x64: %d requests to drop translations were answered only past the bound "
+		DLOG(SYS, (UB *)"TessronOS x64: %d requests to drop translations were answered only past the bound "
 			  "(waited for); the last by processor %d\n", (int)n, (int)cpu);
 	}
 #endif
@@ -1037,7 +1266,7 @@ LOCAL void prc_memlog( INT stacd, void *exinf )
 			bos = 0;
 			gpu = knl_gpu_prc_pages(n[i].pid, &bos) * PAGE_SIZE;
 			(void)knl_obmem_stat(NULL, NULL, n[i].pid, &shm);
-			tm_printf((UB *)"mem: pid %d %s: image %ldMB asked %ldMB (writable %ldMB) held %ldMB"
+			DLOG(SYS, (UB *)"mem: pid %d %s: image %ldMB asked %ldMB (writable %ldMB) held %ldMB"
 				  " gpu %ldMB (%d BOs) shared %ldMB calls %d lent %d; free %ldMB of %ldMB\n",
 				  n[i].pid, n[i].file, MB(n[i].image), MB(n[i].asked), MB(n[i].lazy), MB(n[i].held),
 				  MB(gpu), bos, MB(shm * PAGE_SIZE), n[i].incall, n[i].indma, MB(avail),
@@ -1046,7 +1275,7 @@ LOCAL void prc_memlog( INT stacd, void *exinf )
 		/* the shared memory as a whole: each page counted once, however many map it */
 		nshm = knl_obmem_stat(&shm, &shm_mapped, 0, NULL);
 		if ( shm >= ( PRC_MEMLOG_MIN >> PAGE_SHIFT ) ) {
-			tm_printf((UB *)"mem: shared memory: %d objects %ldMB, %ldMB of them mapped;"
+			DLOG(SYS, (UB *)"mem: shared memory: %d objects %ldMB, %ldMB of them mapped;"
 				  " window %ldMB in use\n",
 				  nshm, MB(shm * PAGE_SIZE), MB(shm_mapped * PAGE_SIZE), MB(knl_shm_va_used(NULL)));
 		}
@@ -1152,9 +1381,75 @@ typedef struct {
 	CONST TS_UUID	*uuid;		/* the program's UUID, as it is known */
 	CONST TS_UUID	*real;		/* its UUID on vol (NULL: the same) */
 	INT		recno;
+	CONST char	*name;		/* the path in the object world it was found by (NULL: none) */
 } PRCIMG;
 
-LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp );
+/*
+ * The file a Linux program is read from: its record's own file, or the
+ * path it was found by (objfs gives the program's record as the file's
+ * bytes) when the store keeps no files of records
+ */
+#define IMG_FILE(img)	( ( (img)->path != NULL ) ? (img)->path : (img)->name )
+
+LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp, ID rsv );
+
+IMPORT INT  knl_json_find( CONST UB *j, INT len, CONST char *key );	/* fs/tsfs.c */
+IMPORT void knl_json_get_str( CONST UB *j, INT len, CONST char *key, UB *out, INT max );
+
+/*
+ * Whether the program of img is a TessronOS or a Linux one (design
+ * 5.10.2): the kernel's one place for it, whoever starts the program
+ * and however (ts_spn_prc, ts_spn_obj, tsh, a Linux execve). In order:
+ * the brand note of the ELF says TessronOS; the metadata's exec.abi
+ * "tessronos-1" says TessronOS (a program made before the note was
+ * put in); an ELF of this machine with OS/ABI System V or Linux is a
+ * Linux one. ELF_KIND_NONE for what is neither: not an ELF of this
+ * machine, or one the file layer cannot give (a record read by the
+ * TessronOS loader itself), left to the loader the caller's form asks.
+ */
+LOCAL INT prog_kind( CONST PRCIMG *img )
+{
+	TS_UUID	u;
+	ID	vol = img->vol;
+	UB	*json = NULL, abi[16];
+	INT	kind, len, o1, o2;
+
+	kind = knl_elf_kind(IMG_FILE(img), img->vol, ( img->real != NULL ) ? img->real : img->uuid, img->recno);
+	if ( kind != ELF_KIND_LINUX ) {
+		return kind;
+	}
+	if ( img->uuid != NULL ) {
+		u = ( img->real != NULL ) ? *img->real : *img->uuid;
+	} else if ( knl_objfs_lookup(img->path, &u) >= EX_OK ) {
+		vol = knl_obfile_vol_of(&u);
+	} else {
+		return kind;			/* a file of another volume: no metadata */
+	}
+	if ( vol <= 0 ) {
+		return kind;
+	}
+	abi[0] = 0;
+	len = knl_tsfs_meta_all(vol, &u, 0, &json, NULL);
+	if ( len > 0 && json != NULL
+	  && ( o1 = knl_json_find(json, len, "tessronos") ) >= 0 && json[o1] == '{'
+	  && ( o2 = knl_json_find(json + o1, len - o1, "exec") ) >= 0 && json[o1 + o2] == '{' ) {
+		knl_json_get_str(json + o1 + o2, len - o1 - o2, "abi", abi, sizeof(abi));
+	}
+	if ( json != NULL ) Kfree(json);
+	return ( knl_strcmp((CONST char *)abi, "tessronos-1") == 0 ) ? ELF_KIND_NATIVE : kind;
+}
+
+/* The last part of path, after its last '/' */
+LOCAL CONST char *path_base( CONST char *path )
+{
+	CONST char	*b = path;
+	INT		i;
+
+	for ( i = 0; path[i] != '\0'; i++ ) {
+		if ( path[i] == '/' ) b = &path[i + 1];
+	}
+	return b;
+}
 
 EXPORT ID ts_cre_prc( CONST char *path, CONST T_CPRC *pk_cprc )
 {
@@ -1168,7 +1463,8 @@ EXPORT ID ts_cre_prc( CONST char *path, CONST T_CPRC *pk_cprc )
 	img.uuid = NULL;
 	img.real = NULL;
 	img.recno = 0;
-	return cre_prc(&img, pk_cprc, NULL);
+	img.name = NULL;
+	return cre_prc(&img, pk_cprc, NULL, 0);
 }
 
 /* The pages of the start-up argument: as many as it takes, at most TS_SPN_ARG_MAX */
@@ -1186,7 +1482,7 @@ EXPORT ID ts_cre_prc( CONST char *path, CONST T_CPRC *pk_cprc )
  * cre_prc hands it to the control block.
  */
 LOCAL ER load_image( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, T_SPACE *sp, UD *p_entry, UD *p_brk,
-		       void **p_shared )
+		       void **p_shared, LXIMG *lx )
 {
 	ER	er;
 
@@ -1194,6 +1490,33 @@ LOCAL ER load_image( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, T_SPACE *sp, UD *
 	er = knl_space_create(sp);
 	if ( er < E_OK ) {
 		return er;
+	}
+
+	/*
+	 * A Linux program: its interpreter with it; its arguments go on its
+	 * stack (knl_lx_prc_setup). Its pages are read through a descriptor
+	 * of its file: of the path it was found by, or else of the program
+	 * object itself, opened by its UUID with the caller's right to read
+	 * it (objfs)
+	 */
+	if ( lx != NULL ) {
+		if ( IMG_FILE(img) != NULL ) {
+			er = knl_lx_load(IMG_FILE(img), -1, sp, lx);
+		} else if ( img->uuid != NULL ) {
+			INT	fd = knl_objfs_open_uuid(img->uuid, O_RDONLY, 0);
+
+			er = ( fd >= 0 ) ? knl_lx_load(NULL, fd, sp, lx) : (ER)fd;
+			if ( fd >= 0 ) (void)fs_close(fd);
+		} else {
+			er = E_NOSPT;
+		}
+		if ( er < E_OK ) {
+			knl_space_delete(sp);
+			return ( er > -128 ) ? ( ( er == EX_NOENT ) ? E_NOEXS : E_PAR ) : er;
+		}
+		*p_entry = lx->entry;
+		*p_brk = lx->brk;
+		return E_OK;
 	}
 	er = ( img->path != NULL ) ? knl_elf_load(img->path, sp, p_entry, p_brk)
 				   : knl_elf_load_rec(img->vol, ( img->real != NULL ) ? img->real : img->uuid, img->recno, sp,
@@ -1229,7 +1552,13 @@ LOCAL ER load_image( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, T_SPACE *sp, UD *
 
 LOCAL ER psx_child( T_PCB *p, T_PCB *parent, CONST T_SPAWN *sp );
 
-LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
+/*
+ * rsv > 0: into the number knl_prc_reserve set aside for a child of the
+ * caller's process, its control block taken as it is (its number, its
+ * generation, its flag, its place among the caller's children); on an
+ * error it is left as it was.
+ */
+LOCAL ID cre_prc_as( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp, ID rsv, BOOL lx )
 {
 	CONST char *path = img->path;
 	T_PCB	*p = NULL;
@@ -1243,6 +1572,10 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	ER	er;
 	ID	tid, npid = 0, nppid;
 	BOOL	room;
+	LXIMG	lxim;
+	T_PCB	rsv_was;
+	T_UMEM	*umem_left;
+	BOOL	lx_taken = FALSE;	/* the image's maps are the Linux process's (knl_lx_prc_setup) */
 
 	if ( pk_cprc == NULL ) {
 		return E_PAR;
@@ -1262,30 +1595,56 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 
 	/* no process could be made: not worth reading the program for */
 	prc_lock();
-	room = (BOOL)( prc_count < CNF_MAX_PRC );
+	room = (BOOL)( rsv > 0 || prc_count < CNF_MAX_PRC );
 	tk_unl_mtx(prc_mtxid);
 	if ( !room ) {
 		return E_LIMIT;
 	}
+	/*
+	 * A program the kernel starts for a person (TS_PRC_USER) acts as
+	 * the owner of the session the starting task works for
+	 * (knl_ses_work, the active one when it set none): with the
+	 * system's (the screens of the login and the lock) there is nobody
+	 * it could act for (design 8.7.8)
+	 */
+	if ( ts_get_pid() <= 0 && ( pk_cprc->prcatr & ( TS_PRC_USER | TS_PRC_SYSTEM ) ) == TS_PRC_USER
+	  && knl_ses_of(0) == OB_SES_SYSTEM ) {
+		return E_PAR;
+	}
 
 	knl_memset(&space, 0, sizeof(space));
-	er = load_image(img, pk_cprc, &space, &entry, &brk, &shared);
+	er = load_image(img, pk_cprc, &space, &entry, &brk, &shared, lx ? &lxim : NULL);
 	if ( er < E_OK ) {
 		return er;
 	}
 
 	prc_lock();
 
-	if ( prc_count >= CNF_MAX_PRC || ( npid = pid_new() ) <= 0 ) {
+	parent = cur_pcb();
+	if ( rsv > 0 ) {
+		p = pid_to_pcb(rsv);
+		if ( p == NULL || !p->rsv || parent == NULL || p->ppid != parent->pid ) {
+			p = NULL;
+			er = E_NOEXS;
+			goto err0;
+		}
+		if ( p->ending ) {
+			p = NULL;
+			er = E_DISWAI;		/* ended (killed) before its execve */
+			goto err0;
+		}
+		rsv_was = *p;
+		npid = rsv;
+	} else if ( prc_count >= CNF_MAX_PRC || ( npid = pid_new() ) <= 0 ) {
 		er = E_LIMIT;
 		goto err0;
+	} else {
+		p = (T_PCB *)Kmalloc(sizeof(T_PCB));
+		if ( p == NULL ) {
+			er = E_NOMEM;
+			goto err0;
+		}
 	}
-	p = (T_PCB *)Kmalloc(sizeof(T_PCB));
-	if ( p == NULL ) {
-		er = E_NOMEM;
-		goto err0;
-	}
-	parent = cur_pcb();
 
 	/*
 	 * A process starts another no higher than itself, and in the
@@ -1300,31 +1659,40 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 
 		if ( pk_cprc->pri < parent->basepri
 		  || ( !rt_ok && pk_cprc->pri <= CNF_RT_PRI_LAST ) ) {
-			Kfree(p);
+			if ( rsv <= 0 ) Kfree(p);
 			er = E_OACV;
 			goto err0;
 		}
 	}
 
-	knl_memset(p, 0, sizeof(T_PCB));
-	p->used    = TRUE;
-	p->state   = PS_RUNNING;
-	p->pid     = npid;
-	p->gen     = ++prc_gen;
-	p->ppid    = ( parent != NULL ) ? parent->pid : 0;
-	prc_by_pid[npid] = p;
-	QueInsert(&p->link, &prc_all);
-	prc_count++;
+	if ( rsv > 0 ) {
+		/* the number, generation, flag and place in the table it was given at vfork */
+		p->rsv = FALSE;
+		p->file[0] = 0;
+	} else {
+		knl_memset(p, 0, sizeof(T_PCB));
+		p->used    = TRUE;
+		p->state   = PS_RUNNING;
+		p->pid     = npid;
+		p->gen     = ++prc_gen;
+		(void)ts_get_mono(&p->start_at);
+		p->ppid    = ( parent != NULL ) ? parent->pid : 0;
+		prc_by_pid[npid] = p;
+		QueInsert(&p->link, &prc_all);
+		prc_count++;
+	}
 	p->maintsk = 0;
 	if ( ts_gen_uuid(&p->uuid) < E_OK ) {
 		knl_memset(&p->uuid, 0, sizeof(p->uuid));	/* no clock yet: not an object */
 	}
 
-	cflg.exinf = NULL;
-	cflg.flgatr = TA_TFIFO | TA_WMUL;
-	cflg.iflgptn = 0;
-	p->flgid = tk_cre_flg(&cflg);
-	if ( p->flgid <= 0 ) { er = (ER)p->flgid; goto err1; }
+	if ( rsv <= 0 ) {
+		cflg.exinf = NULL;
+		cflg.flgatr = TA_TFIFO | TA_WMUL;
+		cflg.iflgptn = 0;
+		p->flgid = tk_cre_flg(&cflg);
+		if ( p->flgid <= 0 ) { er = (ER)p->flgid; goto err1; }
+	}
 
 	/* the space is the process's from here, and goes with it, and so is the image it shares */
 	p->space = space;
@@ -1361,6 +1729,10 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	}
 	/* a restricted parent's child is as restricted from its first instruction */
 	p->sbx = ( parent != NULL ) ? __atomic_load_n(&parent->sbx, __ATOMIC_SEQ_CST) : 0;
+	/* shut out of the groups its starter armed (the calls of a group shut out end it, as ts_set_sbx without TS_SBX_REFUSE) */
+	if ( sbx_arm_groups != 0 && sbx_arm_tsk == tk_get_tid() ) {
+		p->sbx |= sbx_arm_groups;
+	}
 	/* the limits on its sockets are its parent's, as a Linux child's rlimits are */
 	if ( parent != NULL ) {
 		p->so_cur = parent->so_cur;
@@ -1377,7 +1749,7 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	 * stack of this level 3 task into the process's own space; it is
 	 * held only across the call, under this mutex.
 	 */
-	stksz = ( pk_cprc->stksz > 0 ) ? (UD)pk_cprc->stksz : PRC_DEFAULT_STKSZ;
+	stksz = ( pk_cprc->stksz > 0 ) ? (UD)pk_cprc->stksz : lx ? LX_MAIN_STKSZ : PRC_DEFAULT_STKSZ;
 	/*
 	 * CNF_PRC_PRI when the caller does not choose: in the time-shared
 	 * band, beside the desktop, so that it takes turns with it (design
@@ -1388,7 +1760,7 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	if ( pri > CNF_MAX_TSKPRI ) pri = CNF_MAX_TSKPRI;
 
 	/* a program may compute in floating point: its registers go with it */
-	ctsk.exinf   = p;
+	ctsk.exinf   = lx ? NULL : p;	/* a Linux program is handed nothing in its registers */
 	ctsk.tskatr  = TA_HLNG | TA_RNG3 | TA_FPU;
 	ctsk.task    = (FP)(UBINT)p->entry;
 	ctsk.itskpri = pri;
@@ -1404,13 +1776,15 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	if ( tid <= 0 ) { er = (ER)tid; goto err2; }
 	p->maintsk = tid;
 	p->basepri = pri;
+	/* a child at its parent's base keeps its parent's nice value, as Linux's does */
+	p->nice = ( parent != NULL && pri == parent->basepri ) ? parent->nice : knl_prc_pri_nice(pri);
 	knl_tsk_set_owner(tid, p->pid);
 
 	/* the task runs in the process space, not in the system process */
 	er = knl_tsk_set_space(tid, p->space.ttbr0);
 	if ( er < E_OK ) goto err3;
 
-	p->memsz = p->brk - USER_TEXT_VA + stksz;
+	p->memsz = ( p->brk > USER_TEXT_VA ? p->brk - USER_TEXT_VA : p->brk ) + stksz;
 
 	/*
 	 * It acts as its parent did (design 18.10) -- one the kernel
@@ -1422,8 +1796,13 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	 */
 	npid = p->pid;
 	nppid = p->ppid;
-	knl_ob_prc_start(npid, nppid, (BOOL)( parent == NULL && !p->sys
-					     && ( pk_cprc->prcatr & TS_PRC_USER ) != 0 ));
+	/* the session it was to join may have begun to end since it was looked at: it is not made then */
+	er = knl_ob_prc_start(npid, nppid, (BOOL)( parent == NULL && !p->sys
+						  && ( pk_cprc->prcatr & TS_PRC_USER ) != 0 ));
+	if ( er < E_OK ) {
+		knl_ob_prc_gone(npid);
+		goto err3;
+	}
 
 	/* its group, session and signals, and the descriptors it is given, before it runs */
 	er = psx_child(p, parent, sp);
@@ -1432,12 +1811,35 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 		goto err3;
 	}
 
+	/* a Linux program: its descriptors and the stack it starts with, as Linux's */
+	if ( lx ) {
+		UD	usp = 0;
+
+		er = knl_lx_prc_setup(npid, &p->space, knl_tsk_ustack_top(tid), &usp,
+				      pk_cprc->arg, pk_cprc->argsz, p->inh, p->ninh, &lxim);
+		if ( er >= E_OK ) {
+			lx_taken = TRUE;
+			er = knl_tsk_set_ustart(tid, usp);
+		}
+		if ( er >= E_OK ) {
+			er = knl_tsk_set_lx(tid, TRUE);
+		}
+		if ( er < E_OK ) {
+			knl_lx_prc_end(npid);
+			knl_ob_prc_gone(npid);
+			goto err3;
+		}
+	}
+
 	er = tk_sta_tsk(tid, 0);
 	if ( er < E_OK ) {
 		knl_ob_prc_gone(npid);
 		goto err3;
 	}
 	tk_unl_mtx(prc_mtxid);
+	if ( rsv <= 0 ) {
+		knl_obprc_born(npid);	/* told to the watchers of proc, out of the table's lock */
+	}
 
 	return npid;
 
@@ -1452,11 +1854,22 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 	p->img = NULL;
     err1:
 	npid = ( p->inh != NULL ) ? p->pid : 0;
-	prc_free(p);
+	if ( rsv > 0 ) {
+		/* the number set aside again, as vfork left it */
+		if ( p->inh != NULL ) Kfree(p->inh);
+		umem_left = p->umem;
+		*p = rsv_was;
+		if ( umem_left != NULL ) knl_umem_free(&umem_left);
+	} else {
+		prc_free(p);
+	}
     err0:
 	tk_unl_mtx(prc_mtxid);
 	knl_space_delete(&space);	/* a space not handed to a process */
 	knl_elf_img_put(shared);	/* and the image it shared */
+	if ( lx && !lx_taken ) {
+		knl_lx_img_drop(&lxim);	/* the files its pages were to be read from */
+	}
 	if ( sp != NULL && npid > 0 ) {
 		knl_fs_prc_end(npid);		/* what it was given, never to be used */
 	}
@@ -1465,19 +1878,83 @@ LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
 }
 
 /*
+ * A process of the program of img. Which loader it takes is the
+ * program's to say (prog_kind); the caller's start-up argument is in
+ * the form TS_SPN_LINUX says (T_LXARG, or the POSIX layer's). When the
+ * two differ, the argument and the descriptors are put in the
+ * program's form first (knl_lx_spn_to_lx, knl_lx_spn_to_psx), so that
+ * a TessronOS program starting a Linux one, or a Linux one starting a
+ * TessronOS one, needs to know nothing of the other's form.
+ */
+LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp, ID rsv )
+{
+	BOOL	lxarg = (BOOL)( sp != NULL && ( sp->flags & TS_SPN_LINUX ) != 0 );
+	BOOL	lx;
+	INT	kind;
+	LXSPN	*cv;
+	T_SPAWN	spc;
+	T_CPRC	cc;
+	CONST LXEXEC *was;
+	ID	pid;
+	ER	er;
+
+	if ( pk_cprc == NULL ) {
+		return E_PAR;
+	}
+	kind = prog_kind(img);
+	lx = ( kind == ELF_KIND_NONE ) ? lxarg : (BOOL)( kind == ELF_KIND_LINUX );
+	if ( lx == lxarg ) {
+		return cre_prc_as(img, pk_cprc, sp, rsv, lx);
+	}
+	cv = (LXSPN *)Kmalloc(sizeof(LXSPN));
+	if ( cv == NULL ) {
+		return E_NOMEM;
+	}
+	was = knl_lx_exec_of();
+	er = lx ? knl_lx_spn_to_lx(sp, pk_cprc->arg, pk_cprc->argsz,
+					    ( IMG_FILE(img) != NULL ) ? path_base(IMG_FILE(img)) : "", cv)
+		: knl_lx_spn_to_psx(sp, pk_cprc->arg, pk_cprc->argsz, was, cv);
+	if ( er < E_OK ) {
+		Kfree(cv);
+		return er;
+	}
+	if ( sp != NULL ) {
+		spc = *sp;
+	} else {
+		knl_memset(&spc, 0, sizeof(spc));
+	}
+	spc.arg = cv->arg;
+	spc.argsz = cv->argsz;
+	spc.nfd = cv->nfd;
+	spc.fds = cv->fds;
+	spc.flags = lx ? ( spc.flags | TS_SPN_LINUX ) : ( spc.flags & ~TS_SPN_LINUX );
+	cc = *pk_cprc;
+	cc.arg = cv->arg;
+	cc.argsz = cv->argsz;
+	if ( lx ) {
+		knl_lx_exec_by(&cv->ex);	/* the numbers, the working directory, the terminal */
+	}
+	pid = cre_prc_as(img, &cc, &spc, rsv, lx);
+	knl_lx_exec_by(was);
+	knl_lx_spn_done(cv);
+	Kfree(cv);
+	return pid;
+}
+
+/*
  * Start a program held in a real object (design 9.5, 9.6). The metadata
  * says which record holds the image. On the FAT store that record is a
  * file, and the loader is given its path; on the native store the loader
  * reads the record itself.
  */
-LOCAL ID cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp );
+LOCAL ID cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp, CONST char *name );
 
 EXPORT ID ts_cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc )
 {
-	return cre_prc_obj(vol, uuid, pk_cprc, NULL);
+	return cre_prc_obj(vol, uuid, pk_cprc, NULL, NULL);
 }
 
-LOCAL ID cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp )
+LOCAL ID cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp, CONST char *name )
 {
 	PRCIMG	img;
 	TS_UUID	real;
@@ -1513,11 +1990,12 @@ LOCAL ID cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc, CONST 
 	img.uuid = uuid;
 	img.real = &real;
 	img.recno = recno;
+	img.name = name;
 	if ( er < E_OK && er != E_NOSPT ) {
 		Kfree(path);
 		return er;
 	}
-	pid = cre_prc(&img, pk_cprc, sp);
+	pid = cre_prc(&img, pk_cprc, sp, 0);
 	Kfree(path);
 
 	return pid;
@@ -1526,6 +2004,7 @@ LOCAL ID cre_prc_obj( ID vol, CONST TS_UUID *uuid, CONST T_CPRC *pk_cprc, CONST 
 /* ---------------------------------------------------------------- exit */
 
 LOCAL ER snd_msg_as( ID pid, CONST T_TSMSG *msg, TMO tmout, ID from );
+EXPORT UW knl_prc_stuck_wait( ID pid, ID *p_wid );
 
 /*
  * p is to end with code; the code first given stays. TRUE when the
@@ -1550,6 +2029,33 @@ LOCAL BOOL prc_mark( T_PCB *p, INT code )
 	}
 	p->finishing = TRUE;
 	return TRUE;
+}
+
+/*
+ * A process marked to end and left to the last of its tasks inside a
+ * call: the tasks that sleep in a wait are woken to see it -- the waits
+ * of the file layer (knl_fs_wait, which looks at knl_psx_intr) and a
+ * Linux process's threads in knl_lx_nap, and the waits of the other
+ * layers that only wait for something to happen (tsk_cut_wait) --, so
+ * that they come out and one of them finishes it, as Linux's exit_group
+ * sends SIGKILL to every thread and wakes its interruptible sleeps. A
+ * wait for a lock is not cut: its holder comes out first. Called
+ * without the lock.
+ */
+LOCAL void prc_rouse( ID pid )
+{
+	ID	tids[TS_PRC_TSK_MAX];
+	INT	n, i;
+
+	knl_fs_wake_prc(pid);
+	knl_lx_prc_rouse(pid);
+	/* the waits of the other layers' calls that only wait for something to happen (tsk_cut_wait) */
+	prc_lock();
+	n = knl_own_list(TK_OWN_TSK, pid, tids, TS_PRC_TSK_MAX);
+	tk_unl_mtx(prc_mtxid);
+	for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
+		(void)tsk_cut_wait(tids[i]);
+	}
 }
 
 /*
@@ -1583,7 +2089,7 @@ LOCAL void prc_finish( T_PCB *p )
 		if ( tids[i] == self ) {
 			continue;
 		}
-		tsk_stop(tids[i]);
+		(void)tsk_halt(tids[i], HALT_CALL);
 		if ( tk_del_tsk(tids[i]) >= E_OK && tids[i] == p->maintsk ) {
 			p->maintsk = 0;
 		}
@@ -1595,7 +2101,7 @@ LOCAL void prc_finish( T_PCB *p )
 	/* the calls its sandbox turned away, said once as it ends */
 	if ( ref[0] != 0 ) {
 		file[TS_FLT_FILE - 1] = 0;
-		tm_printf((UB *)"TessronOS: pid %d \"%s\" ended with %d calls refused by its sandbox"
+		DLOG(SYS, (UB *)"TessronOS: pid %d \"%s\" ended with %d calls refused by its sandbox"
 			  " (obj %d, net %d, dev %d, gpu %d, proc %d, win %d, sys %d)\n",
 			  pid, file, (INT)ref[0], (INT)ref[1], (INT)ref[2], (INT)ref[3], (INT)ref[4],
 			  (INT)ref[5], (INT)ref[6], (INT)ref[7]);
@@ -1615,6 +2121,7 @@ LOCAL void prc_finish( T_PCB *p )
 	prc_lock();
 	tk_set_flg(p->flgid, PRC_FLG_EXIT);
 	p->told = TRUE;
+	p->telling = TRUE;
 	p->told_at = 0;
 	(void)ts_get_mono(&p->told_at);
 	{
@@ -1625,9 +2132,24 @@ LOCAL void prc_finish( T_PCB *p )
 		}
 	}
 	tk_unl_mtx(prc_mtxid);
+	knl_obprc_told(pid);		/* off proc's list: told to its watchers */
+	knl_lx_pid_told(pid);		/* and to Linux's pidfds of it */
 	if ( ppid > 0 ) {
 		(void)knl_psx_kill(ppid, TS_SIGCHLD);
 	}
+
+	/* the telling over: from here a collector or prc_reaper may release it */
+	prc_lock();
+	p->telling = FALSE;
+	tk_set_flg(p->flgid, PRC_FLG_TOLD);
+	{
+		T_PCB	*pp = pid_to_pcb(ppid);
+
+		if ( pp != NULL && pp->used && pp->flgid > 0 ) {
+			tk_set_flg(pp->flgid, PRC_FLG_CHILD);	/* a ts_wai_psx that saw it telling looks again */
+		}
+	}
+	tk_unl_mtx(prc_mtxid);
 	if ( prc_reaper_tid > 0 ) {
 		(void)tk_wup_tsk(prc_reaper_tid);	/* what it held given back without waiting for its collector */
 	}
@@ -1653,9 +2175,13 @@ EXPORT void ts_ext_prc( INT exitcd )
 
 	if ( fin ) {
 		prc_finish(p);
+	} else if ( p != NULL ) {
+		prc_rouse(p->pid);		/* its tasks in a wait come out, and the last one finishes it */
 	}
 	tk_ext_tsk();			/* no return */
 }
+
+LOCAL TCB *prc_task( T_PCB *p );
 
 #ifdef USE_KTEST
 EXPORT UW	knl_prc_ter_inside = 0;		/* ts_ter_prc that found the process inside a call */
@@ -1669,11 +2195,18 @@ EXPORT UW	knl_prc_ter_inside = 0;		/* ts_ter_prc that found the process inside a
  * lock of theirs taken, or memory the call took never given back. The process is then only marked; its tasks look between the
  * pieces of a long call and the slices of a wait whether it is to end,
  * come out, and the last one out finishes it (knl_prc_call_leave).
- * Called by a task of the process itself, it does not come back.
+ * Called by a task of the process itself, it does not come back --
+ * unless that task is inside such a call itself (a write to a pipe
+ * with no reader sending its own process SIGPIPE): it is counted as
+ * inside, so ending it here would leave the count up and nobody to
+ * finish the process. It returns, and the task ends as it comes out
+ * of the call, as a Linux task meets a fatal signal on its way back
+ * from the kernel.
  */
 EXPORT ER ts_ter_prc( ID pid, INT abortcd )
 {
 	T_PCB	*p;
+	TCB	*me;
 	BOOL	fin = FALSE, mine = FALSE;
 	ER	er = E_OK;
 
@@ -1695,11 +2228,15 @@ EXPORT ER ts_ter_prc( ID pid, INT abortcd )
 	}
 
 	tk_unl_mtx(prc_mtxid);
+	if ( er == E_OK && !fin ) {
+		prc_rouse(pid);
+	}
 
 	if ( fin ) {
 		prc_finish(p);
 	}
-	if ( mine ) {
+	me = mine ? prc_task(p) : NULL;
+	if ( mine && ( me == NULL || me->svcin == 0 ) ) {
 		tk_ext_tsk();		/* no return */
 	}
 	return er;
@@ -1818,8 +2355,13 @@ EXPORT ER knl_prc_call_enter( void )
 	}
 	t->svcin++;
 	(void)__atomic_add_fetch(&p->incall, 1, __ATOMIC_SEQ_CST);
-	if ( !ENDING(p) ) {
+	if ( !ENDING(p) && !ZAPPED(p, t->tskid) ) {
 		return E_OK;
+	}
+	if ( !ENDING(p) ) {
+		t->svcin--;
+		(void)__atomic_sub_fetch(&p->incall, 1, __ATOMIC_SEQ_CST);
+		return E_DISWAI;		/* it goes as it comes out (exec_alone) */
 	}
 	t->svcin--;
 	if ( __atomic_sub_fetch(&p->incall, 1, __ATOMIC_SEQ_CST) == 0 ) {
@@ -1874,7 +2416,7 @@ EXPORT void knl_prc_call_leave( BOOL entered )
 	} else {
 		lent = INDMA(p);
 	}
-	if ( !p->kfault && !ENDING(p) && !( lent == 0 && knl_umem_held(p->umem) ) ) {
+	if ( !p->kfault && !ENDING(p) && !ZAPPED(p, t->tskid) && !( lent == 0 && knl_umem_held(p->umem) ) ) {
 		return;
 	}
 
@@ -1910,9 +2452,31 @@ EXPORT void knl_prc_call_leave( BOOL entered )
 				__atomic_store_n(&p->ending, TRUE, __ATOMIC_SEQ_CST);
 			}
 		}
-		if ( p->ending ) {
+		if ( p->ending && p->killed ) {
+			/*
+			 * Ended by force: the last of its tasks to come out of a
+			 * call of any class finishes it. This one counts as out.
+			 */
+			end = TRUE;
+			if ( t->svcin > 0 ) {
+				(void)__atomic_sub_fetch(&p->incall, t->svcin, __ATOMIC_SEQ_CST);
+				t->svcin = 0;
+			}
+			t->svcdepth = 0;
+			fin = !others_inside(p, t->tskid) && prc_mark(p, p->exitcd);
+			if ( fin && p->stuck > 0 ) {
+				DLOG(SYS, (UB*)"TessronOS: pid %d: the last task inside a call came out\n", p->pid);
+			}
+		} else if ( p->ending ) {
 			end = TRUE;
 			fin = prc_mark(p, p->exitcd);	/* marked: only who finishes it is decided */
+		} else if ( ZAPPED(p, t->tskid) ) {
+			end = TRUE;			/* exec_alone deletes it */
+			if ( t->svcin > 0 ) {
+				(void)__atomic_sub_fetch(&p->incall, t->svcin, __ATOMIC_SEQ_CST);
+				t->svcin = 0;
+			}
+			t->svcdepth = 0;
 		}
 	}
 	tk_unl_mtx(prc_mtxid);
@@ -1930,6 +2494,8 @@ EXPORT void knl_prc_call_leave( BOOL entered )
 	if ( end ) {
 		if ( fin ) {
 			prc_finish(p);
+		} else if ( fault ) {
+			prc_rouse(pid);		/* marked here: its other tasks in a wait come out */
 		}
 		tk_ext_tsk();			/* no return */
 	}
@@ -1952,7 +2518,7 @@ EXPORT BOOL knl_prc_kfault( UD ttbr0, ID tskid, UBINT va, UD esr, UD elr, UD lr 
 	T_PCB	*p;
 	TCB	*t = knl_tsk_tcb(tskid);
 
-	if ( va < USER_TEXT_VA || va >= USER_STACK_TOP ) {
+	if ( va < USER_LOW_VA || va >= USER_STACK_TOP ) {
 		return FALSE;
 	}
 	p = ttbr0_to_pcb(ttbr0);
@@ -2020,9 +2586,10 @@ EXPORT BOOL knl_prc_ufault( UBINT va, UD esr )
 	T_PCB	*p;
 	UD	ent;
 	UINT	acc;
+	INT	k = 0;
 	BOOL	ok = FALSE;
 
-	if ( knl_ufault_unfixable(esr) || va < USER_TEXT_VA || va >= USER_STACK_TOP ) {
+	if ( knl_ufault_unfixable(esr) || va < USER_LOW_VA || va >= USER_STACK_TOP ) {
 		return FALSE;
 	}
 	if ( knl_ufault_is_exec(esr) ) {
@@ -2036,14 +2603,20 @@ EXPORT BOOL knl_prc_ufault( UBINT va, UD esr )
 	p = cur_pcb();
 	if ( p != NULL && p->space.l0_pa != 0 ) {
 		ent = knl_pt_entry(p->space.l0_pa, va & ~(UBINT)( PAGE_SIZE - 1 ));
-		if ( ent != 0 && PTE_USER_R(ent)
+		if ( acc == UM_ACC_WRITE && ( ent & PTE_SW_COWW ) != 0 ) {
+			ok = knl_space_cow(&p->space, va);	/* shared since fork: copied first (design 5.10.6) */
+			k = 0;
+		} else if ( ent != 0 && PTE_USER_R(ent)
 		  && ( acc != UM_ACC_WRITE || PTE_USER_W(ent) )
 		  && ( acc != UM_ACC_EXEC || PTE_USER_X(ent) ) ) {
 			knl_tlb_flush_va(va);
 			ok = TRUE;
+			k = 1;
 		} else {
 			ok = knl_umem_fault(p->umem, &p->space, va, acc);
+			k = 2;
 		}
+		if ( ok ) p->nflt[k]++;		/* under prc_lock */
 	}
 	tk_unl_mtx(prc_mtxid);
 
@@ -2061,7 +2634,7 @@ EXPORT ER ts_def_flt( void (*f)( T_TSFLT *flt ) )
 	UBINT	va = (UBINT)f;
 	ER	er = E_OK;
 
-	if ( f != NULL && ( va < USER_TEXT_VA || va >= USER_STACK_TOP || ( va & UFLT_PC_MASK ) != 0 ) ) {
+	if ( f != NULL && ( va < USER_LOW_VA || va >= USER_STACK_TOP || ( va & UFLT_PC_MASK ) != 0 ) ) {
 		return E_PAR;
 	}
 	prc_lock();
@@ -2136,7 +2709,7 @@ EXPORT BOOL knl_prc_flt_give( void *frame, UD esr, UD far )
 	 * few of each process only.
 	 */
 	if ( tell ) {
-		tm_printf((UB*)"TessronOS: pid %d task %d: fault handed to the program, syndrome %lx"
+		DLOG(SYS, (UB*)"TessronOS: pid %d task %d: fault handed to the program, syndrome %lx"
 			  " address %lx pc %lx sp %lx\n",
 			  pid, tk_get_tid(), esr, far, (UD)c.pc, (UD)c.sp);
 	}
@@ -2156,14 +2729,36 @@ EXPORT ER knl_prc_flt_return( void *frame, CONST T_TSFLT *uflt )
 		return E_MACV;
 	}
 	knl_ua_get(&c, uflt, sizeof(c));
-	if ( c.pc < USER_TEXT_VA || c.pc >= USER_STACK_TOP || ( c.pc & UFLT_PC_MASK ) != 0
-	  || c.sp < USER_TEXT_VA || c.sp > USER_STACK_TOP || ( c.sp & UFLT_SP_MASK ) != 0 ) {
+	if ( c.pc < USER_LOW_VA || c.pc >= USER_STACK_TOP || ( c.pc & UFLT_PC_MASK ) != 0
+	  || c.sp < USER_LOW_VA || c.sp > USER_STACK_TOP || ( c.sp & UFLT_SP_MASK ) != 0 ) {
 		return E_PAR;
 	}
 	knl_uflt_to_frame(f, &c);
 	knl_uflt_load_fp(&c);
 
 	return E_OK;
+}
+
+/*
+ * The faults of process pid's tasks put right by knl_prc_ufault, by
+ * kind (T_PCB.nflt). For measuring what a program costs.
+ */
+EXPORT ER knl_prc_faults( ID pid, UD out[3] )
+{
+	T_PCB	*p;
+	ER	er = E_NOEXS;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->used ) {
+		out[0] = p->nflt[0];
+		out[1] = p->nflt[1];
+		out[2] = p->nflt[2];
+		er = E_OK;
+	}
+	tk_unl_mtx(prc_mtxid);
+
+	return er;
 }
 
 /*
@@ -2267,7 +2862,7 @@ EXPORT BOOL knl_prc_ending( void )
 {
 	T_PCB	*p = cur_pcb();		/* the caller's own: it stays while the caller runs */
 
-	return (BOOL)( p != NULL && ENDING(p) );
+	return (BOOL)( p != NULL && ( ENDING(p) || ZAPPED(p, tk_get_tid()) ) );
 }
 
 /*
@@ -2302,7 +2897,7 @@ LOCAL void flt_code( UD ttbr0, T_PRCFLT *f )
 	for ( i = 0; i < TS_FLT_CODE / 4; i++ ) {
 		w = va + (UBINT)i * 4;
 		code[i] = 0;
-		if ( w < USER_TEXT_VA || w + 4 > USER_STACK_TOP
+		if ( w < USER_LOW_VA || w + 4 > USER_STACK_TOP
 		  || knl_pt_lookup(l0, w & PAGE_MASK) == ~(UD)0
 		  || knl_pt_lookup(l0, ( w + 3 ) & PAGE_MASK) == ~(UD)0 ) {
 			continue;
@@ -2502,6 +3097,42 @@ EXPORT ER knl_prc_set_role( ID pid, CONST UB *role, INT len )
 	return er;
 }
 
+EXPORT INT knl_prc_role( ID pid, UB *buf, INT max )
+{
+	T_PCB	*p;
+	INT	n = E_NOEXS;
+
+	if ( buf == NULL || max <= 0 ) {
+		return E_PAR;
+	}
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->used ) {
+		for ( n = 0; n < TS_PRC_ROLE && p->role[n] != 0; n++ ) ;
+		n = (INT)knl_utf8_fit(p->role, (SZ)n, (SZ)( max - 1 ));	/* never half a character */
+		knl_memcpy(buf, p->role, n);
+		buf[n] = 0;
+	}
+	tk_unl_mtx(prc_mtxid);
+	return n;
+}
+
+/* The space walked under the table's lock, which keeps it while it is read */
+EXPORT INT knl_prc_runs( ID pid, UBINT *s, UBINT *e, UINT *prot, INT max, UBINT *p_brk )
+{
+	T_PCB	*p;
+	INT	n = E_NOEXS;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->used && p->space.l0_pa != 0 ) {
+		n = knl_umem_runs(&p->space, USER_LOW_VA, USER_STACK_TOP, s, e, prot, max);
+		if ( p_brk != NULL ) *p_brk = (UBINT)p->brk;
+	}
+	tk_unl_mtx(prc_mtxid);
+	return n;
+}
+
 /*
  * The file a process was started from, read without the table's lock
  * and without allocating: for what is said as the system stops
@@ -2553,7 +3184,7 @@ EXPORT ER knl_prc_force_end( ID pid )
 	if ( er < E_OK ) {
 		return er;
 	}
-	tm_printf((UB*)"TessronOS: pid %d ended from the keyboard (Shift+Pause)\n", pid);
+	DLOG(SYS, (UB*)"TessronOS: pid %d ended from the keyboard (Shift+Pause)\n", pid);
 
 	return ts_ter_prc(pid, TS_ABORT_TERM);
 }
@@ -2575,32 +3206,17 @@ LOCAL BOOL prc_done( ID pid, UW gen )
 	return done;
 }
 
-/*
- * The waits of a process's tasks that only wait for something to
- * happen -- an event flag, a message buffer, a mailbox, a sleep or a
- * delay -- cut (tk_rel_wai): the call they are in sees E_RLWAI and
- * comes out. A wait for a semaphore or a mutex is left: some of the
- * kernel's layers keep their locks in semaphores and go on as if they
- * had the lock when the wait ends, so cutting it would let two into
- * what the lock guards. Answers how many were cut.
- */
-#define TTW_CUT	( TTW_SLP | TTW_DLY | TTW_FLG | TTW_MBX | TTW_SMBF | TTW_RMBF )
-
+/* The waits of a process's tasks that only wait for something to happen, cut (tsk_cut_wait): how many were */
 LOCAL INT prc_cut_waits( ID pid )
 {
 	ID	tids[TS_PRC_TSK_MAX];
-	T_RTSK	r;
 	INT	n, i, cut = 0;
 
 	prc_lock();
 	n = knl_own_list(TK_OWN_TSK, pid, tids, TS_PRC_TSK_MAX);
 	tk_unl_mtx(prc_mtxid);
 	for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
-		if ( tk_ref_tsk(tids[i], &r) < E_OK || ( r.tskstat & TTS_WAI ) == 0 ) {
-			continue;
-		}
-		if ( ( r.tskwait & TTW_CUT ) != 0 && ( r.tskwait & ~TTW_CUT ) == 0
-		  && tk_rel_wai(tids[i]) >= E_OK ) {
+		if ( tsk_cut_wait(tids[i]) ) {
 			cut++;
 		}
 	}
@@ -2608,16 +3224,41 @@ LOCAL INT prc_cut_waits( ID pid )
 }
 
 /*
+ * Whether a task of p other than self is inside a call of any class,
+ * not dormant. Called with the lock held.
+ */
+LOCAL BOOL others_inside( T_PCB *p, ID self )
+{
+	ID	tids[TS_PRC_TSK_MAX];
+	T_RTSK	r;
+	INT	n, i;
+
+	n = knl_own_list(TK_OWN_TSK, p->pid, tids, TS_PRC_TSK_MAX);
+	for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
+		TCB	*t = knl_tsk_tcb(tids[i]);
+
+		if ( tids[i] == self || t == NULL || tk_ref_tsk(tids[i], &r) < E_OK || r.tskstat == TTS_DMT ) {
+			continue;
+		}
+		if ( tsk_inside(t, HALT_USER) ) {
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/*
  * End a process that did not end when it was asked to (design 5.5.4).
  * First as ts_ter_prc would, then its waits that are not for a lock are
  * cut and it is given PRC_KILL_WAIT to come out of its calls by itself.
- * Whatever has not come out by then is stopped where it stands: its
- * tasks are made dormant inside the call (a mutex they hold is let go
- * by the core as they are), what it has open is closed, and its end is
- * told as any end is. The pages of one stopped inside a call are not
- * given back (keep_space). What the mutexes it held guard may be left
- * half changed; that is the price of this step, which is why it is
- * taken only when asked for a second time.
+ * What has not ended by then is ended as a process's task may be ended:
+ * the tasks in the program are stopped there, and a task inside a call
+ * of any class is not stopped -- it holds the kernel's locks, and what
+ * they guard would be left half changed. Such a task ends as it comes
+ * out of its call, and the last of them to come out finishes the
+ * process (knl_prc_call_leave). One that never comes out stays,
+ * counted (stuck) and said; the process is then left ending.
+ * E_BUSY when some were still inside.
  */
 EXPORT ER knl_prc_kill( ID pid )
 {
@@ -2635,7 +3276,7 @@ EXPORT ER knl_prc_kill( ID pid )
 	} else if ( p->sys || pid == prc_init_pid ) {
 		er = E_OACV;
 	} else if ( p->killed ) {
-		er = E_OBJ;			/* done once: only collecting it is left */
+		er = E_OBJ;			/* done once: only its calls' coming out is left */
 	} else {
 		gen = p->gen;
 		fin = prc_mark(p, TS_ABORT_TERM);
@@ -2648,7 +3289,7 @@ EXPORT ER knl_prc_kill( ID pid )
 		prc_finish(p);			/* it was in no call after all */
 		return E_OK;
 	}
-	tm_printf((UB*)"TessronOS: pid %d is ended by force: the waits of its tasks are cut\n", pid);
+	DLOG(SYS, (UB*)"TessronOS: pid %d is ended by force: the waits of its tasks are cut\n", pid);
 
 	for ( k = 0; k < PRC_KILL_WAIT / PRC_KILL_STEP; k++ ) {
 		if ( prc_done(pid, gen) ) {
@@ -2663,44 +3304,52 @@ EXPORT ER knl_prc_kill( ID pid )
 		return E_OK;
 	}
 
-	/* stopped where they stand */
+	/* those in the program stopped there; those inside a call left to come out */
 	prc_lock();
 	p = pid_to_pcb(pid);
 	if ( p == NULL || p->gen != gen ) {
 		tk_unl_mtx(prc_mtxid);
 		return E_OK;
 	}
+	p->killed = TRUE;			/* from here every call that comes out ends its task */
 	n = knl_own_list(TK_OWN_TSK, pid, tids, TS_PRC_TSK_MAX);
 	for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
 		TCB	*t = knl_tsk_tcb(tids[i]);
 
-		/* looked at before it stops: the core lets its mutexes go as it does */
-		if ( t != NULL && t->owner == pid ) {
-			if ( t->svcin > 0 || t->svcdepth > 0 ) {
-				inside++;
-			}
-			if ( t->mtxlist != NULL ) {
+		if ( !tsk_halt(tids[i], HALT_USER) ) {
+			inside++;
+			if ( t != NULL && t->mtxlist != NULL ) {
 				held++;
 			}
 		}
-		tsk_stop(tids[i]);
-		if ( t != NULL && t->owner == pid ) {
-			t->svcin = 0;
-			t->svcdepth = 0;
-		}
 	}
-	__atomic_store_n(&p->incall, 0, __ATOMIC_SEQ_CST);
-	p->killed = TRUE;
-	if ( inside > 0 ) {
-		p->keep_space = TRUE;
+	p->stuck = inside;
+	if ( inside == 0 && !p->finishing ) {
+		p->finishing = TRUE;
+		fin = TRUE;
 	}
-	p->finishing = TRUE;
 	tk_unl_mtx(prc_mtxid);
 
-	tm_printf((UB*)"TessronOS: pid %d: %d wait(s) cut, %d task(s) stopped inside a call, "
-		  "%d of them holding a mutex\n", pid, cut, inside, held);
-	prc_finish(p);
+	if ( inside > 0 ) {
+		ID	wid = 0;
+		UW	w = knl_prc_stuck_wait(pid, &wid);
 
+		prc_lock();
+		if ( pid_to_pcb(pid) == p && p->gen == gen ) {
+			p->stuck_wait = w;
+			p->stuck_wid = wid;
+		}
+		tk_unl_mtx(prc_mtxid);
+		DLOG(SYS, (UB*)"TessronOS: pid %d: %d wait(s) cut, %d task(s) still inside a call "
+			  "(%d holding a mutex, wait %x on %d): not stopped there, they end as they come out\n",
+			  pid, cut, inside, held, w, wid);
+		(void)prc_cut_waits(pid);
+		return E_BUSY;
+	}
+	DLOG(SYS, (UB*)"TessronOS: pid %d: %d wait(s) cut, its tasks stopped in the program\n", pid, cut);
+	if ( fin ) {
+		prc_finish(p);
+	}
 	return E_OK;
 }
 
@@ -2753,10 +3402,46 @@ EXPORT ER knl_prc_info( ID pid, T_PRCINFO *pi )
 			cyc += t->runcyc;
 		}
 	}
+	pi->pgid = p->pgid;
+	pi->sid = p->sid;
+	pi->ctty = p->ctty;
+	pi->stopped = p->stopped;
+	pi->start_ms = p->start_at / 1000000ULL;
 	tk_unl_mtx(prc_mtxid);
 	pi->cpu_ms = cyc_ms(cyc);
 
 	return E_OK;
+}
+
+/*
+ * What holds a process left ending (design 5.5.4): the wait (TTW_*) of
+ * the first of its tasks still inside a call that waits, and the
+ * object it waits for in *p_wid; 0 when those inside are running, or
+ * none is inside. Shown in the list of 強制終了 for the person to see
+ * what the process stays for.
+ */
+EXPORT UW knl_prc_stuck_wait( ID pid, ID *p_wid )
+{
+	ID	tids[TS_PRC_TSK_MAX];
+	T_RTSK	r;
+	INT	n, i;
+	UW	w = 0;
+
+	if ( p_wid != NULL ) *p_wid = 0;
+	prc_lock();
+	n = knl_own_list(TK_OWN_TSK, pid, tids, TS_PRC_TSK_MAX);
+	for ( i = 0; i < n && i < TS_PRC_TSK_MAX && w == 0; i++ ) {
+		TCB	*t = knl_tsk_tcb(tids[i]);
+
+		if ( t == NULL || !tsk_inside(t, HALT_USER) || tk_ref_tsk(tids[i], &r) < E_OK
+		  || ( r.tskstat & TTS_WAI ) == 0 ) {
+			continue;
+		}
+		w = r.tskwait;
+		if ( p_wid != NULL ) *p_wid = r.wid;
+	}
+	tk_unl_mtx(prc_mtxid);
+	return w;
 }
 
 /*
@@ -2794,7 +3479,7 @@ EXPORT ID knl_start_init( CONST char *path )
 		prc_lock();
 		prc_init_pid = pid;
 		tk_unl_mtx(prc_mtxid);
-		tm_printf((UB*)"TessronOS: init started as pid %d from %s\n", pid, path);
+		DLOG(SYS, (UB*)"TessronOS: init started as pid %d from %s\n", pid, path);
 	}
 
 	return pid;
@@ -2835,6 +3520,29 @@ EXPORT ER ts_snd_msg( ID pid, CONST T_TSMSG *msg, TMO tmout )
 	return snd_msg_as(pid, msg, tmout, from);
 }
 
+/*
+ * A wait for a message queue's semaphore, marked as one that only waits
+ * for something to happen (msg_wsem), so that a process marked to end
+ * has it cut (tsk_cut_wait) and the call comes out with E_DISWAI. A
+ * semaphore wait that is cut takes no count: the count goes to the next
+ * waiter, and no message or room is lost.
+ */
+LOCAL ER msg_sem_wait( ID sem, TMO tmout )
+{
+	ID	tid = tk_get_tid();
+	BOOL	mark = (BOOL)( tid > 0 && tid <= CNF_MAX_TSKID );
+	ER	er;
+
+	if ( mark ) __atomic_store_n(&msg_wsem[tid - 1], sem, __ATOMIC_SEQ_CST);
+	if ( knl_prc_ending() ) {
+		er = E_RLWAI;			/* already to end: not waited */
+	} else {
+		er = tk_wai_sem(sem, 1, tmout);
+	}
+	if ( mark ) __atomic_store_n(&msg_wsem[tid - 1], 0, __ATOMIC_SEQ_CST);
+	return ( er == E_RLWAI ) ? E_DISWAI : er;
+}
+
 /* The same, the message said to be from 'from' */
 LOCAL ER snd_msg_as( ID pid, CONST T_TSMSG *msg, TMO tmout, ID from )
 {
@@ -2860,7 +3568,7 @@ LOCAL ER snd_msg_as( ID pid, CONST T_TSMSG *msg, TMO tmout, ID from )
 		return er;
 	}
 
-	er = tk_wai_sem(sem, 1, tmout);
+	er = msg_sem_wait(sem, tmout);
 	if ( er < E_OK ) {
 		return er;			/* the queue stayed full */
 	}
@@ -2907,7 +3615,7 @@ EXPORT ER ts_rcv_msg( T_TSMSG *buf, TMO tmout )
 		return er;
 	}
 
-	er = tk_wai_sem(sem, 1, tmout);
+	er = msg_sem_wait(sem, tmout);
 	if ( er < E_OK ) {
 		return er;			/* nothing arrived */
 	}
@@ -2957,7 +3665,7 @@ EXPORT ER ts_wai_prc( ID pid, T_PSTS *pk_psts, TMO tmout )
 	p->waiters++;			/* not freed for want of a collector meanwhile */
 	tk_unl_mtx(prc_mtxid);
 
-	er = tk_wai_flg(flgid, PRC_FLG_EXIT, TWF_ORW, &ptn, tmout);
+	er = tk_wai_flg(flgid, PRC_FLG_TOLD, TWF_ORW, &ptn, tmout);	/* its end told to the last */
 
 	prc_lock();
 	p = pid_to_pcb(pid);
@@ -3041,6 +3749,109 @@ LOCAL CONST struct {
 	{ TS_PRC_MTX_MAX, CNF_MAX_MTXID - CNF_KNL_TSK_ROOM },
 	{ TS_PRC_MBF_MAX, CNF_MAX_MBFID - CNF_KNL_TSK_ROOM },
 };
+
+/* ---------------------------------------------------------------- nice (design 5.10.15) */
+
+/*
+ * Linux's nice value (-20..19) and the priority of a process's tasks,
+ * here alone. Nice 0 is CNF_PRC_PRI, where a process starts whose
+ * creator names no priority. The values below 0 share the steps of the
+ * time-shared band above it (CNF_RT_PRI_LAST + 1 .. CNF_PRC_PRI - 1),
+ * five values a step; those above 0 the steps below it (.. CNF_MAX_TSKPRI).
+ * No nice value reaches the real-time band: what runs there (the sound,
+ * the input, the drawing) is never overtaken by a process for its nice.
+ */
+#define NICE_MIN	(-20)
+#define NICE_MAX	19
+#define TS_PRI_FIRST	( CNF_RT_PRI_LAST + 1 )
+
+EXPORT PRI knl_prc_nice_pri( INT nice )
+{
+	INT	up = CNF_PRC_PRI - TS_PRI_FIRST, down = CNF_MAX_TSKPRI - CNF_PRC_PRI;
+
+	if ( nice < NICE_MIN ) nice = NICE_MIN;
+	if ( nice > NICE_MAX ) nice = NICE_MAX;
+	if ( nice < 0 ) {
+		return (PRI)( CNF_PRC_PRI - ( -nice * up - NICE_MIN - 1 ) / -NICE_MIN );
+	}
+	return (PRI)( CNF_PRC_PRI + ( nice * down + NICE_MAX - 1 ) / NICE_MAX );
+}
+
+/* The nice value a priority stands for: the least that gives it; 0 in the real-time band */
+EXPORT INT knl_prc_pri_nice( PRI pri )
+{
+	INT	nice;
+
+	if ( pri < TS_PRI_FIRST ) return 0;
+	for ( nice = NICE_MIN; nice < NICE_MAX; nice++ ) {
+		if ( knl_prc_nice_pri(nice) >= pri ) return nice;
+	}
+	return NICE_MAX;
+}
+
+/* A process's nice value and base priority: E_NOEXS for none */
+EXPORT ER knl_prc_nice( ID pid, INT *p_nice, PRI *p_base )
+{
+	T_PCB	*p;
+	ER	er = E_NOEXS;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->used ) {
+		if ( p_nice != NULL ) *p_nice = p->nice;
+		if ( p_base != NULL ) *p_base = p->basepri;
+		er = E_OK;
+	}
+	tk_unl_mtx(prc_mtxid);
+	return er;
+}
+
+/*
+ * A process's nice value set (who may is the caller's to say): a process
+ * of the time-shared band has its base priority the nice value's, and
+ * each of its tasks of that band moved by as much, none above the new
+ * base nor past the lowest. One of the real-time band keeps the value
+ * only, as Linux's does under SCHED_FIFO: its tasks stay where they are.
+ */
+EXPORT ER knl_prc_set_nice( ID pid, INT nice )
+{
+	ID	tids[TS_PRC_TSK_MAX];
+	T_RTSK	rt;
+	T_PCB	*p;
+	PRI	nb;
+	INT	n, i, d, np;
+
+	if ( nice < NICE_MIN ) nice = NICE_MIN;
+	if ( nice > NICE_MAX ) nice = NICE_MAX;
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p == NULL || !p->used || p->state != PS_RUNNING ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_NOEXS;
+	}
+	p->nice = nice;
+	if ( p->basepri >= TS_PRI_FIRST ) {
+		nb = knl_prc_nice_pri(nice);
+		d = (INT)nb - (INT)p->basepri;
+		p->basepri = nb;
+		n = knl_own_list(TK_OWN_TSK, pid, tids, TS_PRC_TSK_MAX);
+		for ( i = 0; i < n && i < TS_PRC_TSK_MAX && d != 0; i++ ) {
+			if ( tk_ref_tsk(tids[i], &rt) < E_OK || rt.tskbpri < TS_PRI_FIRST ) continue;
+			np = (INT)rt.tskbpri + d;
+			if ( np < nb ) np = nb;
+			if ( np > CNF_MAX_TSKPRI ) np = CNF_MAX_TSKPRI;
+			if ( np != rt.tskbpri ) (void)tk_chg_pri(tids[i], (PRI)np);
+		}
+	}
+	tk_unl_mtx(prc_mtxid);
+	return E_OK;
+}
+
+/* The processes made since the start (Linux's processes of /proc/stat) */
+EXPORT UD knl_prc_made( void )
+{
+	return (UD)__atomic_load_n(&prc_gen, __ATOMIC_RELAXED);
+}
 
 /* The calling process: its number, main task and base priority; 0 when the caller is not one */
 EXPORT ID knl_prc_self( ID *p_main, PRI *p_base )
@@ -3287,6 +4098,110 @@ EXPORT ER knl_prc_sink_shared( ID pid, UBINT va, UD size )
 	return er;
 }
 
+/* ---------------------------------------------------------------- the stretches calls write, kept for fork (T_PCB wr) */
+
+LOCAL T_SPLOCK	wr_lock;
+
+/*
+ * A stretch va..end the calling task tsk's call is to write, kept; when
+ * a fork is looking at them now, the fork is waited for (it holds the
+ * table's lock), and the pages it shared are then found so and copied
+ * by knl_prc_user_ok, as a write of the process's own would
+ */
+LOCAL void wr_note( T_PCB *p, ID tsk, UBINT va, UBINT end )
+{
+	UINT	imask;
+	INT	i;
+	BOOL	forking;
+
+	ISpinLock(&wr_lock, &imask);
+	for ( i = 0; i < p->nwr; i++ ) {
+		if ( p->wr[i].tsk == tsk && p->wr[i].va <= va && end <= p->wr[i].end ) break;
+	}
+	if ( i == p->nwr ) {
+		if ( p->nwr < PRC_WR_MAX ) {
+			p->wr[i].tsk = tsk;
+			p->wr[i].va = va;
+			p->wr[i].end = end;
+			p->nwr++;
+		} else {
+			p->wr_all = TRUE;
+		}
+	}
+	forking = p->wr_forking;
+	ISpinUnlock(&wr_lock, &imask);
+	if ( forking ) {
+		prc_lock();
+		tk_unl_mtx(prc_mtxid);
+	}
+}
+
+/* The calling task's call has ended: what it was to write no longer kept */
+EXPORT void knl_prc_wr_end( void )
+{
+	T_PCB	*p = cur_pcb();
+	TCB	*me = knl_self_ctxtsk();
+	UINT	imask;
+	INT	i;
+
+	if ( p == NULL || me == NULL || __atomic_load_n(&p->nwr, __ATOMIC_RELAXED) == 0 ) {
+		return;
+	}
+	ISpinLock(&wr_lock, &imask);
+	for ( i = p->nwr - 1; i >= 0; i-- ) {
+		if ( p->wr[i].tsk == me->tskid ) p->wr[i] = p->wr[--p->nwr];
+	}
+	if ( p->nwr == 0 ) p->wr_all = FALSE;
+	ISpinUnlock(&wr_lock, &imask);
+}
+
+/* What fork keeps from sharing: the stretches of the other tasks' calls, taken as it starts */
+typedef struct {
+	INT	n;
+	BOOL	all;
+	UBINT	va[PRC_WR_MAX], end[PRC_WR_MAX];
+} WRKEEP;
+
+LOCAL void wr_fork_begin( T_PCB *p, ID self, WRKEEP *k )
+{
+	UINT	imask;
+	INT	i;
+
+	ISpinLock(&wr_lock, &imask);
+	p->wr_forking = TRUE;
+	k->n = 0;
+	k->all = p->wr_all;
+	for ( i = 0; i < p->nwr; i++ ) {
+		if ( p->wr[i].tsk == self ) continue;
+		k->va[k->n] = p->wr[i].va & PAGE_MASK;
+		k->end[k->n] = p->wr[i].end;
+		k->n++;
+	}
+	ISpinUnlock(&wr_lock, &imask);
+}
+
+LOCAL void wr_fork_end( T_PCB *p )
+{
+	UINT	imask;
+
+	ISpinLock(&wr_lock, &imask);
+	p->wr_forking = FALSE;
+	ISpinUnlock(&wr_lock, &imask);
+}
+
+/* knl_space_copy's question: is the page at va one a call is to write */
+LOCAL BOOL wr_keep( void *ctx, UBINT va )
+{
+	WRKEEP	*k = (WRKEEP *)ctx;
+	INT	i;
+
+	if ( k->all ) return TRUE;
+	for ( i = 0; i < k->n; i++ ) {
+		if ( va >= k->va[i] && va < k->end[i] ) return TRUE;
+	}
+	return FALSE;
+}
+
 EXPORT BOOL knl_prc_user_ok( ID pid, CONST void *p, SZ len, BOOL write )
 {
 	T_PCB	*pc;
@@ -3298,7 +4213,7 @@ EXPORT BOOL knl_prc_user_ok( ID pid, CONST void *p, SZ len, BOOL write )
 		return FALSE;
 	}
 	end = va + (UBINT)len;
-	if ( end < va || end > USER_STACK_TOP || va < USER_TEXT_VA ) {
+	if ( end < va || end > USER_STACK_TOP || va < USER_LOW_VA ) {
 		return FALSE;			/* not in the process's half at all */
 	}
 	/*
@@ -3317,8 +4232,35 @@ EXPORT BOOL knl_prc_user_ok( ID pid, CONST void *p, SZ len, BOOL write )
 	if ( pc == NULL || pc->space.l0_pa == 0 ) {
 		ok = FALSE;
 	}
+	/* a stretch a Linux call is to write: kept from fork's sharing until the call ends */
+	if ( ok && write && mine && len > 0 ) {
+		TCB	*me = knl_self_ctxtsk();
+
+		if ( me != NULL && knl_lx_thr[me->tskid - 1] != NULL ) wr_note(pc, me->tskid, va, end);
+	}
 	for ( pg = va & PAGE_MASK; ok && pg < end; pg += PAGE_SIZE ) {
 		e = knl_pt_entry(pc->space.l0_pa, pg);
+
+		/*
+		 * a page of a Linux program's image not read yet: read with no
+		 * lock held and mapped (lx_load.c), as a fault of the program's would; a
+		 * page of the file is then shared with the other processes of it. The
+		 * entry is read again whatever it answers: another task may have put
+		 * the page in meanwhile (the parent mapping a fork's MAP_SHARED, another
+		 * thread reading the page of the image)
+		 */
+		if ( e == 0 && mine ) {
+			(void)knl_lx_img_fill(pg);
+			e = knl_pt_entry(pc->space.l0_pa, pg);
+		}
+
+		/* shared since fork, and to be written: made the process's own first, as a write of its own would */
+		if ( write && ( e & PTE_SW_COWW ) != 0 ) {
+			if ( mine ) prc_lock();
+			(void)knl_space_cow(&pc->space, pg);
+			if ( mine ) tk_unl_mtx(prc_mtxid);
+			e = knl_pt_entry(pc->space.l0_pa, pg);
+		}
 
 		/* the process may read it, and write it when it is to be written */
 		if ( e == 0 || !PTE_USER_OK(e, write) ) {
@@ -3340,15 +4282,57 @@ EXPORT BOOL knl_prc_user_ok( ID pid, CONST void *p, SZ len, BOOL write )
 		ok = knl_umem_touch(pc->umem, &pc->space, pg, end);
 		for ( ; ok && pg < end; pg += PAGE_SIZE ) {
 			e = knl_pt_entry(pc->space.l0_pa, pg);
+			/*
+			 * a page after the one made that is there already, shared
+			 * since fork: made the process's own as above (the table's
+			 * lock is held here)
+			 */
+			if ( write && ( e & PTE_SW_COWW ) != 0 ) {
+				(void)knl_space_cow(&pc->space, pg);
+				e = knl_pt_entry(pc->space.l0_pa, pg);
+			}
 			ok = ( e != 0 && PTE_USER_OK(e, write) );
 		}
 		if ( mine ) tk_unl_mtx(prc_mtxid);
 	}
+#ifdef LX_TRACE
+	if ( !ok && pc != NULL ) {
+		tm_printf((UB *)"lxt: %d user_ok %lx+%lx %s: page %lx entry %lx\n", (INT)pid, (long)va, (long)len,
+			  write ? "w" : "r", (long)pg, (long)e);
+	}
+#endif
 	if ( !mine ) {
 		tk_unl_mtx(prc_mtxid);
 	}
 
 	return ok;
+}
+
+/*
+ * A page the caller made (pa) mapped at va in its own process's space
+ * with the entry bits attr, where nothing is mapped: E_OBJ when a page
+ * is there already (the caller frees its own), E_CTX for a task of no
+ * process. The page is the space's from then on.
+ */
+EXPORT ER knl_prc_map_page( UBINT va, UD pa, UD attr )
+{
+	T_PCB	*p;
+	ER	er = E_CTX;
+
+	if ( va < USER_LOW_VA || va >= USER_STACK_TOP || ( va & ~PAGE_MASK ) != 0 ) {
+		return E_PAR;
+	}
+	prc_lock();
+	p = cur_pcb();
+	if ( p != NULL && p->space.l0_pa != 0 ) {
+		if ( knl_pt_entry(p->space.l0_pa, va) != 0 ) {
+			er = E_OBJ;
+		} else {
+			er = knl_pt_map(p->space.l0_pa, va, pa, PAGE_SIZE, attr);
+		}
+	}
+	tk_unl_mtx(prc_mtxid);
+	return er;
 }
 
 EXPORT UD knl_prc_lookup( ID pid, UBINT va )
@@ -3479,7 +4463,7 @@ LOCAL INT prc_end_tell( CONST char *why )
 		if ( why != NULL ) {
 			name[0] = 0;
 			(void)knl_prc_name(pids[i], name, sizeof(name));
-			tm_printf((UB *)"shutdown: pid %d %s %s\n", (INT)pids[i], name, why);
+			DLOG(SYS, (UB *)"shutdown: pid %d %s %s\n", (INT)pids[i], name, why);
 		}
 	}
 	if ( pids != NULL ) Kfree(pids);
@@ -3508,14 +4492,14 @@ EXPORT INT knl_prc_end_all( UW term_ms, void (*tick)( void ) )
 		}
 	}
 	if ( pids != NULL ) Kfree(pids);
-	tm_printf((UB *)"shutdown: %d processes told to end\n", told);
+	DLOG(SYS, (UB *)"shutdown: %d processes told to end\n", told);
 
 	while ( ( left = prc_end_tell(NULL) ) > 0 && prc_end_since(t0) < term_ms ) {
 		if ( tick != NULL ) tick();
 		tk_dly_tsk(50);
 	}
 	if ( left == 0 ) {
-		tm_printf((UB *)"shutdown: every process ended\n");
+		DLOG(SYS, (UB *)"shutdown: every process ended\n");
 		return 0;
 	}
 
@@ -3536,7 +4520,7 @@ EXPORT INT knl_prc_end_all( UW term_ms, void (*tick)( void ) )
 	if ( left > 0 ) {
 		(void)prc_end_tell("still has not ended");
 	}
-	tm_printf((UB *)"shutdown: after force, %d processes left\n", left);
+	DLOG(SYS, (UB *)"shutdown: after force, %d processes left\n", left);
 	return left;
 }
 
@@ -3572,7 +4556,7 @@ LOCAL void umem_settle( T_PCB *p )
 LOCAL void umem_tell( CONST char *what, ID pid, UBINT va, SZ size, UINT prot, ER er, UD asked )
 {
 	if ( (UD)size < UMEM_TELL_MIN || prot == TS_MEM_NONE ) return;
-	tm_printf((UB *)"mem: pid %d %s %ldMB at %lx prot %x: %d, asked %ldMB\n",
+	DLOG(SYS, (UB *)"mem: pid %d %s %ldMB at %lx prot %x: %d, asked %ldMB\n",
 		  pid, what, (UD)size >> 20, (UD)va, prot, er, asked >> 20);
 }
 
@@ -3660,6 +4644,27 @@ EXPORT ER ts_ctl_mem( void *adr, SZ size, UINT prot )
 	return er;
 }
 
+/* What a part of the calling process's reservations allows, all of it alike (knl_umem_prot) */
+EXPORT ER knl_prc_mem_prot( void *adr, SZ size, UINT *p_prot )
+{
+	T_PCB	*p;
+	ER	er;
+
+	if ( size <= 0 || p_prot == NULL ) {
+		return E_PAR;
+	}
+	prc_lock();
+	p = cur_pcb();
+	if ( p == NULL || p->space.l0_pa == 0 ) {
+		er = E_NOSPT;
+	} else {
+		er = knl_umem_prot(p->umem, &p->space, (UBINT)adr, (UD)size, p_prot);
+	}
+	tk_unl_mtx(prc_mtxid);
+
+	return er;
+}
+
 
 /*
  * The start-up argument of the calling process, as far as `size` holds
@@ -3718,6 +4723,9 @@ EXPORT ID ts_get_pid( void )
 #define ACT_CONT	3
 #define ACT_WAKE	4		/* caught: the waits of its calls are to look */
 
+/* sig_entry of a Linux process: its own layer hands its signals over (knl_psx_sig_lx) */
+#define PSX_ENTRY_LX	1
+
 #define PSX_ALARM_PRI	12
 
 LOCAL ID	psx_alarm_tid = 0;
@@ -3746,6 +4754,7 @@ LOCAL ER psx_child( T_PCB *p, T_PCB *parent, CONST T_SPAWN *sp )
 	}
 	p->sig_catch = 0;
 	p->sig_entry = 0;
+	p->sig_chld = 0;
 	p->sig_pend = 0;
 	if ( sp == NULL ) {
 		return E_OK;
@@ -3794,6 +4803,8 @@ LOCAL ER psx_child( T_PCB *p, T_PCB *parent, CONST T_SPAWN *sp )
 	return E_OK;
 }
 
+LOCAL ID spn_obj( CONST TS_UUID *prog, CONST T_SPAWN *sp, CONST char *name );
+
 EXPORT ID ts_spn_prc( CONST char *path, CONST T_SPAWN *sp )
 {
 	T_CPRC	cprc;
@@ -3817,7 +4828,8 @@ EXPORT ID ts_spn_prc( CONST char *path, CONST T_SPAWN *sp )
 		img.uuid = NULL;
 		img.real = NULL;
 		img.recno = 0;
-		return cre_prc(&img, &cprc, sp);
+		img.name = NULL;
+		return cre_prc(&img, &cprc, sp, 0);
 	}
 	er = knl_objfs_lookup(path, &uuid);
 	if ( er < EX_OK ) {
@@ -3825,10 +4837,539 @@ EXPORT ID ts_spn_prc( CONST char *path, CONST T_SPAWN *sp )
 		     : ( er == EX_ACCES ) ? E_OACV
 		     : ( er == EX_ISDIR ) ? E_OBJ : E_PAR;
 	}
-	return ts_spn_obj(&uuid, sp);
+	return spn_obj(&uuid, sp, path);
+}
+
+/*
+ * A process number for a Linux vfork child (design 5.10.5): the child
+ * runs as a task of its parent's process until it calls execve or
+ * _exit, but its number is fixed from vfork on, as Linux's is. The
+ * control block is a child of the caller's process, in its group and
+ * session, with no space and no task; the watchers of proc hear of it
+ * now, once (knl_obprc_born), and of its end once, whichever way it
+ * comes. E_LIMIT when no number is left.
+ */
+EXPORT ID knl_prc_reserve( void )
+{
+	T_PCB	*p, *parent;
+	T_CFLG	cflg;
+	ID	pid;
+	ER	er;
+
+	prc_lock();
+	parent = cur_pcb();
+	if ( parent == NULL || parent->ending ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_OBJ;
+	}
+	if ( prc_count >= CNF_MAX_PRC || ( pid = pid_new() ) <= 0 ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_LIMIT;
+	}
+	p = (T_PCB *)Kmalloc(sizeof(T_PCB));
+	if ( p == NULL ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_NOMEM;
+	}
+	knl_memset(p, 0, sizeof(T_PCB));
+	cflg.exinf = NULL;
+	cflg.flgatr = TA_TFIFO | TA_WMUL;
+	cflg.iflgptn = 0;
+	p->flgid = tk_cre_flg(&cflg);
+	if ( p->flgid <= 0 ) {
+		er = (ER)p->flgid;
+		Kfree(p);
+		tk_unl_mtx(prc_mtxid);
+		return er;
+	}
+	p->used    = TRUE;
+	p->rsv     = TRUE;
+	p->state   = PS_RUNNING;
+	p->pid     = pid;
+	p->gen     = ++prc_gen;
+	(void)ts_get_mono(&p->start_at);
+	p->ppid    = parent->pid;
+	p->basepri = parent->basepri;
+	p->nice    = parent->nice;
+	p->sbx     = __atomic_load_n(&parent->sbx, __ATOMIC_SEQ_CST);
+	knl_memcpy(p->file, parent->file, TS_FLT_FILE);
+	(void)psx_child(p, parent, NULL);
+	prc_by_pid[pid] = p;
+	QueInsert(&p->link, &prc_all);
+	prc_count++;
+	tk_unl_mtx(prc_mtxid);
+	knl_obprc_born(pid);
+
+	return pid;
+}
+
+/* The vfork child of number pid ended before execve: its end told, as any process's */
+EXPORT void knl_prc_reserved_end( ID pid, INT code )
+{
+	T_PCB	*p;
+	BOOL	fin = FALSE;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->rsv && !p->ending ) {
+		fin = prc_mark(p, code);
+	}
+	tk_unl_mtx(prc_mtxid);
+	if ( fin ) {
+		prc_finish(p);
+	}
+}
+
+/*
+ * The program of the file layer a Linux vfork child's execve names,
+ * started into the number vfork set aside (cre_prc): sp gives its
+ * argument in Linux's form; it may be a Linux or a TessronOS program
+ */
+EXPORT ID knl_prc_spn_into( CONST char *path, CONST T_SPAWN *sp, ID rsv )
+{
+	T_CPRC	cprc;
+	PRCIMG	img;
+
+	if ( path == NULL || sp == NULL || rsv <= 0 || ( sp->flags & TS_SPN_LINUX ) == 0 ) {
+		return E_PAR;
+	}
+	knl_memset(&cprc, 0, sizeof(cprc));
+	cprc.pri = sp->pri;
+	cprc.stksz = sp->stksz;
+	cprc.arg = sp->arg;
+	cprc.argsz = sp->argsz;
+	img.path = path;
+	img.vol = 0;
+	img.uuid = NULL;
+	img.real = NULL;
+	img.recno = 0;
+	img.name = NULL;
+	return cre_prc(&img, &cprc, sp, rsv);
+}
+
+/*
+ * fork of a Linux process (design 5.10.6): a child with a copy of the
+ * calling process's space -- its pages shared, copied when either
+ * writes (knl_space_copy) --, its reservations, its group, session and
+ * signals, and the descriptors of the file layer fds given to it in
+ * their order (knl_fs_give; the Linux table is made from them by
+ * knl_lx_prc_fork). Its main task starts where the caller's call
+ * returns, with 0 as the value, on the caller's stack pointer sp and
+ * thread pointer tls. The child's number, or an error with nothing
+ * left of the child.
+ */
+EXPORT ID knl_prc_fork( CONST T_EXCFRAME *f, UD sp, UD tls, CONST INT *fds, INT nfd, ID vppid )
+{
+	T_PCB	*p, *parent;
+	T_CFLG	cflg;
+	T_CTSK	ctsk;
+	T_SPAWN	spn;
+	T_RTSK	rt;
+	ID	tid, npid, nppid;
+	ER	er;
+
+	if ( nfd < 0 || nfd > TS_SPN_FD_MAX || ( nfd > 0 && fds == NULL ) ) {
+		return E_PAR;
+	}
+	(void)tk_ref_tsk(TSK_SELF, &rt);
+	prc_lock();
+	parent = cur_pcb();
+	if ( parent == NULL || parent->ending ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_OBJ;
+	}
+	if ( parent->img != NULL ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_NOSPT;			/* a program of the shared images: not a Linux one */
+	}
+	if ( vppid > 0 ) {
+		/* a vfork child of this process, its number set aside and not yet given a program */
+		T_PCB	*v = pid_to_pcb(vppid);
+
+		if ( v == NULL || !v->used || !v->rsv || v->ppid != parent->pid || v->ending ) {
+			tk_unl_mtx(prc_mtxid);
+			return E_OBJ;
+		}
+	}
+	if ( prc_count >= CNF_MAX_PRC || ( npid = pid_new() ) <= 0 ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_LIMIT;
+	}
+	p = (T_PCB *)Kmalloc(sizeof(T_PCB));
+	if ( p == NULL ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_NOMEM;
+	}
+	knl_memset(p, 0, sizeof(T_PCB));
+	p->used    = TRUE;
+	p->state   = PS_RUNNING;
+	p->pid     = npid;
+	p->gen     = ++prc_gen;
+	(void)ts_get_mono(&p->start_at);
+	p->ppid    = parent->pid;
+	prc_by_pid[npid] = p;
+	QueInsert(&p->link, &prc_all);
+	prc_count++;
+	if ( ts_gen_uuid(&p->uuid) < E_OK ) {
+		knl_memset(&p->uuid, 0, sizeof(p->uuid));
+	}
+	cflg.exinf = NULL;
+	cflg.flgatr = TA_TFIFO | TA_WMUL;
+	cflg.iflgptn = 0;
+	p->flgid = tk_cre_flg(&cflg);
+	if ( p->flgid <= 0 ) { er = (ER)p->flgid; goto err1; }
+
+	er = knl_space_create(&p->space);
+	if ( er < E_OK ) goto err1;
+	prc_by_asid[p->space.asid] = p;
+	{
+		WRKEEP	k;
+
+		wr_fork_begin(parent, knl_self_ctxtsk()->tskid, &k);
+		er = knl_space_copy(&p->space, &parent->space, wr_keep, &k);
+		wr_fork_end(parent);
+	}
+	if ( er >= E_OK ) er = knl_umem_copy(&p->umem, parent->umem);
+	if ( er < E_OK ) goto err2;
+	p->entry = parent->entry;
+	p->brk = parent->brk;
+	p->memsz = parent->memsz;
+	knl_memcpy(p->file, parent->file, TS_FLT_FILE);
+	p->prog = parent->prog;
+	p->sbx = __atomic_load_n(&parent->sbx, __ATOMIC_SEQ_CST);
+	p->so_cur = parent->so_cur;
+	p->so_max = parent->so_max;
+	p->basepri = parent->basepri;
+	p->nice = parent->nice;
+
+	/* the main task: a stack of a page of its own, never used (it runs on the copy of the caller's) */
+	ctsk.exinf   = NULL;
+	ctsk.tskatr  = TA_HLNG | TA_RNG3 | TA_FPU;
+	ctsk.task    = (FP)(UBINT)p->entry;
+	ctsk.itskpri = ( rt.tskbpri >= parent->basepri ) ? rt.tskbpri : parent->basepri;
+	ctsk.stksz   = 0;
+	ctsk.assprc  = 0;
+	knl_new_task_space = &p->space;
+	knl_set_ustack_size(PAGE_SIZE);
+	tid = tk_cre_tsk(&ctsk);
+	knl_set_ustack_size(0);
+	knl_new_task_space = NULL;
+	if ( tid <= 0 ) { er = (ER)tid; goto err2; }
+	p->maintsk = tid;
+	knl_tsk_set_owner(tid, p->pid);
+	er = knl_tsk_set_space(tid, p->space.ttbr0);
+	if ( er >= E_OK ) er = knl_tsk_set_uframe(tid, f, 0, sp, tls);
+	if ( er < E_OK ) goto err3;
+
+	nppid = p->ppid;
+	er = knl_ob_prc_start(npid, nppid, FALSE);	/* E_NOEXS: its parent's session is ending */
+	knl_memset(&spn, 0, sizeof(spn));
+	spn.nfd = nfd;
+	spn.fds = fds;
+	spn.sigmask = parent->sig_mask;
+	if ( er >= E_OK ) er = psx_child(p, parent, &spn);
+	if ( er >= E_OK ) {
+		/* the handlers go with fork (design 5.10.7): those it catches too */
+		p->sig_catch = parent->sig_catch;
+		p->sig_entry = parent->sig_entry;
+		p->sig_chld = parent->sig_chld;
+		er = knl_lx_prc_fork(npid, p->inh, p->ninh);
+	}
+	if ( er < E_OK ) {
+		knl_ob_prc_gone(npid);
+		goto err3;
+	}
+	if ( vppid > 0 ) {
+		p->ppid = vppid;		/* the vfork child's: it waits for it, and its end goes to init */
+	}
+	er = tk_sta_tsk(tid, 0);
+	if ( er < E_OK ) {
+		knl_lx_prc_end(npid);
+		knl_ob_prc_gone(npid);
+		goto err3;
+	}
+	tk_unl_mtx(prc_mtxid);
+	knl_obprc_born(npid);
+	return npid;
+
+    err3:
+	tk_del_tsk(p->maintsk);
+	p->maintsk = 0;
+    err2:
+	prc_by_asid[p->space.asid] = NULL;
+	knl_space_delete(&p->space);
+	p->space.asid = 0;
+    err1:
+	npid = ( p->inh != NULL ) ? p->pid : 0;
+	prc_free(p);
+	tk_unl_mtx(prc_mtxid);
+	if ( npid > 0 ) {
+		knl_fs_prc_end(npid);
+	}
+	return er;
+}
+
+/*
+ * execve of a Linux process in its own number (design 5.10.6): the
+ * program at path read into a new space with a stack laid out from arg
+ * (T_LXARG and the strings) before anything of the caller changes; an
+ * error then leaves the caller as it was. Then the process's other
+ * tasks go, the new space becomes the process's and the calling task's,
+ * the old one goes with its reservations, and the caller's frame f is
+ * set to start the program. *p_brk: the first address past it.
+ */
+/*
+ * The process's other tasks gone for execve, as Linux's de_thread has
+ * them go: those in the program are stopped there, and those inside a
+ * call are let into no other (zap_by), have their waits cut and end as
+ * they come out of it (knl_prc_call_leave); the caller waits for them.
+ * E_OK with the lock held and the caller the process's only task;
+ * E_DISWAI, the lock not held, when the process is to end meanwhile.
+ */
+#define EXEC_ZAP_STEP	10		/* ms between looks at the tasks still inside a call */
+
+LOCAL ER exec_alone( ID self, T_PCB **pp )
+{
+	ID	tids[TS_PRC_TSK_MAX];
+	T_PCB	*p;
+	INT	n, i, left;
+
+	for ( ;; ) {
+		prc_lock();
+		p = cur_pcb();
+		if ( p == NULL || p->ending ) {
+			if ( p != NULL ) p->zap_by = 0;
+			tk_unl_mtx(prc_mtxid);
+			return E_DISWAI;
+		}
+		p->zap_by = self;
+		n = knl_own_list(TK_OWN_TSK, p->pid, tids, TS_PRC_TSK_MAX);
+		left = 0;
+		for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
+			if ( tids[i] == self ) continue;
+			if ( tsk_halt(tids[i], HALT_USER) ) {
+				(void)tk_del_tsk(tids[i]);
+			} else {
+				left++;
+			}
+		}
+		if ( left == 0 ) {
+			p->zap_by = 0;
+			*pp = p;
+			return E_OK;
+		}
+		tk_unl_mtx(prc_mtxid);
+		for ( i = 0; i < n && i < TS_PRC_TSK_MAX; i++ ) {
+			if ( tids[i] != self ) (void)tsk_cut_wait(tids[i]);
+		}
+		tk_dly_tsk(EXEC_ZAP_STEP);
+	}
+}
+
+/*
+ * execve of a Linux process into a TessronOS program in its own number
+ * (design 5.10.2): the program read into a new space with its start-up
+ * argument in the POSIX layer's form before anything of the caller
+ * changes, as knl_prc_exec_lx does. Then the process's other tasks go,
+ * the new space becomes the process's and the calling task's, the
+ * descriptors sp gives (those without FD_CLOEXEC, still the process's)
+ * become those it is handed (ts_get_inh), and the caller's frame is set
+ * to start the program as a new task starts. The Linux part of the
+ * process goes as the call returns (knl_lx_syscall).
+ */
+LOCAL ER exec_native( CONST PRCIMG *img, CONST T_SPAWN *sp, T_EXCFRAME *f )
+{
+	ID	self = tk_get_tid();
+	T_PCB	*p;
+	T_CPRC	cprc;
+	T_SPACE	space, old;
+	LXSPN	*cv;
+	void	*shared = NULL, *ustk, *top = NULL, *oldimg;
+	UD	entry = 0, brk = 0, npages = PRC_DEFAULT_STKSZ / PAGE_SIZE;
+	INT	*inh = NULL, *oldinh, i;
+	CONST char *b;
+	ER	er;
+
+	cv = (LXSPN *)Kmalloc(sizeof(LXSPN));
+	if ( cv == NULL ) {
+		return E_NOMEM;
+	}
+	er = knl_lx_spn_to_psx(sp, sp->arg, sp->argsz, knl_lx_exec_of(), cv);
+	if ( er < E_OK ) {
+		Kfree(cv);
+		return er;
+	}
+	if ( cv->nfd > 0 ) {
+		inh = (INT *)Kmalloc(sizeof(INT) * (SZ)cv->nfd);
+		if ( inh == NULL ) {
+			er = E_NOMEM;
+			goto out;
+		}
+		for ( i = 0; i < cv->nfd; i++ ) inh[i] = cv->fds[i];
+	}
+	knl_memset(&cprc, 0, sizeof(cprc));
+	cprc.arg = cv->arg;
+	cprc.argsz = cv->argsz;
+	knl_memset(&space, 0, sizeof(space));
+	er = load_image(img, &cprc, &space, &entry, &brk, &shared, NULL);
+	if ( er < E_OK ) {
+		goto out;
+	}
+	ustk = knl_ustack_alloc_sp(&space, npages, &top);
+	if ( ustk == NULL ) {
+		knl_space_delete(&space);
+		knl_elf_img_put(shared);
+		er = E_NOMEM;
+		goto out;
+	}
+
+	er = exec_alone(self, &p);		/* with the lock held from here */
+	if ( er < E_OK ) {
+		knl_space_delete(&space);
+		knl_elf_img_put(shared);
+		goto out;
+	}
+	p->maintsk = self;
+	old = p->space;
+	oldimg = p->img;
+	if ( prc_by_asid[old.asid] == p ) {
+		prc_by_asid[old.asid] = NULL;
+	}
+	p->space = space;
+	prc_by_asid[space.asid] = p;
+	p->img = shared;
+	p->entry = entry;
+	p->brk = brk;
+	p->memsz = ( brk > USER_TEXT_VA ? brk - USER_TEXT_VA : brk ) + npages * PAGE_SIZE;
+	p->argsz = cv->argsz;
+	b = path_base(img->path);
+	for ( i = 0; b[i] != '\0' && i < TS_FLT_FILE - 1; i++ ) {
+		p->file[i] = (UB)b[i];
+	}
+	p->file[i] = 0;
+	oldinh = p->inh;
+	p->inh = inh;
+	p->ninh = cv->nfd;
+	inh = NULL;
+	p->sig_catch = 0;		/* its handlers were the Linux program's */
+	p->sig_entry = 0;
+	p->sig_chld = 0;
+	knl_umem_free(&p->umem);
+	knl_tsk_exec_space(space.ttbr0, ustk, npages, top);
+	tk_unl_mtx(prc_mtxid);
+
+	knl_space_delete(&old);
+	knl_elf_img_put(oldimg);
+	if ( oldinh != NULL ) Kfree(oldinh);
+	knl_lx_frame_native(f, entry, (UD)(UBINT)top);
+	er = PRC_EXEC_NATIVE;
+
+    out:
+	if ( inh != NULL ) Kfree(inh);
+	knl_lx_spn_done(cv);
+	Kfree(cv);
+	return er;
+}
+
+EXPORT ER knl_prc_exec_lx( CONST char *path, CONST T_SPAWN *sp, T_EXCFRAME *f, UD *p_brk )
+{
+	ID	self = tk_get_tid();
+	T_PCB	*p;
+	T_CPRC	cprc;
+	PRCIMG	img;
+	T_SPACE	space, old;
+	LXIMG	lxim;
+	void	*shared = NULL, *ustk, *top = NULL, *oldimg;
+	UD	entry = 0, brk = 0, usp = 0, npages = LX_MAIN_STKSZ / PAGE_SIZE;
+	INT	i;
+	ER	er;
+
+	CONST void *arg;
+	SZ	argsz;
+
+	if ( path == NULL || sp == NULL || f == NULL ) {
+		return E_PAR;
+	}
+	img.path = path;
+	img.vol = 0;
+	img.uuid = NULL;
+	img.real = NULL;
+	img.recno = 0;
+	img.name = NULL;
+	if ( prog_kind(&img) == ELF_KIND_NATIVE ) {
+		return exec_native(&img, sp, f);
+	}
+	arg = sp->arg;
+	argsz = sp->argsz;
+	knl_memset(&cprc, 0, sizeof(cprc));
+	cprc.arg = arg;
+	cprc.argsz = argsz;
+	knl_memset(&space, 0, sizeof(space));
+	er = load_image(&img, &cprc, &space, &entry, &brk, &shared, &lxim);
+	if ( er < E_OK ) {
+		return er;
+	}
+	ustk = knl_ustack_alloc_sp(&space, npages, &top);
+	if ( ustk == NULL ) {
+		knl_space_delete(&space);
+		knl_lx_img_drop(&lxim);
+		return E_NOMEM;
+	}
+	er = knl_lx_stack(ts_get_pid(), &space, (UD)(UBINT)top, &usp, arg, argsz, &lxim);
+	if ( er < E_OK ) {
+		knl_space_delete(&space);
+		knl_lx_img_drop(&lxim);
+		return er;
+	}
+
+	er = exec_alone(self, &p);		/* with the lock held from here */
+	if ( er < E_OK ) {
+		knl_space_delete(&space);
+		knl_lx_img_drop(&lxim);
+		return er;
+	}
+	p->maintsk = self;
+	old = p->space;
+	oldimg = p->img;
+	if ( prc_by_asid[old.asid] == p ) {
+		prc_by_asid[old.asid] = NULL;
+	}
+	p->space = space;
+	prc_by_asid[space.asid] = p;
+	p->img = NULL;
+	p->entry = entry;
+	p->brk = brk;
+	p->memsz = ( brk > USER_LOW_VA ? brk - USER_LOW_VA : brk ) + LX_MAIN_STKSZ;
+	{
+		CONST char *b = path;
+
+		for ( i = 0; path[i] != '\0'; i++ ) {
+			if ( path[i] == '/' ) b = &path[i + 1];
+		}
+		for ( i = 0; b[i] != '\0' && i < TS_FLT_FILE - 1; i++ ) {
+			p->file[i] = (UB)b[i];
+		}
+		p->file[i] = 0;
+	}
+	knl_umem_free(&p->umem);
+	knl_tsk_exec_space(space.ttbr0, ustk, npages, (void *)(UBINT)usp);
+	tk_unl_mtx(prc_mtxid);
+
+	knl_space_delete(&old);
+	knl_elf_img_put(oldimg);
+	knl_lx_img_take(p->pid, &lxim);	/* the new image's files, the old ones let go */
+	knl_lx_frame_start(f, lxim.entry, usp);
+	if ( p_brk != NULL ) *p_brk = brk;
+	return E_OK;
 }
 
 EXPORT ID ts_spn_obj( CONST TS_UUID *prog, CONST T_SPAWN *sp )
+{
+	return spn_obj(prog, sp, NULL);
+}
+
+/* The program object prog, found by the path name when one is known */
+LOCAL ID spn_obj( CONST TS_UUID *prog, CONST T_SPAWN *sp, CONST char *name )
 {
 	T_CPRC	cprc;
 	TS_UUID	uuid;
@@ -3853,7 +5394,7 @@ EXPORT ID ts_spn_obj( CONST TS_UUID *prog, CONST T_SPAWN *sp )
 	cprc.stksz = sp->stksz;
 	cprc.arg = sp->arg;
 	cprc.argsz = sp->argsz;
-	return cre_prc_obj(vol, &uuid, &cprc, sp);
+	return cre_prc_obj(vol, &uuid, &cprc, sp, name);
 }
 
 EXPORT INT ts_get_inh( INT *fds, INT max )
@@ -3877,10 +5418,19 @@ EXPORT INT ts_get_inh( INT *fds, INT max )
 LOCAL INT exit_status( INT code )
 {
 	if ( TS_ABORT_IS_SIG(code) ) return TS_ABORT_SIGNO(code) & 0x7F;
+	if ( TS_ABORT_IS_LXSIG(code) ) return 32 + TS_ABORT_LXSIGNO(code);	/* Linux's wait4 takes 32 off */
 	if ( code == TS_ABORT_TERM ) return TS_SIGKILL;
 	if ( code == TS_ABORT_FAULT ) return TS_SIGSEGV;
 	if ( code == TS_ABORT_ILL ) return TS_SIGILL;
 	return ( code & 0xFF ) << 8;
+}
+
+/* Whether process pid asked for no SIGCHLD when its children stop or go on (SA_NOCLDSTOP). Under the lock */
+LOCAL BOOL chld_nostop( ID pid )
+{
+	T_PCB	*pp = pid_to_pcb(pid);
+
+	return (BOOL)( pp != NULL && pp->used && ( pp->sig_chld & PSX_CHLD_NOSTOP ) != 0 );
 }
 
 /* p's parent told that p changed: its waiters look again, and it is sent SIGCHLD. Under the lock */
@@ -3932,7 +5482,8 @@ LOCAL INT post( T_PCB *p, INT sig, ID from )
 	if ( ( p->sig_mask & bit ) != 0 ) {
 		p->sig_pend |= bit;		/* its default, once it is let through */
 		p->sig_from[sig] = from;
-		return act;
+		/* a Linux process may read it from a signalfd: its waits look again */
+		return ( act == ACT_NONE && p->sig_entry == PSX_ENTRY_LX ) ? ACT_WAKE : act;
 	}
 	if ( ( bit & SIG_DFL_IGN ) != 0 ) {
 		return act;
@@ -4005,6 +5556,7 @@ LOCAL void act_on( ID pid, INT act, INT sig )
 			p->cont_new = FALSE;
 			stop_tasks(p);
 			parent = tell_parent(p);
+			if ( parent > 0 && chld_nostop(parent) ) parent = 0;
 		}
 		tk_unl_mtx(prc_mtxid);
 		if ( parent > 0 ) (void)knl_psx_kill(parent, TS_SIGCHLD);
@@ -4019,6 +5571,7 @@ LOCAL void act_on( ID pid, INT act, INT sig )
 			p->cont_new = TRUE;
 			cont_tasks(p);
 			parent = tell_parent(p);
+			if ( parent > 0 && chld_nostop(parent) ) parent = 0;
 		}
 		tk_unl_mtx(prc_mtxid);
 		knl_fs_wake();
@@ -4046,6 +5599,9 @@ LOCAL ER kill_one( ID pid, INT sig, ID from )
 	act = ( sig == 0 ) ? ACT_NONE : post(p, sig, from);
 	tk_unl_mtx(prc_mtxid);
 	act_on(pid, act, sig);
+	if ( sig != 0 ) {
+		knl_lx_sig_kick(pid, NULL);	/* a Linux process's threads look (design 5.10.10) */
+	}
 	return E_OK;
 }
 
@@ -4057,8 +5613,12 @@ EXPORT ER knl_psx_kill( ID pid, INT sig )
 	return kill_one(pid, sig, 0);
 }
 
-/* Each process of a group, as allowed (may NULL: all) */
-LOCAL ER kill_group( ID pgid, INT sig, ID from, BOOL (*may)( ID pid ) )
+/*
+ * Each process of a group, as allowed (may NULL: all). E_OACV when one
+ * was refused and none was sent to; one the sender does not see
+ * (E_NOEXS from may) is passed over as though it were not in the group.
+ */
+LOCAL ER kill_group( ID pgid, INT sig, ID from, ER (*may)( ID pid ) )
 {
 	ID	*pids;
 	T_PCB	*p;
@@ -4078,8 +5638,10 @@ LOCAL ER kill_group( ID pgid, INT sig, ID from, BOOL (*may)( ID pid ) )
 	}
 	tk_unl_mtx(prc_mtxid);
 	for ( i = 0; i < n; i++ ) {
-		if ( may != NULL && !may(pids[i]) ) {
-			denied = TRUE;
+		ER	er = ( may != NULL ) ? may(pids[i]) : E_OK;
+
+		if ( er < E_OK ) {
+			if ( er != E_NOEXS ) denied = TRUE;
 			continue;
 		}
 		if ( kill_one(pids[i], sig, from) >= E_OK ) sent++;
@@ -4096,15 +5658,19 @@ EXPORT ER knl_psx_killpg( ID pgid, INT sig )
 	return kill_group(pgid, sig, 0, NULL);
 }
 
-/* A process may signal its children, those that act for the same user, and as an administrator any */
-LOCAL BOOL may_signal( ID pid )
+/*
+ * A process may signal its children, those that act for the same user,
+ * and as an administrator any: E_OK, E_OACV, or E_NOEXS for one it
+ * does not see (knl_obprc_may)
+ */
+LOCAL ER may_signal( ID pid )
 {
 	ID	me = ts_get_pid();
 
 	if ( me <= 0 || pid == me ) {
-		return TRUE;
+		return E_OK;
 	}
-	return ( knl_obprc_may(pid, OB_OP_DELETE, OBP_PARENT) >= E_OK );
+	return knl_obprc_may(pid, OB_OP_DELETE, OBP_PARENT);
 }
 
 EXPORT ER ts_kil_prc( ID pid, INT sig )
@@ -4115,7 +5681,9 @@ EXPORT ER ts_kil_prc( ID pid, INT sig )
 		return E_PAR;
 	}
 	if ( pid > 0 ) {
-		if ( !may_signal(pid) ) return E_OACV;
+		ER	er = may_signal(pid);
+
+		if ( er < E_OK ) return er;
 		return kill_one(pid, sig, me);
 	}
 	if ( pid == 0 ) {
@@ -4169,7 +5737,7 @@ EXPORT ER ts_sig_set( UINT what, CONST T_TSSIG *in, T_TSSIG *old )
 		if ( ( what & TS_SS_ENTRY ) != 0 ) {
 			UD	va = in->entry;
 
-			if ( va != 0 && ( va < USER_TEXT_VA || va >= USER_STACK_TOP || ( va & 3 ) != 0 ) ) {
+			if ( va != 0 && ( va < USER_LOW_VA || va >= USER_STACK_TOP || ( va & 3 ) != 0 ) ) {
 				tk_unl_mtx(prc_mtxid);
 				return E_PAR;
 			}
@@ -4195,6 +5763,7 @@ EXPORT ER ts_sig_set( UINT what, CONST T_TSSIG *in, T_TSSIG *old )
 	return E_OK;
 }
 
+
 EXPORT BOOL knl_psx_intr( void )
 {
 	T_PCB	*p;
@@ -4207,7 +5776,13 @@ EXPORT BOOL knl_psx_intr( void )
 	prc_lock();
 	p = cur_pcb();
 	if ( p != NULL ) {
-		yes = (BOOL)( p->ending || ( p->sig_pend & p->sig_catch & ~p->sig_mask ) != 0 );
+		if ( p->sig_entry == PSX_ENTRY_LX ) {
+			/* by the calling thread's mask, and the Linux-only ones (design 5.10.10) */
+			yes = (BOOL)( p->ending || knl_lx_sig_ready(p->pid, p->sig_pend & p->sig_catch) );
+		} else {
+			yes = (BOOL)( p->ending || ( p->sig_pend & p->sig_catch & ~p->sig_mask ) != 0
+				      || knl_lx_sig_ready(p->pid, 0) );	/* a vfork child's parent */
+		}
 	}
 	tk_unl_mtx(prc_mtxid);
 	return yes;
@@ -4221,6 +5796,178 @@ LOCAL BOOL sig_wait( T_PCB *p, ID flgid, TMO ms )
 	(void)p;
 	(void)tk_wai_flg(flgid, PRC_FLG_SIG, TWF_ORW | TWF_BITCLR, &ptn, ms);
 	return knl_psx_intr();
+}
+
+/* ---------------------------------------------------------------- for a Linux process (design 5.10.7) */
+
+/*
+ * The signals of a Linux process are its table's (peripheral_kernel/lx/
+ * lx_sig.c), set here in the kernel's numbers: those with a handler
+ * caught, SIG_IGN ignored, and the mask. The Linux layer hands a caught
+ * one over itself (knl_lx_sig_deliver), so sig_entry only says that
+ * there is one to do so (post).
+ */
+
+EXPORT ER knl_psx_sig_lx( ID pid, UD catch_, UD ign, UD mask )
+{
+	T_PCB	*p;
+	INT	act, sig = 0;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p == NULL || !p->used || p->rsv ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_NOEXS;
+	}
+	p->sig_entry = PSX_ENTRY_LX;
+	p->sig_catch = catch_ & SIG_ALL & ~SIG_UNCATCH;
+	p->sig_ign = ign & SIG_ALL & ~SIG_UNCATCH;
+	p->sig_pend &= ~p->sig_ign;
+	p->sig_mask = mask & SIG_ALL & ~SIG_UNCATCH;
+	p->sus_restore = FALSE;
+	if ( ( p->sig_pend & p->sig_catch & ~p->sig_mask ) != 0 && p->flgid > 0 ) {
+		tk_set_flg(p->flgid, PRC_FLG_SIG);
+	}
+	act = unblocked(p, &sig);
+	tk_unl_mtx(prc_mtxid);
+	act_on(pid, act, sig);
+	return E_OK;
+}
+
+/* SIGCHLD's SA_NOCLDSTOP and SA_NOCLDWAIT of a Linux process (PSX_CHLD_*) */
+EXPORT ER knl_psx_sig_lxflags( ID pid, UW flags )
+{
+	T_PCB	*p;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p == NULL || !p->used || p->rsv ) {
+		tk_unl_mtx(prc_mtxid);
+		return E_NOEXS;
+	}
+	p->sig_chld = flags & ( PSX_CHLD_NOSTOP | PSX_CHLD_NOWAIT );
+	tk_unl_mtx(prc_mtxid);
+	if ( ( flags & PSX_CHLD_NOWAIT ) != 0 && prc_reaper_tid > 0 ) {
+		(void)tk_wup_tsk(prc_reaper_tid);	/* those ended already freed */
+	}
+	return E_OK;
+}
+
+EXPORT void knl_psx_sig_get( ID pid, UD *p_ign, UD *p_mask, UD *p_pend )
+{
+	T_PCB	*p;
+
+	*p_ign = *p_mask = *p_pend = 0;
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->used ) {
+		*p_ign = p->sig_ign;
+		*p_mask = p->sig_mask;
+		*p_pend = p->sig_pend;
+	}
+	tk_unl_mtx(prc_mtxid);
+}
+
+/* The same, by one that holds the process table's lock (cre_prc, as a Linux process is made) */
+EXPORT void knl_psx_sig_held( ID pid, UD *p_ign, UD *p_mask )
+{
+	T_PCB	*p = pid_to_pcb(pid);
+
+	*p_ign = ( p != NULL ) ? p->sig_ign : 0;
+	*p_mask = ( p != NULL ) ? p->sig_mask : 0;
+}
+
+/*
+ * As a call of the calling process returns: while the process is
+ * stopped, the task waits here, out of the call (stop_tasks leaves a
+ * task in a call to stop so); then the caught signals let through, 0
+ * when it is ending
+ */
+EXPORT UD knl_psx_sig_due( void )
+{
+	T_PCB	*p = cur_pcb();
+
+	if ( p == NULL ) {
+		return 0;
+	}
+	while ( p->stopping && !p->ending ) {
+		tk_dly_tsk(20);
+	}
+	return p->ending ? 0 : ( p->sig_pend & p->sig_catch & ~p->sig_mask );
+}
+
+/* sig, caught and let through, taken out of what is pending; FALSE when it is not there any more */
+EXPORT BOOL knl_psx_sig_got( INT sig, ID *p_from )
+{
+	T_PCB	*p;
+	BOOL	got = FALSE;
+
+	if ( sig <= 0 || sig >= TS_NSIG ) {
+		return FALSE;
+	}
+	prc_lock();
+	p = cur_pcb();
+	if ( p != NULL && !p->ending && ( p->sig_pend & p->sig_catch & ~p->sig_mask & SIG_BIT(sig) ) != 0 ) {
+		p->sig_pend &= ~SIG_BIT(sig);
+		*p_from = p->sig_from[sig];
+		got = TRUE;
+	}
+	tk_unl_mtx(prc_mtxid);
+	return got;
+}
+
+/*
+ * Signal sig of the calling process taken from those pending, whether
+ * caught or held back (a Linux process's signalfd reads it): TRUE with
+ * who sent it in *p_from when it was pending
+ */
+EXPORT BOOL knl_psx_sig_take( INT sig, ID *p_from )
+{
+	T_PCB	*p;
+	BOOL	got = FALSE;
+
+	if ( sig <= 0 || sig >= TS_NSIG ) {
+		return FALSE;
+	}
+	prc_lock();
+	p = cur_pcb();
+	if ( p != NULL && !p->ending && ( p->sig_pend & SIG_BIT(sig) ) != 0 ) {
+		p->sig_pend &= ~SIG_BIT(sig);
+		*p_from = p->sig_from[sig];
+		got = TRUE;
+	}
+	tk_unl_mtx(prc_mtxid);
+	return got;
+}
+
+/* Wait up to ms for a signal to be handed over: TRUE when one is, or the process ends */
+EXPORT BOOL knl_psx_sig_wait( TMO ms )
+{
+	T_PCB	*p;
+	ID	flgid;
+
+	prc_lock();
+	p = cur_pcb();
+	flgid = ( p != NULL ) ? p->flgid : 0;
+	tk_unl_mtx(prc_mtxid);
+	if ( p == NULL || flgid <= 0 ) {
+		return TRUE;
+	}
+	return sig_wait(p, flgid, ms);
+}
+
+/* A wait of process pid given up: a Linux-only signal came that it catches */
+EXPORT void knl_psx_poke( ID pid )
+{
+	T_PCB	*p;
+
+	prc_lock();
+	p = pid_to_pcb(pid);
+	if ( p != NULL && p->used && p->flgid > 0 ) {
+		tk_set_flg(p->flgid, PRC_FLG_SIG);
+	}
+	tk_unl_mtx(prc_mtxid);
+	knl_fs_wake();
 }
 
 EXPORT ER ts_sig_sus( UD mask )
@@ -4588,11 +6335,25 @@ EXPORT ER ts_set_pgid( ID pid, ID pgid )
 	return er;
 }
 
+/*
+ * A process the caller asks of by its number, and does not see
+ * (knl_obprc_sees: another user's), is not there for it: E_NOEXS, as
+ * proc does not list it. Asked before the table's lock, which the
+ * caller's number is found under.
+ */
+LOCAL BOOL unseen( ID pid )
+{
+	return (BOOL)( pid != 0 && !knl_obprc_sees(pid) );
+}
+
 EXPORT ID ts_get_pgid( ID pid )
 {
 	T_PCB	*p;
 	ID	g;
 
+	if ( unseen(pid) ) {
+		return E_NOEXS;
+	}
 	prc_lock();
 	p = ( pid == 0 ) ? cur_pcb() : pid_to_pcb(pid);
 	g = ( p != NULL && p->used ) ? p->pgid : E_NOEXS;
@@ -4631,6 +6392,9 @@ EXPORT ID ts_get_sid( ID pid )
 	T_PCB	*p;
 	ID	s;
 
+	if ( unseen(pid) ) {
+		return E_NOEXS;
+	}
 	prc_lock();
 	p = ( pid == 0 ) ? cur_pcb() : pid_to_pcb(pid);
 	s = ( p != NULL && p->used ) ? p->sid : E_NOEXS;
@@ -4655,6 +6419,9 @@ EXPORT ER ts_ref_psx( ID pid, T_PSXREF *pk )
 	T_PCB	*p;
 	ER	er = E_OK;
 
+	if ( unseen(pid) ) {
+		return E_NOEXS;
+	}
 	prc_lock();
 	p = ( pid == 0 ) ? cur_pcb() : pid_to_pcb(pid);
 	if ( p == NULL || !p->used ) {
@@ -4689,9 +6456,22 @@ EXPORT ER ts_ref_psx( ID pid, T_PSXREF *pk )
 	return er;
 }
 
+/* The processes the caller sees (knl_obprc_sees), at most max of them: how many were put in pids */
 EXPORT INT ts_lst_prc( ID *pids, INT max )
 {
-	return knl_prc_list(pids, max);
+	ID	*all;
+	INT	n = knl_prc_list_all(&all), i, k = 0;
+
+	if ( all == NULL ) {
+		return ( n == 0 ) ? 0 : E_NOMEM;
+	}
+	for ( i = 0; i < n && k < max; i++ ) {
+		if ( knl_obprc_sees(all[i]) ) {
+			pids[k++] = all[i];
+		}
+	}
+	Kfree(all);
+	return k;
 }
 
 /* ---------------------------------------------------------------- waiting for children */
@@ -4712,12 +6492,13 @@ EXPORT ID ts_wai_psx( ID pid, UINT options, INT *p_status )
 	QUEUE	*q, *q2;
 	ID	flgid, got, gone;
 	INT	status;
-	BOOL	have;
+	BOOL	have, telling;
 
 	for ( ;; ) {
 		got = 0;
 		gone = 0;
 		have = FALSE;
+		telling = FALSE;
 		status = 0;
 		prc_lock();
 		me = cur_pcb();
@@ -4730,9 +6511,13 @@ EXPORT ID ts_wai_psx( ID pid, UINT options, INT *p_status )
 		FOR_EACH_PCB(c, q) {
 			if ( !wait_names(me, c, pid) ) continue;
 			have = TRUE;
+			if ( c->told && c->telling ) {
+				telling = TRUE;		/* ended, its end not yet told to the last */
+				continue;
+			}
 			if ( c->told ) {
 				status = exit_status(c->exitcd);
-				got = c->pid;
+				got = ( ( me->sig_chld & PSX_CHLD_NOWAIT ) != 0 ) ? 0 : c->pid;	/* SA_NOCLDWAIT: not told */
 				/* collected: as ts_wai_prc does */
 				FOR_EACH_PCB(cc, q2) {
 					if ( cc->ppid == c->pid ) cc->ppid = prc_init_pid;
@@ -4765,13 +6550,17 @@ EXPORT ID ts_wai_psx( ID pid, UINT options, INT *p_status )
 			if ( p_status != NULL ) *p_status = status;
 			return got;
 		}
+		if ( gone > 0 ) {
+			continue;			/* one collected untold: the rest looked at again */
+		}
 		if ( !have ) {
 			return E_NOEXS;
 		}
-		if ( ( options & TS_WP_NOHANG ) != 0 ) {
-			return 0;
+		if ( ( options & TS_WP_NOHANG ) != 0 && !telling ) {
+			return 0;		/* one still telling its end is waited for: it has ended */
 		}
-		if ( knl_psx_intr() ) {
+		/* with WNOHANG only a child still telling is waited for here: no signal cuts that */
+		if ( ( options & TS_WP_NOHANG ) == 0 && knl_psx_intr() ) {
 			return E_RLWAI;
 		}
 		{
@@ -4779,7 +6568,7 @@ EXPORT ID ts_wai_psx( ID pid, UINT options, INT *p_status )
 
 			(void)tk_wai_flg(flgid, PRC_FLG_CHILD | PRC_FLG_SIG, TWF_ORW, &ptn, 100);
 		}
-		if ( knl_psx_intr() ) {
+		if ( ( options & TS_WP_NOHANG ) == 0 && knl_psx_intr() ) {
 			return E_RLWAI;
 		}
 	}

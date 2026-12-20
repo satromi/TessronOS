@@ -14,6 +14,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -48,7 +49,7 @@ EXPORT UD	knl_xcr0 = 0;
 /* Not the boot processor's state: said, and this processor stays out */
 LOCAL void fpu_differs( UW comps, UW size )
 {
-	tm_printf((UB *)"TessronOS: this CPU's XSAVE differs (components %x of %x, %d bytes of %d): it stays out\n",
+	DLOG(KNL, (UB *)"TessronOS: this CPU's XSAVE differs (components %x of %x, %d bytes of %d): it stays out\n",
 		  comps, (UW)knl_xcr0, size, knl_xsave_size);
 	for ( ;; ) {
 		Asm("cli; hlt");
@@ -175,6 +176,8 @@ EXPORT ER knl_tcb_sysdep_cre( TCB *tcb, CONST T_CTSK *pk_ctsk )
 	tcb->tskctxb.ustk_npages = 0;
 	tcb->tskctxb.ttbr0 = knl_ttbr0_null;
 	tcb->tskctxb.fsbase = 0;
+	tcb->tskctxb.uframe = 0;
+	tcb->tskctxb.lx = 0;
 
 	if ( (tcb->tskatr & TA_RNG3) >= TA_RNG2 ) {
 		UD	size = ( knl_ustack_size != 0 ) ? knl_ustack_size : CNF_USER_STKSZ;
@@ -227,6 +230,130 @@ EXPORT ER knl_tsk_set_space( ID tskid, UD ttbr0 )
 	tcb->tskctxb.ttbr0 = ttbr0;
 
 	return E_OK;
+}
+
+/*
+ * The top of the user stack a dormant task of a process was given
+ * (knl_tcb_sysdep_cre), 0 for none.
+ */
+EXPORT UD knl_tsk_ustack_top( ID tskid )
+{
+	TCB	*tcb;
+
+	if ( tskid <= 0 || tskid > NUM_TSKID ) {
+		return 0;
+	}
+	tcb = &knl_tcb_table[tskid - 1];
+	return ( tcb->state == TS_DORMANT ) ? (UD)(UBINT)tcb->tskctxb.usp : 0;
+}
+
+/*
+ * A dormant task of a process to start with its stack pointer at sp
+ * and its registers cleared, in place of what knl_setup_context gave
+ * it: a Linux program finds argc where the stack pointer is and takes
+ * nothing from the registers (peripheral_kernel/lx/lx_load.c).
+ */
+EXPORT ER knl_tsk_set_ustart( ID tskid, UD sp )
+{
+	TCB		*tcb;
+	SStackFrame	*ssp;
+
+	if ( tskid <= 0 || tskid > NUM_TSKID ) {
+		return E_ID;
+	}
+	tcb = &knl_tcb_table[tskid - 1];
+	if ( tcb->state != TS_DORMANT || tcb->tskctxb.ustk == NULL ) {
+		return E_OBJ;
+	}
+	knl_dormant_context(tcb);	/* the frame it starts from, to change */
+	ssp = (SStackFrame *)tcb->tskctxb.ssp;
+	ssp->rax = ssp->rbx = ssp->rcx = ssp->rdx = ssp->rsi = ssp->rdi = ssp->rbp = 0;
+	ssp->r8 = ssp->r9 = ssp->r10 = ssp->r11 = ssp->r12 = ssp->r13 = ssp->r14 = ssp->r15 = 0;
+	ssp->rsp = sp;
+	return E_OK;
+}
+
+/*
+ * Marks a task as a Linux program's (CTXB.lx bit 0). x86-64 keeps every
+ * register of a system call in its frame; the mark is for the return to
+ * user mode to look at the task's signals (vector.S, knl_lx_uret).
+ */
+EXPORT ER knl_tsk_set_lx( ID tskid, BOOL on )
+{
+	if ( tskid <= 0 || tskid > NUM_TSKID ) {
+		return E_ID;
+	}
+	knl_tcb_table[tskid - 1].tskctxb.lx = on ? 1 : 0;
+	return E_OK;
+}
+
+/*
+ * A dormant task of a process made to start where the calling task's
+ * system call returns to: every register of the frame, rax the value
+ * given, its own stack pointer and FS base (the thread pointer), and the
+ * x87/SSE/AVX state as the caller has it now (the kernel never touches
+ * it). The calls that start a copy of the caller: clone, vfork and fork.
+ */
+EXPORT ER knl_tsk_set_uframe( ID tskid, CONST T_EXCFRAME *f, UD x0, UD sp, UD tls )
+{
+	TCB		*tcb, *me = knl_ctxtsk;
+	SStackFrame	*ssp;
+	UD		cs, ss, rf;
+
+	if ( tskid <= 0 || tskid > NUM_TSKID ) {
+		return E_ID;
+	}
+	tcb = &knl_tcb_table[tskid - 1];
+	if ( tcb->state != TS_DORMANT || tcb->tskctxb.ustk == NULL ) {
+		return E_OBJ;
+	}
+	knl_dormant_context(tcb);	/* the frame it starts from, to change */
+	ssp = (SStackFrame *)tcb->tskctxb.ssp;
+	cs = ssp->cs;			/* the user segments the task was made with */
+	ss = ssp->ss;
+	rf = ssp->rflags;
+	*ssp = *f;
+	ssp->cs = cs;
+	ssp->ss = ss;
+	ssp->rflags = ( f->rflags & 0xCD5 ) | ( rf & ~(UD)0xCD5 );	/* the arithmetic flags and DF of the caller */
+	ssp->rax = x0;
+	ssp->rsp = sp;
+	tcb->tskctxb.fsbase = tls;
+	tcb->tskctxb.uframe = 1;
+	tcb->tskctxb.lx = me->tskctxb.lx & 1;
+#if USE_FPU
+	if ( ( tcb->tskatr & TA_FPU ) != 0 && ( me->tskatr & TA_FPU ) != 0 ) {
+		void	*a = knl_fpu_area(tcb);
+
+		if ( knl_xsave_on ) {
+			Asm("xsave64 (%0)" : : "r"(a), "a"(-1), "d"(-1) : "memory");
+		} else {
+			Asm("fxsave64 (%0)" : : "r"(a) : "memory");
+		}
+	}
+#endif
+	return E_OK;
+}
+
+/*
+ * The calling task of a process given another space and the user stack
+ * made in it (execve in the same process): the space installed on this
+ * processor at once (knl_tlb_note), with interrupts masked, so that the
+ * task returns to the program of the new space; the dispatcher installs
+ * it wherever the task runs from then on.
+ */
+EXPORT void knl_tsk_exec_space( UD ttbr0, void *ustk, UD npages, void *usp )
+{
+	TCB	*me = knl_ctxtsk;
+	UINT	imask;
+
+	DI(imask);
+	me->tskctxb.ttbr0 = ttbr0;
+	me->tskctxb.ustk = ustk;
+	me->tskctxb.ustk_npages = npages;
+	me->tskctxb.usp = usp;
+	knl_tlb_note(ttbr0);
+	EI(imask);
 }
 
 EXPORT ER knl_tcb_sysdep_del( TCB *tcb )

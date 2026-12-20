@@ -25,6 +25,17 @@ carries the structural keys in its metadata, no link table and no hold.
 When no object of the volume has a link table or a hold, the reference
 counts cannot be compared with anything, so a difference is only a
 note, and so are structural keys in the metadata.
+
+On a volume of version 6 (design 7.3) each object block is checked for
+the fields of version 6: with F_FMT6 the fields of version 5's times are
+0, each time's nanoseconds below 10^9, its seconds within 0001 to 9999
+and its kept bytes 0, owner, group, mode and what says which of them
+hold something 0 (no bit of it is known), no feature of its own but
+I_SPARSE and no read-only one, the kept fields 0; without F_FMT6
+everything from OB_TIMES on is 0. The records of an object with
+I_SPARSE may leave blocks out of their run trees and have runs marked
+unwritten. The fields of the superblock kept for later features are 0
+on every version.
 """
 
 import struct
@@ -35,7 +46,9 @@ from .btree import (INTERNAL, LEAF, TREE_GC, TREE_OBJ, TREE_ORPHAN,
 from .error import TsfsError
 from .groups import fresh_map
 from .layout import (AG_MAX_BLOCKS, AG_MIN_BLOCKS, BLOCK_SIZE, COMPAT_CONVREQ,
-                     COMPAT_GROWN, INCOMPAT_FMT5, INCOMPAT_GROWING, INCOMPAT_XT2,
+                     COMPAT_GROWN, INCOMPAT_FMT5,
+                     INCOMPAT_GROWING, INCOMPAT_XT2, NS_PER_S, T_MAX_SEC,
+                     T_MIN_SEC, VERSION6,
                      JRNL_AREA_BLOCKS, JRNL_MAX_BLOCKS, KNOWN_COMPAT,
                      KNOWN_INCOMPAT, KNOWN_ROCOMPAT, LABEL_MAX, MAGIC_NODE,
                      ERR_NAMES, NIL_UUID, ST_CLEAN, ST_ERROR, VERSION, VERSION5,
@@ -52,9 +65,17 @@ from .obj import (DATA_INLINE_MAX, EXT_LEN, F_DELETABLE, F_EDITABLE, F_GARBAGE,
                   PL_SIZE, PlaceEntry, REC_BIN, REC_XTAD, RID_ICON, RID_PLACE,
                   RSX_MARK, RS_SIZE, RUN_FORMS, ResEntry, blks_for,
                   unpack_res_table, unpack_table)
+from .obj import (CK_OBJ_INCOMPAT, F_FMT6, HEAD_SIZE, KNOWN_OBJ_ROCOMPAT,
+                  OB_CSUM, OB_INCOMPAT, OB_MADE, OB_OWNER, OB_V6_FROM,
+                  TM_NAMES)
 
 KNOWN_FLAGS = (F_EDITABLE | F_DELETABLE | F_READABLE | F_GARBAGE | F_ORPHAN
                | F_RELINK | F_TRASH | F_SPARE)
+
+# What is wrong with the fields of version 6 of an object block
+H_TIME = "time"         # a time's nanoseconds or seconds out of range, or its kept bytes not 0
+H_ZERO = "zero"         # a field kept 0 is not
+H_FEATURE = "feature"   # a feature of its own not known: not repaired
 
 
 class Report(object):
@@ -103,6 +124,7 @@ class ObjInfo(object):
         self.has_links = False
         self.struct_keys = []
         self.spare = False              # its spare place is not empty
+        self.field = set()              # version 6: H_* found in its block
 
 
 class Checker(object):
@@ -123,6 +145,7 @@ class Checker(object):
         self.leaked = []
         self.lim = Limits.of(vol.sb)
         self.v5 = vol.sb.v5
+        self.v6 = vol.sb.v6
 
     def where(self, info):
         return ("orphan %s" if info.orphan else "object %s") % info.uuid
@@ -242,22 +265,24 @@ class Checker(object):
             rep.note(where, "the label's copy %r is not the first bytes of the "
                      "label %r, the top object's name; the kernel writes it "
                      "again when it attaches the volume" % (sb.label, whole))
-        if sb.v5 and sb.version != VERSION5:
-            rep.error(where, "FMT5 with version %d" % sb.version)
-        elif not sb.v5 and sb.version != VERSION:
-            rep.error(where, "version %d without FMT5" % sb.version)
+        if sb.version != sb.format_version or (sb.v6 and not sb.v5):
+            rep.error(where, "version %d with incompatible features 0x%x"
+                      % (sb.version, sb.incompat))
         else:
             rep.note(where, "version %d" % sb.version)
         if sb.v5 and sb.incompat & INCOMPAT_XT2:
-            rep.note(where, "XT2 on a volume of version 5, where it means "
-                     "nothing")
+            rep.note(where, "XT2 on a volume of version %d, where it means "
+                     "nothing" % sb.version)
         if sb.compat & COMPAT_CONVREQ:
-            if sb.v5:
-                rep.warn(where, "CONVREQ on a volume of version 5: a "
+            if sb.v6:
+                rep.warn(where, "CONVREQ on a volume of version 6: a "
                          "conversion takes it off")
             else:
                 rep.note(where, "CONVREQ: the volume is converted to version "
-                         "5 at the next start")
+                         "%d at the next start" % VERSION6)
+        for name, value in sb.rsv_fields():
+            rep.error(where, "the field %s kept for a later feature is %s, not "
+                      "0" % (name, value))
         if sb.compat & ~KNOWN_COMPAT:
             rep.note(where, "compatible features 0x%x this does not know"
                      % (sb.compat & ~KNOWN_COMPAT))
@@ -513,7 +538,7 @@ class Checker(object):
             self.broken = True
         return True
 
-    def tree_runs(self, o, pl, what, where, kind="extent"):
+    def tree_runs(self, o, pl, what, where, kind="extent", holes=False):
         """The runs of a place kept in runs, with the blocks of its tree
         claimed; None when they cannot be read."""
         rep = self.rep
@@ -521,7 +546,7 @@ class Checker(object):
         problems = []
         try:
             runs = o.extents(pl, check=lambda b, why: problems.append((b, why)),
-                             nodes=nodes)
+                             nodes=nodes, holes=holes)
         except TsfsError as e:
             rep.error(where, "%s: %s" % (what, e))
             self.broken = True
@@ -535,7 +560,12 @@ class Checker(object):
         for b in nodes:
             if not self.claim(b, "a node of the tree of %s" % what, where):
                 return None
-        if pl.form in (FORM_TREE, FORM_TREE2, FORM_TREEN) and pl.b != len(runs):
+        if pl.form == FORM_TREEN and pl.b != len(runs):
+            # the kernel counts the runs of an F_TREEN by its tree: the
+            # count is the form's own, so a count that differs is damage
+            rep.error(where, "%s says %d runs, its tree %d" % (what, pl.b, len(runs)))
+            self.broken = True
+        elif pl.form in (FORM_TREE, FORM_TREE2) and pl.b != len(runs):
             rep.warn(where, "%s says %d runs, its tree %d" % (what, pl.b, len(runs)))
         if not self.v5:
             most = MAX_EXTENTS * MAX_EXTENTS if pl.form == FORM_TREE2 else MAX_EXTENTS
@@ -548,10 +578,13 @@ class Checker(object):
                 self.rep.stats["run_tree_depth"] = depth
         return runs
 
-    def check_place_data(self, o, pl, what, where, inl, keep=None):
+    def check_place_data(self, o, pl, what, where, inl, keep=None,
+                         holes=False):
         """A data part's place: its blocks claimed, its inline units
         noted. `keep`, for a record whose runs past its bytes the spare
-        place gives back (F_TRIM), is the blocks it keeps."""
+        place gives back (F_TRIM), is the blocks it keeps. `holes`, for
+        an object with I_SPARSE: a run tree may leave blocks out, also
+        at the end, and have runs marked unwritten."""
         rep = self.rep
         if pl.form == FORM_NONE:
             if pl.nbytes != 0:
@@ -569,12 +602,13 @@ class Checker(object):
             return
         if not self.check_form(pl, what, where):
             return
-        runs = self.tree_runs(o, pl, what, where)
+        holes = holes and pl.form == FORM_TREEN
+        runs = self.tree_runs(o, pl, what, where, holes=holes)
         if runs is None:
             return
         have = 0
         for (l, s, c) in runs:
-            if l != have:
+            if (l < have) if holes else (l != have):
                 rep.error(where, "%s: a run starts at block %d of the part, not "
                           "%d" % (what, l, have))
                 self.broken = True
@@ -583,7 +617,7 @@ class Checker(object):
             self.claim_run(s, c, what, where)
             have = l + c
         need = blks_for(pl.nbytes, BLOCK_SIZE)
-        if have < need:
+        if have < need and not holes:
             rep.error(where, "%s is %d bytes in %d blocks" % (what, pl.nbytes, have))
         elif have > need:
             if keep is not None and need <= keep:
@@ -734,6 +768,50 @@ class Checker(object):
         self.broken = True
         return {}
 
+    def head6_check(self, o, info, where):
+        """The fields of version 6 of an object block (a volume of version
+        6). What is wrong goes in info.field and is told once a kind."""
+        rep = self.rep
+        h = o.hdr
+        f = info.field
+        if not o.is6:
+            if any(h[OB_V6_FROM:HEAD_SIZE]):
+                f.add(H_ZERO)
+                rep.error(where, "the fields from %d are not 0 without F_FMT6"
+                          % OB_V6_FROM)
+            return
+        if any(h[OB_MADE:OB_META]):
+            f.add(H_ZERO)
+            rep.error(where, "the times of version 5 (%d to %d) are not 0 with "
+                      "F_FMT6" % (OB_MADE, OB_META - 1))
+        for which in range(4):
+            sec, nsec, resv = o.time_raw(which)
+            if nsec >= NS_PER_S or resv or not T_MIN_SEC <= sec <= T_MAX_SEC:
+                f.add(H_TIME)
+                rep.error(where, "the time %s is %d s %d ns (kept 0x%x): out "
+                          "of its range" % (TM_NAMES[which], sec, nsec, resv))
+        if any(h[OB_OWNER:OB_INCOMPAT]):
+            f.add(H_ZERO)
+            rep.error(where, "owner, group, mode or what says which of them "
+                      "hold something (%d to %d) is not 0, and no such field "
+                      "is known" % (OB_OWNER, OB_INCOMPAT - 1))
+        if any(h[OB_CSUM:HEAD_SIZE]):
+            f.add(H_ZERO)
+            rep.error(where, "the kept fields (%d to %d) are not 0"
+                      % (OB_CSUM, HEAD_SIZE - 1))
+        if o.incompat & ~CK_OBJ_INCOMPAT:
+            f.add(H_FEATURE)
+            rep.error(where, "incompatible features of its own 0x%x that this "
+                      "does not know: the kernel does not open it"
+                      % o.incompat)
+        if o.rocompat & ~KNOWN_OBJ_ROCOMPAT:
+            f.add(H_FEATURE)
+            rep.error(where, "read-only features of its own 0x%x that this "
+                      "does not know: the kernel does not write it"
+                      % o.rocompat)
+        if o.sparse:
+            rep.note(where, "its records may have holes (SPARSE)")
+
     def check_res_table(self, raw, cnt, where):
         """The entries of a resource table, its string area checked on a
         volume of version 5; None when it cannot be read."""
@@ -799,8 +877,14 @@ class Checker(object):
             info.flags = o.flags
             info.refcnt = o.refcnt_signed
             info.pins = o.pins
-            if o.flags & ~KNOWN_FLAGS:
-                rep.warn(where, "unknown flags 0x%x" % (o.flags & ~KNOWN_FLAGS))
+            known = KNOWN_FLAGS | (F_FMT6 if self.v6 else 0)
+            if o.flags & F_FMT6 and not self.v6:
+                rep.error(where, "F_FMT6 on a volume of version %d"
+                          % self.sb.version)
+            elif o.flags & ~known:
+                rep.error(where, "unknown flags 0x%x" % (o.flags & ~known))
+            if self.v6:
+                self.head6_check(o, info, where)
             if o.flags & F_ORPHAN:
                 if not orphan:
                     rep.error(where, "is marked as deleted while open but is "
@@ -909,7 +993,8 @@ class Checker(object):
                         rep.error(where, "%s says %d bytes, its place %d"
                                   % (w, e.nbytes, e.place.nbytes))
                     self.check_place_data(o, e.place, w, where, inl,
-                                          keep=trims.get(e.rid))
+                                          keep=trims.get(e.rid),
+                                          holes=o.sparse)
                     last = max(last, e.rid)
                     rids.append(e.rid)
             if recs is not None and places is not None:
@@ -962,7 +1047,8 @@ class Checker(object):
                     if e.nbytes != e.place.nbytes:
                         rep.error(where, "%s says %d bytes, its place %d"
                                   % (w, e.nbytes, e.place.nbytes))
-                    self.check_place_data(o, e.place, w, where, inl)
+                    self.check_place_data(o, e.place, w, where, inl,
+                                          holes=o.sparse)
 
             # links
             if links is not None:

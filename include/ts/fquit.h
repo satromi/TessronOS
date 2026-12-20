@@ -32,15 +32,26 @@
  *   task	the desktop's task, 0 while it is not running
  *   unsaved	how many of its windows hold changes not saved, their
  *		names put in names one after another with "、" between
- *		(at most max bytes with the terminator); read without its
- *		locks, from a desktop that may have stopped anywhere
+ *		(at most max bytes with the terminator), and in *p_len the
+ *		bytes they take whole without it, so that a caller asks with
+ *		names NULL and max 0 first; read without its locks, from a
+ *		desktop that may have stopped anywhere
+ *   drop	what the desktop's variables point at and no layer below
+ *		knows the desktop by -- the kernel heap it took, the kernel
+ *		objects its tasks made but do not own -- let go. Called once
+ *		its tasks are dormant or deleted and its windows, menus and
+ *		keys closed, just before its variables are put back: after
+ *		that nothing points at them any more and they would stay
+ *		taken for as long as the machine runs. NULL when it holds
+ *		none.
  *   start	the desktop started again, after its tasks were stopped,
  *		its windows closed and its variables put back as they were
  *		when the machine started (fquit.c)
  */
 typedef struct {
 	ID	(*task)( void );
-	INT	(*unsaved)( UB *names, INT max );
+	INT	(*unsaved)( UB *names, INT max, INT *p_len );
+	void	(*drop)( void );
 	ER	(*start)( void );
 } T_FQDESK;
 
@@ -107,6 +118,7 @@ typedef struct {
 
 IMPORT void knl_fq_stat( T_FQSTAT *st );
 IMPORT void knl_ob_test_hold( BOOL on );	/* obname.c: the objects' lock held by the test */
+IMPORT void knl_ob_test_take( ID pid, ID mtx );	/* obname.c: the test's process kept in its call, its hold taken */
 #endif
 
 #endif /* __TS_FQUIT_H__ */

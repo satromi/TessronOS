@@ -10,7 +10,7 @@
 /*
  *	test_cp_shaders.c
  *	The compositing shaders checked on the host, before any board sees
- *	them (docs/tessronos/13-gpu.md 13.10.4).
+ *	them (docs/design/13-gpu.md 13.10.4).
  *
  *	Each shader is built as gen_cp_shaders.c builds it, prepared as it
  *	is handed to the V3D compiler, and then run here by an interpreter

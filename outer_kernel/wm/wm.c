@@ -46,11 +46,14 @@
 #include <ts/gpu.h>
 #include <ts/conf.h>
 #include <ts/time.h>
+#include <ts/ob.h>
 #include "sysman/pfalloc.h"
 #include <ts/fquit.h>
 #include <ts/lockup.h>
 #include "wmobj.h"
+#include "wminput.h"
 #include "compose.h"
+#include <ts/dlog.h>
 
 /*
  * What the frame takes, in pixels. One place, per 16.2.2: the numbers
@@ -156,6 +159,9 @@ typedef struct {
 	WMGSURF		gs;		/* the BOs its work area is shown from, if any */
 	ID		mktsk;		/* the task that opened it */
 	ID		mkpid;		/* and its process, 0 none */
+	ID		ses;		/* the session it belongs to (design 10.4.12): its process's,
+					   for a window of the kernel's the one the opening task works
+					   for, a subordinate window its window's, the login screens 0 */
 	BOOL		drawn;		/* its process has shown what it drew in it (wm_mark_drawn, wm_surf_put) */
 	UINT		rgroup;		/* the group of windows opened together it is one of (wm_set_rank); 0 none */
 	UINT		rank;		/* and its place in it: a higher one stands in front */
@@ -172,7 +178,10 @@ typedef struct {
 	BOOL		full;
 	UINT		full_attr;
 	T_DPRECT	full_outer, full_want;
+	/* where a finger presses at once (wm_obj_press_area), read without the lock; NULL none */
+	struct PRESSTBL	*press;
 } WMWIN;
+typedef struct PRESSTBL PRESSTBL;
 
 /*
  * The windows, by number - 1: as many as are open at once. Each is
@@ -225,35 +234,40 @@ LOCAL BOOL win_grow( void )
 }
 LOCAL UW		wm_win_serial = 0;	/* counted up as windows open */
 
-/* The outlines of what is being carried, on the screen */
-LOCAL T_DPRECT		wm_drag[WM_DRAG_MAX];
-LOCAL INT		wm_ndrag = 0;
+/* The outlines of what is being carried, on the screen: wm_ndrag of them, room for wm_dcap */
+LOCAL T_DPRECT		*wm_drag = NULL;
+LOCAL INT		wm_ndrag = 0, wm_dcap = 0;
 /*
  * What each carried thing looks like (wm_set_drag_from), taken off the
  * screen where it lay when the carry began; NULL draws its outline. A
- * picture is laid only where the outline given is of its size.
+ * picture is laid only where the outline given is of its size. There are
+ * wm_npict of them, for the first outlines.
  */
 #define WM_DRAG_PX_MAX	( 4 * 1024 * 1024 )	/* pixels of all of them together */
-LOCAL UW		*wm_dpx[WM_DRAG_MAX];
-LOCAL INT		wm_dpw[WM_DRAG_MAX], wm_dph[WM_DRAG_MAX];
+LOCAL UW		**wm_dpx = NULL;
+LOCAL INT		*wm_dpw = NULL, *wm_dph = NULL;
+LOCAL INT		wm_npict = 0;
 
 /* The pictures of the carried things let go (under the lock) */
 LOCAL void drag_pict_free( void )
 {
 	INT	i;
 
-	for ( i = 0; i < WM_DRAG_MAX; i++ ) {
-		if ( wm_dpx[i] != NULL ) {
-			Kfree(wm_dpx[i]);
-			wm_dpx[i] = NULL;
-		}
+	for ( i = 0; i < wm_npict; i++ ) {
+		if ( wm_dpx[i] != NULL ) Kfree(wm_dpx[i]);
 	}
+	if ( wm_dpx != NULL ) Kfree(wm_dpx);
+	if ( wm_dpw != NULL ) Kfree(wm_dpw);
+	if ( wm_dph != NULL ) Kfree(wm_dph);
+	wm_dpx = NULL;
+	wm_dpw = wm_dph = NULL;
+	wm_npict = 0;
 }
 
 /* Whether carried thing k is laid as its picture (under the lock) */
 LOCAL BOOL drag_pict( INT k )
 {
-	return (BOOL)( wm_dpx[k] != NULL && wm_drag[k].right - wm_drag[k].left == wm_dpw[k]
+	return (BOOL)( k < wm_npict && wm_dpx[k] != NULL && wm_drag[k].right - wm_drag[k].left == wm_dpw[k]
 		    && wm_drag[k].bottom - wm_drag[k].top == wm_dph[k] );
 }
 /* A picture laid over every window (wm_set_loupe), NULL none */
@@ -264,6 +278,69 @@ LOCAL INT		wm_nwin = 0;
 LOCAL BOOL		wm_ready = FALSE;
 LOCAL ID		wm_mtxid = 0;
 LOCAL T_DISPSPEC	wm_spec;
+
+/*
+ * The window manager's lock taken, with the waits for it counted: the
+ * takings that found it held, how long they waited in all and the
+ * longest, for every task, for those that waited behind the compositor
+ * (which holds it while it builds the screen), and for the input's task
+ * (wminput.c), whose reading of the order and the outlines (wm_at) is
+ * what the person waits for. A taking that finds the lock free costs
+ * what it cost before; only one that has to wait reads the clock.
+ * wm_lock_stat reads them.
+ */
+IMPORT ID knl_wm_compositor( void );
+
+LOCAL volatile UW	lk_n[3], lk_us[3], lk_max[3];	/* 0 every task, 1 behind the compositor, 2 the input's */
+
+LOCAL void lk_note( INT k, UW us )
+{
+	UW	m;
+
+	__atomic_fetch_add(&lk_n[k], 1, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&lk_us[k], us, __ATOMIC_RELAXED);
+	m = __atomic_load_n(&lk_max[k], __ATOMIC_RELAXED);
+	while ( us > m && !__atomic_compare_exchange_n(&lk_max[k], &m, us, FALSE,
+						      __ATOMIC_RELAXED, __ATOMIC_RELAXED) ) ;
+}
+
+LOCAL void wm_lk( void )
+{
+	T_RMTX	rm;
+	UD	t0 = 0, t1 = 0;
+	BOOL	cp;
+	UW	us;
+
+	if ( tk_loc_mtx(wm_mtxid, TMO_POL) != E_TMOUT ) {
+		return;				/* taken, or an error a wait would give too */
+	}
+	cp = (BOOL)( tk_ref_mtx(wm_mtxid, &rm) >= E_OK && rm.htsk > 0 && rm.htsk == knl_wm_compositor() );
+	(void)ts_get_mono(&t0);
+	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	(void)ts_get_mono(&t1);
+	us = (UW)( ( t1 - t0 ) / 1000ULL );
+	lk_note(0, us);
+	if ( cp ) {
+		lk_note(1, us);
+	}
+	if ( tk_get_tid() == knl_wm_input_task() ) {
+		lk_note(2, us);
+	}
+}
+
+EXPORT void wm_lock_stat( T_WMLKSTAT *s )
+{
+	INT	k;
+
+	for ( k = 0; k < 3; k++ ) {
+		T_WMLKWAIT	*w = ( k == 0 ) ? &s->all : ( k == 1 ) ? &s->cp : &s->input;
+
+		w->n = __atomic_load_n(&lk_n[k], __ATOMIC_RELAXED);
+		w->us = __atomic_load_n(&lk_us[k], __ATOMIC_RELAXED);
+		w->max_us = __atomic_exchange_n(&lk_max[k], 0, __ATOMIC_RELAXED);	/* the longest since the last asked */
+	}
+	wm_input_stat(&s->queued, &s->dropped);
+}
 
 /*
  * The scale the screen is drawn at (ts_disp_setscale) and the view the
@@ -378,6 +455,8 @@ IMPORT void knl_msg_press( INT x, INT y );
 IMPORT void knl_msg_tick( void );
 IMPORT BOOL knl_msg_mode_key( UINT key, UINT mods );
 IMPORT void knl_msg_restyle( void );
+IMPORT void knl_msg_ses_switched( ID before, ID after );
+IMPORT void knl_msg_ses_gone( ID sid );
 IMPORT void knl_msg_screen_changed( void );
 IMPORT INT  knl_wm_volume_key( UINT code );	/* beep.c */
 
@@ -439,7 +518,7 @@ LOCAL void ground_make( void )
 		wm_ground_pages = 0;
 		if ( !wm_ground_told ) {
 			wm_ground_told = TRUE;
-			tm_printf((UB *)"wm: no room for the ground of %d x %d (%ld pages): the desk is laid without the wallpaper\n",
+			DLOG(WM, (UB *)"wm: no room for the ground of %d x %d (%ld pages): the desk is laid without the wallpaper\n",
 				  sw, sh, (D)( ( want + 4095 ) / 4096 ));
 		}
 		return;				/* drawn the long way this time */
@@ -530,7 +609,7 @@ EXPORT ER knl_wm_look( UINT num, INT value )
 		(void)knl_look_setting(num, (UW)value);
 		return 1;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	(void)knl_look_setting(num, (UW)value);
 	if ( num == LK_ROUND || num == LK_LOOK ) {
 		for ( i = 0; i < wm_wcap; i++ ) {
@@ -559,7 +638,7 @@ EXPORT ER wm_set( UINT num, INT value )
 	if ( value < 0 ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	er = wm_set_look(num, (UW)value);
 	tk_unl_mtx(wm_mtxid);
 
@@ -582,7 +661,7 @@ EXPORT ER wm_set_scheme( UINT n )
 	INT	i;
 	ER	er;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	er = knl_look_scheme(n);
 	if ( er < E_OK ) {
 		tk_unl_mtx(wm_mtxid);
@@ -614,7 +693,7 @@ EXPORT ER wm_set_wall( CONST UW *pixels, INT w, INT h, UINT mode )
 	if ( pixels != NULL && ( w <= 0 || h <= 0 || mode > WM_WALL_FIT ) ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	wm_wall = pixels;
 	wm_wall_w = ( pixels != NULL ) ? w : 0;
 	wm_wall_h = ( pixels != NULL ) ? h : 0;
@@ -868,6 +947,104 @@ LOCAL UD win_pages( CONST T_DPRECT *outer )
 	return ((UD)wm_wpitch * h + PAGE_SIZE - 1) / PAGE_SIZE;
 }
 
+/* The rows of a window's surface, in pixels of the screen: what dp may write to */
+LOCAL INT win_rows( CONST T_DPRECT *outer )
+{
+	return dv(outer->bottom - outer->top);
+}
+
+/*
+ * The widest a window can be, in view pixels: as wide as a row of its
+ * surface (wm_wpitch) holds. A window's surface has rows of the one
+ * length wm_wpitch, so a window wider than that would have no pixels
+ * for what lies past the row's end.
+ */
+LOCAL INT win_widest( void )
+{
+	return disp_view_of((INT)( wm_wpitch / 4 ), wm_scale);
+}
+
+/*
+ * A window's outside made no wider than its surface holds (win_widest),
+ * kept at its left edge: what the frame is dragged out to past the
+ * screen's edge, or a size asked for past it. TRUE when it was cut.
+ */
+LOCAL BOOL win_fit_wide( T_DPRECT *o )
+{
+	INT	most = win_widest();
+
+	if ( most <= 0 || o->right - o->left <= most ) {
+		return FALSE;
+	}
+	DLOG(WM, "wm: outer %d,%d-%d,%d wider than a surface row (%d, pitch %d): cut\n",
+	     (INT)o->left, (INT)o->top, (INT)o->right, (INT)o->bottom, most, (INT)wm_wpitch);
+	o->right = o->left + most;
+	return TRUE;
+}
+
+/* ---------------------------------------------------------------- the login gate */
+
+/*
+ * While the login gate is on (wm_login_gate) only the windows of the
+ * login, lock and first-user screens are built onto the screen, hit by
+ * the pointer and given the keys: those with WM_ATTR_LOGIN and those the
+ * screen keyboard started for them (wm_gate_helper) made. Every other
+ * window is passed over by those paths and by the damage taken from it,
+ * nothing else about it changing, so that a program cannot show a
+ * picture of a login screen over or under the real one. Written under
+ * the lock; read without it where the table is (press_at).
+ */
+LOCAL volatile BOOL	wm_gate = FALSE;
+LOCAL volatile ID	wm_gate_helper = 0;
+
+/*
+ * Whether the gate lets window w be seen and worked. With the gate off,
+ * only the windows of the active session and of the system's are: those
+ * of a session left locked keep their pixels and their programs go on
+ * drawing in them, but they are neither built onto the screen nor hit by
+ * the pointer nor given the keys (design 10.4.12), every path that asks
+ * this passing them over as it passes over what the gate hides.
+ */
+LOCAL BOOL gate_lets( CONST WMWIN *w )
+{
+	ID	helper;
+
+	if ( !__atomic_load_n(&wm_gate, __ATOMIC_ACQUIRE) ) {
+		return (BOOL)( w->ses == OB_SES_SYSTEM || w->ses == knl_ses_front() );
+	}
+	if ( ( w->attr & WM_ATTR_LOGIN ) != 0 ) {
+		return TRUE;
+	}
+	helper = __atomic_load_n(&wm_gate_helper, __ATOMIC_ACQUIRE);
+	return (BOOL)( helper > 0 && w->mkpid == helper );
+}
+
+/*
+ * The session a window opened now belongs to: see WMWIN.ses. A process
+ * bounded by no session (knl_ses_bound: a person's credentials in the
+ * system's session) opens windows of none (WM_SES_NONE), which no screen
+ * shows and no other process reaches.
+ */
+#define WM_SES_NONE	(-1)		/* WMWIN.ses: no session's; never an error code nor a session's number */
+
+LOCAL ID ses_opening( UINT attr )
+{
+	ID	pid = ts_get_pid(), sid;
+
+	if ( ( attr & WM_ATTR_LOGIN ) != 0 ) {
+		return OB_SES_SYSTEM;
+	}
+	if ( pid > 0 ) {
+		sid = knl_ses_bound(pid);
+		return ( sid >= 0 ) ? sid : WM_SES_NONE;
+	}
+	sid = knl_ses_of(0);
+	return ( sid >= 0 ) ? sid : OB_SES_SYSTEM;
+}
+
+/* Shown, and on the screen as far as the gate goes: what is built and what the pointer and the keys reach */
+#define SHOWN(w)	( (w)->visible && gate_lets(w) )
+
 /* ---------------------------------------------------------------- order */
 
 /* The window at a given place in the order, or NULL */
@@ -900,7 +1077,7 @@ LOCAL WMWIN *full_front( void )
 
 	for ( z = 0; z < wm_nwin; z++ ) {
 		w = win_at_z(z);
-		if ( w != NULL && w->visible && ( w->attr & WM_ATTR_POPUP ) == 0 && !IS_AID(w) ) {
+		if ( w != NULL && SHOWN(w) && ( w->attr & WM_ATTR_POPUP ) == 0 && !IS_AID(w) ) {
 			break;
 		}
 		w = NULL;
@@ -908,7 +1085,7 @@ LOCAL WMWIN *full_front( void )
 	for ( guard = 0; w != NULL && !w->full && w->parent != 0 && guard < 64; guard++ ) {
 		w = win_of(w->parent);
 	}
-	return ( w != NULL && w->full && w->visible ) ? w : NULL;
+	return ( w != NULL && w->full && SHOWN(w) ) ? w : NULL;
 }
 
 /*
@@ -966,6 +1143,14 @@ LOCAL INT within( INT v, INT lo, INT hi )
 	return ( v < lo ) ? lo : ( v > hi ) ? hi : v;
 }
 
+/* The most a setting of the windows' look may be (lib/libconf cf_look_items) */
+LOCAL INT look_hi( UINT num )
+{
+	CONST CF_ITEM	*it = cf_look_look(num);
+
+	return ( it != NULL ) ? it->hi : 0;
+}
+
 LOCAL void look_now( LOOKNOW *l )
 {
 	UINT	from = (UINT)wm_num(LK_FROM, 1);
@@ -981,12 +1166,12 @@ LOCAL void look_now( LOOKNOW *l )
 	l->wash_str = ( ( from & 1 ) != 0 ) ? 0 : (UINT)within(wm_num(LK_WASH_STR, 0), 0, 255);
 	l->bar_wash = (UW)wm_num(LK_BAR_WASH, 0) & 0x00FFFFFFU;
 	l->bar_str = ( ( from & 2 ) != 0 ) ? 0 : (UINT)within(wm_num(LK_BAR_STR, 0), 0, 255);
-	l->round = within(wm_num(LK_ROUND, 0), 0, CP_ROUND_MAX);
+	l->round = within(wm_num(LK_ROUND, 0), 0, look_hi(LK_ROUND));
 	l->dx = within(wm_num(LK_SHD_DX, 4), -32, 32);
 	l->dy = within(wm_num(LK_SHD_DY, 4), -32, 32);
 	l->size = within(wm_num(LK_SHD_SIZE, 2), 0, 32);
 	l->dark = (UINT)within(wm_num(LK_SHD_DARK, 0), 0, 255);
-	l->blur = within(wm_num(LK_BLUR, 0), 0, CP_BLUR_MAX);
+	l->blur = within(wm_num(LK_BLUR, 0), 0, look_hi(LK_BLUR));
 	l->motion = within(wm_num(LK_MOTION, 0), 0, 2000);
 }
 
@@ -1039,13 +1224,6 @@ LOCAL void cp_of_view( CONST LOOKNOW *l, CONST T_DPRECT *outer, CONST T_DPRECT *
  * stands and its parts as its own pixels lie on the screen, and the
  * look's lengths (the corners, the shadow, the spread) at the scale.
  */
-LOCAL INT scaled_len( INT v, INT most )
-{
-	INT	d = dv(v);
-
-	return ( d > most ) ? most : ( d < -most ) ? -most : d;
-}
-
 LOCAL void cp_of( CONST LOOKNOW *l, CONST T_DPRECT *outer, CONST T_DPRECT *work,
 		  UINT attr, CONST UB *pixels, UINT opacity, UW tint, UINT tint_str,
 		  T_CPWIN *cp )
@@ -1063,11 +1241,12 @@ LOCAL void cp_of( CONST LOOKNOW *l, CONST T_DPRECT *outer, CONST T_DPRECT *work,
 	in_win_dev(&o, &d, &cp->band, &cp->band);
 	cp->outer = d;
 	cp->shown = d;
-	cp->round = scaled_len(cp->round, CP_ROUND_MAX);
-	cp->blur = scaled_len(cp->blur, CP_BLUR_MAX);
-	cp->shd_dx = scaled_len(cp->shd_dx, 32);
-	cp->shd_dy = scaled_len(cp->shd_dy, 32);
-	cp->shd_size = scaled_len(cp->shd_size, 32);
+	/* in the screen's pixels, as large as the scale makes them (compose.c works out its tables for any) */
+	cp->round = dv(cp->round);
+	cp->blur = dv(cp->blur);
+	cp->shd_dx = dv(cp->shd_dx);
+	cp->shd_dy = dv(cp->shd_dy);
+	cp->shd_size = dv(cp->shd_size);
 }
 
 /* ---------------------------------------------------------------- opening and closing */
@@ -1200,7 +1379,7 @@ LOCAL BOOL mo_step( void )
 	INT		i, nd = 0;
 
 	p.n = 0;
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	look_now(&look);
 	for ( i = 0; i < wm_wcap; i++ ) {
 		WMWIN	*w = &WMW(i);
@@ -1271,7 +1450,7 @@ LOCAL BOOL ghost_of( WMWIN *w )
 	INT	i;
 
 	look_now(&l);
-	if ( l.motion <= 0 || wm_mo_tsk <= 0 || !w->visible || w->pixels == NULL
+	if ( l.motion <= 0 || wm_mo_tsk <= 0 || !SHOWN(w) || w->pixels == NULL
 	  || ( w->attr & ( WM_ATTR_FRAME | WM_ATTR_TITLE ) ) == 0 ) {
 		return FALSE;
 	}
@@ -1447,7 +1626,12 @@ EXPORT INT wm_open( CONST T_DPRECT *outer, UINT attr, CONST char *title )
 		}
 		outer = &fit;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
+	if ( outer->right - outer->left > win_widest() ) {
+		fit = *outer;
+		(void)win_fit_wide(&fit);
+		outer = &fit;
+	}
 
 	for ( i = 0; i < wm_wcap; i++ ) {
 		if ( !WMW(i).used ) {
@@ -1463,6 +1647,17 @@ EXPORT INT wm_open( CONST T_DPRECT *outer, UINT attr, CONST char *title )
 	w->wid = i + 1;
 	w->serial = ++wm_win_serial;
 
+	/*
+	 * The mark of the login screens is the kernel's to give: a process
+	 * that asks for it does not get it. A pop-up a kernel task opens
+	 * while the login gate is on (a panel, a menu, the candidates of a
+	 * conversion over those screens) is one of theirs and gets it.
+	 */
+	if ( ts_get_pid() > 0 ) {
+		attr &= ~(UINT)WM_ATTR_LOGIN;
+	} else if ( wm_gate && ( attr & WM_ATTR_POPUP ) != 0 ) {
+		attr |= WM_ATTR_LOGIN;
+	}
 	w->attr = attr;
 	w->outer = *outer;
 	w->want = ask;
@@ -1494,9 +1689,10 @@ EXPORT INT wm_open( CONST T_DPRECT *outer, UINT attr, CONST char *title )
 	w->owner = 0;
 	w->mktsk = tk_get_tid();
 	w->mkpid = ( ts_get_pid() > 0 ) ? ts_get_pid() : 0;
+	w->ses = ses_opening(attr);
 	w->title = title_dup(title);
 	if ( w->title == NULL && title != NULL && title[0] != '\0' ) {
-		tm_printf((UB *)"wm: no memory for the title of window %d\n", (INT)w->wid);
+		DLOG(WM, (UB *)"wm: no memory for the title of window %d\n", (INT)w->wid);
 	}
 
 	/* it comes up in front of everything else (of the windows that do not float, when it does not) */
@@ -1554,7 +1750,7 @@ EXPORT INT wm_open( CONST T_DPRECT *outer, UINT attr, CONST char *title )
 
 		if ( wm_sys_gid >= 0 && work.right > work.left ) {
 			sys_lock();
-			dp_set_target(wm_sys_gid, w->pixels, wm_wpitch,
+			dp_set_target(wm_sys_gid, w->pixels, wm_wpitch, win_rows(&w->outer),
 					      w->outer.left, w->outer.top);
 			dp_set_origin(wm_sys_gid, w->outer.left, w->outer.top);
 			dp_set_frame(wm_sys_gid, &w->outer);
@@ -1578,7 +1774,7 @@ EXPORT INT wm_open( CONST T_DPRECT *outer, UINT attr, CONST char *title )
 	{
 		T_DPRECT	v = w->work;
 
-		dp_set_place(w->gid, w->pixels, wm_wpitch, w->outer.left, w->outer.top, &v);
+		dp_set_place(w->gid, w->pixels, wm_wpitch, win_rows(&w->outer), w->outer.left, w->outer.top, &v);
 	}
 	knl_wmobj_open(i + 1);			/* it is an object from now on */
 	if ( w->mo_dur != 0 ) {
@@ -1637,7 +1833,7 @@ LOCAL INT front_window( INT but )
 	for ( i = 1; i <= wm_wcap; i++ ) {
 		WMWIN	*w = win_of(i);
 
-		if ( w == NULL || i == but || !w->visible
+		if ( w == NULL || i == but || !SHOWN(w)
 		  || ( w->attr & ( WM_ATTR_POPUP | WM_ATTR_NOFOCUS ) ) != 0
 		  || ( w->attr & WM_ATTR_OWN ) == 0 ) {
 			continue;
@@ -1653,84 +1849,78 @@ LOCAL INT front_window( INT but )
 /* ---------------------------------------------------------------- where a finger presses at once */
 
 /*
- * A window's places, read by the input layer without the lock, so each
- * table is written under a count: odd while it is being written, moved on
- * when done (wm_mtxid keeps writers apart). A reader that saw it odd or
- * changed has seen no places.
+ * A window's places: a table of its own, as long as the list it was
+ * given, read by the input layer without the lock. A list given again
+ * is a new table put in the window's place for it (w->press) as a whole;
+ * the one it takes the place of may still be being read, so it is let
+ * go only once no reader is inside (wm_press_in counts them). Until then
+ * it waits in a list of its own, and the next change that finds no
+ * reader lets those go too. Writers are kept apart by wm_mtxid.
  */
-typedef struct {
-	volatile UW	seq;
-	volatile INT	wid;		/* 0: free */
-	volatile INT	n;
-	T_DPRECT	r[WM_PRESS_RECTS];
-} PRESSAREA;
+struct PRESSTBL {
+	struct PRESSTBL	*next;		/* in the list of those waiting to be let go */
+	INT		n;
+	T_DPRECT	r[];
+};
 
-LOCAL PRESSAREA		wm_press[WM_PRESS_WINS];
-LOCAL volatile INT	wm_press_n = 0;		/* of them in use: no touch looks further while it is 0 */
+LOCAL volatile INT	wm_press_n = 0;		/* windows with places: no touch looks further while it is 0 */
+LOCAL volatile UW	wm_press_in = 0;	/* readers inside knl_wm_press_now */
+LOCAL PRESSTBL		*wm_press_old = NULL;	/* tables put aside, waiting for no reader */
 
-/* A table given a window and its places, or freed. Called with the lock held. */
-LOCAL void press_write( PRESSAREA *p, INT wid, CONST T_DPRECT *r, INT n )
+/* A window's table put in, or taken away (t NULL); the one it had let go when no reader can be on it. Under the lock. */
+LOCAL void press_set( WMWIN *w, PRESSTBL *t )
 {
-	INT	i;
+	PRESSTBL	*was = w->press, *o;
 
-	if ( ( p->wid != 0 ) != ( wid != 0 ) ) {
-		wm_press_n += ( wid != 0 ) ? 1 : -1;
+	if ( ( was != NULL ) != ( t != NULL ) ) {
+		wm_press_n += ( t != NULL ) ? 1 : -1;
 	}
-	p->seq++;
-	__sync_synchronize();
-	p->wid = wid;
-	p->n = n;
-	for ( i = 0; i < n; i++ ) {
-		p->r[i] = r[i];
+	__atomic_store_n(&w->press, t, __ATOMIC_SEQ_CST);
+	if ( was != NULL ) {
+		was->next = wm_press_old;
+		wm_press_old = was;
 	}
-	__sync_synchronize();
-	p->seq++;
-	__sync_synchronize();
-}
-
-/* A window's table, 0 for its wid being free: NULL when it has none. Called with the lock held. */
-LOCAL PRESSAREA *press_of( INT wid )
-{
-	INT	i;
-
-	for ( i = 0; i < WM_PRESS_WINS; i++ ) {
-		if ( wm_press[i].wid == wid ) {
-			return &wm_press[i];
+	/* a reader that comes in after this sees the new table; one already in is counted */
+	if ( __atomic_load_n(&wm_press_in, __ATOMIC_SEQ_CST) == 0 ) {
+		while ( wm_press_old != NULL ) {
+			o = wm_press_old;
+			wm_press_old = o->next;
+			Kfree(o);
 		}
 	}
-	return NULL;
 }
 
 EXPORT ER wm_obj_press_area( INT wid, CONST T_DPRECT *r, INT n )
 {
-	PRESSAREA	*p;
+	WMWIN		*w;
+	PRESSTBL	*t = NULL;
 	ER		er = E_OK;
+	INT		i;
 
-	if ( n < 0 || n > WM_PRESS_RECTS || ( n > 0 && r == NULL ) ) {
+	if ( n < 0 || ( n > 0 && r == NULL ) ) {
 		return E_PAR;
 	}
 	if ( !wm_ready ) {
 		return E_NOEXS;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
-	if ( win_of(wid) == NULL ) {
-		er = E_ID;
-	} else {
-		p = press_of(wid);
-		if ( n == 0 ) {
-			if ( p != NULL ) {
-				press_write(p, 0, NULL, 0);
-			}
-		} else {
-			if ( p == NULL ) {
-				p = press_of(0);
-			}
-			if ( p == NULL ) {
-				er = E_LIMIT;
-			} else {
-				press_write(p, wid, r, n);
-			}
+	if ( n > 0 ) {
+		t = (PRESSTBL *)Kmalloc(sizeof(PRESSTBL) + (SZ)n * sizeof(T_DPRECT));
+		if ( t == NULL ) {
+			return E_NOMEM;
 		}
+		t->next = NULL;
+		t->n = n;
+		for ( i = 0; i < n; i++ ) {
+			t->r[i] = r[i];
+		}
+	}
+	wm_lk();
+	w = win_of(wid);
+	if ( w == NULL ) {
+		er = E_ID;
+		if ( t != NULL ) Kfree(t);
+	} else {
+		press_set(w, t);
 	}
 	tk_unl_mtx(wm_mtxid);
 	return er;
@@ -1740,14 +1930,14 @@ EXPORT ER wm_obj_press_area( INT wid, CONST T_DPRECT *r, INT n )
  * Without the lock, so nothing is followed that a window's closing frees:
  * a window with a shape covers all of its outer rectangle here. That errs
  * on the side of the touch waiting to be known, as anywhere else. The
- * tables of pointers and the windows themselves stay once made.
+ * tables of pointers and the windows themselves stay once made, and a
+ * window's places stay while this is inside (wm_press_in).
  */
 EXPORT BOOL knl_wm_press_now( INT x, INT y )
 {
 	CONST WMWIN	*w, *top = NULL;
-	PRESSAREA	*p;
-	INT		cap, i, k, n, wx, wy, z, top_z = 0;
-	UW		seq;
+	CONST PRESSTBL	*p;
+	INT		cap, i, wx, wy, z, top_z = 0;
 	BOOL		in = FALSE;
 
 	if ( !wm_ready || wm_press_n == 0 ) {
@@ -1757,7 +1947,7 @@ EXPORT BOOL knl_wm_press_now( INT x, INT y )
 	__sync_synchronize();
 	for ( i = 0; i < cap; i++ ) {
 		w = wm_wtbl[i];
-		if ( !w->used || !w->visible ) {
+		if ( !w->used || !SHOWN(w) ) {
 			continue;
 		}
 		if ( msg_over(w, x, y) ) {
@@ -1776,24 +1966,16 @@ EXPORT BOOL knl_wm_press_now( INT x, INT y )
 	}
 	wx = x - top->work.left;
 	wy = y - top->work.top;
-	for ( k = 0; k < WM_PRESS_WINS; k++ ) {
-		p = &wm_press[k];
-		seq = p->seq;
-		__sync_synchronize();
-		if ( ( seq & 1 ) != 0 || p->wid != top->wid ) {
-			continue;
+	__atomic_fetch_add(&wm_press_in, 1, __ATOMIC_SEQ_CST);
+	p = __atomic_load_n(&top->press, __ATOMIC_SEQ_CST);
+	for ( i = 0; p != NULL && i < p->n; i++ ) {
+		if ( wx >= p->r[i].left && wx < p->r[i].right && wy >= p->r[i].top && wy < p->r[i].bottom ) {
+			in = TRUE;
+			break;
 		}
-		n = p->n;
-		for ( i = 0; i < n && i < WM_PRESS_RECTS; i++ ) {
-			if ( wx >= p->r[i].left && wx < p->r[i].right && wy >= p->r[i].top && wy < p->r[i].bottom ) {
-				in = TRUE;
-				break;
-			}
-		}
-		__sync_synchronize();
-		return (BOOL)( in && p->seq == seq );
 	}
-	return FALSE;
+	__atomic_fetch_sub(&wm_press_in, 1, __ATOMIC_SEQ_CST);
+	return in;
 }
 
 /*
@@ -1808,7 +1990,7 @@ LOCAL void screen_win( BOOL opened )
 {
 	BOOL	down = FALSE, up = FALSE;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	if ( opened ) {
 		if ( wm_screen_n++ == 0 && wm_msg_height() > 0 ) {
 			wm_screen_took = TRUE;
@@ -1836,19 +2018,13 @@ EXPORT ER wm_close( INT wid )
 	BOOL	ghost, screen;
 
 	knl_hid_repeat_cut();		/* a key held for the window repeats into no other */
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
 		return E_ID;
 	}
-	{
-		PRESSAREA	*pa = press_of(wid);	/* the number may be another window's next */
-
-		if ( pa != NULL ) {
-			press_write(pa, 0, NULL, 0);
-		}
-	}
+	press_set(w, NULL);		/* its places go with it */
 	surf_take(w, &surf);
 	gs_keep(w);			/* what the BO showed stays in its pixels, for the ghost */
 	gs_take(w, &gs);
@@ -1952,7 +2128,7 @@ EXPORT ER knl_wm_title( INT wid, char *buf, INT max )
 	if ( buf == NULL || max <= 0 ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w != NULL ) {
 		k = title_put(w->title, buf, max);
@@ -1970,7 +2146,7 @@ EXPORT ER wm_ref( INT wid, T_WMWIN *out )
 	if ( out == NULL ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w != NULL ) {
 		out->attr    = w->attr;
@@ -2003,7 +2179,7 @@ EXPORT ER wm_convert( INT wid, UINT from, UINT to, CONST T_DPRECT *in,
 	  || to > WM_RECT_DRAW ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -2059,7 +2235,7 @@ LOCAL void subs_follow( INT wid, INT dx, INT dy )
 		return;
 	}
 	/* every window it carries: room for as many as there are windows */
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	subs = (INT *)Kmalloc(sizeof(INT) * (SZ)( wm_wcap + 1 ));
 	o = (T_DPRECT *)Kmalloc(sizeof(T_DPRECT) * (SZ)( wm_wcap + 1 ));
 	if ( subs == NULL || o == NULL ) {
@@ -2152,7 +2328,7 @@ EXPORT ER wm_full( INT wid, BOOL on )
 	WMWIN		*w;
 	T_DPRECT	o, want, scr;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -2188,7 +2364,7 @@ EXPORT BOOL wm_full_is( INT wid )
 	WMWIN	*w;
 	BOOL	full;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	full = ( w != NULL && w->full );
 	tk_unl_mtx(wm_mtxid);
@@ -2263,7 +2439,7 @@ LOCAL void uncovered_clear( CONST WMWIN *w, CONST T_DPRECT *was_outer, CONST T_D
 LOCAL ER move_win( INT wid, CONST T_DPRECT *outer, CONST T_DPRECT *ask )
 {
 	WMWIN		*w;
-	T_DPRECT	v, was;
+	T_DPRECT	v, was, fit;
 	UD		pages, oldpages = 0;
 	UB		*pixels, *old;
 	BOOL		resized;
@@ -2272,11 +2448,16 @@ LOCAL ER move_win( INT wid, CONST T_DPRECT *outer, CONST T_DPRECT *ask )
 	  || outer->bottom <= outer->top ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
 		return E_ID;
+	}
+	/* no wider than a row of its surface: the frame dragged past the screen's edge stops there */
+	fit = *outer;
+	if ( win_fit_wide(&fit) ) {
+		outer = &fit;
 	}
 	{
 		INT	wide, high;
@@ -2363,7 +2544,7 @@ LOCAL ER move_win( INT wid, CONST T_DPRECT *outer, CONST T_DPRECT *ask )
 	 * frame would take one new and the other old. The old surface goes
 	 * after, when no draw can still be on it.
 	 */
-	dp_set_place(w->gid, pixels, wm_wpitch, outer->left, outer->top, &v);
+	dp_set_place(w->gid, pixels, wm_wpitch, win_rows(outer), outer->left, outer->top, &v);
 	if ( old != NULL ) {
 		knl_vunmap(old, oldpages);
 	}
@@ -2401,7 +2582,7 @@ EXPORT void wm_relayout( void )
 		return;
 	}
 	for ( i = 0; i < wm_wcap; i++ ) {
-		tk_loc_mtx(wm_mtxid, TMO_FEVR);
+		wm_lk();
 		used = WMW(i).used;
 		o = WMW(i).outer;
 		attr = WMW(i).attr;
@@ -2512,11 +2693,13 @@ LOCAL void floats_front( void )
 EXPORT INT wm_list( INT *wids, INT max )
 {
 	INT	i, k, n = 0, z;
+	ID	mine;
 
 	if ( wids == NULL || max <= 0 ) {
 		return 0;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	mine = ( ts_get_pid() > 0 ) ? knl_ses_bound(ts_get_pid()) : knl_ses_of(0);
+	wm_lk();
 	for ( z = 0; z < wm_wcap && n < max; z++ ) {
 		for ( i = 0; i < wm_wcap && n < max; i++ ) {
 			WMWIN	*w = &WMW(i);
@@ -2524,6 +2707,9 @@ EXPORT INT wm_list( INT *wids, INT max )
 			if ( !w->used || w->z != z || !w->visible
 			  || ( w->attr & WM_ATTR_POPUP ) || !( w->attr & WM_ATTR_TITLE ) ) {
 				continue;
+			}
+			if ( w->ses != OB_SES_SYSTEM && w->ses != mine ) {
+				continue;		/* another person's session: not theirs to see */
 			}
 			for ( k = 0; k < n && wids[k] != i + 1; k++ ) ;
 			if ( k == n ) wids[n++] = i + 1;
@@ -2542,7 +2728,7 @@ EXPORT INT wm_title( INT wid, char *buf, INT max )
 	if ( buf == NULL || max <= 0 ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -2714,13 +2900,16 @@ EXPORT ER wm_set_parent( INT wid, INT parent )
 {
 	WMWIN	*w;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL || ( parent != 0 && ( parent == wid || win_of(parent) == NULL ) ) ) {
 		tk_unl_mtx(wm_mtxid);
 		return E_PAR;
 	}
 	w->parent = parent;
+	if ( parent != 0 ) {
+		w->ses = win_of(parent)->ses;	/* a panel stands with its window, in that one's session */
+	}
 	subs_front();
 	floats_front();
 	subs_away();
@@ -2734,7 +2923,7 @@ EXPORT ER wm_raise( INT wid )
 	WMWIN	*w;
 	INT	old, i;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -2775,7 +2964,7 @@ EXPORT ER wm_lower( INT wid )
 	WMWIN	*w;
 	INT	old, i;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -2813,7 +3002,7 @@ EXPORT ER wm_set_rank( INT wid, UINT group, UINT rank )
 	WMWIN	*w, *ref = NULL;
 	INT	i, old, rz;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -2856,7 +3045,7 @@ EXPORT ER wm_show( INT wid, BOOL on )
 {
 	WMWIN	*w;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w != NULL ) {
 		if ( w->visible != on ) {
@@ -2876,7 +3065,7 @@ EXPORT ER wm_set_scroll( INT wid, INT x, INT y )
 {
 	WMWIN	*w;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w != NULL ) {
 		w->scroll.x = x;
@@ -2892,7 +3081,7 @@ EXPORT INT wm_gid( INT wid )
 	WMWIN	*w;
 	INT	gid;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	gid = ( w != NULL ) ? w->gid : E_ID;
 	tk_unl_mtx(wm_mtxid);
@@ -3348,7 +3537,7 @@ LOCAL void draw_frame( CONST WMWIN *w )
 		return;				/* a window with no frame has none */
 	}
 	sys_lock();
-	dp_set_target(wm_sys_gid, w->pixels, wm_wpitch,
+	dp_set_target(wm_sys_gid, w->pixels, wm_wpitch, win_rows(&w->outer),
 			      w->outer.left, w->outer.top);
 	dp_set_origin(wm_sys_gid, w->outer.left, w->outer.top);
 	dp_set_frame(wm_sys_gid, &w->outer);
@@ -3366,7 +3555,9 @@ LOCAL void draw_frame( CONST WMWIN *w )
 	wr = w->work.right - w->outer.left;
 	wb = w->work.bottom - w->outer.top;
 
-	active = ( band_wid() == w->wid );
+	/* a pop-up that never has the keys (the list of candidates) is worked by the pointer whenever it is up */
+	active = (BOOL)( band_wid() == w->wid
+			 || ( w->attr & ( WM_ATTR_POPUP | WM_ATTR_NOFOCUS ) ) == ( WM_ATTR_POPUP | WM_ATTR_NOFOCUS ) );
 	edge  = wm_look(WM_LOOK_FRAME);
 	band  = active ? WM_LOOK_TITLE_ON : WM_LOOK_TITLE_OFF;
 	light = wm_look(WM_LOOK_LIGHT);
@@ -3534,7 +3725,7 @@ EXPORT ER wm_set_shape( INT wid, CONST T_DPRGN *rgn )
 	if ( rgn != NULL && dp_rgn_copy(rgn, &copy) < E_OK ) {
 		return E_NOMEM;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3581,7 +3772,7 @@ EXPORT ER wm_set_icon( INT wid, CONST UW *px, INT w, INT h )
 		}
 		knl_memcpy(copy, px, (INT)( (SZ)w * h * sizeof(UW) ));
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	win = win_of(wid);
 	if ( win == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3621,7 +3812,7 @@ EXPORT ER wm_set_icon_default( CONST UW *px, INT w, INT h )
 		return E_NOMEM;
 	}
 	knl_memcpy(copy, px, (INT)( (SZ)w * h * sizeof(UW) ));
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	old = wm_def_icon;
 	wm_def_icon = copy;
 	wm_def_w = w;
@@ -3644,7 +3835,7 @@ EXPORT ER wm_set_pict( INT wid, INT num, ID owner )
 {
 	WMWIN	*w;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3671,7 +3862,7 @@ EXPORT ER wm_set_title( INT wid, CONST char *title )
 	if ( t == NULL && title != NULL && title[0] != '\0' ) {
 		return E_NOMEM;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3694,7 +3885,7 @@ EXPORT ER wm_set_opacity( INT wid, UINT opacity )
 	if ( opacity > 255 ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3714,7 +3905,7 @@ EXPORT ER wm_opacity( INT wid, UINT *p_opacity )
 	if ( p_opacity == NULL ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3733,7 +3924,7 @@ EXPORT ER wm_set_tint( INT wid, UW colour, UINT strength )
 	if ( strength > 255 ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3754,7 +3945,7 @@ EXPORT ER wm_set_bar( INT wid, UINT which, CONST T_WMBAR *b )
 	if ( b == NULL || which >= WM_BAR_MAX ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3780,7 +3971,7 @@ EXPORT ER wm_bar( INT wid, UINT which, T_WMBAR *b )
 	if ( b == NULL || which >= WM_BAR_MAX ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3799,7 +3990,7 @@ EXPORT INT wm_bar_at( INT wid, INT x, INT y, UINT *p_which )
 	UINT		i;
 	INT		hit = WM_BARHIT_NONE;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3850,7 +4041,7 @@ EXPORT ER wm_bar_drag( INT wid, UINT which, INT x, INT y )
 	if ( which >= WM_BAR_MAX ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL || !bar_rect(w, which, &r, &from, &to) ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3888,7 +4079,7 @@ EXPORT void wm_mark_drawn( INT wid )
 {
 	WMWIN	*w;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w != NULL ) {
 		w->drawn = TRUE;
@@ -3904,7 +4095,7 @@ EXPORT BOOL wm_prc_drawn( ID pid )
 	if ( pid <= 0 || !wm_ready ) {
 		return FALSE;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	for ( i = 0; i < wm_wcap && !drawn; i++ ) {
 		drawn = (BOOL)( WMW(i).used && WMW(i).mkpid == pid && WMW(i).drawn );
 	}
@@ -3920,7 +4111,7 @@ EXPORT ER wm_damage( INT wid, CONST T_DPRECT *r )
 	if ( r == NULL || r->right <= r->left || r->bottom <= r->top ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -3948,7 +4139,7 @@ EXPORT ER wm_take_damage( INT wid, T_DPRECT *r )
 	if ( r == NULL ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		er = E_ID;
@@ -3985,7 +4176,7 @@ EXPORT ER wm_surf_get( INT wid, ID pid, T_WMSURF *s )
 	if ( s == NULL || pid <= 0 ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -4020,7 +4211,7 @@ EXPORT ER wm_surf_get( INT wid, ID pid, T_WMSURF *s )
 	nw.w = ww;
 	nw.h = wh;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL || w->serial != serial ) {
 		tk_unl_mtx(wm_mtxid);
@@ -4091,7 +4282,7 @@ EXPORT ER wm_surf_put( INT wid, ID pid, CONST T_DPRECT *r, INT n )
 	if ( r == NULL || n <= 0 || n > WM_PUT_MAX ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -4144,7 +4335,7 @@ EXPORT void knl_wm_surf_prc_end( ID pid )
 	}
 	do {
 		n = 0;
-		tk_loc_mtx(wm_mtxid, TMO_FEVR);
+		wm_lk();
 		for ( i = 0; i < wm_wcap && n < 16; i++ ) {
 			if ( WMW(i).used && WMW(i).surf.kva != NULL && WMW(i).surf.pid == pid ) {
 				surf_take(&WMW(i), &gone[n++]);
@@ -4161,7 +4352,7 @@ EXPORT INT knl_wm_surf_count( UD *p_pages )
 {
 	INT	n;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	n = wm_surf_n;
 	if ( p_pages != NULL ) {
 		*p_pages = wm_surf_pg;
@@ -4176,7 +4367,7 @@ EXPORT ER knl_wm_surf_ref( INT wid, ID *p_pid, UBINT *p_va, UD *p_pages )
 	WMWIN	*w;
 	ER	er = E_NOEXS;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		er = E_ID;
@@ -4228,7 +4419,7 @@ EXPORT INT wm_part_at( INT x, INT y, INT *p_wid, UINT *p_bar )
 	if ( wid <= 0 ) {
 		return WM_PART_NONE;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -4344,10 +4535,10 @@ EXPORT INT wm_at( INT x, INT y )
 	if ( !wm_ready ) {
 		return 0;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	for ( z = 0; z < wm_nwin; z++ ) {
 		w = win_at_z(z);
-		if ( w == NULL || !w->visible ) {
+		if ( w == NULL || !SHOWN(w) ) {
 			continue;
 		}
 		if ( msg_over(w, x, y) ) {
@@ -4374,7 +4565,7 @@ LOCAL BOOL aid_at( INT x, INT y )
 	if ( wid <= 0 ) {
 		return FALSE;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	aid = (BOOL)( w != NULL && IS_AID(w) );
 	tk_unl_mtx(wm_mtxid);
@@ -4394,10 +4585,10 @@ LOCAL INT at_reach( INT x, INT y, INT slop )
 	WMWIN	*w;
 	INT	z, found = 0;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	for ( z = 0; z < wm_nwin; z++ ) {
 		w = win_at_z(z);
-		if ( w == NULL || !w->visible ) {
+		if ( w == NULL || !SHOWN(w) ) {
 			continue;
 		}
 		if ( msg_over(w, x, y) ) {
@@ -4475,7 +4666,7 @@ EXPORT ER wm_focus( INT wid )
 	WMWIN	*w, *was;
 	INT	was_wid, band_at;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	was_wid = wm_focus_wid;
 	band_at = band_wid();
 	if ( wid == 0 ) {
@@ -4489,6 +4680,10 @@ EXPORT ER wm_focus( INT wid )
 		if ( ( w->attr & WM_ATTR_NOFOCUS ) != 0 ) {
 			tk_unl_mtx(wm_mtxid);
 			return E_OBJ;		/* a screen keyboard: the keys stay where they are */
+		}
+		if ( !gate_lets(w) ) {
+			tk_unl_mtx(wm_mtxid);
+			return E_OBJ;		/* hidden by the login gate: the keys stay on those screens */
 		}
 		/* a pop-up given the input: the window it was taken from keeps its band lit */
 		if ( ( w->attr & WM_ATTR_POPUP ) == 0 ) {
@@ -4534,7 +4729,7 @@ EXPORT ER wm_lit( INT wid, BOOL on )
 	WMWIN	*w;
 	INT	was;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	if ( !on ) {
 		if ( wm_lit_wid != wid ) {
 			tk_unl_mtx(wm_mtxid);
@@ -4560,11 +4755,29 @@ EXPORT ER wm_lit( INT wid, BOOL on )
 	return E_OK;
 }
 
+/*
+ * The window with the keys as the input's task routes them: none (the
+ * desktop's queue) while the login gate hides it, so that what is typed
+ * on the login screens never reaches a window not shown.
+ */
+LOCAL INT focused_gated( void )
+{
+	WMWIN	*w;
+	INT	wid;
+
+	wm_lk();
+	w = win_of(wm_focus_wid);
+	wid = ( w != NULL && gate_lets(w) ) ? wm_focus_wid : 0;
+	tk_unl_mtx(wm_mtxid);
+
+	return wid;
+}
+
 EXPORT INT wm_focused( void )
 {
 	INT	wid;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	/* one that has been closed no longer has it */
 	if ( wm_focus_wid != 0 && win_of(wm_focus_wid) == NULL ) {
 		wm_focus_wid = 0;
@@ -4585,11 +4798,127 @@ LOCAL INT front_any( void )
 
 	for ( z = 0; z < wm_nwin; z++ ) {
 		w = win_at_z(z);
-		if ( w != NULL && w->visible && ( w->attr & WM_ATTR_POPUP ) == 0 ) {
+		if ( w != NULL && SHOWN(w) && ( w->attr & WM_ATTR_POPUP ) == 0 ) {
 			return w->wid;
 		}
 	}
 	return 0;
+}
+
+/* ---------------------------------------------------------------- switching sessions */
+
+/*
+ * The keys typed down and not yet let go, by their codes, and the
+ * window each went to: what a switch of sessions lets go in the session
+ * left (knl_wm_ses_switched). Only the input's task writes it.
+ */
+#define KEYS_HELD	256
+LOCAL INT	wm_key_to[KEYS_HELD];		/* the window a key held went to, 0 none */
+
+/*
+ * The window with the keys in each session as it was left, by the
+ * session's number: given the keys back when it is the active one
+ * again. A table that grows as the numbers do.
+ */
+LOCAL INT	*wm_ses_focus = NULL;
+LOCAL INT	wm_ses_cap = 0;
+
+LOCAL void ses_focus_keep( ID sid, INT wid )
+{
+	INT	*nt, cap, i;
+
+	if ( sid < 0 ) {
+		return;
+	}
+	if ( sid >= wm_ses_cap ) {
+		cap = ( wm_ses_cap > 0 ) ? wm_ses_cap : 4;
+		while ( cap <= sid ) cap *= 2;
+		nt = (INT *)Kmalloc(sizeof(INT) * (SZ)cap);
+		if ( nt == NULL ) {
+			return;			/* the keys go to the window in front when it comes back */
+		}
+		for ( i = 0; i < cap; i++ ) nt[i] = ( i < wm_ses_cap ) ? wm_ses_focus[i] : 0;
+		if ( wm_ses_focus != NULL ) Kfree(wm_ses_focus);
+		wm_ses_focus = nt;
+		wm_ses_cap = cap;
+	}
+	wm_ses_focus[sid] = wid;
+}
+
+/*
+ * Session after made the active one in the place of before (obsess.c,
+ * outside its lock): what is held down in the session left is let go
+ * there -- every key and button, each told to the window it went to, so
+ * that no Ctrl stays down in a program that will not see the key come
+ * up -- the window with the keys there is kept, the one kept for the
+ * session now active is given them back (or the one in front of it),
+ * and the whole screen is built again from that session's windows.
+ */
+EXPORT void knl_wm_ses_switched( ID before, ID after )
+{
+	T_WMEV	up;
+	WMWIN	*w;
+	INT	wid, x = 0, y = 0, k, prev;
+	UINT	b = 0;
+
+	if ( !wm_ready ) {
+		return;
+	}
+	knl_hid_repeat_cut();
+	knl_memset(&up, 0, sizeof(up));
+	(void)ts_get_mono(&up.when);
+	for ( k = 0; k < KEYS_HELD; k++ ) {
+		wid = __atomic_exchange_n(&wm_key_to[k], 0, __ATOMIC_ACQ_REL);
+		if ( wid > 0 ) {
+			up.type = HID_EV_KEY_UP;
+			up.code = (UINT)k;
+			up.wid = wid;
+			knl_wmobj_event(&up);
+		}
+	}
+	wm_lk();
+	prev = wm_focus_wid;
+	w = win_of(prev);
+	ses_focus_keep(before, ( w != NULL && w->ses == before ) ? prev : 0);
+	tk_unl_mtx(wm_mtxid);
+	if ( prev > 0 && ts_hid_pointer(&x, &y, &b) >= E_OK && b != 0 ) {
+		up.type = HID_EV_BTN_UP;
+		up.wid = prev;
+		for ( k = 0; k < 32; k++ ) {
+			if ( ( b & ( 1U << k ) ) != 0 ) {
+				up.code = (UINT)k;
+				knl_wmobj_event(&up);
+			}
+		}
+	}
+	wm_lk();
+	wid = ( after >= 0 && after < wm_ses_cap ) ? wm_ses_focus[after] : 0;
+	w = win_of(wid);
+	if ( w == NULL || w->ses != after || !SHOWN(w) ) {
+		wid = front_any();
+	}
+	w = win_of(wid);
+	if ( w != NULL && ( w->attr & WM_ATTR_NOFOCUS ) != 0 ) {
+		wid = 0;
+	}
+	tk_unl_mtx(wm_mtxid);
+	(void)wm_focus(wid);
+	knl_msg_ses_switched(before, after);
+	(void)wm_composite();
+}
+
+/* Session sid gone from the table: what was kept for it let go, so that one given its number starts afresh */
+EXPORT void knl_wm_ses_gone( ID sid )
+{
+	if ( !wm_ready ) {
+		return;
+	}
+	wm_lk();
+	if ( sid >= 0 && sid < wm_ses_cap ) {
+		wm_ses_focus[sid] = 0;
+	}
+	tk_unl_mtx(wm_mtxid);
+	knl_msg_ses_gone(sid);
 }
 
 /*
@@ -4615,8 +4944,8 @@ EXPORT ER knl_wm_front_pick( TMO tmo, INT *p_wid, INT *pops, INT max, INT *p_npo
 		return E_TMOUT;
 	}
 	wid = wm_focus_wid;
-	if ( wid != 0 && win_of(wid) == NULL ) {
-		wid = 0;
+	if ( wid != 0 && ( win_of(wid) == NULL || !gate_lets(win_of(wid)) ) ) {
+		wid = 0;			/* one the login gate hides is not the one worked in */
 	}
 	f = win_of(wid);
 	if ( f == NULL ) {
@@ -4633,7 +4962,7 @@ EXPORT ER knl_wm_front_pick( TMO tmo, INT *p_wid, INT *pops, INT max, INT *p_npo
 		 */
 		for ( z = 0; z < f->z; z++ ) {
 			fw = win_at_z(z);
-			if ( fw != NULL && fw->visible
+			if ( fw != NULL && SHOWN(fw)
 			  && ( fw->attr & ( WM_ATTR_POPUP | WM_ATTR_NOFOCUS | WM_ATTR_FLOAT ) ) == 0 ) {
 				wid = fw->wid;
 				break;
@@ -4649,7 +4978,7 @@ EXPORT ER knl_wm_front_pick( TMO tmo, INT *p_wid, INT *pops, INT max, INT *p_npo
 		if ( f != NULL && w->z >= f->z ) {
 			break;
 		}
-		if ( w->visible && ( w->attr & WM_ATTR_POPUP ) != 0 ) {
+		if ( SHOWN(w) && ( w->attr & WM_ATTR_POPUP ) != 0 ) {
 			pops[n++] = w->wid;
 		}
 	}
@@ -4684,8 +5013,11 @@ EXPORT ER knl_wm_front_any( TMO tmo, INT *p_wid )
  * standing in them, and what those tasks may have left laid over the
  * screen -- outlines being carried, the loupe, the pointer's shape --
  * put back: the desktop's tasks were stopped, and it starts again
- * (fquit.c). Answers how many windows were closed.
+ * (fquit.c). Their places in the wait for a build are taken back too.
+ * Answers how many windows were closed.
  */
+LOCAL void wait_gone( CONST ID *tids, INT ntid );
+
 EXPORT INT knl_wm_tsk_end( CONST ID *tids, INT ntid )
 {
 	INT	*wids, n = 0, i, k;
@@ -4693,7 +5025,7 @@ EXPORT INT knl_wm_tsk_end( CONST ID *tids, INT ntid )
 	if ( !wm_ready || ntid <= 0 ) {
 		return 0;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	wids = (INT *)Kmalloc(sizeof(INT) * (SZ)( wm_wcap + 1 ));
 	if ( wids == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -4710,6 +5042,7 @@ EXPORT INT knl_wm_tsk_end( CONST ID *tids, INT ntid )
 			}
 		}
 	}
+	wait_gone(tids, ntid);
 	tk_unl_mtx(wm_mtxid);
 	knl_pn_wins_gone(wids, n);
 	for ( i = 0; i < n; i++ ) {
@@ -4887,10 +5220,9 @@ EXPORT INT wm_click_take( T_WMCLICK *c, CONST T_WMEV *ev )
  * window's work area, because that is what its program draws in.
  *
  * Shift+Pause never comes here: the input layer hands it to 強制終了
- * as the keyboard reports it (fquit.c, design 5.5.1). While the reader
- * waits for something to happen, the watch on the desktop's loop counts
- * it as come round (knl_wdog_idle): waiting for a person is not being
- * stuck.
+ * as the keyboard reports it (fquit.c, design 5.5.1). The input's task
+ * reads here (wminput.c), and gives what it read to whoever reads that
+ * window's input.
  *
  * Nothing here changes the order. Pressing a button does not bring a
  * window forward: the press is carried, and coming forward is something
@@ -4909,7 +5241,12 @@ LOCAL UINT key_of_letter( UB letter, UINT was )
 	return was;
 }
 
-EXPORT ER wm_read_event( T_WMEV *ev, TMO tmout )
+EXPORT BOOL knl_wm_ready( void )
+{
+	return wm_ready;
+}
+
+EXPORT ER knl_wm_take_input( T_WMEV *ev, TMO tmout )
 {
 	T_HIDEV	h;
 	WMWIN	*w;
@@ -4933,17 +5270,23 @@ again:
 			tmout = ( left > 0 ) ? left : 1;
 		}
 	}
-	knl_wdog_idle(TRUE);
+	knl_wm_input_waiting(TRUE);		/* waiting for a person is not being stuck */
 	er = ts_hid_read(&h, tmout);
-	knl_wdog_idle(FALSE);
+	knl_wm_input_waiting(FALSE);
+	/*
+	 * A press counted as soon as it is taken from the input layer, before
+	 * anything else is done: until then it is seen waiting there
+	 * (ts_hid_press_waiting), and a window opening meanwhile does not take
+	 * the keys on a ticket it has ended (wm_act_good)
+	 */
+	if ( er >= E_OK && ( h.type == HID_EV_BTN_DOWN || ( h.type == HID_EV_KEY_DOWN && h.code < 0xE0 ) ) ) {
+		act_press(h.when);
+	}
 	knl_msg_tick();
 	knl_menu_tick();	/* a row stayed on: its list opens */
 	knl_pn_tick();		/* the caret of a panel's box blinks */
 	if ( er < E_OK ) {
 		return er;
-	}
-	if ( h.type == HID_EV_BTN_DOWN || ( h.type == HID_EV_KEY_DOWN && h.code < 0xE0 ) ) {
-		act_press(h.when);
 	}
 	if ( h.type == HID_EV_BTN_DOWN ) {
 		knl_wm_touch_note(h.when);
@@ -5014,7 +5357,14 @@ again:
 	ev->dz = h.dz;
 
 	if ( h.type == HID_EV_KEY_DOWN || h.type == HID_EV_KEY_UP ) {
-		ev->wid = wm_focused();
+		ev->wid = focused_gated();
+		if ( h.code < KEYS_HELD ) {
+			if ( h.type == HID_EV_KEY_UP ) {
+				__atomic_store_n(&wm_key_to[h.code], 0, __ATOMIC_RELEASE);
+			} else if ( ev->wid > 0 ) {
+				__atomic_store_n(&wm_key_to[h.code], ev->wid, __ATOMIC_RELEASE);
+			}
+		}
 	} else {
 		INT	slop = ( h.type == HID_EV_BTN_DOWN && h.code == 0 ) ? wm_hit_slop(h.when) : 0;
 
@@ -5028,10 +5378,10 @@ again:
 		 */
 		if ( ev->wid == 0 && h.code == 1
 		  && ( h.type == HID_EV_BTN_DOWN || h.type == HID_EV_BTN_UP ) ) {
-			ev->wid = wm_focused();
+			ev->wid = focused_gated();
 			if ( ev->wid == 0 ) {
 				/* no window has the input: the one in front answers */
-				tk_loc_mtx(wm_mtxid, TMO_FEVR);
+				wm_lk();
 				ev->wid = front_window(0);
 				tk_unl_mtx(wm_mtxid);
 			}
@@ -5039,13 +5389,17 @@ again:
 	}
 
 	if ( ev->wid != 0 ) {
-		tk_loc_mtx(wm_mtxid, TMO_FEVR);
+		wm_lk();
 		w = win_of(ev->wid);
 		if ( w != NULL ) {
 			ev->x -= w->work.left;
 			ev->y -= w->work.top;
 		}
 		tk_unl_mtx(wm_mtxid);
+	}
+	/* Ctrl+Tab: the keys to the next window of the group in front, a panel of its own (wminput.c) */
+	if ( knl_wm_pane_key(ev) ) {
+		goto again;
 	}
 	/* while a pop-up's list is open, every input is the list's and goes no further */
 	if ( knl_pn_list_event(ev) ) {
@@ -5083,7 +5437,7 @@ LOCAL BOOL solid_of( CONST WMWIN *f, CONST LOOKNOW *l, UD now, T_DPRECT *r )
 	T_CPWIN	cp;
 	INT	rad;
 
-	if ( !f->visible || ( f->attr & WM_ATTR_POPUP ) != 0 || f->own != NULL ) {
+	if ( !SHOWN(f) || ( f->attr & WM_ATTR_POPUP ) != 0 || f->own != NULL ) {
 		return FALSE;
 	}
 	win_cp(f, l, now, &cp);
@@ -5109,7 +5463,7 @@ LOCAL INT seen_through_near( CONST T_DPRECT *box, CONST LOOKNOW *l, UD now, INT 
 	for ( i = 0; i < wm_wcap; i++ ) {
 		CONST WMWIN	*w = &WMW(i);
 
-		if ( !w->used || !w->visible ) {
+		if ( !w->used || !SHOWN(w) ) {
 			continue;
 		}
 		win_cp(w, l, now, &cp);
@@ -5203,7 +5557,7 @@ EXPORT void knl_wm_hold( BOOL hold )
 		return;
 	}
 	if ( hold ) {
-		tk_loc_mtx(wm_mtxid, TMO_FEVR);
+		wm_lk();
 	} else {
 		tk_unl_mtx(wm_mtxid);
 	}
@@ -5236,7 +5590,7 @@ LOCAL INT spread_margin( CONST T_DPRECT *box, CONST LOOKNOW *look, UD now )
 	  || ( box->left <= 0 && box->top <= 0 && box->right >= sw && box->bottom >= sh ) ) {
 		return 0;
 	}
-	reach = cp_spread_reach(scaled_len(look->blur, CP_BLUR_MAX));
+	reach = cp_spread_reach(dv(look->blur));
 	for ( n = seen_through_near(box, look, now, reach); n * reach > margin;
 	      n = seen_through_near(box, look, now, margin) ) {
 		margin = n * reach;
@@ -5361,7 +5715,7 @@ LOCAL void build_part( CONST PLAN *pl, UB *back, CONST LOOKNOW *look, UD now )
 
 		for ( z = wm_nwin - 1; z >= 0 && n < CP_GPU_MAX; z-- ) {
 			w = win_at_z(z);
-			if ( w == NULL || !w->visible || w->pixels == NULL ) {
+			if ( w == NULL || !SHOWN(w) || w->pixels == NULL ) {
 				continue;
 			}
 			if ( ( w->attr & WM_ATTR_POPUP ) != 0 || IS_AID(w) || w == fw ) {
@@ -5411,7 +5765,7 @@ LOCAL void build_part( CONST PLAN *pl, UB *back, CONST LOOKNOW *look, UD now )
 		INT	k;
 
 		w = win_at_z(z);
-		if ( w == NULL || !w->visible || w->pixels == NULL ) {
+		if ( w == NULL || !SHOWN(w) || w->pixels == NULL ) {
 			continue;
 		}
 		if ( !laid && ( ( w->attr & WM_ATTR_POPUP ) != 0 || IS_AID(w) || w == fw ) ) {
@@ -5616,7 +5970,7 @@ LOCAL void stats_print( CONST WMSTATS *o )
 	UD	ns = ( o->d.sends != 0 ) ? o->d.sends : 1;
 	UD	nw = ( o->d.waits != 0 ) ? o->d.waits : 1;
 
-	tm_printf((UB *)"wm: in %ld s: %ld builds (%ld parts), %ld kpx built, %ld kpx/s, "
+	DLOG(WM, (UB *)"wm: in %ld s: %ld builds (%ld parts), %ld kpx built, %ld kpx/s, "
 		  "%ld kpx of windows hidden and left out; "
 		  "%ld rects sent, %ld kpx, %ld kpx/s; pointer moved %ld times, %ld with something built; "
 		  "%ld sends of %ld us each, %ld flips, %ld waited for a flip, %ld us each\n",
@@ -5723,7 +6077,7 @@ LOCAL void frames_print( CONST WMFRAMES *o )
 	UD	nw = ( o->w.waits != 0 ) ? o->w.waits : 1;
 	UD	nd = ( o->d.waited != 0 ) ? o->d.waited : 1;
 
-	tm_printf((UB *)"wm: frames: in %ld ms %ld builds, %ld.%ld a second; %ld us apart (most %ld), "
+	DLOG(WM, (UB *)"wm: frames: in %ld ms %ld builds, %ld.%ld a second; %ld us apart (most %ld), "
 		  "%ld over a refresh and a half; laying %ld us (most %ld), sending %ld us (most %ld), "
 		  "asleep for the pace %ld us, a build each; %ld waits for a build, %ld us (most %ld)\n",
 		  o->ms, o->w.builds, o->w.builds * 1000 / ms, o->w.builds * 10000 / ms % 10,
@@ -5733,7 +6087,7 @@ LOCAL void frames_print( CONST WMFRAMES *o )
 	if ( o->d.flips == 0 ) {
 		return;				/* one page: nothing of flips to say */
 	}
-	tm_printf((UB *)"disp: frames: refresh %ld us%s; %ld flips, refreshes apart 0:%ld 1:%ld 2:%ld 3:%ld 4+:%ld; "
+	DLOG(DISP, (UB *)"disp: frames: refresh %ld us%s; %ld flips, refreshes apart 0:%ld 1:%ld 2:%ld 3:%ld 4+:%ld; "
 		  "quarter after the blank %ld/%ld/%ld/%ld; %ld sends during a flip: %ld taken by the clock, "
 		  "%ld waited (watching %ld us, asleep %ld us each), %ld blanks off the clock\n",
 		  ( o->d.frame_ns != 0 ) ? o->d.frame_ns / 1000 : (UD)WM_FRAME_US,
@@ -5745,29 +6099,31 @@ LOCAL void frames_print( CONST WMFRAMES *o )
 
 /*
  * How far in from each edge of each corner the lines run parallel to
- * it, for bending them round the corners: the whole corner where the
- * edge is plain -- the frame's strip and whatever is drawn inside it
- * along the edge, such as the thick border a panel draws round its
- * work area, which the cut of the corner would otherwise break -- but
- * where a scroll bar fills the strip or the title band lies along the
- * top only the outline and the line inside it (the bar and the band are
- * not lines, and the band carries the pictogram).
+ * it, for bending them round the corners: the frame's strip, from the
+ * outline to the work area, where the edge is plain, but where a
+ * scroll bar fills the strip or the title band lies along the top only
+ * the outline and the line inside it (the bar and the band are not
+ * lines, and the band carries the pictogram). The work area is never
+ * among them: what a program draws there -- a panel's buttons, a
+ * border round its sheet -- is not lines of the frame, and drawn again
+ * from the edges it would be bent out of shape near a large corner; it
+ * is only cut where the frame's curve passes over it.
  */
-LOCAL void frame_lines( CONST WMWIN *w, T_CPLINES *ln )
+LOCAL void frame_lines( CONST WMWIN *w, CONST T_DPRECT *wd, T_CPLINES *ln )
 {
-	INT	l = CP_ROUND_MAX, r = CP_ROUND_MAX, t = CP_ROUND_MAX, b = CP_ROUND_MAX;
+	T_DPRECT	wk;
+	INT		l, r, t, b;
 
-	if ( ( w->attr & WM_ATTR_LBAR ) != 0 ) l = 2;
-	if ( ( w->attr & WM_ATTR_RBAR ) != 0 ) r = 2;
-	if ( ( w->attr & WM_ATTR_TITLE ) != 0 ) t = 2;
-	if ( ( w->attr & WM_ATTR_BBAR ) != 0 ) b = 2;
-	if ( wm_scale != 100 ) {
-		/* the two lines of each side, as many pixels as they cover */
-		if ( l == 2 ) l = dv(2);
-		if ( r == 2 ) r = dv(2);
-		if ( t == 2 ) t = dv(2);
-		if ( b == 2 ) b = dv(2);
-	}
+	win_dev(&w->work, &wk);
+	l = wk.left - wd->left;
+	r = wd->right - wk.right;
+	t = wk.top - wd->top;
+	b = wd->bottom - wk.bottom;
+	/* the outline and the line inside it, as many pixels as they cover */
+	if ( ( w->attr & WM_ATTR_LBAR ) != 0 ) l = dv(2);
+	if ( ( w->attr & WM_ATTR_RBAR ) != 0 ) r = dv(2);
+	if ( ( w->attr & WM_ATTR_TITLE ) != 0 ) t = dv(2);
+	if ( ( w->attr & WM_ATTR_BBAR ) != 0 ) b = dv(2);
 	ln->side[0] = l;  ln->end[0] = t;
 	ln->side[1] = r;  ln->end[1] = t;
 	ln->side[2] = l;  ln->end[2] = b;
@@ -5823,7 +6179,7 @@ LOCAL ER compose_parts( CONST PARTS *ask )
 	}
 	(void)ts_get_mono(&t0);
 	ts_disp_hold();
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	back = (UB *)ts_disp_buffer();		/* under the lock: the screen's size may change */
 	if ( back == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -5928,9 +6284,9 @@ LOCAL ER compose_parts( CONST PARTS *ask )
 					if ( rect_meets(&wd, &plan[i].abox) ) {
 						T_CPLINES	ln;
 
-						frame_lines(w, &ln);
+						frame_lines(w, &wd, &ln);
 						cp_corner_lines(w->pixels, wm_wpitch, &wd,
-								scaled_len(look.round, CP_ROUND_MAX), &ln);
+								dv(look.round), &ln);
 						break;
 					}
 				}
@@ -6016,7 +6372,7 @@ LOCAL ER compose_parts( CONST PARTS *ask )
  */
 #define WM_CP_PRI	10		/* below the input (8) and the GPU (9), above the programs */
 #define WM_CP_STACK	( 64 * 1024 )
-#define WM_WAITERS	16		/* callers waiting at once for a build, each with a semaphore */
+#define WM_WAITERS	16		/* callers waiting at once for a build, each with a bit of wm_wait_flg */
 
 #define ASK_UPD		0x01		/* whatever has changed */
 #define ASK_ALL		0x02		/* the whole screen */
@@ -6047,14 +6403,28 @@ LOCAL PARTS	wm_drawn_any;
 LOCAL ID	wm_touch_mtx = 0;
 LOCAL PARTS	wm_ask_chg;		/* drawn and asked for; under the lock */
 
+/*
+ * The places of the callers waiting for a build; under the lock. A
+ * caller waits for its place in wm_wait_room, then for its bit of
+ * wm_wait_flg, which the compositor sets once the ask is built. The
+ * wait for the bit is one a process's end cuts (E_RLWAI), and the caller
+ * then gives its place back itself; a task stopped where it stood has
+ * its place taken back with its windows (knl_wm_tsk_end).
+ */
 typedef struct {
 	BOOL	used;
 	BOOL	told;
 	UW	seq;			/* waiting for this ask to be built */
-	ID	sem;
+	ID	tid;			/* the task waiting in it */
 } WMWAIT;
 
+#if WM_WAITERS > 32
+#error "WM_WAITERS: one bit of an event flag each"
+#endif
+
 LOCAL WMWAIT	wm_wait[WM_WAITERS];
+LOCAL ID	wm_wait_flg = 0;	/* bit i: place i's ask built */
+LOCAL ID	wm_wait_room = 0;	/* the places free */
 
 LOCAL BOOL seq_reached( UW done, UW seq )
 {
@@ -6451,7 +6821,7 @@ LOCAL INT gs_switch( PARTS *p, CONST LOOKNOW *l, UD now, GSTOLD *told )
 				gs_put(w, &rs[k]);
 			}
 		}
-		if ( w->visible ) {
+		if ( SHOWN(w) ) {
 			for ( k = 0; k < nr; k++ ) {
 				r = rs[k];
 				if ( !rect_cut(&r, &all) ) {
@@ -6494,7 +6864,7 @@ EXPORT ER wm_gsurf_set( INT wid, ID pid, struct gpubo *CONST *bo, INT gw, INT gh
 	if ( bo[0] == bo[1] ) {
 		return E_PAR;			/* one is drawn while the other is shown */
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -6525,7 +6895,7 @@ EXPORT ER wm_gsurf_set( INT wid, ID pid, struct gpubo *CONST *bo, INT gw, INT gh
 	nw.h = gh;
 	nw.pitch = pitch;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL || w->serial != serial ) {
 		tk_unl_mtx(wm_mtxid);
@@ -6551,7 +6921,7 @@ EXPORT ER wm_gsurf_show( INT wid, ID pid, INT idx, UW serial, CONST T_DPRECT *r,
 	if ( idx < 0 || idx >= OB_GS_BUFS || n < 0 || n > OB_GS_RECTS || ( n > 0 && r == NULL ) ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -6589,7 +6959,7 @@ EXPORT ER wm_gsurf_drop( INT wid, ID pid )
 	WMWIN	*w;
 	WMGSURF	old;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -6618,7 +6988,7 @@ EXPORT ER wm_gsurf_ref( INT wid, T_OBWGSTAT *st )
 	if ( st == NULL ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		tk_unl_mtx(wm_mtxid);
@@ -6647,7 +7017,7 @@ EXPORT void knl_wm_gsurf_prc_end( ID pid )
 	}
 	do {
 		n = 0;
-		tk_loc_mtx(wm_mtxid, TMO_FEVR);
+		wm_lk();
 		for ( i = 0; i < wm_wcap && n < 16; i++ ) {
 			WMWIN	*w = &WMW(i);
 
@@ -6670,8 +7040,27 @@ EXPORT INT knl_wm_gsurf_count( void )
 {
 	INT	n;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	n = wm_gs_n;
+	tk_unl_mtx(wm_mtxid);
+
+	return n;
+}
+
+/*
+ * The pages the window layer keeps between screens and lets go of only
+ * when what they were worked out for changes: the ground (the desk and
+ * its picture, the size of the screen) and the room of the spread
+ * (compose.c). The first screen built with them makes them, and they
+ * stay after the windows that screen showed are gone. A test that
+ * counts free pages around such screens counts these with the free ones.
+ */
+EXPORT UD knl_wm_kept_pages( void )
+{
+	UD	n;
+
+	wm_lk();
+	n = wm_ground_pages + cp_kept_pages();
 	tk_unl_mtx(wm_mtxid);
 
 	return n;
@@ -6685,7 +7074,7 @@ EXPORT ER knl_wm_gsurf_bo( INT wid, INT idx, struct gpubo **p_bo )
 	if ( idx < 0 || idx >= OB_GS_BUFS || p_bo == NULL ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL ) {
 		er = E_ID;
@@ -6704,7 +7093,7 @@ EXPORT ER knl_wm_gsurf_own_px( INT wid, INT x, INT y, UW *p_px )
 	WMWIN	*w;
 	ER	er = E_OK;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL || w->pixels == NULL ) {
 		er = E_ID;
@@ -6758,7 +7147,7 @@ LOCAL UW take_asks( PARTS *p, GSTOLD *told, INT *p_ntold )
 				continue;
 			}
 			w->dirty = FALSE;
-			if ( !w->visible ) {
+			if ( !SHOWN(w) ) {
 				continue;
 			}
 			r.left   = w->work.left + w->damage.left;
@@ -6815,7 +7204,7 @@ LOCAL void build_asked( void )
 
 	(void)__atomic_exchange_n(&wm_ptr_hint, 0, __ATOMIC_ACQ_REL);
 	(void)__atomic_exchange_n(&wm_gs_hint, 0, __ATOMIC_ACQ_REL);
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	seq = take_asks(&p, told, &ntold);
 	tk_unl_mtx(wm_mtxid);
 
@@ -6832,17 +7221,23 @@ LOCAL void build_asked( void )
 	(void)compose_parts(&p);
 #endif
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	if ( seq_reached(seq, wm_built_seq) ) {
 		wm_built_seq = seq;
 	}
-	for ( i = 0; i < WM_WAITERS; i++ ) {
-		WMWAIT	*k = &wm_wait[i];
+	{
+		UINT	wake = 0;
 
-		if ( k->used && !k->told && seq_reached(wm_built_seq, k->seq) ) {
-			k->told = TRUE;
-			(void)tk_sig_sem(k->sem, 1);
+		for ( i = 0; i < WM_WAITERS; i++ ) {
+			WMWAIT	*k = &wm_wait[i];
+
+			if ( k->used && !k->told && seq_reached(wm_built_seq, k->seq) ) {
+				k->told = TRUE;
+				wake |= 1U << i;
+			}
 		}
+		/* set under the lock, so that a place taken anew never gets the last holder's */
+		if ( wake != 0 ) (void)tk_set_flg(wm_wait_flg, wake);
 	}
 	tk_unl_mtx(wm_mtxid);
 
@@ -6862,7 +7257,7 @@ LOCAL void cp_task( INT stacd, void *exinf )
 	for ( ;; ) {
 		(void)tk_slp_tsk(TMO_FEVR);
 		for ( ;; ) {
-			tk_loc_mtx(wm_mtxid, TMO_FEVR);
+			wm_lk();
 			more = (BOOL)( wm_ask_seq != wm_built_seq );
 			tk_unl_mtx(wm_mtxid);
 			if ( !more && __atomic_load_n(&wm_ptr_hint, __ATOMIC_ACQUIRE) == 0
@@ -6915,7 +7310,7 @@ LOCAL UW ask( UINT what, CONST PARTS *parts )
 	UW	seq;
 	INT	i;
 
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	wm_ask_what |= what;
 	for ( i = 0; parts != NULL && i < parts->n; i++ ) {
 		parts_add(&wm_ask, &parts->r[i]);
@@ -6931,59 +7326,86 @@ LOCAL UW ask( UINT what, CONST PARTS *parts )
 /*
  * Until the ask 'seq' is built. With no compositor -- before it is made,
  * or when it could not be -- and in the compositor itself, the caller
- * builds it, as everyone did before there was one.
+ * builds it, as everyone did before there was one. More callers than
+ * places wait for a place to come free (wm_wait_room). A wait cut by
+ * the caller's process ending (E_RLWAI) comes out before the build.
  */
 LOCAL void wait_built( UW seq )
 {
 	WMWAIT	*k = NULL;
 	INT	i;
+	UINT	bit, ptn;
 	UD	t0, t1, d;
+	ER	er;
 
 	if ( wm_cp_tsk <= 0 || tk_get_tid() == wm_cp_tsk ) {
 		build_asked();
 		return;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	if ( seq_reached(wm_built_seq, seq) ) {
 		tk_unl_mtx(wm_mtxid);
 		return;
 	}
-	for ( i = 0; i < WM_WAITERS; i++ ) {
-		if ( !wm_wait[i].used && wm_wait[i].sem > 0 ) {
-			k = &wm_wait[i];
-			k->used = TRUE;
-			k->told = FALSE;
-			k->seq = seq;
-			break;
-		}
-	}
 	tk_unl_mtx(wm_mtxid);
 
-	if ( k == NULL ) {
-		/* more waiting than there are places: looked at each millisecond */
-		for ( ;; ) {
-			BOOL	done;
-
-			tk_loc_mtx(wm_mtxid, TMO_FEVR);
-			done = seq_reached(wm_built_seq, seq);
-			tk_unl_mtx(wm_mtxid);
-			if ( done ) {
-				return;
-			}
-			cp_wake();
-			(void)tk_dly_tsk(1);
-		}
+	/* a place to wait in; a task stopped while it waits for one holds nothing */
+	if ( tk_wai_sem(wm_wait_room, 1, TMO_FEVR) < E_OK ) {
+		return;
 	}
+	wm_lk();
+	if ( seq_reached(wm_built_seq, seq) ) {
+		tk_unl_mtx(wm_mtxid);
+		(void)tk_sig_sem(wm_wait_room, 1);
+		return;
+	}
+	for ( i = 0; i < WM_WAITERS && wm_wait[i].used; i++ ) ;	/* the semaphore says one is free */
+	k = &wm_wait[i];
+	k->used = TRUE;
+	k->told = FALSE;
+	k->seq = seq;
+	k->tid = tk_get_tid();
+	bit = 1U << i;
+	(void)tk_clr_flg(wm_wait_flg, ~bit);	/* a tell to the place's last holder, who left before it came */
+	tk_unl_mtx(wm_mtxid);
+
 	(void)ts_get_mono(&t0);
-	(void)tk_wai_sem(k->sem, 1, TMO_FEVR);
+	er = tk_wai_flg(wm_wait_flg, bit, TWF_ORW | TWF_BITCLR, &ptn, TMO_FEVR);
 	(void)ts_get_mono(&t1);
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	k->used = FALSE;
-	d = ( t1 - t0 ) / 1000;
-	wm_fr.waits++;
-	wm_fr.wait_us += d;
-	if ( d > wm_fr.wait_max ) wm_fr.wait_max = d;
+	k->tid = 0;
+	if ( er >= E_OK ) {
+		d = ( t1 - t0 ) / 1000;
+		wm_fr.waits++;
+		wm_fr.wait_us += d;
+		if ( d > wm_fr.wait_max ) wm_fr.wait_max = d;
+	}
 	tk_unl_mtx(wm_mtxid);
+	(void)tk_sig_sem(wm_wait_room, 1);
+}
+
+/* The places of the tasks tids, stopped where they stood, taken back; under the lock */
+LOCAL void wait_gone( CONST ID *tids, INT ntid )
+{
+	INT	i, j;
+
+	if ( wm_wait_room <= 0 ) {
+		return;				/* no compositor: nobody waits in a place */
+	}
+	for ( i = 0; i < WM_WAITERS; i++ ) {
+		if ( !wm_wait[i].used ) {
+			continue;
+		}
+		for ( j = 0; j < ntid; j++ ) {
+			if ( wm_wait[i].tid == tids[j] ) {
+				wm_wait[i].used = FALSE;
+				wm_wait[i].tid = 0;
+				(void)tk_sig_sem(wm_wait_room, 1);
+				break;
+			}
+		}
+	}
 }
 
 /*
@@ -7021,6 +7443,146 @@ EXPORT ER wm_composite( void )
 	}
 	wait_built(ask(ASK_ALL, NULL));
 
+	return E_OK;
+}
+
+/*
+ * The login gate put on or taken off, or its helper changed (gate_lets).
+ * Which windows are built changes, so the whole screen is built again
+ * whenever anything changed; the windows themselves are not touched.
+ */
+EXPORT void wm_login_gate( BOOL on, ID helper )
+{
+	BOOL	changed;
+
+	if ( helper < 0 || !on ) {
+		helper = 0;
+	}
+	if ( wm_ready ) {
+		wm_lk();
+	}
+	changed = (BOOL)( wm_gate != ( on ? TRUE : FALSE ) || wm_gate_helper != helper );
+	__atomic_store_n(&wm_gate_helper, helper, __ATOMIC_RELEASE);
+	__atomic_store_n(&wm_gate, on ? TRUE : FALSE, __ATOMIC_RELEASE);
+	if ( wm_ready ) {
+		tk_unl_mtx(wm_mtxid);
+	}
+	if ( changed ) {
+		(void)wm_composite();
+	}
+}
+
+/*
+ * Whether window wid may be told of a key or a button as it is pressed,
+ * wherever it goes (OB_E_PRESSED, OB_KEY_SEEN; design 10.4.12): only a
+ * window the input could reach -- shown, of the active session or the
+ * system's, and while the gate is on of the screens of the login and
+ * the lock or their screen keyboard (SHOWN) --, so that what is typed
+ * on another person's screen, or on the screens of the login and the
+ * lock, is told to no program of the sessions behind. While the keys go
+ * into a box whose letters are hidden (secret: a password), not even the
+ * other programs of the same session hear of them: only the program
+ * whose window has the keys.
+ */
+EXPORT BOOL wm_key_heard( INT wid, BOOL secret )
+{
+	WMWIN	*w, *f;
+	BOOL	heard;
+
+	if ( !wm_ready ) {
+		return FALSE;
+	}
+	wm_lk();
+	w = win_of(wid);
+	heard = (BOOL)( w != NULL && SHOWN(w) );
+	if ( heard && secret ) {
+		f = win_of(wm_focus_wid);
+		heard = (BOOL)( f != NULL && f->mkpid > 0 && w->mkpid == f->mkpid );
+	}
+	tk_unl_mtx(wm_mtxid);
+	return heard;
+}
+
+EXPORT BOOL wm_login_gated( void )
+{
+	return __atomic_load_n(&wm_gate, __ATOMIC_ACQUIRE);
+}
+
+EXPORT ID wm_login_helper( void )
+{
+	return __atomic_load_n(&wm_gate, __ATOMIC_ACQUIRE) ? __atomic_load_n(&wm_gate_helper, __ATOMIC_ACQUIRE) : 0;
+}
+
+/*
+ * The bounds between the sessions (design 8.7.8, 10.4.12): what a
+ * process may do to the screen and to the windows of the others. A
+ * process acting as an administrator is no exception: only the kernel's
+ * tasks reach every session's windows.
+ */
+EXPORT ID wm_win_ses( INT wid )
+{
+	WMWIN	*w;
+	ID	sid;
+
+	if ( !wm_ready ) {
+		return E_NOEXS;
+	}
+	wm_lk();
+	w = win_of(wid);
+	sid = ( w != NULL ) ? w->ses : E_ID;
+	tk_unl_mtx(wm_mtxid);
+	return sid;
+}
+
+/*
+ * Whether process pid may reach window wid -- grab its pixels, type into
+ * it, set where a finger presses on it: E_OK for a window of its own
+ * session, E_OACV for another's, and with active E_OACV too while its
+ * session is not the one on the screen (its keys and its pictures are
+ * then of a screen nobody sees). E_ID for no such window. A task of the
+ * kernel (pid 0) reaches every window; a process bounded by no session
+ * (knl_ses_bound) none, the system's among them.
+ */
+EXPORT ER wm_ses_reach( ID pid, INT wid, BOOL active )
+{
+	ID	mine, theirs;
+
+	theirs = wm_win_ses(wid);
+	if ( theirs < 0 && theirs != WM_SES_NONE ) {
+		return E_ID;
+	}
+	if ( pid <= 0 ) {
+		return E_OK;
+	}
+	mine = knl_ses_bound(pid);
+	if ( mine < 0 || theirs != mine ) {
+		return E_OACV;
+	}
+	if ( active && mine != OB_SES_SYSTEM && mine != knl_ses_front() ) {
+		return E_OACV;
+	}
+	return E_OK;
+}
+
+/*
+ * Whether process pid may copy what the screen shows: only while its
+ * own person's session is the one on the screen, which then shows that
+ * session's windows and the system's alone. Not from a session left
+ * locked, nor from the system's, nor while the screens of the login and
+ * the lock are up: those would be another person's screen, or the
+ * password typed in.
+ */
+EXPORT ER wm_ses_screen( ID pid )
+{
+	ID	mine;
+
+	if ( pid <= 0 ) {
+		return E_OK;
+	}
+	mine = knl_ses_bound(pid);
+	if ( mine <= OB_SES_SYSTEM || mine != knl_ses_front() || wm_login_gated() ) {
+		return E_OACV;
+	}
 	return E_OK;
 }
 
@@ -7064,11 +7626,24 @@ EXPORT ER wm_set_drag( CONST T_DPRECT *r, INT n )
 	if ( !wm_ready ) {
 		return E_NOEXS;
 	}
-	if ( n < 0 || n > WM_DRAG_MAX || ( n > 0 && r == NULL ) ) {
+	if ( n < 0 || ( n > 0 && r == NULL ) ) {
 		return E_PAR;
 	}
 	p.n = 0;
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
+	if ( n > wm_dcap ) {
+		/* room for the outlines, as many as there are */
+		T_DPRECT	*nd = (T_DPRECT *)Kmalloc((SZ)n * sizeof(T_DPRECT));
+
+		if ( nd == NULL ) {
+			tk_unl_mtx(wm_mtxid);
+			return E_NOMEM;
+		}
+		for ( i = 0; i < wm_ndrag; i++ ) nd[i] = wm_drag[i];
+		if ( wm_drag != NULL ) Kfree(wm_drag);
+		wm_drag = nd;
+		wm_dcap = n;
+	}
 	drag_parts(&p, wm_drag, wm_ndrag);
 	for ( i = 0; i < n; i++ ) {
 		wm_drag[i] = r[i];
@@ -7095,7 +7670,7 @@ EXPORT BOOL knl_wm_carrying( void )
 	if ( !wm_ready ) {
 		return FALSE;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	on = (BOOL)( wm_ndrag > 0 );
 	tk_unl_mtx(wm_mtxid);
 
@@ -7112,15 +7687,27 @@ EXPORT BOOL knl_wm_carrying( void )
  */
 EXPORT ER wm_set_drag_from( CONST T_DPRECT *r, INT n )
 {
-	UW	*px[WM_DRAG_MAX];
+	UW	**px = NULL;
+	INT	*pw = NULL, *ph = NULL;
 	INT	i, w, h;
 	SZ	total = 0;
 
 	if ( !wm_ready ) {
 		return E_NOEXS;
 	}
-	if ( n < 0 || n > WM_DRAG_MAX || ( n > 0 && r == NULL ) ) {
+	if ( n < 0 || ( n > 0 && r == NULL ) ) {
 		return E_PAR;
+	}
+	if ( n > 0 ) {
+		px = (UW **)Kmalloc((SZ)n * sizeof(UW *));
+		pw = (INT *)Kmalloc((SZ)n * sizeof(INT));
+		ph = (INT *)Kmalloc((SZ)n * sizeof(INT));
+		if ( px == NULL || pw == NULL || ph == NULL ) {
+			if ( px != NULL ) Kfree(px);
+			if ( pw != NULL ) Kfree(pw);
+			if ( ph != NULL ) Kfree(ph);
+			return E_NOMEM;		/* the outlines are drawn as outlines */
+		}
 	}
 	for ( i = 0; i < n; i++ ) {
 		px[i] = NULL;
@@ -7142,13 +7729,16 @@ EXPORT ER wm_set_drag_from( CONST T_DPRECT *r, INT n )
 		}
 		total += (SZ)w * h;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
-	drag_pict_free();
 	for ( i = 0; i < n; i++ ) {
-		wm_dpx[i] = px[i];
-		wm_dpw[i] = r[i].right - r[i].left;
-		wm_dph[i] = r[i].bottom - r[i].top;
+		pw[i] = r[i].right - r[i].left;
+		ph[i] = r[i].bottom - r[i].top;
 	}
+	wm_lk();
+	drag_pict_free();
+	wm_dpx = px;
+	wm_dpw = pw;
+	wm_dph = ph;
+	wm_npict = n;
 	tk_unl_mtx(wm_mtxid);
 
 	return E_OK;
@@ -7178,7 +7768,7 @@ EXPORT ER wm_set_loupe( CONST UW *px, INT w, INT h, INT x, INT y )
 		}
 	}
 	p.n = 0;
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	if ( wm_loupe_on ) {
 		parts_add(&p, &wm_loupe_at);
 	}
@@ -7283,7 +7873,7 @@ EXPORT ER wm_flush( void )
 	if ( !wm_ready ) {
 		return E_NOEXS;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	seq = wm_ask_seq;
 	tk_unl_mtx(wm_mtxid);
 	if ( wm_cp_tsk > 0 && tk_get_tid() != wm_cp_tsk ) {
@@ -7296,16 +7886,37 @@ EXPORT ER wm_flush( void )
 
 /*
  * The compositor, made once the windows are: its own task, owning the
- * FP/SIMD registers, and the semaphores its callers wait on. Without it
- * every caller builds for itself.
+ * FP/SIMD registers, and the event flag and the semaphore its callers
+ * wait on. Without it every caller builds for itself.
  */
 LOCAL void cp_start( void )
 {
 	T_CTSK	ct;
+	T_CFLG	cf;
 	T_CSEM	cs;
 	T_CMTX	cm;
 	INT	i;
 	ID	tid;
+
+	knl_memset(&cf, 0, sizeof(cf));
+	cf.flgatr = TA_TFIFO | TA_WMUL;
+	cf.iflgptn = 0;
+	wm_wait_flg = tk_cre_flg(&cf);
+	knl_memset(&cs, 0, sizeof(cs));
+	cs.sematr = TA_TFIFO | TA_FIRST;
+	cs.isemcnt = WM_WAITERS;
+	cs.maxsem = WM_WAITERS;
+	wm_wait_room = tk_cre_sem(&cs);
+	if ( wm_wait_flg <= 0 || wm_wait_room <= 0 ) {
+		/* no compositor: every caller builds for itself */
+		wm_wait_flg = 0;
+		wm_wait_room = 0;
+		return;
+	}
+	for ( i = 0; i < WM_WAITERS; i++ ) {
+		wm_wait[i].used = FALSE;
+		wm_wait[i].tid = 0;
+	}
 
 	cm.exinf = NULL;
 	cm.mtxatr = TA_TFIFO;
@@ -7319,17 +7930,6 @@ LOCAL void cp_start( void )
 	wm_ask_chg.n = 0;
 	dp_watch(touched);
 
-	knl_memset(&cs, 0, sizeof(cs));
-	cs.sematr = TA_TFIFO | TA_FIRST;
-	cs.isemcnt = 0;
-	cs.maxsem = 1;
-	for ( i = 0; i < WM_WAITERS; i++ ) {
-		wm_wait[i].used = FALSE;
-		wm_wait[i].sem = tk_cre_sem(&cs);
-		if ( wm_wait[i].sem < 0 ) {
-			wm_wait[i].sem = 0;
-		}
-	}
 
 	knl_memset(&ct, 0, sizeof(ct));
 	ct.tskatr = TA_HLNG | TA_RNG0 | TA_FPU;
@@ -7366,7 +7966,7 @@ EXPORT INT wm_self_check( void )
 	if ( !wm_ready ) {
 		return 0;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 
 	/* the order is a permutation of 0..n-1 */
 	for ( z = 0; z < wm_nwin; z++ ) {
@@ -7658,7 +8258,7 @@ EXPORT ER wm_copy_screen( UW *dst, INT pitch )
 	if ( !wm_ready || dst == NULL ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	back = (UB *)ts_disp_buffer();
 	if ( back == NULL || pitch < wm_vw ) {
 		tk_unl_mtx(wm_mtxid);
@@ -7698,7 +8298,7 @@ EXPORT ER wm_grab_screen( UW *dst, INT pitch, CONST T_DPRECT *r, BOOL pointer )
 		return E_PAR;
 	}
 	w = r->right - r->left;
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	back = (UB *)ts_disp_buffer();
 	if ( back == NULL || r->right > wm_vw || r->bottom > wm_vh ) {
 		tk_unl_mtx(wm_mtxid);
@@ -7729,20 +8329,21 @@ EXPORT ER wm_grab_screen( UW *dst, INT pitch, CONST T_DPRECT *r, BOOL pointer )
 EXPORT INT wm_share_list( T_WMSHARE *v, INT max )
 {
 	INT	i, z, n = 0;
-	ID	me = ts_get_pid();
+	ID	me = ts_get_pid(), ses;
 	TS_UUID	mine, other;
 
 	if ( v == NULL || max <= 0 || !wm_ready ) {
 		return 0;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	ses = ( me > 0 ) ? knl_ses_bound(me) : knl_ses_of(0);	/* only the asker's session's: another person's are not theirs to share */
+	wm_lk();
 	for ( z = 0; z < wm_wcap && n < max; z++ ) {
 		for ( i = 0; i < wm_wcap && n < max; i++ ) {
 			WMWIN		*w = &WMW(i);
 			T_WMSHARE	*s = &v[n];
 
 			if ( !w->used || w->z != z || !w->visible || w->parent != 0
-			  || ( w->attr & WM_ATTR_POPUP ) || !( w->attr & WM_ATTR_TITLE ) ) {
+			  || ( w->attr & WM_ATTR_POPUP ) || !( w->attr & WM_ATTR_TITLE ) || w->ses != ses ) {
 				continue;
 			}
 			s->wid = i + 1;
@@ -7781,7 +8382,7 @@ EXPORT ER wm_grab_rows( INT wid, UINT serial, UW *dst, INT pitch, INT top, INT r
 	if ( dst == NULL || top < 0 || rows <= 0 || maxw <= 0 || pitch < maxw || !wm_ready ) {
 		return E_PAR;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	w = win_of(wid);
 	if ( w == NULL || w->serial != serial ) {
 		tk_unl_mtx(wm_mtxid);
@@ -7828,10 +8429,10 @@ EXPORT INT wm_front_group( INT *wids, INT max )
 	INT	root, i, p, guard, n = 0;
 	WMWIN	*w;
 
-	if ( wids == NULL || max <= 0 || !wm_ready ) {
+	if ( ( wids == NULL && max > 0 ) || max < 0 || !wm_ready ) {
 		return 0;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	root = front_window(0);
 	for ( guard = 0; root != 0 && guard < wm_wcap; guard++ ) {
 		w = win_of(root);
@@ -7840,9 +8441,11 @@ EXPORT INT wm_front_group( INT *wids, INT max )
 		}
 		root = w->parent;
 	}
+	/* every one counted, those that fit written */
 	if ( root != 0 ) {
-		wids[n++] = root;
-		for ( i = 1; i <= wm_wcap && n < max; i++ ) {
+		if ( n < max ) wids[n] = root;
+		n++;
+		for ( i = 1; i <= wm_wcap; i++ ) {
 			w = win_of(i);
 			if ( w == NULL || i == root || !w->visible ) {
 				continue;
@@ -7853,7 +8456,8 @@ EXPORT INT wm_front_group( INT *wids, INT max )
 				p = ( q != NULL ) ? q->parent : 0;
 			}
 			if ( p == root ) {
-				wids[n++] = i;
+				if ( n < max ) wids[n] = i;
+				n++;
 			}
 		}
 	}
@@ -7886,7 +8490,7 @@ EXPORT void knl_wm_screen_changing( void )
 	if ( !wm_ready ) {
 		return;
 	}
-	tk_loc_mtx(wm_mtxid, TMO_FEVR);
+	wm_lk();
 	wm_chg_held = TRUE;
 }
 
@@ -8041,7 +8645,7 @@ EXPORT void knl_wm_screen_changed( void )
 		return;
 	}
 	if ( !wm_chg_held ) {
-		tk_loc_mtx(wm_mtxid, TMO_FEVR);
+		wm_lk();
 	}
 	wm_chg_held = FALSE;
 	was = wm_spec;
@@ -8098,6 +8702,7 @@ EXPORT void knl_wm_screen_changed( void )
 			}
 		}
 		outer_on_screen(w, was_vw, was_vh, wm_vw, wm_vh, mh, dx, dy, multi ? &on : NULL, keep, &o);
+		(void)win_fit_wide(&o);		/* the rows of the new surface may be shorter */
 		if ( multi ) {
 			/* what it asks for from now on is of the new view */
 			if ( keep && !w->full ) {
@@ -8175,7 +8780,7 @@ EXPORT void knl_wm_screen_changed( void )
 		v = w->work;
 		(void)dp_set_scale(w->gid, wm_scale);
 		if ( w->pixels != NULL ) {
-			dp_set_place(w->gid, w->pixels, wm_wpitch, w->outer.left, w->outer.top, &v);
+			dp_set_place(w->gid, w->pixels, wm_wpitch, win_rows(&w->outer), w->outer.left, w->outer.top, &v);
 		}
 		if ( old(i) != NULL ) {
 			knl_vunmap(old(i), oldpages(i));
@@ -8185,10 +8790,10 @@ EXPORT void knl_wm_screen_changed( void )
 			knl_wmobj_moved(i + 1, resized(i));
 		}
 	}
-	tm_printf((UB *)"wm: screen %d x %d -> %d x %d, the windows laid again\n", (INT)was.width,
+	DLOG(WM, (UB *)"wm: screen %d x %d -> %d x %d, the windows laid again\n", (INT)was.width,
 		  (INT)was.height, (INT)wm_spec.width, (INT)wm_spec.height);
 	if ( was_scale != wm_scale || wm_scale != 100 ) {
-		tm_printf((UB *)"wm: drawn at %d%% (was %d%%), a view of %d x %d\n", (INT)wm_scale,
+		DLOG(WM, (UB *)"wm: drawn at %d%% (was %d%%), a view of %d x %d\n", (INT)wm_scale,
 			  (INT)was_scale, wm_vw, wm_vh);
 	}
 	wm_composite();

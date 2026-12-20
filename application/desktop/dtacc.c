@@ -48,6 +48,7 @@
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
 #include "desktop.h"
+#include <ts/dlog.h>
 
 #define ACC_KEY		"ACC"
 #define ACC_RT		15		/* a record of text, as the other settings have */
@@ -103,19 +104,16 @@ LOCAL INT acc_read( ACCENT **p_e, INT *p_lines )
 		INT		vlen, wlen;
 
 		for ( ; cf_find(text, (INT)size, ACC_KEY, nth, &val, &vlen); nth++ ) {
-			UB		id[DT_PROG_ID];
 			CONST DTPROG	*p;
 			BOOL		show = TRUE;
 
-			if ( !cf_wfind(val, vlen, 0, &w, &wlen) || wlen <= 0 || wlen >= DT_PROG_ID ) {
+			if ( !cf_wfind(val, vlen, 0, &w, &wlen) || wlen <= 0 ) {
 				continue;
 			}
-			for ( i = 0; i < wlen; i++ ) id[i] = w[i];
-			id[wlen] = 0;
+			p = dt_prog_find_n(w, wlen);	/* the id as long as the line writes it */
 			if ( cf_wfind(val, vlen, 1, &w, &wlen) && wlen == 4 && w[0] == 'h' ) {
 				show = FALSE;
 			}
-			p = dt_prog_find(id);
 			if ( p != NULL && p->kind == DT_PK_ACCESSORY && n < all && !acc_taken(e, n, p) ) {
 				e[n].p = p;
 				e[n].show = show;
@@ -149,13 +147,17 @@ LOCAL SZ acc_put( UB *b, SZ at, SZ max, CONST char *s )
 LOCAL ER acc_write( CONST ACCENT *e, INT n )
 {
 	TS_UUID	u;
-	SZ	max = (SZ)sizeof(ACC_HEAD) + (SZ)( n + 1 ) * ( DT_PROG_ID + 16 ), at = 0;
+	SZ	max = (SZ)sizeof(ACC_HEAD), at = 0;
 	UB	*b;
 	INT	i;
 	ER	er;
 
 	if ( !acc_obj(&u) ) {
 		return E_NOEXS;
+	}
+	/* a line for each: the key, a tab, the id whole, a tab, show or hide */
+	for ( i = 0; i < n; i++ ) {
+		max += (SZ)sizeof(ACC_KEY) + (SZ)knl_strlen((CONST char *)e[i].p->id) + 8;
 	}
 	b = (UB *)Kmalloc(max);
 	if ( b == NULL ) {
@@ -179,7 +181,7 @@ LOCAL void acc_changed( CONST ACCENT *e, INT n )
 
 	if ( er < E_OK ) {
 		(void)wm_msg_put("小物の設定に書き込めませんでした");
-		tm_printf((UB *)"accbox: not written (%d)\n", (INT)er);
+		DLOG(APP, (UB *)"accbox: not written (%d)\n", (INT)er);
 		return;
 	}
 	dt_acc_boxes_tell();

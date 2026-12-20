@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0-test",
+  "platforms": {
+    "linux-arm64-musl": {
+      "checksum": "b77c8bdd308b797f4fe3634dd957a2894767eba7c821853b3866048cb4abbd32",
+      "size": 1925
+    },
+    "linux-x64-musl": {
+      "checksum": "b77c8bdd308b797f4fe3634dd957a2894767eba7c821853b3866048cb4abbd32",
+      "size": 1925
+    }
+  }
+}

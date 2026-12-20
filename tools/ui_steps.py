@@ -27,6 +27,9 @@ def step_timeout(line):
     if w[0] == "kanji":
         # the desktop waits up to S seconds (60 when not given) before it answers
         return (int(w[1]) if len(w) > 1 and w[1].isdigit() else 60) + 30
+    if w[0] in ("focus", "menu") and len(w) > 3 and w[-1].isdigit():
+        # asked again for up to the S seconds last on the line before it answers
+        return int(w[-1]) + 30
     return 1800 if w[0] == "sysup" else 900 if w[0] in LONG_STEPS else 30
 
 

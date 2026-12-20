@@ -1,0 +1,1 @@
+{"doc":1,"onFail":"stop","steps":[{"kind":"script","name":"受付","script":2,"fn":"accept","until":"PT5M"},{"kind":"person","name":"承認","ask":"週報の見本を承認しますか","until":"P7D"},{"kind":"move","name":"承認済みへ","from":3,"to":4}]}

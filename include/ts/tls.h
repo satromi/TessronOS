@@ -43,6 +43,8 @@ typedef BOOL (*TS_TLS_WAIT)( void *arg );
 #define TS_TLS_E_TIMEOUT	(-0x7F03)
 #define TS_TLS_E_STOPPED	(-0x7F04)	/* the wait function said to end */
 #define TS_TLS_E_VERIFY		(-0x7F05)	/* the certificate was not good: see ts_tls_verify */
+#define TS_TLS_E_RANDOM		(-0x7F06)	/* no random bytes to be had (the random source 乱数 not to be read) */
+#define TS_TLS_E_CRYPTO		(-0x7F07)	/* the cryptography could not be made ready for another reason */
 
 /*
  * The handshake on socket s with the server named host. tmo_ms bounds

@@ -1,4 +1,4 @@
-# システム環境設定's このページの仮身を作る (docs/tessronos 11.6): the object of the page, named
+# システム環境設定's このページの仮身を作る (docs/design 11.6): the object of the page, named
 # システム環境設定：画面, made and a link to it put in the first window (lib/libtv/tv_page.c); opened
 # from there, its applist opens the page. For
 # tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 sdimg

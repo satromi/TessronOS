@@ -1,6 +1,6 @@
 #
 # x64.mk — x64 の PC(UEFI。QEMU q35 + OVMF と Microsoft Surface Go 2 を1つのイメージで)向けの設定
-#            (docs/tessronos/03-platform.md 3.10、docs/private/x64_surface_go2_study.md)
+#            (docs/design/03-platform.md 3.10)
 #
 #   make TARGET=_X64_ BUILD_ID=<名前>          tessronos<名前>.elf と $(OUTDIR)/esp/(UEFI のローダとカーネル)
 #   make TARGET=_X64_ BUILD_ID=<名前> qemu-x64 ビルドして Windows の QEMU(q35 + OVMF)で起動する
@@ -177,7 +177,7 @@ $(OBJDIR)/device/vnet/vnet.o: CFLAGS += -Dnet_get_mac=knl_vnet_get_mac -Dnet_sen
 $(OBJDIR)/device/vnet/vnet.o: $(TOP)/build_make/x64.mk
 
 # ACPI の解釈系(ACPICA)。tools/x64/acpica/build.sh がリリースを取得し、OS の層とカーネルが使う所
-# (kernel/sysdepend/acpi/acpica/)と合わせて一つのオブジェクトにする(docs/tessronos/03-platform.md 3.10.6)
+# (kernel/sysdepend/acpi/acpica/)と合わせて一つのオブジェクトにする(docs/design/03-platform.md 3.10.6)
 ACPICA_OBJ ?= $(HOME)/tessronos-acpica-x64/acpica.o
 EXTRA_OBJS += $(ACPICA_OBJ)
 $(ACPICA_OBJ): $(TOP)/tools/x64/acpica/build.sh $(wildcard $(TOP)/kernel/sysdepend/acpi/acpica/*)
@@ -187,7 +187,7 @@ $(ACPICA_OBJ): $(TOP)/tools/x64/acpica/build.sh $(wildcard $(TOP)/kernel/sysdepe
 # NetBSD のスタックの x86_64 用のもの(~/tessronos-netbsd-x64/rumpnet.o)を作る手順
 NETBSD_BUILD := $(TOP)/tools/x64/netbsd/build.sh
 
-# Wi-Fi(docs/tessronos/09-network.md 9.6)。既定の WIFI=1 で、Intel の 8265 などを OpenBSD の
+# Wi-Fi(docs/design/09-network.md 9.6)。既定の WIFI=1 で、Intel の 8265 などを OpenBSD の
 # net80211 と iwm で(rump カーネルの外の層、device/net/wifi/obsd、tools/openbsd/build.sh、
 # ~/tessronos-obsd-x64/obsdwifi.o。設計書 9.6.9)、WPA2 の鍵の交換を wpa_supplicant の一部で
 # (tools/wpa/build.sh)動かし、ファームウェア(API の版36)の実身と Wi-Fi の設定の実身をシステム
@@ -204,7 +204,7 @@ $(error x64 の Wi-Fi は OpenBSD の層(WIFI_NET80211=obsd)だけ。"$(WIFI_NET
 endif
 # make WIFI_SIM=1 で、カードの代わりに Wi-Fi のシミュレータ(仮想の無線と AP、設計書 9.6.12、
 # build_make/wifisim.mk)を入れる。テストのためのもので、既定は 0(何も足さない)
-# Intel の第12世代の実行リストの形(docs/tessronos/13-gpu.md 13.11.16)。既定は無効で、エンジンはまだ起こさない
+# Intel の第12世代の実行リストの形(docs/design/13-gpu.md 13.11.16)。既定は無効で、エンジンはまだ起こさない
 ifeq ($(IGT12),1)
 SRCS += device/gpu/intel/igt12_fmt.c
 $(OBJDIR)/device/gpu/intel/igt12.o $(OBJDIR)/device/gpu/intel/igt12_fmt.o \
@@ -273,7 +273,7 @@ else
 WIFI_OVER   :=
 endif
 
-# カーネルの libgcc は -mno-red-zone の組(tools/x64/build_toolchain.sh のマルチライブ)
+# カーネルの libgcc は -mno-red-zone の組(tools/toolchain/build_toolchain.sh のマルチライブ)
 LDFLAGS_COMMON += $(ARCH_KFLAGS)
 
 # ディスクのイメージ(makefile の sdimg、$(OUTDIR)/sd.img)を NVMe の SSD として挿して起動する

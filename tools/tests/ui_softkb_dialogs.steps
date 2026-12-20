@@ -32,18 +32,18 @@ key 28
 expectsince desktop: 12 made from the template 原紙箱
 wait 1500
 #
-# 2. 実身名変更 of the link TADjsについて in the BTRON window (実身操作, its first item)
+# 2. 実身名変更 of the link 操作説明 in the BTRON window (実身操作, its first item)
 logmark
-click 90 88 1
+click 90 72 1
 expectsince cabinet: menu
 wait 600
-move 100 210
+move 100 214
 wait 200
-move 100 228
+move 100 232
 wait 400
-move 180 228
+move 180 232
 wait 600
-click 220 228
+click 220 232
 wait 1500
 logmark
 click 388 501
@@ -57,24 +57,24 @@ expectsince cabinet: renamed 12
 wait 1500
 #
 # 3. 仮身属性変更 of the same link (仮身操作, 属性変更). The menu opens with 実身操作,
-# chosen last, under the pointer, held to the top of the screen: 仮身操作 at 100,131
-# and 属性変更 at 215,191. The panel stands under the keyboard, which covers its
+# chosen last, under the pointer, held to the top of the screen: 仮身操作 at 100,151
+# and 属性変更 at 215,211. The panel stands under the keyboard, which covers its
 # foot. The colour 表示領域背景 pressed opens its pop-up under it (its corner at
 # 630,422), its box R holding 255 chosen, under the keyboard too: 1, 2 and 8 typed
 # on the screen keyboard leave it open and make the colour 80ffff, which the
 # keyboard's Enter keeps. The box 自由入力 of the size has the keys then: BS three
 # times, 1 and 8, and Enter for 設定
 logmark
-click 90 88 1
+click 90 72 1
 expectsince cabinet: menu
 wait 600
-move 100 115
+move 100 135
 wait 200
-move 100 131
+move 100 151
 wait 400
-move 180 131
+move 180 151
 wait 600
-click 215 191
+click 215 211
 wait 1500
 shot skb_attr_open
 click 678 410

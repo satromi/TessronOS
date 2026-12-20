@@ -23,6 +23,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -167,7 +168,7 @@ EXPORT void knl_tsc_calibrate( void )
 	} else {
 		d = 0;
 	}
-	tm_printf((UB *)"TessronOS x64: TSC %d kHz (%s)%s\n", (UW)( f / 1000 ), how,
+	DLOG(KNL, (UB *)"TessronOS x64: TSC %d kHz (%s)%s\n", (UW)( f / 1000 ), how,
 		  ( d & ( 1U << 8 ) ) ? ", invariant" : ", NOT invariant");
 	{
 		/* The processor, for the records of a machine that has not been tried */
@@ -177,7 +178,7 @@ EXPORT void knl_tsc_calibrate( void )
 		cpuid(1, 0, &sig, &b, &c1, &d);
 		cpuid(7, 0, &a, &c7b, &c, &d);
 		cpuid(0x80000000, 0, &x, &b, &c, &d);
-		tm_printf((UB *)"TessronOS x64: CPU %.12s, signature %08x (family %x model %x), CPUID 1 ECX %08x, "
+		DLOG(KNL, (UB *)"TessronOS x64: CPU %.12s, signature %08x (family %x model %x), CPUID 1 ECX %08x, "
 			  "7 EBX %08x, last extended leaf %08x\n", (UB *)v, sig,
 			  ( ( sig >> 8 ) & 0xf ) + ( ( sig >> 20 ) & 0xff ),
 			  ( ( sig >> 4 ) & 0xf ) | ( ( sig >> 12 ) & 0xf0 ), c1, c7b, x);

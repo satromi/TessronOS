@@ -1,0 +1,7 @@
+<tad version="1.0" encoding="UTF-8" filename="TACL">
+<document>
+<p>TACL</p>
+<p>JavaScriptで書いた台本(文章の実身)をV8で動かし、ほかのアプリのウインドウの部品を利用者と同じ道で操作するプログラム。台本の仮身を開くと1回実行し、ウインドウに貼ると付箋として動く。コンソールでは「tacl 台本の名前」で実行する。お回しのマネージャ(--manager)と手順の実行(--step)も受け持つ。実行形式はレコード1で、make BROWSER=1 のときだけ入る</p>
+<p>操作説明：<link id="01a23f1c-9e19-7130-8e8c-90be31efc0f5_0.xtad" vobjid="01a0d8c4-7ac1-7b7e-a637-3e3f24664300" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
+</document>
+</tad>

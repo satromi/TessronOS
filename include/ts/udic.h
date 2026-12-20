@@ -17,7 +17,8 @@
  *
  *	the form the common converters write their user dictionaries out in
  *	and read them in from, and the form it is kept in: record 1 of the
- *	user dictionary object (SYSDEF_DICT_USER). The lines are kept in the
+ *	user dictionary object (the person's, USRES_K_USERDIC in USRES). The
+ *	lines are kept in the
  *	order of their readings, and of their words under one reading; one
  *	word is in it once under a reading. A part of speech is one of the
  *	names below; their numbers are the converter's (mozc's PosType).
@@ -51,6 +52,17 @@ extern "C" {
  * with its max, the buffer ud_yomi writes a reading into: the reading's
  * length plus 1 is enough).
  */
+
+/*
+ * The dictionary object of a person keeps, besides the words (record
+ * UD_REC_WORDS), the person's settings of the conversion (record
+ * UD_REC_CONF, ユーザ環境設定's かな漢字変換設定): lines of
+ * "name<TAB>value" that the converter reads whenever the record is
+ * written and hands to its engine as they are (tsmozc_config). An
+ * object without the record has the engine's defaults.
+ */
+#define UD_REC_WORDS	1
+#define UD_REC_CONF	2
 
 /*
  * The letters chosen in a text to be registered, handed to 単語登録 as

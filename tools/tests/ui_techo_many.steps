@@ -1,0 +1,86 @@
+# 電子手帳 (design 11.23), for tools/ui_run.py: more rows in a day of the
+# 予定表 than its ten 記入欄. The sample 私の手帳 opened (予定表 at 100,70,
+# its work area from 110,98, a row 26 high from 140), rows 1 to 12 of the
+# day shown typed one after another with Enter: after the tenth an eleventh
+# row comes, and the rows scroll to keep the one typed in sight. The wheel
+# brings the first rows back. Saved, closed and opened again, the day has
+# its twelve rows (the next day and back again: day ... rows 12).
+open 01a0d8c4-53c6-7a77-8b88-9cadbecf53c6
+expect techo: ready 私の手帳
+wait 800
+click 300 153
+expect techo: field sched 1
+key 4A
+key 4D 02
+key 4C
+text r01
+key 28
+expect techo: set row 1 r01
+expect techo: field sched 2
+text r02
+key 28
+expect techo: set row 2 r02
+expect techo: field sched 3
+text r03
+key 28
+expect techo: set row 3 r03
+expect techo: field sched 4
+text r04
+key 28
+expect techo: set row 4 r04
+expect techo: field sched 5
+text r05
+key 28
+expect techo: set row 5 r05
+expect techo: field sched 6
+text r06
+key 28
+expect techo: set row 6 r06
+expect techo: field sched 7
+text r07
+key 28
+expect techo: set row 7 r07
+expect techo: field sched 8
+text r08
+key 28
+expect techo: set row 8 r08
+expect techo: field sched 9
+text r09
+key 28
+expect techo: set row 9 r09
+expect techo: field sched 10
+text r10
+key 28
+expect techo: set row 10 r10
+expect techo: field sched 11
+text r11
+key 28
+expect techo: set row 11 r11
+expect techo: field sched 12
+text r12
+key 28
+expect techo: set row 12 r12
+expect techo: field sched 13
+expect techo: rows from 4
+wait 300
+shot techo_many_rows
+move 300 200
+wheel 3
+expect techo: rows from 1
+wait 300
+shot techo_many_top
+key 16 01
+expect techo: saved
+key 08 01
+wait 1500
+open 01a0d8c4-53c6-7a77-8b88-9cadbecf53c6
+expect techo: ready 私の手帳
+wait 800
+click 300 153
+key 4E
+key 4B
+expect rows 12
+wait 300
+key 08 01
+wait 1000
+absent !OACV!

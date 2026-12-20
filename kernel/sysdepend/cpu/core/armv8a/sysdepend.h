@@ -26,7 +26,7 @@ IMPORT FP knl_hll_inthdr_tbl[N_INTVEC];		/* High level language interrupt handle
 IMPORT const FP knl_svcvec_tbl[N_SVCHDR];	/* SVC handler table */
 
 /* Default handlers (exc_hdl.c) */
-IMPORT void Default_Handler(UINT intno);	/* unregistered interrupt */
+IMPORT void Default_Handler(UINT intno, UW iar);	/* an interrupt with no handler: ended, counted, dropped */
 IMPORT void SVC_default_Handler(UINT svcno);	/* unregistered SVC */
 IMPORT void FIQ_Handler(void *frame);		/* frame: the entry frame (vector.S) */
 IMPORT void SError_Handler(void *frame);
@@ -125,6 +125,17 @@ typedef struct {
 
 IMPORT T_DTBFB	knl_dtb_fb;
 
+/*
+ * The enabled simple-framebuffer nodes after the first, in the order of
+ * the tree: one for each further display the firmware keeps a buffer for
+ * (config.txt's max_framebuffers, at most 2 on the firmware). The page
+ * allocator keeps their pages out of use as well.
+ */
+#define KNL_DTBFB_MORE		3
+
+IMPORT T_DTBFB	knl_dtb_fb_more[KNL_DTBFB_MORE];
+IMPORT INT	knl_dtb_fb_more_n;
+
 /* MMU (mmu.c) */
 IMPORT void	knl_mmu_map_ram( void );		/* extend the linear map to all RAM ranges */
 IMPORT void	*knl_dev_va( UBINT pa );		/* device window address of a physical register block */
@@ -133,6 +144,17 @@ IMPORT ER	knl_pt_unmap( UD l0_pa, UBINT va, UD size );
 IMPORT UD	knl_pt_lookup( UD l0_pa, UBINT va );	/* PA of a page mapping, ~0 if none */
 IMPORT UD	knl_pt_entry( UD l0_pa, UBINT va );	/* the page's entry, 0 if none */
 IMPORT UBINT	knl_pt_next( UD l0_pa, UBINT va, UBINT end );	/* first mapped page in [va, end), or end */
+
+/*
+ * Copy on write (space.c, design 5.10.6): bits of a page's entry the
+ * MMU does not read (55-58 are the software's). PTE_SW_COW: the page is
+ * mapped by another space as well since fork and is copied before it
+ * is written; PTE_SW_COWW: it was writable, and is again once copied.
+ */
+#define PTE_SW_COW		(U64(1) << 56)
+#define PTE_SW_COWW		(U64(1) << 57)
+#define PTE_SET_RO(e)		( ( (e) & ~PTE_AP_MASK ) | PTE_AP_RO_ALL )
+#define PTE_SET_RW(e)		( ( (e) & ~PTE_AP_MASK ) | PTE_AP_RW_ALL )
 IMPORT void	knl_tlb_flush_va( UBINT va );
 IMPORT void	knl_pt_prune( UD l0_pa, UBINT va, UD size );	/* tables left empty under it taken out (user half) */
 IMPORT BOOL	knl_pt_reclaim( void );			/* those taken out given back once safe; TRUE: some wait */
@@ -220,6 +242,17 @@ typedef struct {
 	void	*usp;		/* initial user stack pointer (EL0 tasks) */
 	void	*ustk;		/* user stack area base (NULL: none) */
 	UD	ustk_npages;
+	/*
+	 * A task of a Linux program (knl_tsk_set_lx): its x19-x28 as they
+	 * were at its last system call, kept by the SVC entry (vector.S)
+	 * for the calls that start another task from its registers (clone,
+	 * fork). Other tasks' calls do not keep them. lx: bit 0 a Linux
+	 * program's task, bit 1 ucallee to be loaded as the call returns
+	 * (knl_tsk_ucallee_set).
+	 */
+	UD	lx;
+	UD	ucallee[10];
+	UD	uframe;		/* knl_tsk_set_uframe set its frame: tk_sta_tsk keeps it */
 } CTXB;
 
 /*
@@ -318,6 +351,12 @@ IMPORT ER	knl_tcb_sysdep_del( TCB *tcb );
 IMPORT UD	knl_ustack_size;
 IMPORT void	knl_set_ustack_size( UD size );
 IMPORT ER	knl_tsk_set_space( ID tskid, UD ttbr0 );
+IMPORT UD	knl_tsk_ustack_top( ID tskid );
+IMPORT ER	knl_tsk_set_lx( ID tskid, BOOL on );
+IMPORT void	knl_tsk_ucallee_get( UD r[10] );
+IMPORT void	knl_tsk_ucallee_set( CONST UD r[10] );
+IMPORT void	knl_tsk_exec_space( UD ttbr0, void *ustk, UD npages, void *usp );
+IMPORT ER	knl_tsk_set_ustart( ID tskid, UD sp );
 
 /* Privileged Access Never: the way to the user pages (cpu_uaccess.h) */
 #include "cpu_uaccess.h"

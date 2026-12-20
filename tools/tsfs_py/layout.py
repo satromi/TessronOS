@@ -1,5 +1,5 @@
-"""The superblock of a volume of version 4 or 5 and where everything
-else sits.
+"""The superblock of a volume of version 4, 5 or 6 and where
+everything else sits.
 
 Layout of a volume (peripheral_kernel/fs/tsfsblk.c):
 
@@ -14,7 +14,8 @@ group head holds a CRC of each.
 
 Superblock fields, little endian:
 
-      0  magic "TFSVOL02"            8  version (4, or 5 with FMT5)
+      0  magic "TFSVOL02"            8  version (4; 5 with FMT5; 6 with
+                                        FMT5 and FMT6)
      12  block size (4096)          16  generation
      24  volume UUID                40  label, 64 bytes, NUL padded
     112  total blocks              120  free blocks (sum of the groups)
@@ -33,6 +34,11 @@ Superblock fields, little endian:
     376  fsck time                 384  mkfs time
     400  the object that keeps what other volumes link to here
     416  blocks a grow cut short is going to (0: none)
+    version 6, kept for later features, 0 while none is known:
+    424  checksum tree root         432  its nodes
+    440  shared count tree root     448  its nodes
+    456  back reference tree root   464  its nodes
+    472  UUID of the usage object   488  blocks kept for the system
    4092  CRC32C of bytes 0..4091
 
 A volume grown in place keeps the journal and the size of a group it was
@@ -45,7 +51,17 @@ A volume of version 5 carries incompat FMT5 and version 5 (design 7.3):
 no limit of the format on the records, resources and links of an object,
 the length of an extension or the size of the metadata, a transaction
 of any number of descriptor blocks, and run trees of any depth. compat
-CONVREQ asks for a volume of version 4 to be converted at the next start.
+CONVREQ asks for a volume of version 4 or 5 to be converted to the newest
+version at the next start.
+
+A volume of version 6 carries incompat FMT6 as well as FMT5, and version
+6 (design 7.3, "形式のバージョン6"): an object block with F_FMT6 holds
+the table of times (seconds since 1985 signed, and nanoseconds), the
+object's generation and fields kept for later; the superblock keeps the
+fields from 424 on, each 0 while no feature that uses it is known. A
+copy whose version and features do not agree (4 with FMT5 or FMT6, 5
+without FMT5 or with FMT6, 6 without both) is a damaged copy. No
+read-only compatible feature is known: a volume with one is read only.
 """
 
 import os
@@ -87,7 +103,7 @@ COMPAT_GROWN = 0x1
 INCOMPAT_GROWING = 0x1
 INCOMPAT_XT2 = 0x2          # a record's runs in a tree of two levels (design 7.3)
 
-# Version 5 of the format (docs/tessronos 7.3, tsfsblk.h, tsfsfmt.h)
+# Version 5 of the format (docs/design 7.3, tsfsblk.h, tsfsfmt.h)
 VERSION5 = 5                # the superblock's version with INCOMPAT_FMT5
 INCOMPAT_FMT5 = 0x4         # a volume of version 5; never taken off
 COMPAT_CONVREQ = 0x2        # converted to version 5 at the next start
@@ -101,9 +117,15 @@ RSX_MARK = 0xFF             # a resource entry's extension field: in the string 
 RSX_OFF = 4                 # from the field: offset in the string area (32 bits)
 RSX_LEN = 8                 # from the field: length (32 bits)
 
+# Version 6 of the format (design 7.3, tsfsblk.h, tsfsfmt.h)
+VERSION6 = 6                # the superblock's version with FMT5 and FMT6
+INCOMPAT_FMT6 = 0x8         # a volume of version 6; never taken off
+VERSION_CUR = VERSION6      # the newest made and converted to
+VERSIONS = (VERSION, VERSION5, VERSION6)
+
 KNOWN_COMPAT = COMPAT_GROWN | COMPAT_CONVREQ
 KNOWN_ROCOMPAT = 0
-KNOWN_INCOMPAT = INCOMPAT_GROWING | INCOMPAT_XT2 | INCOMPAT_FMT5
+KNOWN_INCOMPAT = INCOMPAT_GROWING | INCOMPAT_XT2 | INCOMPAT_FMT5 | INCOMPAT_FMT6
 # what a volume of version 4 may carry
 INCOMPAT_V4 = INCOMPAT_GROWING | INCOMPAT_XT2
 
@@ -161,11 +183,31 @@ SB_FSCKTIME = 376
 SB_MKFSTIME = 384
 SB_XREFUUID = 400  # the object that keeps what other volumes link to here
 SB_GROWTO = 416
+# version 6: kept for later features, each 0 while it is not known
+SB_CSUMROOT = 424
+SB_CSUMNODES = 432
+SB_REFCROOT = 440
+SB_REFCNODES = 448
+SB_BACKROOT = 456
+SB_BACKNODES = 464
+SB_USAGEUUID = 472
+SB_RESVBLKS = 488
 SB_CRC = 4092
+# the 64 bit fields kept, in the order they lie (SB_USAGEUUID aside)
+SB_RSV64 = (("csum_root", SB_CSUMROOT), ("csum_nodes", SB_CSUMNODES),
+            ("refc_root", SB_REFCROOT), ("refc_nodes", SB_REFCNODES),
+            ("back_root", SB_BACKROOT), ("back_nodes", SB_BACKNODES),
+            ("resv_blocks", SB_RESVBLKS))
 
 # 1970-01-01 to 1985-01-01 in seconds: the volume counts time from 1985,
 # the origin of the T-Kernel system time
 TRON_EPOCH = 473385600
+NS_PER_S = 1000000000
+
+# The range of a time of version 6: 0001-01-01 00:00:00 to 9999-12-31
+# 23:59:59.999999999 UTC, in seconds from 1985-01-01
+T_MIN_SEC = -62608982400
+T_MAX_SEC = 252928915199
 
 NIL_UUID = uuid.UUID(int=0)
 
@@ -202,9 +244,31 @@ def now_tron():
 
 
 def now_ns():
-    """Nanoseconds since 1985-01-01 UTC, whole seconds as the kernel's
-    clock gives them."""
-    return now_tron() * 1000000000
+    """Nanoseconds since 1985-01-01 UTC, as finely as the host's clock
+    gives them (the kernel's ts_get_real)."""
+    return time.time_ns() - TRON_EPOCH * NS_PER_S
+
+
+def ts_of_ns(ns):
+    """(seconds, nanoseconds) of a count of nanoseconds since 1985, the
+    nanoseconds 0 to 999999999 also before 1985."""
+    return ns // NS_PER_S, ns % NS_PER_S
+
+
+def ns_of_ts(t):
+    """Nanoseconds since 1985 of (seconds, nanoseconds)."""
+    return t[0] * NS_PER_S + t[1]
+
+
+def ts_clamp(t):
+    """A time of version 6 within 0001 to 9999: one past either end is
+    that end (the nanoseconds 0 at the first, 999999999 at the last)."""
+    sec, nsec = t
+    if sec < T_MIN_SEC:
+        return T_MIN_SEC, 0
+    if sec > T_MAX_SEC:
+        return T_MAX_SEC, NS_PER_S - 1
+    return sec, nsec
 
 
 def tron_to_text(t):
@@ -375,10 +439,11 @@ class Limits(object):
     may hold."""
 
     __slots__ = ("max_rec", "max_res", "max_link", "ext_max", "meta_max",
-                 "xt_form", "txn_budget", "v5")
+                 "xt_form", "txn_budget", "v5", "v6")
 
-    def __init__(self, v5, journal_blocks=0):
+    def __init__(self, v5, journal_blocks=0, v6=False):
         self.v5 = v5
+        self.v6 = v6
         if v5:
             self.max_rec = self.max_res = self.max_link = 0
             self.ext_max = EXT_API_MAX
@@ -395,7 +460,7 @@ class Limits(object):
 
     @classmethod
     def of(cls, sb):
-        return cls(sb.v5, sb.journal_blocks)
+        return cls(sb.v5, sb.journal_blocks, sb.v6)
 
     @staticmethod
     def over(n, most):
@@ -446,6 +511,12 @@ class Superblock(object):
         self.fsck_time = 0
         self.mkfs_time = 0
         self.grow_to = 0
+        # version 6: kept for later features
+        self.csum_root = self.csum_nodes = 0
+        self.refc_root = self.refc_nodes = 0
+        self.back_root = self.back_nodes = 0
+        self.usage_uuid = NIL_UUID
+        self.resv_blocks = 0
 
     def copy(self):
         sb = Superblock()
@@ -494,6 +565,9 @@ class Superblock(object):
                          self.err_first, self.err_last, self.err_blk)
         struct.pack_into("<QQQQ", buf, SB_MOUNTS, self.mount_count,
                          self.mount_time, self.fsck_time, self.mkfs_time)
+        for name, off in SB_RSV64:
+            struct.pack_into("<Q", buf, off, getattr(self, name))
+        buf[SB_USAGEUUID:SB_USAGEUUID + 16] = self.usage_uuid.bytes
         struct.pack_into("<I", buf, SB_CRC, crc32c(bytes(buf[:SB_CRC])))
         return bytes(buf)
 
@@ -537,11 +611,22 @@ class Superblock(object):
          sb.err_blk) = struct.unpack_from("<IIQQQ", buf, SB_STATE)
         (sb.mount_count, sb.mount_time, sb.fsck_time,
          sb.mkfs_time) = struct.unpack_from("<QQQQ", buf, SB_MOUNTS)
-        if sb.version not in (VERSION, VERSION5) or sb.block_size != BLOCK_SIZE:
+        for name, off in SB_RSV64:
+            setattr(sb, name, struct.unpack_from("<Q", buf, off)[0])
+        sb.usage_uuid = uuid.UUID(bytes=buf[SB_USAGEUUID:SB_USAGEUUID + 16])
+        if sb.version not in VERSIONS or sb.block_size != BLOCK_SIZE:
             raise TsfsError("version %d with blocks of %d: this reads versions "
-                           "%d and %d with blocks of %d"
+                           "%d, %d and %d with blocks of %d"
                            % (sb.version, sb.block_size, VERSION, VERSION5,
-                              BLOCK_SIZE))
+                              VERSION6, BLOCK_SIZE))
+        f5 = bool(sb.incompat & INCOMPAT_FMT5)
+        f6 = bool(sb.incompat & INCOMPAT_FMT6)
+        if ((sb.version == VERSION and (f5 or f6))
+                or (sb.version == VERSION5 and (not f5 or f6))
+                or (sb.version == VERSION6 and not (f5 and f6))):
+            raise TsfsError("version %d with incompatible features 0x%x: the "
+                           "version and the features do not agree"
+                           % (sb.version, sb.incompat))
         if sb.ag_blocks == 0 or sb.ag_count == 0 or sb.total_blocks < MIN_BLOCKS:
             raise TsfsError("the geometry is impossible (%d groups of %d, %d "
                            "blocks)" % (sb.ag_count, sb.ag_blocks,
@@ -556,8 +641,29 @@ class Superblock(object):
         return bool(self.incompat & INCOMPAT_FMT5)
 
     @property
+    def v6(self):
+        """Whether the volume is of version 6 (it carries FMT6, and FMT5)."""
+        return bool(self.incompat & INCOMPAT_FMT6)
+
+    @property
     def format_version(self):
+        if self.v6:
+            return VERSION6
         return VERSION5 if self.v5 else VERSION
+
+    def rsv_fields(self):
+        """The fields kept for later features that are not 0, as (name,
+        value): none of those features is known, so each has to be."""
+        out = [(name, getattr(self, name)) for name, _off in SB_RSV64
+               if getattr(self, name)]
+        if self.usage_uuid != NIL_UUID:
+            out.append(("usage_uuid", self.usage_uuid))
+        return out
+
+    def rsv_clear(self):
+        for name, _off in SB_RSV64:
+            setattr(self, name, 0)
+        self.usage_uuid = NIL_UUID
 
     def limits(self):
         return Limits.of(self)

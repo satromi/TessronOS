@@ -43,6 +43,16 @@ extern int	knl_acpi_os_sem_new( unsigned int max, unsigned int init );
 extern void	knl_acpi_os_sem_del( int sem );
 extern int	knl_acpi_os_sem_wait( int sem, unsigned int units, int tmo );
 extern void	knl_acpi_os_sem_signal( int sem, unsigned int units );
+/*
+ * Mutexes with priority inheritance (an ID, 0 for none), for locks that
+ * the task taking them gives back itself; a lock of tmo ms (-1 for
+ * ever, 0 a poll): 0 when had, -1 when not (the time up, the wait
+ * released, or no task here to own it)
+ */
+extern int	knl_acpi_os_mtx_new( void );
+extern void	knl_acpi_os_mtx_del( int mtx );
+extern int	knl_acpi_os_mtx_lock( int mtx, int tmo );
+extern void	knl_acpi_os_mtx_unlock( int mtx );
 /* The task running (non-zero), whether waiting is allowed here, a task started on fn(ctx) */
 extern unsigned int	knl_acpi_os_tid( void );
 extern int	knl_acpi_os_can_wait( void );
@@ -54,6 +64,8 @@ extern unsigned long long	knl_acpi_os_lock( void *lock );
 extern void	knl_acpi_os_unlock( void *lock, unsigned long long was );
 /* Text to the console */
 extern void	knl_acpi_os_puts( const char *s );
+/* Text to the console only in a build with DLOG=sys (include/ts/dlog.h) */
+extern void	knl_acpi_os_dlog( const char *s );
 /* The power button pressed: the session ended as the desktop's 〈電源を切る〉 ends it */
 extern void	knl_acpi_os_power_button( void );
 /* A notification from the firmware for a device (acpi_power.c takes the battery's, the adapter's, the lid's) */
@@ -94,7 +106,6 @@ extern int	knl_acpica_s3_prep( unsigned long long vector );
 extern int	knl_acpica_s3_enter( void );
 extern void	knl_acpica_s3_leave_prep( void );
 extern void	knl_acpica_s3_leave( void );
-extern void	knl_acpica_rtc_event( void (*fn)( void ) );
 /* Whether a device present (_STA) has the hardware or compatible ID */
 extern int	knl_acpica_has_hid( const char *hid );
 /* The index-th present device with the hardware or compatible ID, NULL when there is none */

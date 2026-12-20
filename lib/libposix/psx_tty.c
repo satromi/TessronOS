@@ -16,6 +16,7 @@
 
 #include "psx_int.h"
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <errno.h>
@@ -110,14 +111,28 @@ pid_t tcgetsid( int fd )
 
 /* ---------------------------------------------------------------- names */
 
+/*
+ * The device file a terminal descriptor was opened by, from its device
+ * number (fstat): a slave opened by its own name is /dev/ptsN (st_rdev
+ * 0x500 + N); one opened as the caller's terminal is /dev/tty. A slave is
+ * not asked TIOCGPTN, which only the master answers. The system's console
+ * has no device file (st_rdev 0).
+ */
 int ttyname_r( int fd, char *buf, size_t len )
 {
-	int	n = -1;
+	struct stat st;
+	int	k;
 
 	if ( !isatty(fd) ) return ENOTTY;
-	if ( ioctl(fd, TIOCGPTN, &n) < 0 ) return ENOTTY;
-	if ( (size_t)snprintf(buf, len, "/dev/pts/%d", n) >= len ) return ERANGE;
-	return 0;
+	if ( fstat(fd, &st) < 0 || !S_ISCHR(st.st_mode) ) return ENOTTY;
+	if ( st.st_rdev >= 0x500 ) {
+		k = snprintf(buf, len, "/dev/pts%u", (unsigned int)( st.st_rdev - 0x500 ));
+	} else if ( st.st_rdev != 0 ) {
+		k = snprintf(buf, len, "/dev/tty");
+	} else {
+		return ENOTTY;			/* the console of the system: no device file */
+	}
+	return ( k < 0 || (size_t)k >= len ) ? ERANGE : 0;
 }
 
 char *ttyname( int fd )
@@ -162,7 +177,7 @@ char *ptsname( int fd )
 	int		n = -1;
 
 	if ( ioctl(fd, TIOCGPTN, &n) < 0 ) return NULL;
-	snprintf(buf, sizeof(buf), "/dev/pts/%d", n);
+	snprintf(buf, sizeof(buf), "/dev/pts%d", n);
 	return buf;
 }
 

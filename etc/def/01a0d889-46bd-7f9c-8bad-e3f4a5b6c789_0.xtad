@@ -4,6 +4,7 @@
 <p>プロセスとして動くプログラムのウインドウのメニューの末尾に出る項目。メニューの定義。</p>
 </document>
 <menu>
+<item code="func" hide="true">機能<link id="01a0d889-46f8-7a81-8c92-3d4e5f6a46f8_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a41-c1d2e3f40a41"/></item>
 <item code="win">ウインドウ<link id="01a0d889-46ba-7c69-8f7a-b0c1d2e3f456_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a01-c1d2e3f40a01"/></item>
 <item code="acc">小物<link id="01a0d889-45ea-781b-8701-66f15a81b862_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a02-c1d2e3f40a02"/></item>
 <item code="exec">実行<link id="01a0d889-45eb-7624-bbda-d9863883da4b_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a03-c1d2e3f40a03"/></item>

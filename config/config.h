@@ -161,7 +161,7 @@ extern unsigned char	knl_sysvol_name[];
 #define CNF_DISP_SWAP_RB	(0)	/* TessronOS (rpi5): 1 reads the firmware's pixel order the other way round, for a screen that shows red and blue swapped (make DISP_SWAP_RB=1, design 16.5.1) */
 #endif
 #ifndef CNF_DISP_FLIP
-#define CNF_DISP_FLIP		(1)	/* TessronOS (rpi5): 1 asks the firmware for a framebuffer of two pages and shows them in turn, once a check at start-up passes; 0 keeps the one page the firmware set up (make DISP_FLIP=0, docs/tessronos/10-display.md 10.2.1) */
+#define CNF_DISP_FLIP		(1)	/* TessronOS (rpi5): 1 asks the firmware for a framebuffer of two pages and shows them in turn, once a check at start-up passes; 0 keeps the one page the firmware set up (make DISP_FLIP=0, docs/design/10-display.md 10.2.1) */
 #endif
 #ifndef CNF_DISP_MAX_W
 #define CNF_DISP_MAX_W		(1920)	/* TessronOS (rpi5): the widest screen asked of the firmware; a larger display is scaled (design 16.5.1) */

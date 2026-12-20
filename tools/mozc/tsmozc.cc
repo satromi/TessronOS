@@ -20,16 +20,26 @@
  */
 
 #include <cstring>
+#include <istream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "base/config_file_stream.h"
+
 #include "btron/kserver_protocol.h"
 #include "btron/mozc_kserver.h"
 #include "btron/tc_codec.h"
+#include "config/config_handler.h"
 #include "data_manager/data_manager.h"
+#if __has_include("client/user_dictionary/user_dictionary_storage.h")
+#include "client/user_dictionary/user_dictionary_storage.h"	/* mozc 3.35 and later */
+#else
 #include "dictionary/user_dictionary_storage.h"
+#endif
 #include "engine/engine.h"
+#include "protocol/config.pb.h"
 #include "protocol/user_dictionary_storage.pb.h"
 #include "ts/tsmozc.h"
 
@@ -128,6 +138,70 @@ int event(int kid, const EVENT &ev, tsmozc_out *out)
 	to_out(k, r, out);
 
 	return static_cast<int>(out->flags);
+}
+
+using mozc::config::Config;
+
+/* A line's value as a number: the digits after the name, 0 when there are none */
+long number(const char *v, const char *end)
+{
+	long n = 0;
+	bool minus = false;
+
+	while ( v < end && ( *v == ' ' || *v == '\t' ) ) v++;
+	if ( v < end && *v == '-' ) {
+		minus = true;
+		v++;
+	}
+	while ( v < end && *v >= '0' && *v <= '9' ) {
+		n = n * 10 + ( *v++ - '0' );
+	}
+	return minus ? -n : n;
+}
+
+/* The switches a line may turn on and off: the name and the field */
+struct Switch {
+	const char *name;
+	void (Config::*set)(bool);
+};
+
+const Switch switches[] = {
+	{ "use_date_conversion",		&Config::set_use_date_conversion },
+	{ "use_single_kanji_conversion",	&Config::set_use_single_kanji_conversion },
+	{ "use_symbol_conversion",		&Config::set_use_symbol_conversion },
+	{ "use_number_conversion",		&Config::set_use_number_conversion },
+	{ "use_emoticon_conversion",		&Config::set_use_emoticon_conversion },
+	{ "use_calculator",			&Config::set_use_calculator },
+	{ "use_t13n_conversion",		&Config::set_use_t13n_conversion },
+	{ "use_zip_code_conversion",		&Config::set_use_zip_code_conversion },
+	{ "use_spelling_correction",		&Config::set_use_spelling_correction },
+	{ "use_auto_conversion",		&Config::set_use_auto_conversion },
+	{ "auto_switch_composition_mode",	&Config::set_auto_switch_composition_mode },
+	{ "incognito_mode",			&Config::set_incognito_mode },
+};
+
+/*
+ * mozc's romaji table with "nn" giving ん and leaving the second n to
+ * start the next kana: "kanna" is かんな, and a lone n at the end is ん
+ * as it always is. Empty when the table could not be read.
+ */
+std::string one_n_table()
+{
+	std::unique_ptr<std::istream> in =
+		mozc::ConfigFileStream::OpenReadText("system://romanji-hiragana.tsv");
+	std::string t;
+	const std::string from = "\nnn\t\xe3\x82\x93\n", to = "\nnn\t\xe3\x82\x93\tn\n";
+
+	if ( in == nullptr ) {
+		return std::string();
+	}
+	t.assign(std::istreambuf_iterator<char>(*in), std::istreambuf_iterator<char>());
+	const size_t at = t.find(from);
+	if ( at == std::string::npos ) {
+		return std::string();
+	}
+	t.replace(at, from.size(), to);
+	return t;
 }
 
 }  // namespace
@@ -318,4 +392,82 @@ extern "C" int tsmozc_words(const char *tsv, unsigned long size)
 		return -1;
 	}
 	return converter->ReloadAndWait() ? 0 : -1;
+}
+
+/*
+ * The person's settings: mozc's default configuration with what this
+ * system has always turned off -- the suggestions and the realtime
+ * conversion, whose windows have no place among the candidates shown
+ * (MozcKserver::ApplyCandidateWindow) -- and then what each line sets.
+ */
+extern "C" int tsmozc_config(const char *text, unsigned long size)
+{
+	if ( !engine ) {
+		return -1;
+	}
+	Config c(*mozc::config::ConfigHandler::GetSharedDefaultConfig());
+	int list_after = 2;
+	int roman = 0;
+
+	c.set_use_history_suggest(false);
+	c.set_use_dictionary_suggest(false);
+	c.set_use_realtime_conversion(false);
+	for ( unsigned long at = 0; text != nullptr && at < size; ) {
+		unsigned long end = at, n;
+
+		while ( end < size && text[end] != '\n' ) end++;
+		for ( n = at; n < end && text[n] != '\t' && text[n] != ' '; n++ ) ;
+		const std::string name(text + at, n - at);
+		const long v = number(text + n, text + end);
+		bool known = false;
+
+		for ( const Switch &sw : switches ) {
+			if ( name == sw.name ) {
+				(c.*sw.set)(v != 0);
+				known = true;
+			}
+		}
+		if ( name == "punctuation_method" && Config::PunctuationMethod_IsValid(static_cast<int>(v)) ) {
+			c.set_punctuation_method(static_cast<Config::PunctuationMethod>(v));
+		} else if ( name == "symbol_method" && Config::SymbolMethod_IsValid(static_cast<int>(v)) ) {
+			c.set_symbol_method(static_cast<Config::SymbolMethod>(v));
+		} else if ( name == "history_learning_level" && Config::HistoryLearningLevel_IsValid(static_cast<int>(v)) ) {
+			c.set_history_learning_level(static_cast<Config::HistoryLearningLevel>(v));
+		} else if ( name == "shift_key_mode_switch" && Config::ShiftKeyModeSwitch_IsValid(static_cast<int>(v)) ) {
+			c.set_shift_key_mode_switch(static_cast<Config::ShiftKeyModeSwitch>(v));
+		} else if ( name == "session_keymap" ) {
+			/* the maps made for a keyboard: the others are for phones and tests */
+			if ( v == Config::ATOK || v == Config::MSIME || v == Config::KOTOERI ) {
+				c.set_session_keymap(static_cast<Config::SessionKeymap>(v));
+			}
+		} else if ( name == "auto_conversion_key" ) {
+			c.set_auto_conversion_key(static_cast<uint32_t>(v));
+		} else if ( name == "list_after" ) {
+			list_after = ( v < 0 ) ? 0 : static_cast<int>(v);
+		} else if ( name == "roman_table" ) {
+			roman = static_cast<int>(v);
+		} else if ( !known && !name.empty() && name[0] != '#' ) {
+			MozcKserver::Note("config: \"%s\" not known", name.c_str());
+		}
+		at = end + 1;
+	}
+	if ( roman == 1 ) {
+		const std::string t = one_n_table();
+
+		if ( t.empty() ) {
+			MozcKserver::Note("config: the romaji table could not be read");
+		} else {
+			c.set_custom_roman_table(t);
+		}
+	}
+	engine->SetHostConfig(c, list_after);
+	return 0;
+}
+
+extern "C" int tsmozc_clear(void)
+{
+	if ( !engine ) {
+		return -1;
+	}
+	return engine->ClearLearning() ? 0 : -1;
 }

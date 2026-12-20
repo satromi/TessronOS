@@ -9,7 +9,7 @@
 
 /*
  *	ktest_scr.c
- *	画面印刷 (docs/tessronos/11-desktop.md 11.24)
+ *	画面印刷 (docs/design/11-desktop.md 11.24)
  *
  *	What is taken is held against the screen pixel by pixel: the whole
  *	screen with the pointer and without it (the latter against a screen

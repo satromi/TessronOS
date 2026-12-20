@@ -140,8 +140,8 @@ LOCAL void btron_of( BPKBUF *b, const RSOBJ *o )
 
 /*
  * The metadata TessronOS's own record carried, with what the archive said
- * of the object as "tessronos.btron": the store gives a restored object its
- * own dates, so the ones it had are kept there.
+ * of the object as "tessronos.btron": the dates it had are kept there as
+ * well as given back to the object when it is done (times_back).
  */
 LOCAL void meta_tf( BPKBUF *b, const RSOBJ *o, const char *meta, INT n )
 {
@@ -551,6 +551,51 @@ LOCAL void relink( CONV *c, const char *x, INT n, BPKBUF *b )
 	bpk_buf_putn(b, x + at, n - at);
 }
 
+/*
+ * A link the applist of TessronOS's own record keeps in its data, "@n"
+ * (design 11.35.3), given the UUID its link record names now. One whose
+ * target is not there stays as it is, and is told as lost.
+ */
+LOCAL BOOL apl_relink( void *arg, INT k, const UB *val, INT vlen, char *out, INT max, INT *p_cut )
+{
+	CONV	*c = arg;
+	RSOBJ	*t;
+	INT	q, num = 0;
+
+	(void)k;
+	if ( vlen < 2 || val[0] != '@' || val[1] < '0' || val[1] > '9' || max < 40 ) return FALSE;
+	for ( q = 1; q < vlen && val[q] >= '0' && val[q] <= '9'; q++ ) num = num * 10 + ( val[q] - '0' );
+	t = ( num < c->o->nlink ) ? by_objid(c->r, c->o->links[num]) : NULL;
+	if ( t == NULL ) {
+		c->j->nlost++;
+		return FALSE;
+	}
+	bk_uuid_str(&t->uuid, out);
+	*p_cut = q;
+	return TRUE;
+}
+
+/* A link counted in its target, for a store that does not count them itself */
+LOCAL INT apl_count( CONST T_JSAPL *l, void *arg )
+{
+	TS_UUID	u;
+	INT	i, v, e;
+	char	us[37];
+
+	(void)arg;
+	for ( i = 6; i + 4 < l->elen; i++ ) {
+		if ( l->elem[i - 1] == ' ' && memcmp(l->elem + i, "id=\"", 4) == 0 ) break;
+	}
+	if ( i + 4 >= l->elen ) return 0;
+	for ( e = i + 4; e < l->elen && l->elem[e] != '"'; e++ ) ;
+	v = i + 4 + ts_lnk_split(l->elem + i + 4, e - i - 4, NULL, NULL);
+	if ( e - v < 36 ) return 0;
+	memcpy(us, l->elem + v, 36);
+	us[36] = 0;
+	if ( !bk_uuid_parse(us, &u) ) return 0;
+	return ob_lnk_obj(&u);
+}
+
 /* The links of an xmlTAD counted in their targets, for a store that does not */
 LOCAL ER count_links( const char *xml )
 {
@@ -564,7 +609,9 @@ LOCAL ER count_links( const char *xml )
 		er = ob_lnk_obj(&u);
 		if ( er < E_OK ) return er;
 	}
-	return E_OK;
+	/* and those the applists of its links keep in their data */
+	er = js_apl_links((const UB *)xml, (INT)strlen(xml), JS_APL_XTAD, apl_count, NULL);
+	return ( er < E_OK ) ? er : E_OK;
 }
 
 LOCAL UINT le32( const UB *p )
@@ -663,13 +710,21 @@ LOCAL ER finish_tf( BKJOB *j, CONV *c, BPKBUF *xml )
 		root_take(c->r, c->o, (char *)p + at, &mn);
 		bpk_buf_init(&m);
 		meta_tf(&m, c->o, (const char *)p + at, mn);
+		/* the links its applist keeps in their data, by number: to what they name now (design 11.35.3) */
+		(void)bk_apl_rewrite(&m, JS_APL_META, apl_relink, c);
 		er = m.fail ? E_NOMEM : ob_set_atr(c->key, (const UB *)m.s, m.n);
+		if ( er >= E_OK && !c->r->autoref ) {
+			INT	n = js_apl_links((const UB *)m.s, m.n, JS_APL_META, apl_count, NULL);
+
+			if ( n < 0 ) er = n;
+		}
 		bpk_buf_free(&m);
 	}
 	at += ml;
 	if ( er >= E_OK && il > 0 ) er = ob_set_ico(c->key, p + at, il);
 	at += il;
 	relink(c, (const char *)p + at, (INT)xl, xml);
+	(void)bk_apl_rewrite(xml, JS_APL_XTAD, apl_relink, c);
 	at += xl + nr * 4;
 	for ( i = 0; er >= E_OK && i < nres && at + 2 <= len; i++ ) {
 		UINT	nl = p[at] | ( p[at + 1] << 8 ), dl;
@@ -795,6 +850,37 @@ LOCAL ER finish_btron( BKJOB *j, CONV *c, BPKBUF *xml, BPKCONV *cv )
 	return er;
 }
 
+/*
+ * The times the archive kept of an object (F_STATE: made, last written,
+ * last read; STIME, seconds since 1985) given back to the object it was
+ * restored as, once its records are all written. 0 is a time the
+ * archive did not keep. The object is the caller's own, made by the
+ * restore, so it may set them; one that cannot keeps the times of the
+ * restore.
+ */
+LOCAL void times_back( const RSOBJ *o )
+{
+	T_OBTIM	t;
+	UINT	mask = 0;
+
+	memset(&t, 0, sizeof(t));
+	if ( o->st.f_ctime != 0 ) {
+		t.made.sec = (D)o->st.f_ctime;
+		mask |= OB_TIM_MADE;
+	}
+	if ( o->st.f_mtime != 0 ) {
+		t.updated.sec = (D)o->st.f_mtime;
+		mask |= OB_TIM_UPDATED;
+	}
+	if ( o->st.f_atime != 0 ) {
+		t.read.sec = (D)o->st.f_atime;
+		mask |= OB_TIM_READ;
+	}
+	if ( mask != 0 ) {
+		(void)ob_set_tim(&o->uuid, mask, &t);
+	}
+}
+
 EXPORT ER bk_rest_end( BKJOB *j )
 {
 	RSTATE	*r = j->rest;
@@ -871,6 +957,7 @@ EXPORT ER bk_rest_end( BKJOB *j )
 			del[mx] = del[--ndel];
 		}
 		ob_cls_obj(c.key);
+		if ( er >= E_OK ) times_back(o);
 		if ( er < E_OK && j->err[0] == 0 ) seterr(j, "記録を書けません", er);
 		if ( j->tell != NULL ) {
 			char	s[BK_NAME_MAX + 40];

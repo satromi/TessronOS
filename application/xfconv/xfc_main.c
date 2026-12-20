@@ -19,8 +19,13 @@
  *	what they are (xfc_draw.c); a double click on a directory goes into
  *	it. Opening ネットワーク(FTP), or a connection kept, asks for the
  *	server in a panel, and 接続 opens the same kind of window on it.
- *	Several may be open at once; closing one takes its volume off again
- *	when it was this window that mounted it.
+ *	Several may be open at once; closing one lets its volume go, and
+ *	the message says the medium may be pulled out only when the file
+ *	layer has no mount of the disk left (fs_ref_dev), else why it is
+ *	still held. 〈取り外し〉 in a disk's file list closes it and takes off
+ *	the place under FS_MEDIA_DIR this program mounted the disk at as
+ *	well; quitting takes off every such place, and leaves what came of
+ *	it on the message line.
  *
  *	A disk of the BTRON file system -- a BTRON CD-ROM, or a partition
  *	that is the image of one -- is not mounted: its window lists the
@@ -47,8 +52,9 @@
  *	what was typed, Ctrl+I makes what is chosen 実身 in a new box of
  *	ファイル変換の箱 (or in the figure the accessory was started on),
  *	Ctrl+O writes the object the accessory was started on (or what was
- *	taken in last) into the directory shown, Ctrl+M mounts or takes off
- *	the disk chosen in the main window.
+ *	taken in last) into the directory shown, Ctrl+M mounts the disk
+ *	chosen in the main window and Ctrl+D takes it off (in a disk's file
+ *	list, that disk).
  *
  *	What it did is said on the console too ("xfconv: ..."), which is
  *	what the tests follow.
@@ -67,6 +73,8 @@
 #include <ts/dt.h>
 #include <ts/time.h>
 #include <ts/hid.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 #ifdef USE_SSH
 #include <ts/sftp.h>
 #endif
@@ -98,12 +106,24 @@
 
 /* ---------------------------------------------------------------- state */
 
-static XWIN	xw[XFC_WIN_MAX];
+static XWIN	**xw;			/* the windows, each in memory of its own (so that a pointer to one stays good); xw[0] the main one */
+static INT	nxw;			/* windows made: those in use and those let go for the next */
 static XWIN	*media;			/* the main window: xw[0] */
 static TS_UUID	ch;
 static ID	port;
 static ID	klist;			/* the list of the devices, watched */
 static BOOL	closing;
+static BOOL	quitting;		/* the windows being closed as the program ends */
+static char	quitmsg[600];		/* what came of the disks let go then, for the message line */
+
+/* The disks this program mounted under FS_MEDIA_DIR (〈マウント〉), taken off again when it ends */
+#define MINE_MAX	16
+static struct {
+	TS_UUID	disk;
+	char	name[32];
+	BOOL	removable;
+} mine[MINE_MAX];
+static INT	nmine;
 
 static XFCCONN	*conn;		/* the connections kept, as many as the settings have */
 static INT	nconn;
@@ -138,7 +158,7 @@ EXPORT void xfc_log( CONST char *s )
 	char	line[600];
 
 	snprintf(line, sizeof(line), "xfconv: %s\n", s);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 /* A line at the foot of the window, on the message line and the console */
@@ -148,6 +168,12 @@ static void say( XWIN *w, CONST char *s, BOOL err )
 	strncpy(w->status, s, sizeof(w->status) - 1);
 	w->status[sizeof(w->status) - 1] = 0;
 	w->status_err = err;
+	if ( quitting ) {
+		/* each told in turn, and all of them left on the message line at the end */
+		size_t	l = strlen(quitmsg);
+
+		snprintf(quitmsg + l, sizeof(quitmsg) - l, "%s%s", ( l > 0 ) ? "／" : "", s);
+	}
 	(void)wm_msg_put(s);
 	xfc_log(s);
 	w->dirty = TRUE;
@@ -173,8 +199,8 @@ static void paint_all( void )
 {
 	INT	i;
 
-	for ( i = 0; i < XFC_WIN_MAX; i++ ) {
-		if ( xw[i].used && xw[i].dirty ) xfc_paint(&xw[i]);
+	for ( i = 0; i < nxw; i++ ) {
+		if ( xw[i]->used && xw[i]->dirty ) xfc_paint(xw[i]);
 	}
 }
 
@@ -184,20 +210,32 @@ static XWIN *win_of( CONST TS_UUID *u )
 {
 	INT	i;
 
-	for ( i = 0; i < XFC_WIN_MAX; i++ ) {
-		if ( xw[i].used && same_uuid(&xw[i].win, u) ) return &xw[i];
+	for ( i = 0; i < nxw; i++ ) {
+		if ( xw[i]->used && same_uuid(&xw[i]->win, u) ) return xw[i];
 	}
 	return NULL;
 }
 
+/* A window that is not in use: one let go before, or a new one (the table grows by doubling); NULL for no memory */
 static XWIN *win_free( void )
 {
 	INT	i;
+	XWIN	*w;
 
-	for ( i = 1; i < XFC_WIN_MAX; i++ ) {
-		if ( !xw[i].used ) return &xw[i];
+	for ( i = 1; i < nxw; i++ ) {
+		if ( !xw[i]->used ) return xw[i];
 	}
-	return NULL;
+	if ( ( nxw & ( nxw - 1 ) ) == 0 || xw == NULL ) {
+		INT	cap = ( nxw > 0 ) ? nxw * 2 : 8;
+		XWIN	**nt = (XWIN **)realloc(xw, sizeof(XWIN *) * (size_t)cap);
+
+		if ( nt == NULL ) return NULL;
+		xw = nt;
+	}
+	w = (XWIN *)calloc(1, sizeof(XWIN));
+	if ( w == NULL ) return NULL;
+	xw[nxw++] = w;
+	return w;
 }
 
 /* The window's object made, its drawing, and its notices at the accessory's channel */
@@ -268,8 +306,8 @@ static void place_new( INT *x, INT *y )
 	SZ		asz = 0;
 	INT		i, n = 0;
 
-	for ( i = 1; i < XFC_WIN_MAX; i++ ) {
-		if ( xw[i].used ) n++;
+	for ( i = 1; i < nxw; i++ ) {
+		if ( xw[i]->used ) n++;
 	}
 	*x = wm_new_x(160 + n * 26);	/* from the corner of the screen new windows open on */
 	*y = wm_new_y(110 + n * 26);
@@ -782,7 +820,7 @@ static XWIN *files_new( CONST char *title )
 	INT	x, y;
 
 	if ( w == NULL ) {
-		say(media, "これ以上ウインドウを開けません", TRUE);
+		say(media, "メモリが足りないため、ウインドウを開けません", TRUE);
 		return NULL;
 	}
 	memset(w, 0, sizeof(*w));
@@ -813,6 +851,7 @@ static void files_free( XWIN *w )
 	free(w->ftx);
 	free(w->ftp);
 	free(w->hist);
+	xfc_net_free(&w->xnet);
 	memset(w, 0, sizeof(*w));
 }
 
@@ -829,10 +868,139 @@ static void xfc_bye( T_FTP *f )
 	(void)ftp_close(f);
 }
 
-/* A file list closed: its server let go, its volume taken off when this window mounted it */
-static void files_close( XWIN *w )
+/* ---------------------------------------------------------------- disks let go */
+
+/* Whether a disk is a medium that is pulled out: a USB disk, or a card */
+static BOOL disk_removable( CONST XFCENT *e )
 {
-	char	s[200];
+	return (BOOL)( e->name[0] == 'u' || e->name[0] == 's' || e->name[0] == 'm' );
+}
+
+static INT mine_find( CONST TS_UUID *disk )
+{
+	INT	i;
+
+	for ( i = 0; i < nmine; i++ ) {
+		if ( same_uuid(&mine[i].disk, disk) ) return i;
+	}
+	return -1;
+}
+
+static void mine_add( CONST TS_UUID *disk, CONST char *name, BOOL removable )
+{
+	if ( mine_find(disk) >= 0 || nmine >= MINE_MAX ) return;
+	mine[nmine].disk = *disk;
+	snprintf(mine[nmine].name, sizeof(mine[nmine].name), "%s", name);
+	mine[nmine].removable = removable;
+	nmine++;
+}
+
+static void mine_drop( INT i )
+{
+	if ( i < 0 || i >= nmine ) return;
+	memmove(&mine[i], &mine[i + 1], sizeof(mine[0]) * (size_t)( nmine - i - 1 ));
+	nmine--;
+}
+
+/* How a disk's volume is in use now, asked through a key of its device object opened for that */
+static ER disk_use( CONST TS_UUID *disk, T_FSRDEV *u )
+{
+	ID	key = ob_opn_obj(disk, OB_OP_R);
+	ER	er;
+
+	if ( key <= 0 ) return (ER)key;
+	er = fs_ref_dev(key, u);
+	ob_cls_obj(key);
+	return er;
+}
+
+/* The place under FS_MEDIA_DIR taken off, with a key of the rights the mount was made with */
+static ER detach_media( CONST TS_UUID *disk, UINT flags )
+{
+	ID	key = ob_opn_obj(disk, OB_OP_R | ( ( flags & FS_MNT_RDONLY ) ? 0 : OB_OP_WRITE ));
+	ER	er = ( key > 0 ) ? fs_detach_dev(key) : (ER)key;
+
+	if ( key > 0 ) ob_cls_obj(key);
+	return er;
+}
+
+/*
+ * What is said once a disk was let go -- its window closed, or taken
+ * off: that the medium may be pulled out only when the file layer has
+ * no mount of it left, else what still holds it. A mount goes only once
+ * nothing of it is open, so closing this program's own root of the disk
+ * does not take off what others hold. With eject, the place under
+ * FS_MEDIA_DIR this program mounted it at goes too. Answers whether the
+ * disk is still held.
+ */
+static BOOL disk_left( CONST char *name, CONST TS_UUID *disk, BOOL removable, BOOL eject, char *s, size_t n )
+{
+	T_FSRDEV u;
+	char	l[200];
+	INT	k = mine_find(disk), others;
+	ER	er;
+
+	er = disk_use(disk, &u);
+	if ( er < E_OK ) {
+		snprintf(s, n, "%s を閉じました（使用状況を調べられません：%d）", name, (INT)er);
+		return TRUE;
+	}
+	if ( eject && u.mounted && u.media && k >= 0 ) {
+		er = detach_media(disk, u.flags);
+		if ( er == EX_BUSY ) {
+			snprintf(l, sizeof(l), "unmount %s busy", name);
+			xfc_log(l);
+			snprintf(s, n, "%s を取り外せません：ほかのプログラムが %s のファイルを開いています",
+				 name, (CONST char *)u.path);
+			return TRUE;
+		}
+		if ( er < E_OK ) {
+			snprintf(s, n, "%s を取り外せません（%d）", name, (INT)er);
+			return TRUE;
+		}
+		mine_drop(k);
+		k = -1;
+		snprintf(l, sizeof(l), "unmounted %s", name);
+		xfc_log(l);
+		if ( disk_use(disk, &u) < E_OK ) u.mounted = FALSE;
+	}
+	if ( !u.mounted ) {
+		mine_drop(k);
+		snprintf(l, sizeof(l), "released %s", name);
+		xfc_log(l);
+		snprintf(s, n, removable ? "%s を取り外しました。媒体を取り出せます" : "%s を取り外しました", name);
+		return FALSE;
+	}
+	others = u.nvol + u.nfile - u.nown;
+	snprintf(l, sizeof(l), "held %s at %s vol %d file %d own %d", name,
+		 u.path[0] != 0 ? (CONST char *)u.path : "-", (INT)u.nvol, (INT)u.nfile, (INT)u.nown);
+	xfc_log(l);
+	if ( u.media && k >= 0 ) {
+		snprintf(s, n, "%s は %s にマウントしたままです。〈取り外し〉で外すと取り出せます",
+			 name, (CONST char *)u.path);
+	} else if ( u.media ) {
+		snprintf(s, n, "%s は、ほかのプログラムが %s にマウントしているため、まだ取り出せません",
+			 name, (CONST char *)u.path);
+	} else if ( u.system ) {
+		snprintf(s, n, "%s は、システムが使っているため取り出せません", name);
+	} else if ( others > 0 ) {
+		snprintf(s, n, "%s は、ほかのプログラムが使っているため、まだ取り出せません（開いているもの %d）",
+			 name, (INT)others);
+	} else {
+		snprintf(s, n, "%s は、このプログラムがまだ使っているため、取り出せません", name);
+	}
+	return TRUE;
+}
+
+/*
+ * A file list closed: its server let go, or its disk's root, and what
+ * that came to told. With eject (〈取り外し〉, and the end of the
+ * program) the place under FS_MEDIA_DIR this program mounted the disk
+ * at is taken off as well.
+ */
+static void files_close_how( XWIN *w, BOOL eject )
+{
+	char	s[300];
 	ER	er;
 
 	if ( w->is_ftp && w->ftp != NULL ) {
@@ -859,11 +1027,12 @@ static void files_close( XWIN *w )
 			snprintf(s, sizeof(s), "%s を取り外せません（%d）", w->dev, (INT)er);
 			say(media, s, TRUE);
 		} else {
+			BOOL	held;
+
 			snprintf(s, sizeof(s), "closed disk %s", w->dev);
 			xfc_log(s);
-			snprintf(s, sizeof(s), w->removable ? "%s を取り外しました。媒体を取り出せます"
-				 : "%s を取り外しました", w->dev);
-			say(media, s, FALSE);
+			held = disk_left((CONST char *)w->dev, &w->disk, w->removable, eject, s, sizeof(s));
+			say(media, s, held);
 		}
 	}
 	files_free(w);
@@ -873,12 +1042,17 @@ static void files_close( XWIN *w )
 	}
 }
 
+static void files_close( XWIN *w )
+{
+	files_close_how(w, FALSE);
+}
+
 static XWIN *files_of_disk( CONST TS_UUID *disk )
 {
 	INT	i;
 
-	for ( i = 1; i < XFC_WIN_MAX; i++ ) {
-		if ( xw[i].used && !xw[i].is_ftp && same_uuid(&xw[i].disk, disk) ) return &xw[i];
+	for ( i = 1; i < nxw; i++ ) {
+		if ( xw[i]->used && !xw[i]->is_ftp && same_uuid(&xw[i]->disk, disk) ) return xw[i];
 	}
 	return NULL;
 }
@@ -894,7 +1068,7 @@ static void open_btron( XFCENT *e )
 	if ( w == NULL ) return;
 	w->disk = e->uuid;
 	w->ro = TRUE;
-	w->removable = (BOOL)( e->name[0] == 'u' || e->name[0] == 's' || e->name[0] == 'm' );
+	w->removable = disk_removable(e);
 	er = xfc_bt_open(w, &e->uuid);
 	if ( er < E_OK ) {
 		snprintf(s, sizeof(s), "%s を読めません：%s（%d）", e->name, err_text(er), (INT)er);
@@ -932,7 +1106,7 @@ static XWIN *disk_window( XFCENT *e, BOOL ro )
 	if ( w == NULL ) return NULL;
 	w->disk = e->uuid;
 	w->ro = ro;
-	w->removable = (BOOL)( e->name[0] == 'u' || e->name[0] == 's' || e->name[0] == 'm' );
+	w->removable = disk_removable(e);
 	snprintf((char *)w->dev, sizeof(w->dev), "%s", e->name);
 	snprintf(w->label, sizeof(w->label), "%s", e->name);
 	snprintf(w->source, sizeof(w->source), "%s", ( e->name[0] == 'u' ) ? "usb"
@@ -1120,6 +1294,8 @@ static void mount_cur( void )
 	} else {
 		snprintf(s, sizeof(s), "mounted %s/%s%s", FS_MEDIA_DIR, e->name, o_ro ? " ro" : "");
 		xfc_log(s);
+		mine_add(&e->uuid, (CONST char *)e->name,
+			 disk_removable(e));
 		snprintf(s, sizeof(s), "%s をマウントしました", e->name);
 		say(media, s, FALSE);
 	}
@@ -1132,7 +1308,7 @@ static void unmount_cur( void )
 {
 	XFCENT	*e = media_cur();
 	XWIN	*w;
-	char	s[200];
+	char	s[300];
 	ID	key;
 	ER	er;
 
@@ -1152,7 +1328,7 @@ static void unmount_cur( void )
 	}
 	w = files_of_disk(&e->uuid);
 	if ( w != NULL && w->mounted ) {
-		files_close(w);			/* its window goes, and the volume with it */
+		files_close_how(w, TRUE);	/* its window goes, and the volume with it */
 		return;
 	}
 	key = ob_opn_obj(&e->uuid, OB_OP_R | ( e->ro ? 0 : OB_OP_WRITE ));
@@ -1160,13 +1336,19 @@ static void unmount_cur( void )
 	if ( key > 0 ) ob_cls_obj(key);
 	if ( er < 0 ) {
 		snprintf(s, sizeof(s), "%s を取り外せません（%d）%s", e->name, (INT)er,
-			 ( er == EX_ACCES ) ? "：システムがマウントしたものです" : "");
+			 ( er == EX_ACCES ) ? "：システムがマウントしたものです"
+			 : ( er == EX_BUSY ) ? "：ほかのプログラムがファイルを開いています" : "");
 		say(media, s, TRUE);
 	} else {
+		BOOL	held;
+
+		mine_drop(mine_find(&e->uuid));
 		snprintf(s, sizeof(s), "unmounted %s", e->name);
 		xfc_log(s);
-		snprintf(s, sizeof(s), "%s を取り外しました", e->name);
-		say(media, s, FALSE);
+		/* the place is gone; the disk itself only when no one else holds it */
+		held = disk_left((CONST char *)e->name, &e->uuid,
+				 disk_removable(e), FALSE, s, sizeof(s));
+		say(media, s, held);
 	}
 	media->sum = 0;
 	media_scan(media);
@@ -1238,8 +1420,8 @@ static void conn_drop( INT i )
 	if ( i < 0 || i >= nconn ) return;
 	c = conn[i];			/* the fields are conn[i]'s, let go once the windows are closed */
 	conn_label(&c, lb, sizeof(lb));
-	for ( k = 1; k < XFC_WIN_MAX; k++ ) {
-		if ( xw[k].used && xw[k].is_ftp && conn_same(&xw[k].fc, &c) ) files_close(&xw[k]);
+	for ( k = 1; k < nxw; k++ ) {
+		if ( xw[k]->used && xw[k]->is_ftp && conn_same(&xw[k]->fc, &c) ) files_close(xw[k]);
 	}
 	xfc_conn_free(&c);
 	memmove(&conn[i], &conn[i + 1], sizeof(XFCCONN) * (size_t)( nconn - i - 1 ));
@@ -1392,6 +1574,7 @@ static void open_ftp( CONST XFCCONN *from )
 	pend->ftp = (T_FTP *)malloc(sizeof(T_FTP));
 	pend->ftx = (T_XFUFTP *)malloc(sizeof(T_XFUFTP));
 	if ( pend->ftp == NULL || pend->ftx == NULL || !xfc_ask_ftp(media, &pconn, ftp_try) ) {
+		xfc_net_free(&pend->xnet);
 		free(pend->ftp);
 		free(pend->ftx);
 		free(pend);
@@ -1413,11 +1596,9 @@ static void open_ftp( CONST XFCCONN *from )
 	} else {
 		w->ftp = pend->ftp;
 		w->ftx = pend->ftx;
-		w->xnet = pend->xnet;
 		w->fnet = pend->fnet;
 		xfc_net_init(&w->xnet, &w->fnet, 20000, (UINT)atoi((char *)pconn.lport));
-		memcpy(w->xnet.s, pend->xnet.s, sizeof(w->xnet.s));
-		memcpy(w->xnet.addr, pend->xnet.addr, sizeof(w->xnet.addr));
+		xfc_net_take(&w->xnet, &pend->xnet);
 		w->ftp->net = &w->fnet;
 		w->is_ftp = TRUE;
 		if ( !xfc_conn_copy(&w->fc, &pconn) ) {
@@ -1436,6 +1617,7 @@ static void open_ftp( CONST XFCCONN *from )
 		snprintf(s, sizeof(s), "%s に接続しました（%s）", XS(pconn.host), pconn.ssh ? (CONST UB *)"SFTP" : w->ftp->syst);
 		say(w, s, FALSE);
 	}
+	xfc_net_free(&pend->xnet);
 	free(pend->ftp);
 	free(pend->ftx);
 	free(pend);
@@ -1613,7 +1795,7 @@ static ER import_one( XWIN *w, XFCENT *x, CONST XFCIMP *how, CONST TS_UUID *box,
 
 		if ( near != NULL ) into = *near;
 		else if ( box != NULL ) into = *box;
-		else if ( !xfc_uuid_parse(SYSDEF_CABINET, &into) ) return E_SYS;	/* the person's cabinet */
+		else if ( !xfc_cabinet(&into) ) return E_SYS;				/* the person's cabinet */
 		er = xfc_bt_import(w, fid, &into, u, &st->objects, bt_tick, err, sizeof(err));
 		snprintf(s, sizeof(s), "btron import %s %d objects %d %s", x->name, (INT)er, st->objects, err);
 		xfc_log(s);
@@ -1722,7 +1904,7 @@ static void do_import( XWIN *w )
 		bname = (UB *)malloc(bl);
 		if ( bname != NULL ) snprintf((char *)bname, bl, "取込 %s", shown_of(w));
 		e = ( bname == NULL ) ? E_NOMEM
-		  : xfc_uuid_parse(SYSDEF_CABINET, &home) ? xfu_make_box(bname, &home, &boxu) : E_SYS;
+		  : xfc_cabinet(&home) ? xfu_make_box(bname, &home, &boxu) : E_SYS;
 		free(bname);
 		if ( e >= E_OK ) e = xfu_box_link(&home, &boxu);
 		for ( k = 0; e >= E_OK && k < made; k++ ) e = xfu_box_link(&boxu, &tops[k]);
@@ -2132,6 +2314,29 @@ static void close_win( XWIN *w )
 	else files_close(w);
 }
 
+/*
+ * What 〈取り外し〉 can do in a file list: let its disk go -- a disk this
+ * window opened from its device object, or a disk of the BTRON file
+ * system, whose device the window reads by itself. An FTP server is let
+ * go by closing its window, and a disk the system mounted for itself is
+ * not the person's to take off.
+ */
+static BOOL can_unmount_win( CONST XWIN *w )
+{
+	return (BOOL)( w->kind == W_FILES && !w->is_ftp && ( w->mounted || w->bt != NULL ) );
+}
+
+/* 〈取り外し〉 in a file list: the window closed and its disk let go, with what this program mounted it at */
+static void unmount_win( XWIN *w )
+{
+	if ( !can_unmount_win(w) ) {
+		say(w, w->is_ftp ? "FTP の接続は、ウインドウを閉じると切れます"
+			 : "このディスクはシステムがマウントしたものなので、取り外せません", TRUE);
+		return;
+	}
+	files_close_how(w, TRUE);
+}
+
 /* What an entry does when it is opened */
 static void open_entry( XWIN *w, INT i )
 {
@@ -2197,10 +2402,12 @@ static void command( XWIN *w, CONST char *code, INT index )
 	else if ( strcmp(code, "open") == 0 ) open_entry(w, w->cur);
 	else if ( strcmp(code, "import") == 0 ) do_import(w);
 	else if ( strcmp(code, "export") == 0 ) do_export(w);
-	else if ( strcmp(code, "mount") == 0 || strcmp(code, "unmount") == 0 ) {
-		if ( w != media ) say(w, "マウント・取り外しは、ファイル変換のウインドウでディスクを選んで行います", TRUE);
-		else if ( code[0] == 'm' ) mount_cur();
-		else unmount_cur();
+	else if ( strcmp(code, "mount") == 0 ) {
+		if ( w != media ) say(w, "マウントは、ファイル変換のウインドウでディスクを選んで行います", TRUE);
+		else mount_cur();
+	} else if ( strcmp(code, "unmount") == 0 ) {
+		if ( w == media ) unmount_cur();
+		else unmount_win(w);
 	} else if ( strcmp(code, "ftp") == 0 ) open_ftp(NULL);
 	else if ( strcmp(code, "up") == 0 ) go_up(w);
 	else if ( strcmp(code, "root") == 0 && w->kind == W_FILES ) go_to(w, (CONST UB *)"");
@@ -2259,7 +2466,7 @@ static void menu( XWIN *w, CONST T_OBNTM *m )
 		(void)mn_chg_atr(mid, NULL, "all", MN_GREY);
 	} else {
 		(void)mn_chg_atr(mid, NULL, "mount", MN_GREY);
-		(void)mn_chg_atr(mid, NULL, "unmount", MN_GREY);
+		if ( !can_unmount_win(w) ) (void)mn_chg_atr(mid, NULL, "unmount", MN_GREY);
 		(void)mn_chg_atr(mid, NULL, "ro", MN_GREY);
 	}
 	if ( !files ) {
@@ -2267,14 +2474,22 @@ static void menu( XWIN *w, CONST T_OBNTM *m )
 		if ( !can_unmount(media_cur()) ) (void)mn_chg_atr(mid, NULL, "unmount", MN_GREY);
 	}
 	if ( files && xfc_uuid_parse(SYSDEF_MENU_XFC_DIR, &dirdef) && w->nhist > 0 ) {
-		UB	*lb = (UB *)malloc((size_t)XFC_HIST * WM_LABEL_MAX);
+		/* each directory whole after a slash, one after another ending in 0 (stride 0) */
+		size_t	total = 1, at = 0;
+		UB	*lb;
 		INT	i;
 
+		for ( i = 0; i < w->nhist; i++ ) total += strlen((char *)w->hist[i]) + 2;
+		lb = (UB *)malloc(total);
 		if ( lb != NULL ) {
 			for ( i = 0; i < w->nhist; i++ ) {
-				snprintf((char *)lb + i * WM_LABEL_MAX, WM_LABEL_MAX, "/%s", w->hist[i]);
+				size_t	l = strlen((char *)w->hist[i]);
+
+				lb[at++] = '/';
+				memcpy(lb + at, w->hist[i], l + 1);
+				at += l + 1;
 			}
-			(void)mn_set_lst(mid, &dirdef, "dir.hist", lb, WM_LABEL_MAX, w->nhist);
+			(void)mn_set_lst(mid, &dirdef, "dir.hist", lb, 0, w->nhist);
 			free(lb);
 		}
 		if ( w->dir[0] == 0 ) (void)mn_chg_atr(mid, &dirdef, "up", MN_GREY);
@@ -2390,10 +2605,10 @@ static void band_drop( void )
 {
 	INT	i;
 
-	for ( i = 0; i < XFC_WIN_MAX; i++ ) {
-		if ( xw[i].used && xw[i].band ) {
-			xw[i].band = FALSE;
-			xw[i].dirty = TRUE;
+	for ( i = 0; i < nxw; i++ ) {
+		if ( xw[i]->used && xw[i]->band ) {
+			xw[i]->band = FALSE;
+			xw[i]->dirty = TRUE;
 		}
 	}
 }
@@ -2501,6 +2716,9 @@ static void disk_notice( CONST T_OBNTM *m )
 	if ( m->event == OB_E_ATTACH || m->event == OB_E_DETACH || m->event == OB_E_DELETE ) {
 		xfc_bt_forget(&m->uuid);	/* a medium put in or taken out: looked at again */
 	}
+	if ( m->event == OB_E_DETACH || m->event == OB_E_DELETE ) {
+		mine_drop(mine_find(&m->uuid));	/* its mount went with it: nothing left to take off */
+	}
 	w = files_of_disk(&m->uuid);
 	if ( w != NULL && w->bt != NULL ) {
 		if ( m->event == OB_E_DETACH || m->event == OB_E_DELETE ) {
@@ -2515,6 +2733,10 @@ static void disk_notice( CONST T_OBNTM *m )
 	if ( w != NULL && ( m->event == OB_E_DETACH || m->event == OB_E_DELETE || m->event == OB_E_CHANGE )
 	  && w->mounted && fs_fstatvfs(w->vd, &vs) < 0 ) {
 		snprintf(s, sizeof(s), "%s が外されました", shown_of(w));
+		/* the root that answers EX_IO now still closed, so that the gone mount is let go */
+		(void)fs_close(w->vd);
+		if ( w->vkey > 0 ) ob_cls_obj(w->vkey);
+		w->vkey = 0;
 		w->mounted = FALSE;
 		files_close(w);
 		say(media, s, TRUE);
@@ -2573,10 +2795,17 @@ int main( void )
 	T_OBNTM	m;
 	T_OBCRE	c;
 	SZ	asz = 0;
-	char	s[128];
+	char	s[700];
 	INT	i;
 
-	media = &xw[0];
+	xw = (XWIN **)calloc(8, sizeof(XWIN *));
+	media = ( xw != NULL ) ? (XWIN *)calloc(1, sizeof(XWIN)) : NULL;
+	if ( media == NULL ) {
+		xfc_log("no memory");
+		free(xw);
+		return 3;
+	}
+	xw[nxw++] = media;
 	memset(&c, 0, sizeof(c));
 	c.type = OB_T_CHANNEL;
 	port = ( ob_cre_obj(&c, &ch) >= E_OK ) ? ob_opn_obj(&ch, OB_OP_READ | OB_OP_WRITE | OB_O_NOWAIT) : E_NOEXS;
@@ -2617,17 +2846,41 @@ int main( void )
 		}
 		paint_all();
 	}
-	for ( i = 1; i < XFC_WIN_MAX; i++ ) {
-		if ( xw[i].used ) files_close(&xw[i]);
+	/*
+	 * Every window closed and every disk this program mounted taken off,
+	 * each told; what came of them all stays on the message line
+	 */
+	quitting = TRUE;
+	quitmsg[0] = 0;
+	for ( i = 1; i < nxw; i++ ) {
+		if ( xw[i]->used ) files_close_how(xw[i], TRUE);
+	}
+	while ( nmine > 0 ) {
+		TS_UUID	d = mine[nmine - 1].disk;
+		char	nm[32];
+		BOOL	held;
+
+		snprintf(nm, sizeof(nm), "%s", mine[nmine - 1].name);
+		held = disk_left(nm, &d, mine[nmine - 1].removable, TRUE, s, sizeof(s));
+		mine_drop(mine_find(&d));	/* told once, held or not */
+		say(media, s, held);
 	}
 	media = NULL;
 	if ( klist > 0 ) ob_cls_obj(klist);
-	if ( xw[0].kw > 0 ) ob_cls_obj(xw[0].kw);
-	(void)ob_del_obj(&xw[0].win);
-	free(xw[0].ent);
+	if ( xw[0]->kw > 0 ) ob_cls_obj(xw[0]->kw);
+	(void)ob_del_obj(&xw[0]->win);
+	free(xw[0]->ent);
+	for ( i = 0; i < nxw; i++ ) free(xw[i]);
+	free(xw);
 	ob_cls_obj(port);
 	(void)ob_del_obj(&ch);
-	(void)wm_msg_put(NULL);
+	if ( quitmsg[0] != 0 ) {
+		(void)wm_msg_put(quitmsg);
+		snprintf(s, sizeof(s), "quit: %s", quitmsg);
+		xfc_log(s);
+	} else {
+		(void)wm_msg_put(NULL);
+	}
 	xfc_log("closed");
 	return 0;
 }

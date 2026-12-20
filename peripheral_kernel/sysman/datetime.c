@@ -46,6 +46,7 @@
 #include <ts/proc.h>
 #include <ts/sysdef.h>
 #include "obj/obj.h"
+#include <ts/dlog.h>
 #ifdef _X64_
 #include <tm/tmonitor.h>
 #endif
@@ -97,7 +98,7 @@ LOCAL BOOL	rtc_seen;			/* read at the start, the system clock taken from it */
 LOCAL D		rtc_boot_wall, rtc_boot_utc;	/* what it read then, and what that was taken as */
 LOCAL BOOL	rtc_conf;			/* the calendar has said how it is kept */
 LOCAL ID	rtc_tskid;
-LOCAL ID	rtc_sem;			/* one writer of the calendar at a time: the volume takes one */
+LOCAL ID	rtc_sem;			/* one writer of the calendar at a time (a mutex, TA_INHERIT): the volume takes one */
 #ifdef USE_KTEST
 LOCAL INT	rtc_fw_test = RTC_OFS_NONE;
 #endif
@@ -365,6 +366,7 @@ EXPORT void knl_dt_zone_load( void )
 			knl_strcpy(sys_zone, name);
 			sys_dst = dst_rule(sys_zone);
 			clock_told();
+			knl_ob_passwd_kick();		/* /etc/localtime written again */
 		}
 	}
 #ifdef _X64_
@@ -487,14 +489,14 @@ LOCAL void rtc_resync( void )
 LOCAL void rtc_lock( void )
 {
 	if ( rtc_sem > 0 ) {
-		(void)tk_wai_sem(rtc_sem, 1, TMO_FEVR);
+		(void)tk_loc_mtx(rtc_sem, TMO_FEVR);
 	}
 }
 
 LOCAL void rtc_unlock( void )
 {
 	if ( rtc_sem > 0 ) {
-		(void)tk_sig_sem(rtc_sem, 1);
+		(void)tk_unl_mtx(rtc_sem);
 	}
 }
 
@@ -596,17 +598,17 @@ LOCAL void rtc_follow( void )
 	rtc_text(rtc_boot_wall, w);
 	rtc_text(rtc_boot_utc, u);
 	if ( rtc_fw(&fw) ) {
-		tm_printf((UB *)"rtc: read %s at the start, in the firmware's zone (%d min east): UTC %s\n",
+		DLOG(SYS, (UB *)"rtc: read %s at the start, in the firmware's zone (%d min east): UTC %s\n",
 			  w, fw, u);
 	} else if ( rtc_local ) {
-		tm_printf((UB *)"rtc: read %s at the start, kept as the local time (%s, %d min east, %s): UTC %s\n",
+		DLOG(SYS, (UB *)"rtc: read %s at the start, kept as the local time (%s, %d min east, %s): UTC %s\n",
 			  w, ( sys_zone[0] != 0 ) ? sys_zone : "no name", (INT)( ( rtc_boot_wall - rtc_boot_utc ) / SEC_PER_MIN ),
 			  ( rtc_kept != RTC_OFS_NONE ) ? "as last written" : "by the zone's rules", u);
 	} else {
-		tm_printf((UB *)"rtc: read %s at the start, kept as UTC: UTC %s\n", w, u);
+		DLOG(SYS, (UB *)"rtc: read %s at the start, kept as UTC: UTC %s\n", w, u);
 	}
 	if ( d != 0 ) {
-		tm_printf((UB *)"rtc: the system clock moved %d s, as the calendar says the RTC is kept\n", (INT)d);
+		DLOG(SYS, (UB *)"rtc: the system clock moved %d s, as the calendar says the RTC is kept\n", (INT)d);
 	}
 }
 
@@ -625,7 +627,7 @@ EXPORT void knl_dt_rtc_check( void )
 	}
 	want = rtc_ofs_at((D)t + UNIX_TRON);
 	if ( !rtc_fw(&fw) && rtc_held != RTC_OFS_NONE && want != rtc_held ) {
-		tm_printf((UB *)"rtc: written again: %d min east of UTC, it held %d\n", want, rtc_held);
+		DLOG(SYS, (UB *)"rtc: written again: %d min east of UTC, it held %d\n", want, rtc_held);
 		(void)knl_rtc_write((UD)( t + UNIX_TRON ));
 	}
 	if ( rtc_held != RTC_OFS_NONE && rtc_held != rtc_kept ) {
@@ -659,7 +661,7 @@ LOCAL void rtc_zone_moved( void )
 
 EXPORT void knl_dt_zone_load( void )
 {
-	T_CSEM	csem;
+	T_CMTX	cmtx;
 	T_CTSK	ctsk;
 	ID	id;
 
@@ -670,11 +672,10 @@ EXPORT void knl_dt_zone_load( void )
 		return;
 	}
 	if ( rtc_sem <= 0 ) {
-		csem.exinf   = NULL;
-		csem.sematr  = TA_TFIFO | TA_FIRST;
-		csem.isemcnt = 1;
-		csem.maxsem  = 1;
-		id = tk_cre_sem(&csem);
+		cmtx.exinf   = NULL;
+		cmtx.mtxatr  = TA_INHERIT;
+		cmtx.ceilpri = 0;
+		id = tk_cre_mtx(&cmtx);
 		if ( id > 0 ) {
 			rtc_sem = id;
 		}
@@ -747,7 +748,7 @@ EXPORT ER dt_setrtc( INT mode )
 	}
 	rtc_unlock();
 	if ( er >= E_OK && rtc_local != was ) {
-		tm_printf((UB *)"rtc: kept as %s from now\n", rtc_local ? "the local time" : "UTC");
+		DLOG(SYS, (UB *)"rtc: kept as %s from now\n", rtc_local ? "the local time" : "UTC");
 		clock_told();
 	}
 	return er;
@@ -878,6 +879,7 @@ EXPORT ER dt_setsyszone( CONST char *name, INT minutes )
 		knl_strcpy(sys_zone, name);
 		sys_dst = dst_rule(sys_zone);
 		clock_told();
+		knl_ob_passwd_kick();		/* /etc/localtime written again */
 #ifdef _X64_
 		rtc_zone_moved();
 #endif
@@ -1032,6 +1034,228 @@ EXPORT ER dt_settime( TS_TIME t )
 		clock_told();
 	}
 	return er;
+}
+
+/* ---------------------------------------------------------------- the zone for C libraries */
+
+/*
+ * The zone as POSIX's TZ says it, for a C library without the zone
+ * database (musl, newlib): the name of the standard time, its offset
+ * (west of UTC positive), and for a zone of summer time its name and
+ * when it begins and ends, as the rules above (dst_at) put it. The
+ * names are those the zones are known by; a zone without one is named
+ * by its offset (<+0530>), as the zone database names them.
+ */
+LOCAL CONST struct {
+	CONST char	*zone, *std, *dst;
+} tz_abbr[] = {
+	{ "Asia/Tokyo", "JST", NULL },			{ "Asia/Seoul", "KST", NULL },
+	{ "Asia/Shanghai", "CST", NULL },		{ "Asia/Kolkata", "IST", NULL },
+	{ "UTC", "UTC", NULL },
+	{ "America/Anchorage", "AKST", "AKDT" },	{ "America/Los_Angeles", "PST", "PDT" },
+	{ "America/Denver", "MST", "MDT" },		{ "America/Chicago", "CST", "CDT" },
+	{ "America/New_York", "EST", "EDT" },		{ "America/Halifax", "AST", "ADT" },
+	{ "Europe/London", "GMT", "BST" },		{ "Europe/Paris", "CET", "CEST" },
+	{ "Europe/Berlin", "CET", "CEST" },		{ "Europe/Athens", "EET", "EEST" },
+	{ "Australia/Adelaide", "ACST", "ACDT" },	{ "Australia/Sydney", "AEST", "AEDT" },
+	{ "Australia/Melbourne", "AEST", "AEDT" },	{ "Pacific/Auckland", "NZST", "NZDT" },
+};
+
+typedef struct {
+	char	*b;
+	INT	n, max;
+} TZBUF;
+
+LOCAL void tz_put( TZBUF *t, CONST char *s )
+{
+	while ( *s != '\0' ) {
+		if ( t->n < t->max - 1 ) t->b[t->n] = *s;
+		t->n++;
+		s++;
+	}
+}
+
+LOCAL void tz_num( TZBUF *t, INT v, INT digits )
+{
+	char	d[12], c[2];
+	INT	k = 0;
+
+	do {
+		d[k++] = (char)( '0' + v % 10 );
+		v /= 10;
+	} while ( v != 0 || k < digits );
+	c[1] = '\0';
+	while ( k > 0 ) {
+		c[0] = d[--k];
+		tz_put(t, c);
+	}
+}
+
+/* An offset of minutes east as POSIX writes it: west positive, [-]h[:mm] */
+LOCAL void tz_ofs( TZBUF *t, INT min )
+{
+	INT	a = ( min < 0 ) ? -min : min;
+
+	if ( min > 0 ) tz_put(t, "-");
+	tz_num(t, a / 60, 1);
+	if ( a % 60 != 0 ) {
+		tz_put(t, ":");
+		tz_num(t, a % 60, 2);
+	}
+}
+
+/* A name of the zone database's form for an offset of minutes east: <+09>, <-0330> */
+LOCAL void tz_numname( TZBUF *t, INT min )
+{
+	INT	a = ( min < 0 ) ? -min : min;
+
+	tz_put(t, ( min < 0 ) ? "<-" : "<+");
+	tz_num(t, a / 60, 2);
+	if ( a % 60 != 0 ) tz_num(t, a % 60, 2);
+	tz_put(t, ">");
+}
+
+/* The names of the zone: std and dst (NULL for none), or FALSE when it has none of its own */
+LOCAL BOOL tz_names( CONST char **p_std, CONST char **p_dst )
+{
+	INT	i;
+
+	for ( i = 0; i < (INT)( sizeof(tz_abbr) / sizeof(tz_abbr[0]) ); i++ ) {
+		if ( knl_strcmp(tz_abbr[i].zone, sys_zone) == 0 ) {
+			*p_std = tz_abbr[i].std;
+			*p_dst = tz_abbr[i].dst;
+			return TRUE;
+		}
+	}
+	if ( sys_zone[0] == '\0' && sys_tz == 540 ) {
+		*p_std = "JST";		/* the zone of the build named by its offset alone */
+		*p_dst = NULL;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* "/h" after a date of a rule, at h:00 local (h may be below 0 or past 24, as POSIX lets it) */
+LOCAL void tz_at( TZBUF *t, INT h )
+{
+	if ( h == 2 ) return;			/* POSIX's default */
+	tz_put(t, "/");
+	if ( h < 0 ) {
+		tz_put(t, "-");
+		h = -h;
+	}
+	tz_num(t, h, 1);
+}
+
+/* POSIX TZ of the zone into buf (max bytes with the 0): its length, more than max - 1 when it did not fit */
+EXPORT INT knl_dt_posix_tz( char *buf, INT max )
+{
+	TZBUF		t;
+	CONST char	*std = NULL, *dst = NULL;
+	INT		h = sys_tz / 60;
+	BOOL		named = tz_names(&std, &dst);
+
+	t.b = buf;
+	t.n = 0;
+	t.max = max;
+	if ( named ) tz_put(&t, std); else tz_numname(&t, sys_tz);
+	tz_ofs(&t, sys_tz);
+	if ( sys_dst != DST_NONE ) {
+		if ( named && dst != NULL ) tz_put(&t, dst); else tz_numname(&t, sys_tz + 60);
+		switch ( sys_dst ) {
+		case DST_US:	tz_put(&t, ",M3.2.0,M11.1.0"); break;
+		case DST_EU:	/* at 1:00 UTC, as local standard time and local summer time say it */
+			tz_put(&t, ",M3.5.0");
+			tz_at(&t, 1 + h);
+			tz_put(&t, ",M10.5.0");
+			tz_at(&t, 2 + h);
+			break;
+		case DST_AU:	tz_put(&t, ",M10.1.0,M4.1.0/3"); break;
+		case DST_NZ:	tz_put(&t, ",M9.5.0,M4.1.0/3"); break;
+		}
+	}
+	if ( max > 0 ) buf[( t.n < max ) ? t.n : max - 1] = '\0';
+	return t.n;
+}
+
+/*
+ * The zone as the file /etc/localtime of Linux holds it (TZif, version
+ * 2; RFC 8536), for a C library that reads it when it is given no TZ:
+ * one type, the standard time, from a time before any, and the TZ of
+ * knl_dt_posix_tz after it, which the library follows from then on,
+ * the summer time too. Its length into buf of max bytes, or E_PAR when
+ * it does not fit.
+ */
+#define TZIF_HEAD	44
+
+LOCAL UB *tzif_be( UB *p, UD v, INT n )
+{
+	INT	i;
+
+	for ( i = n - 1; i >= 0; i-- ) {
+		p[i] = (UB)v;
+		v >>= 8;
+	}
+	return p + n;
+}
+
+LOCAL UB *tzif_head( UB *p, UINT timecnt, UINT charcnt )
+{
+	knl_memset(p, 0, TZIF_HEAD);
+	p[0] = 'T'; p[1] = 'Z'; p[2] = 'i'; p[3] = 'f'; p[4] = '2';
+	(void)tzif_be(p + 32, timecnt, 4);	/* isutcnt, isstdcnt, leapcnt are 0 */
+	(void)tzif_be(p + 36, 1, 4);		/* typecnt */
+	(void)tzif_be(p + 40, charcnt, 4);
+	return p + TZIF_HEAD;
+}
+
+EXPORT INT knl_dt_tzif( UB *buf, INT max )
+{
+	char		tz[64], abbr[16];
+	CONST char	*std = NULL, *dst = NULL;
+	INT		tzl, al, need, a;
+	UB		*p = buf;
+	TZBUF		t;
+
+	t.b = abbr;
+	t.n = 0;
+	t.max = sizeof(abbr);
+	tzl = knl_dt_posix_tz(tz, sizeof(tz));
+	if ( tz_names(&std, &dst) ) {
+		tz_put(&t, std);
+	} else {
+		a = ( sys_tz < 0 ) ? -sys_tz : sys_tz;
+		tz_put(&t, ( sys_tz < 0 ) ? "-" : "+");		/* the database's name without its <> */
+		tz_num(&t, a / 60, 2);
+		if ( a % 60 != 0 ) tz_num(&t, a % 60, 2);
+	}
+	abbr[( t.n < (INT)sizeof(abbr) ) ? t.n : (INT)sizeof(abbr) - 1] = '\0';
+	al = (INT)knl_strlen(abbr) + 1;
+	need = TZIF_HEAD + 6 + al + TZIF_HEAD + 8 + 1 + 6 + al + 1 + tzl + 1;
+	if ( tzl >= (INT)sizeof(tz) || need > max ) {
+		return E_PAR;
+	}
+	/* version 1: no transitions, the one type */
+	p = tzif_head(p, 0, (UINT)al);
+	p = tzif_be(p, (UD)(D)( sys_tz * SEC_PER_MIN ), 4);
+	*p++ = 0;				/* isdst */
+	*p++ = 0;				/* abbreviation's index */
+	knl_memcpy(p, abbr, al);
+	p += al;
+	/* version 2: one transition, before any time, to the one type */
+	p = tzif_head(p, 1, (UINT)al);
+	p = tzif_be(p, (UD)( -( 1LL << 59 ) ), 8);
+	*p++ = 0;
+	p = tzif_be(p, (UD)(D)( sys_tz * SEC_PER_MIN ), 4);
+	*p++ = 0;
+	*p++ = 0;
+	knl_memcpy(p, abbr, al);
+	p += al;
+	*p++ = '\n';
+	knl_memcpy(p, tz, tzl);
+	p += tzl;
+	*p++ = '\n';
+	return (INT)( p - buf );
 }
 
 /* ---------------------------------------------------------------- format */

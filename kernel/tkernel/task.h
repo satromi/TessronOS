@@ -68,6 +68,12 @@ IMPORT QUEUE	knl_free_tcb;	/* FreeQue */
 IMPORT void knl_make_dormant( TCB *tcb );
 
 /*
+ * The starting frame of a dormant task built, if it is yet to be
+ * (TCB ctxdue), by whoever has the dormant task in hand.
+ */
+IMPORT void knl_dormant_context( TCB *tcb );
+
+/*
  * Make task executable.
  *	If the 'tcb' task priority is higher than the executed task,
  *	make it executable. If the priority is lower, connect the task to the 

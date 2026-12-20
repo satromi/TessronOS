@@ -39,6 +39,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_X86_64
 
@@ -163,7 +164,7 @@ EXPORT void knl_cpu_start( void )
 	}
 	SpinUnlock(&clk_lock);
 	(void)knl_cpu_hw_now(&now);
-	tm_printf((UB *)"TessronOS: processors at %d MHz (were %d, the firmware allows %d to %d, limit %d until the settings are read)\n",
+	DLOG(SYS, (UB *)"TessronOS: processors at %d MHz (were %d, the firmware allows %d to %d, limit %d until the settings are read)\n",
 		  (INT)( now / MHZ ), (INT)( was / MHZ ), (INT)( clk.min_hz / MHZ ),
 		  (INT)( clk.max_hz / MHZ ), CPU_MHZ_DEFAULT);
 }
@@ -184,7 +185,7 @@ LOCAL void hwp_tell( void )
 
 	cpuid(1, 0, &a, &b, &c, &d);
 	if ( c & 0x80000000U ) {
-		tm_printf((UB *)"cpu: a virtual machine: the clock is the host's\n");
+		DLOG(SYS, (UB *)"cpu: a virtual machine: the clock is the host's\n");
 		return;
 	}
 	cpuid(0, 0, &a, &b, &c, &d);
@@ -193,7 +194,7 @@ LOCAL void hwp_tell( void )
 	}
 	cpuid(6, 0, &a, &b, &c, &d);
 	if ( ( a & 0x80U ) == 0 ) {
-		tm_printf((UB *)"cpu: no HWP: the firmware's own clock steps\n");
+		DLOG(SYS, (UB *)"cpu: no HWP: the firmware's own clock steps\n");
 		return;
 	}
 	/* for the line only: read where they may be refused */
@@ -202,12 +203,12 @@ LOCAL void hwp_tell( void )
 	req = 0;
 	(void)knl_rdmsr_safe(MSR_PM_ENABLE, &en);
 	if ( ( en & 1 ) == 0 ) {
-		tm_printf((UB *)"cpu: HWP there but not on (IA32_PM_ENABLE %lx)\n", en);
+		DLOG(SYS, (UB *)"cpu: HWP there but not on (IA32_PM_ENABLE %lx)\n", en);
 		return;
 	}
 	(void)knl_rdmsr_safe(MSR_HWP_CAPABILITIES, &cap);
 	(void)knl_rdmsr_safe(MSR_HWP_REQUEST, &req);
-	tm_printf((UB *)"cpu: HWP on: performance %d to %d (guaranteed %d), asked %d to %d, desired %d, energy %d%s\n",
+	DLOG(SYS, (UB *)"cpu: HWP on: performance %d to %d (guaranteed %d), asked %d to %d, desired %d, energy %d%s\n",
 		  (INT)( ( cap >> 24 ) & 0xff ), (INT)( cap & 0xff ), (INT)( ( cap >> 8 ) & 0xff ),
 		  (INT)( req & 0xff ), (INT)( ( req >> 8 ) & 0xff ), (INT)( ( req >> 16 ) & 0xff ),
 		  (INT)( ( req >> 24 ) & 0xff ), ( a & 0x400U ) ? "" : " (no energy preference)");
@@ -228,7 +229,7 @@ EXPORT ER knl_cpu_limit( UW mhz )
 	clk.told = TRUE;
 	SpinUnlock(&clk_lock);
 	if ( first ) {
-		tm_printf((UB *)"cpu: the setting CPU_MHZ %d is not used: on a PC the processor and its firmware choose the clock\n",
+		DLOG(SYS, (UB *)"cpu: the setting CPU_MHZ %d is not used: on a PC the processor and its firmware choose the clock\n",
 			  (INT)mhz);
 		hwp_tell();
 	}
@@ -479,7 +480,7 @@ LOCAL void msr_decide( void )
 	  && !model_in(model, atom, (INT)sizeof(atom)) ) {
 		msr_at[X64M_PLR_GFX] = msr_there(0x6b0);
 	}
-	tm_printf((UB *)"cpu: model %02x: RAPL %x, power info %x, the cores' limit reasons %x, the GT's %x, "
+	DLOG(SYS, (UB *)"cpu: model %02x: RAPL %x, power info %x, the cores' limit reasons %x, the GT's %x, "
 		  "PP0 current %x (0: none)\n", model, msr_at[X64M_RAPL], msr_at[X64M_PKG_INFO], msr_at[X64M_PLR_CORE],
 		  msr_at[X64M_PLR_GFX], msr_at[X64M_PP0_CUR]);
 }

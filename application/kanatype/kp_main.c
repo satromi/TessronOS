@@ -55,6 +55,8 @@
 #include <ts/kbmap.h>
 #include "kp_eng.h"
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 IMPORT ER tk_get_otm( SYSTIM *pk_tim );
 
@@ -66,10 +68,6 @@ IMPORT ER tk_get_otm( SYSTIM *pk_tim );
 
 #define TEMPLATE	"019c403c-bb89-7133-acc4-ddd109fb8182"	/* the template: the selftest reads it */
 
-#define FILES_MAX	100		/* resources of one kind looked for */
-#define KB_ITEMS	16
-#define KANA_ITEMS	18		/* the object's, and the system's two */
-#define TRANS_ITEMS	16
 #define JSON_MAX	( 256 * 1024 )
 
 /* The data box's panels */
@@ -155,12 +153,18 @@ static UB	*g_name = (UB *)"";	/* the object's name, whole */
 static UB	*g_xtad;		/* its record 0 */
 static INT	g_xtadn;
 
-static KBITEM	g_kb[KB_ITEMS];
-static INT	g_nkb, g_akb;
-static KANAITEM	g_kana[KANA_ITEMS];
-static INT	g_nkana, g_akana;
-static TRANSITEM g_tr[TRANS_ITEMS];
-static INT	g_ntr, g_atr = -1;	/* -1: none */
+/*
+ * The keyboards, kana layouts and translations, as many as the object
+ * keeps: each table doubles as it fills (items_room). The engine holds
+ * the kana layout chosen by its place, so it is told again (kana_apply)
+ * whenever g_kana may have moved.
+ */
+static KBITEM	*g_kb;
+static INT	g_nkb, g_akb, g_mkb;
+static KANAITEM	*g_kana;
+static INT	g_nkana, g_akana, g_mkana;
+static TRANSITEM *g_tr;
+static INT	g_ntr, g_atr = -1, g_mtr;	/* g_atr -1: none */
 static KBKANAMAP g_jis;			/* the hands romaji is measured with */
 
 static KPENG	g_e;
@@ -195,12 +199,41 @@ static void note( CONST char *s )
 	char	line[300];
 
 	snprintf(line, sizeof(line), "kanatype: %s\n", s);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 static void say( CONST char *s )
 {
 	(void)wm_msg_put(s);
+}
+
+/* The engine's memory (kp_init): realloc, a size of 0 letting it go */
+static void *kp_more( void *p, SZ size )
+{
+	if ( size == 0 ) {
+		free(p);
+		return NULL;
+	}
+	return realloc(p, (size_t)size);
+}
+
+/*
+ * A table of items of size bytes made to hold one more than n: twice
+ * as many as it held. FALSE when memory ran out, the table as it was.
+ */
+static BOOL items_room( void **p, INT *p_max, INT n, size_t size )
+{
+	INT	m;
+	void	*q;
+
+	if ( n + 1 <= *p_max ) return TRUE;
+	m = ( *p_max > 0 ) ? *p_max * 2 : 8;
+	while ( m < n + 1 ) m *= 2;
+	q = realloc(*p, (size_t)m * size);
+	if ( q == NULL ) return FALSE;
+	*p = q;
+	*p_max = m;
+	return TRUE;
 }
 
 /*
@@ -355,44 +388,76 @@ static void name_or( UB *name, CONST UB *meta, CONST char *dflt, INT n )
 	else snprintf((char *)name, KB_NAME, "%s %d", dflt, n);
 }
 
-/* Every keyboard, kana layout and translation the object keeps, and the system's where it lacks them */
-static void layouts_read( void )
+/*
+ * Every keyboard, kana layout and translation the object keeps, and the
+ * system's where it lacks them. FALSE when there is no memory even for
+ * the system's: the program cannot go on.
+ */
+static BOOL layouts_read( void )
 {
 	char	rn[24];
 	UB	nm[KB_NAME];
 	INT	i, n;
+	BOOL	full = FALSE;
 	ID	k = ob_opn_obj(&g_obj, OB_OP_R);
 
+	/*
+	 * _1_0.json, _1_1.json and so on, till the first that is not there
+	 * or cannot be read, however many. Memory running out stops the
+	 * reading too, said once.
+	 */
 	g_nkb = g_nkana = g_ntr = 0;
-	for ( i = 0; k > 0 && i < FILES_MAX && g_nkb < KB_ITEMS; i++ ) {
+	for ( i = 0; k > 0 && !full; i++ ) {
 		snprintf(rn, sizeof(rn), "_1_%d.json", i);
 		n = res_read(k, rn);
 		if ( n <= 0 ) break;
+		if ( !items_room((void **)&g_kb, &g_mkb, g_nkb, sizeof(*g_kb)) ) {
+			full = TRUE;
+			break;
+		}
 		if ( kb_read_keyboard(g_json, n, &g_kb[g_nkb].l) < E_OK ) break;
 		(void)kb_meta_name(g_json, n, nm, sizeof(nm));
 		name_or(g_kb[g_nkb].name, nm, "レイアウト", i);
 		g_kb[g_nkb++].file = i;
 	}
-	for ( i = 0; k > 0 && i < FILES_MAX && g_nkana < KANA_ITEMS - 2; i++ ) {
+	for ( i = 0; k > 0 && !full; i++ ) {
 		snprintf(rn, sizeof(rn), "_2_%d.json", i);
 		n = res_read(k, rn);
 		if ( n <= 0 ) break;
+		if ( !items_room((void **)&g_kana, &g_mkana, g_nkana, sizeof(*g_kana)) ) {
+			full = TRUE;
+			break;
+		}
 		if ( kb_read_kana(g_json, n, &g_kana[g_nkana].m) < E_OK ) break;
 		(void)kb_meta_name(g_json, n, nm, sizeof(nm));
 		name_or(g_kana[g_nkana].name, nm, "配列", i);
 		g_kana[g_nkana].mode = KP_M_KANA;
 		g_kana[g_nkana++].file = i;
 	}
-	for ( i = 0; k > 0 && i < FILES_MAX && g_ntr < TRANS_ITEMS; i++ ) {
+	for ( i = 0; k > 0 && !full; i++ ) {
 		snprintf(rn, sizeof(rn), "_3_%d.json", i);
 		n = res_read(k, rn);
 		if ( n <= 0 ) break;
+		if ( !items_room((void **)&g_tr, &g_mtr, g_ntr, sizeof(*g_tr)) ) {
+			full = TRUE;
+			break;
+		}
 		if ( kb_read_trans(g_json, n, &g_tr[g_ntr].t) < E_OK ) break;
 		(void)kb_meta_name(g_json, n, nm, sizeof(nm));
 		name_or(g_tr[g_ntr].name, nm, "変換", i);
 		g_tr[g_ntr++].file = i;
 	}
 	if ( k > 0 ) ob_cls_obj(k);
+	if ( full ) {
+		note("layouts: no memory, the rest not read");
+		say("メモリが足りないため、配列の一部を読み込めませんでした");
+	}
+	/* room for the system's: a keyboard, a kana layout, and the two after the object's */
+	if ( !items_room((void **)&g_kb, &g_mkb, 0, sizeof(*g_kb))
+	  || !items_room((void **)&g_kana, &g_mkana, ( g_nkana > 0 ) ? g_nkana + 1 : 2, sizeof(*g_kana)) ) {
+		note("layouts: no memory");
+		return FALSE;
+	}
 
 	/* none: the system's, written in the object as well */
 	if ( g_nkb == 0 ) {
@@ -427,6 +492,7 @@ static void layouts_read( void )
 	g_akb = 0;
 	g_akana = 0;
 	g_atr = -1;
+	return TRUE;
 }
 
 static void kana_apply( void )
@@ -1330,6 +1396,14 @@ static INT json_of( CONST TS_UUID *u )
 	return 0;
 }
 
+/* No memory for one more layout: said, and E_NOMEM */
+static ER nomem_said( void )
+{
+	note("dropped: no memory");
+	say("メモリが足りないため、配列を追加できませんでした");
+	return E_NOMEM;
+}
+
 /* A layout's JSON added to the object as the next of its kind, and chosen */
 static ER layout_add( CONST UB *json, INT n, CONST UB *fallback )
 {
@@ -1344,7 +1418,7 @@ static ER layout_add( CONST UB *json, INT n, CONST UB *fallback )
 	f = next_file(kind);
 	switch ( kind ) {
 	case KB_KIND_KEYBOARD:
-		if ( g_nkb >= KB_ITEMS ) return E_LIMIT;
+		if ( !items_room((void **)&g_kb, &g_mkb, g_nkb, sizeof(*g_kb)) ) return nomem_said();
 		snprintf(rn, sizeof(rn), "_1_%d.json", f);
 		if ( kb_read_keyboard(json, n, &g_kb[g_nkb].l) < E_OK || ( er = res_write(rn, json, n) ) < E_OK ) break;
 		snprintf((char *)g_kb[g_nkb].name, KB_NAME, "%s", (char *)nm);
@@ -1353,7 +1427,7 @@ static ER layout_add( CONST UB *json, INT n, CONST UB *fallback )
 		snprintf(s, sizeof(s), "キーボードレイアウト「%s」を追加しました", (char *)nm);
 		break;
 	case KB_KIND_TRANS:
-		if ( g_ntr >= TRANS_ITEMS ) return E_LIMIT;
+		if ( !items_room((void **)&g_tr, &g_mtr, g_ntr, sizeof(*g_tr)) ) return nomem_said();
 		snprintf(rn, sizeof(rn), "_3_%d.json", f);
 		if ( kb_read_trans(json, n, &g_tr[g_ntr].t) < E_OK || ( er = res_write(rn, json, n) ) < E_OK ) break;
 		snprintf((char *)g_tr[g_ntr].name, KB_NAME, "%s", (char *)nm);
@@ -1366,11 +1440,12 @@ static ER layout_add( CONST UB *json, INT n, CONST UB *fallback )
 	case KB_KIND_KANA: {
 		INT	at = g_nkana - 2, i;		/* before the system's two */
 
-		if ( g_nkana >= KANA_ITEMS ) return E_LIMIT;
+		if ( !items_room((void **)&g_kana, &g_mkana, g_nkana, sizeof(*g_kana)) ) return nomem_said();
 		snprintf(rn, sizeof(rn), "_2_%d.json", f);
 		for ( i = g_nkana; i > at; i-- ) g_kana[i] = g_kana[i - 1];
 		if ( kb_read_kana(json, n, &g_kana[at].m) < E_OK || ( er = res_write(rn, json, n) ) < E_OK ) {
 			for ( i = at; i < g_nkana; i++ ) g_kana[i] = g_kana[i + 1];
+			kana_apply();		/* the table may have moved */
 			break;
 		}
 		snprintf((char *)g_kana[at].name, KB_NAME, "%s", (char *)nm);
@@ -1465,14 +1540,29 @@ static void command( CONST char *code, INT index )
 
 static void menu( CONST T_OBNTM *m )
 {
-	static UB	kb[KB_ITEMS][WM_LABEL_MAX], ka[KANA_ITEMS][WM_LABEL_MAX], tr[TRANS_ITEMS + 1][WM_LABEL_MAX];
+	/* the lists' labels, one of WM_LABEL_MAX bytes for each item, made for as many as there are */
+	UB		(*kb)[WM_LABEL_MAX] = malloc((size_t)g_nkb * WM_LABEL_MAX);
+	UB		(*ka)[WM_LABEL_MAX] = malloc((size_t)g_nkana * WM_LABEL_MAX);
+	UB		(*tr)[WM_LABEL_MAX] = malloc((size_t)( g_ntr + 1 ) * WM_LABEL_MAX);
 	TS_UUID		def, d;
 	T_MNSEL		s;
 	ID		mid;
 	INT		i;
 	BOOL		chosen;
 
-	if ( ui_uuid(SYSDEF_MENU_KANATYPE, &def) < E_OK || mn_cre_men(&def, &mid) < E_OK ) return;
+	if ( kb == NULL || ka == NULL || tr == NULL ) {
+		say("メモリが足りないため、メニューを開けません");
+		free(kb);
+		free(ka);
+		free(tr);
+		return;
+	}
+	if ( ui_uuid(SYSDEF_MENU_KANATYPE, &def) < E_OK || mn_cre_men(&def, &mid) < E_OK ) {
+		free(kb);
+		free(ka);
+		free(tr);
+		return;
+	}
 	(void)mn_chg_atr(mid, NULL, "fullscreen", full_shown() ? MN_TICK : 0);
 	(void)mn_chg_atr(mid, NULL, "start", g_e.practising ? MN_GREY : 0);
 	for ( i = 0; i < g_nkb; i++ ) snprintf((char *)kb[i], WM_LABEL_MAX, "%s", (char *)g_kb[i].name);
@@ -1493,6 +1583,9 @@ static void menu( CONST T_OBNTM *m )
 	}
 	chosen = (BOOL)( mn_pop_men(mid, g_kw, m->x, m->y, m->when, &s) >= E_OK );
 	(void)mn_del_men(mid);
+	free(kb);
+	free(ka);
+	free(tr);
 	memset(&g_held, 0, sizeof(g_held));
 	if ( chosen ) command((CONST char *)s.code, s.index);
 }
@@ -1672,6 +1765,8 @@ static void st_check( BOOL ok, CONST char *what )
 	note(s);
 }
 
+#define ST_MANY		105		/* layouts of each kind the selftest writes: more than 100 */
+
 /* Every question of the object typed with a kana layout, each key the one shown next */
 static BOOL st_type_all( INT mode, CONST KBKANAMAP *map, CONST KBLAYOUT *kb )
 {
@@ -1679,7 +1774,7 @@ static BOOL st_type_all( INT mode, CONST KBKANAMAP *map, CONST KBLAYOUT *kb )
 	INT	guard = 0, i;
 
 	kp_set_map(&g_e, mode, map);
-	g_e.pick_count = KP_Q_MAX;
+	g_e.pick_count = g_e.nq;		/* every one of them */
 	kp_start(&g_e, NULL, 1000);
 	while ( g_e.practising && guard++ < 20000 ) {
 		KPNEXT	nx[2];
@@ -1713,7 +1808,7 @@ static INT selftest( void )
 	g_xtad = rec_read(&tpl, 0, &g_xtadn);
 	st_check(g_xtad != NULL, "the template's record 0");
 	if ( g_xtad == NULL ) return 1;
-	kp_init(&g_e);
+	kp_init(&g_e, kp_more);
 	n = kp_questions(&g_e, g_xtad, g_xtadn);
 	st_check(n == 30, "30 questions");
 
@@ -1723,7 +1818,7 @@ static INT selftest( void )
 		return 1;
 	}
 	g_obj = cp;
-	layouts_read();
+	st_check(layouts_read(), "the layouts read");
 	snprintf(s, sizeof(s), "selftest: keyboards %d kana %d trans %d", g_nkb, g_nkana, g_ntr);
 	note(s);
 	st_check(g_nkb == 2 && g_nkana == 4 && g_ntr == 1, "two keyboards, two kana layouts and the system's two, a translation");
@@ -1745,8 +1840,38 @@ static INT selftest( void )
 		st_check(m == n && memcmp(g_json, kb_jp109_json, (size_t)n) == 0, "_1_2.json as it was written");
 		if ( k > 0 ) ob_cls_obj(k);
 	}
-	layouts_read();
+	st_check(layouts_read(), "the layouts read again");
 	st_check(g_nkb == 3, "three keyboards read again");
+
+	/* more of each kind than the 100 looked for once: _K_0.json written again up to _K_(MANY-1).json, all read */
+	{
+		static CONST char *CONST kind[3] = { "_1_", "_2_", "_3_" };
+		INT	have[3] = { 3, 2, 1 }, j;
+		BOOL	ok = TRUE;
+		ID	k;
+
+		for ( j = 0; j < 3 && ok; j++ ) {
+			char	rn[24];
+			INT	f, m;
+
+			snprintf(rn, sizeof(rn), "%s0.json", kind[j]);
+			k = ob_opn_obj(&cp, OB_OP_R);
+			m = ( k > 0 ) ? res_read(k, rn) : -1;
+			if ( k > 0 ) ob_cls_obj(k);
+			if ( m <= 0 ) ok = FALSE;
+			for ( f = have[j]; ok && f < ST_MANY; f++ ) {
+				snprintf(rn, sizeof(rn), "%s%d.json", kind[j], f);
+				ok = (BOOL)( res_write(rn, g_json, m) >= E_OK );
+			}
+		}
+		st_check(ok, "the layouts written again");
+		st_check(layouts_read(), "the many layouts read");
+		snprintf(s, sizeof(s), "selftest: many: keyboards %d kana %d trans %d", g_nkb, g_nkana, g_ntr);
+		note(s);
+		st_check(g_nkb == ST_MANY && g_nkana == ST_MANY + 2 && g_ntr == ST_MANY, "every one of the many layouts");
+		st_check(g_kb[ST_MANY - 1].file == ST_MANY - 1 && g_kana[ST_MANY - 1].file == ST_MANY - 1
+			 && g_tr[ST_MANY - 1].file == ST_MANY - 1 && g_kana[ST_MANY + 1].mode == KP_M_ROMAJI, "the last of each kind");
+	}
 	(void)ob_del_obj(&cp);
 	free(g_xtad);
 	snprintf(s, sizeof(s), "selftest %s (%d failed)", ( st_fail == 0 ) ? "ok" : "failed", st_fail);
@@ -1785,10 +1910,15 @@ int main( void )
 		note("no channel");
 		return 2;
 	}
-	kp_init(&g_e);
+	kp_init(&g_e, kp_more);
 	g_xtad = rec_read(&g_obj, 0, &g_xtadn);
 	(void)kp_questions(&g_e, g_xtad, g_xtadn);
-	layouts_read();
+	if ( !layouts_read() ) {
+		(void)wm_msg_put("メモリが足りないため、かな入力練習を開けません");
+		ob_cls_obj(g_port);
+		(void)ob_del_obj(&g_ch);
+		return 4;
+	}
 	kana_apply();
 	paper_read();
 	if ( win_open(title) < E_OK ) {
@@ -1800,7 +1930,9 @@ int main( void )
 	load_question(0);
 	snprintf(s, sizeof(s), "ready %s questions %d keyboards %d kana %d trans %d", title, g_e.nq, g_nkb, g_nkana, g_ntr);
 	note(s);
-	say(( g_xtad != NULL ) ? "Enterキーで練習開始" : "データの読み込みに失敗しました");
+	say(( g_xtad == NULL ) ? "データの読み込みに失敗しました"
+	    : g_e.nomem ? "メモリが足りないため、問題の一部を読み込めませんでした。Enterキーで練習開始"
+	    : "Enterキーで練習開始");
 	paint();
 
 	while ( !g_closing ) {

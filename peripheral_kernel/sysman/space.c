@@ -201,9 +201,9 @@ LOCAL void free_level( UD table_pa, INT level, BOOL keep, UBINT base )
 			free_level(pa, level + 1, k, va);
 		} else if ( !k && pa != sink_pa && ( e & PTE_SW_SHARED ) == 0 ) {
 #ifdef PF_FREE_CHECK
-			knl_pf_check_owner(pa, va);
+			if ( ( e & PTE_SW_COW ) == 0 ) knl_pf_check_owner(pa, va);
 #endif
-			knl_free_pages(knl_pa_to_pf(pa), 0);	/* a mapped page: one shared is its owner's */
+			knl_upage_put(pa);		/* a mapped page: one shared is its owner's */
 		}
 		t[i] = 0;
 	}
@@ -219,7 +219,7 @@ LOCAL void free_level( UD table_pa, INT level, BOOL keep, UBINT base )
  * caller that has taken the stretch out of every space it was mapped
  * into gives it back, so no space still reaches the pages that were
  * there. A stretch the list has no room for is left unused: the window
- * is 64TB, and only stretches that cannot be joined take entries.
+ * is 48TB or more, and only stretches that cannot be joined take entries.
  */
 #define SHM_FREE_MAX	1024
 
@@ -357,7 +357,7 @@ EXPORT ER knl_space_sink( T_SPACE *sp, UBINT va )
 	}
 	if ( old != 0 && ( old & PTE_SW_SHARED ) == 0 && ( old & PTE_ADDR_MASK ) != sink_pa
 	  && !( va >= SHM_WINDOW_BASE && va < SHM_WINDOW_END ) ) {
-		knl_free_pages(knl_pa_to_pf(old & PTE_ADDR_MASK), 0);
+		knl_upage_put(old & PTE_ADDR_MASK);
 	}
 	return E_OK;
 }
@@ -544,7 +544,7 @@ EXPORT void knl_ustack_free_l0( UD l0_pa, void *base, UD npages )
 		if ( pa != ~(UD)0 ) {
 			knl_pt_unmap(l0_pa, va, PAGE_SIZE);
 			if ( pa != sink_pa ) {
-				knl_free_pages(knl_pa_to_pf(pa), 0);
+				knl_upage_put(pa);
 			}
 		}
 	}
@@ -564,4 +564,136 @@ EXPORT void *knl_ustack_alloc( UD npages, void **p_top )
 EXPORT void knl_ustack_free( void *base, UD npages )
 {
 	knl_ustack_free_sp(&knl_sysprc_space, base, npages);
+}
+
+/* ---------------------------------------------------------------- copy on write */
+
+/*
+ * A page of a process's space let go by one space that mapped it. A
+ * page mapped by more than one space since fork (PTE_SW_COW) counts
+ * them in its frame (PFRAME.refcnt, 1 when it is made); the last to let
+ * it go frees it.
+ */
+EXPORT void knl_upage_put( UD pa )
+{
+	PFRAME	*pf = knl_pa_to_pf(pa);
+
+	if ( pf == NULL ) {
+		return;
+	}
+	if ( __atomic_load_n(&pf->refcnt, __ATOMIC_ACQUIRE) <= 1
+	  || __atomic_sub_fetch(&pf->refcnt, 1, __ATOMIC_ACQ_REL) == 0 ) {
+		pf->refcnt = 1;
+		knl_free_pages(pf, 0);
+	}
+}
+
+/*
+ * fork: every page src maps in the user half mapped into dst, the new
+ * space of the child, as Linux and the BSDs do. A page of the process's
+ * own is then mapped by both, read-only and marked (PTE_SW_COW, and
+ * PTE_SW_COWW when it was writable), one more reference in its frame;
+ * the first write to it, in either space, copies it (knl_space_cow).
+ * What is not the process's own is mapped as it is: a page of a shared
+ * program image (PTE_SW_SHARED) and the page of nothing. The shared
+ * window is not copied: what is shared there is mapped by its own calls.
+ * Changing an entry of src drops it from every processor's TLB
+ * (knl_pt_map). A writable page of the process's own that keep says a
+ * call under way is to write is copied for dst at once instead, and
+ * stays src's own and writable: the kernel writes it without a fault
+ * of its own to copy it. On an error dst holds what was mapped so far,
+ * with its references, and is to be deleted.
+ */
+EXPORT ER knl_space_copy( T_SPACE *dst, T_SPACE *src, BOOL (*keep)( void *ctx, UBINT va ), void *ctx )
+{
+	UBINT	va;
+	UD	e, pa, ne;
+	PFRAME	*pf, *npf;
+	ER	er;
+
+	dst->stk_next = src->stk_next;
+	for ( va = knl_pt_next(src->l0_pa, USER_LOW_VA, USER_STACK_TOP); va < USER_STACK_TOP;
+	      va = knl_pt_next(src->l0_pa, va + PAGE_SIZE, USER_STACK_TOP) ) {
+		if ( va >= SHM_WINDOW_BASE && va < SHM_WINDOW_END ) {
+			va = SHM_WINDOW_END - PAGE_SIZE;
+			continue;
+		}
+		e = knl_pt_entry(src->l0_pa, va);
+		if ( e == 0 ) continue;
+		pa = e & PTE_ADDR_MASK;
+		ne = e & ~PTE_ADDR_MASK;
+		if ( ( e & PTE_SW_SHARED ) == 0 && pa != sink_pa ) {
+			pf = knl_pa_to_pf(pa);
+			if ( pf == NULL ) continue;
+			if ( PTE_USER_W(e) && keep != NULL && (*keep)(ctx, va) ) {
+				npf = knl_alloc_pages(0, ZONE_NORMAL, 0);
+				if ( npf == NULL ) return E_NOMEM;
+				knl_memcpy(knl_pf_to_va(npf), PA2VA(pa), PAGE_SIZE);
+				er = knl_pt_map(dst->l0_pa, va, knl_pf_to_pa(npf), PAGE_SIZE, ne);
+				if ( er < E_OK ) {
+					knl_free_pages(npf, 0);
+					return er;
+				}
+				continue;
+			}
+			if ( PTE_USER_W(e) ) {
+				ne = PTE_SET_RO(ne) | PTE_SW_COW | PTE_SW_COWW;
+			} else {
+				ne |= PTE_SW_COW;
+			}
+			if ( ne != ( e & ~PTE_ADDR_MASK ) ) {
+				er = knl_pt_map(src->l0_pa, va, pa, PAGE_SIZE, ne);
+				if ( er < E_OK ) return er;
+			}
+			__atomic_add_fetch(&pf->refcnt, 1, __ATOMIC_ACQ_REL);
+		}
+		er = knl_pt_map(dst->l0_pa, va, pa, PAGE_SIZE, ne);
+		if ( er < E_OK ) {
+			if ( ( e & PTE_SW_SHARED ) == 0 && pa != sink_pa ) knl_upage_put(pa);
+			return er;
+		}
+	}
+	return E_OK;
+}
+
+/*
+ * The page at va of sp made sp's own: a copy when another space still
+ * maps it, the page itself when none does any more. Its entry loses the
+ * marks, and is writable again when the page was (PTE_SW_COWW). FALSE
+ * when the page is not one shared so, or memory runs out. Under the
+ * process table's lock, as the other changes of a process's space.
+ */
+EXPORT BOOL knl_space_cow( T_SPACE *sp, UBINT va )
+{
+	UD	e, pa, attr;
+	PFRAME	*pf, *npf;
+
+	va &= PAGE_MASK;
+	e = knl_pt_entry(sp->l0_pa, va);
+	if ( e == 0 || ( e & PTE_SW_COW ) == 0 ) {
+		return FALSE;
+	}
+	pa = e & PTE_ADDR_MASK;
+	attr = e & ~( PTE_ADDR_MASK | PTE_SW_COW | PTE_SW_COWW );
+	if ( ( e & PTE_SW_COWW ) != 0 ) {
+		attr = PTE_SET_RW(attr);
+	}
+	pf = knl_pa_to_pf(pa);
+	if ( pf == NULL ) {
+		return FALSE;
+	}
+	if ( __atomic_load_n(&pf->refcnt, __ATOMIC_ACQUIRE) <= 1 ) {
+		return ( knl_pt_map(sp->l0_pa, va, pa, PAGE_SIZE, attr) == E_OK );
+	}
+	npf = knl_alloc_pages(0, ZONE_NORMAL, 0);
+	if ( npf == NULL ) {
+		return FALSE;
+	}
+	knl_memcpy(knl_pf_to_va(npf), PA2VA(pa), PAGE_SIZE);
+	if ( knl_pt_map(sp->l0_pa, va, knl_pf_to_pa(npf), PAGE_SIZE, attr) != E_OK ) {
+		knl_free_pages(npf, 0);
+		return FALSE;
+	}
+	knl_upage_put(pa);
+	return TRUE;
 }

@@ -49,7 +49,7 @@ wait 800
 shot xfc_placed
 wait 600
 # the file list moved to the right, 仮身サンプル brought forward, and its
-# link TADjsについて let go on the list: the panel, and the file written there
+# link 操作説明 let go on the list: the panel, and the file written there
 drag 400 140 800 140
 wait 300
 win nvmea0

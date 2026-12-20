@@ -44,6 +44,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef CPU_CORE_ARMV8A
 
@@ -133,6 +134,7 @@ LOCAL volatile ID	lk_watch_tsk = 0;
 LOCAL volatile UD	lk_alive_at = 0;
 LOCAL volatile BOOL	lk_watch_idle = FALSE;	/* the watched task waits for input */
 LOCAL BOOL	lk_silent_told = FALSE;
+LOCAL void	lk_check_loops( UD now );
 
 /* the circles of waits already told */
 #define LK_CIRCLES	8
@@ -273,8 +275,12 @@ LOCAL void lk_say_waiting_task( CONST char *pre, TCB *t )
 	lk_say_frames(pre, (UBINT)f[19], lo, hi);
 }
 
-/* The mutex a task waits for, and who holds it, as far as it goes */
-LOCAL void lk_say_chain( CONST char *pre, TCB *t )
+/*
+ * The mutex a task waits for, and who holds it, as far as it goes; with
+ * 'holders', what each holder is doing too: its state, what it waits
+ * for, and where it stopped
+ */
+LOCAL void lk_say_chain( CONST char *pre, TCB *t, BOOL holders )
 {
 	INT	n;
 	TCB	*first = t;
@@ -292,6 +298,11 @@ LOCAL void lk_say_chain( CONST char *pre, TCB *t )
 		o = lk_tcb_ok(m->mtxtsk);
 		tm_printf_urgent((UB *)"%s  task %d waits for mutex %d, held by task %d\n", pre,
 				 t->tskid, t->wid, ( o != NULL ) ? o->tskid : 0);
+		if ( holders && o != NULL && o != first ) {
+			tm_printf_urgent((UB *)"%s  the holder, task %d (state %d: 1 ready, 2 waiting, 4 suspended):\n",
+					 pre, o->tskid, o->state);
+			lk_say_waiting_task(pre, o);
+		}
 		t = o;
 		if ( t == first ) {
 			return;		/* round to where it began: a circle */
@@ -394,7 +405,7 @@ EXPORT void knl_lockup_tell_task( ID tskid, CONST char *why )
 	s = tm_urgent_begin();
 	tm_printf_urgent((UB *)"%s\n", ( why != NULL ) ? why : "");
 	lk_say_waiting_task(" ", t);
-	lk_say_chain(" ", t);
+	lk_say_chain(" ", t, TRUE);
 	tm_urgent_end(s);
 }
 
@@ -515,7 +526,7 @@ LOCAL void lk_scan_waits( INT n )
 
 			lk_stat.deadlock++;
 			tm_printf_urgent((UB *)"\n!LOCKUP! tasks wait for each other's mutexes in a circle:\n");
-			lk_say_chain("", t);
+			lk_say_chain("", t, FALSE);
 			for ( k = 0; k < 8; k++ ) {
 				lk_say_waiting_task(" ", t);
 				if ( !CHK_MTXID(t->wid) ) break;
@@ -766,7 +777,7 @@ LOCAL void lk_check( INT me, UD now )
 					 lk_ago(now, kick_at), lk_kick_tsk);
 			if ( CHK_TSKID(lk_kick_tsk) ) {
 				lk_say_waiting_task(" ", get_tcb(lk_kick_tsk));
-				lk_say_chain(" ", get_tcb(lk_kick_tsk));
+				lk_say_chain(" ", get_tcb(lk_kick_tsk), TRUE);
 			}
 			lk_say_all_cpus(now);
 			tm_urgent_end(s);
@@ -794,7 +805,7 @@ LOCAL void lk_check( INT me, UD now )
 			tm_printf_urgent((UB *)"\n!LOCKUP! the desktop's loop (task %d) has not come round for %d ms\n",
 					 lk_watch_tsk, lk_ago(now, alive_at));
 			lk_say_waiting_task(" ", get_tcb(lk_watch_tsk));
-			lk_say_chain(" ", get_tcb(lk_watch_tsk));
+			lk_say_chain(" ", get_tcb(lk_watch_tsk), TRUE);
 			lk_say_all_cpus(now);
 			tm_printf_urgent((UB *)"!LOCKUP! Shift+Pause ends the program in front; with no program "
 					 "there, pressed twice it starts the desktop again (design 5.5.5)\n");
@@ -803,6 +814,9 @@ LOCAL void lk_check( INT me, UD now )
 	} else {
 		lk_silent_told = FALSE;
 	}
+
+	/* the other loops watched as the desktop's is (knl_wdog_loop) */
+	lk_check_loops(now);
 
 	/* circles of mutex waits */
 	lk_scan_waits(LK_SCAN_CHUNK);
@@ -919,7 +933,7 @@ EXPORT void knl_lockup_arm( void )
 	lk_armed = TRUE;
 	if ( lk_reset_s > 0 && knl_wdog_hw_feed(LK_HW_MS) ) {
 		lk_hw_on = TRUE;
-		tm_printf((UB *)"TessronOS: watchdog on: the machine is reset %d s after it is found stopped\n",
+		DLOG(KNL, (UB *)"TessronOS: watchdog on: the machine is reset %d s after it is found stopped\n",
 			  lk_reset_s);
 	}
 }
@@ -1011,9 +1025,9 @@ EXPORT void knl_wdog_set( INT reset_s )
 	if ( reset_s < 0 ) reset_s = LK_RESET_S_DEFAULT;
 	if ( reset_s > 3600 ) reset_s = 3600;
 	if ( reset_s != lk_reset_s && reset_s > 0 ) {
-		tm_printf((UB *)"TessronOS: watchdog on: reset %d s after the machine is found stopped\n", reset_s);
+		DLOG(KNL, (UB *)"TessronOS: watchdog on: reset %d s after the machine is found stopped\n", reset_s);
 	} else if ( reset_s != lk_reset_s ) {
-		tm_printf((UB *)"TessronOS: watchdog off\n");
+		DLOG(KNL, (UB *)"TessronOS: watchdog off\n");
 	}
 	lk_reset_s = reset_s;
 }
@@ -1077,5 +1091,105 @@ EXPORT void knl_lockup_scan( void )
 	enaint(s);
 }
 #endif
+
+
+/* ------------------------------------------------------------------------ */
+/*
+ * Loops watched besides the desktop's (include/ts/lockup.h): a task that
+ * takes something as it comes and waits for the next -- the window
+ * layer's input task -- told when it has not come round for the time a
+ * loop may stay away (LK_SILENT_S, or what the tests set), as the
+ * desktop's loop is, and as a hung task is: a wait for something to come
+ * (knl_wdog_loop_wait) is not being stuck. Told once until it comes round
+ * again; the machine is not reset for it.
+ */
+typedef struct {
+	volatile ID	tsk;		/* 0: free */
+	volatile UD	at;		/* when it last came round */
+	volatile BOOL	waiting;	/* waiting for something to come */
+	BOOL		told;
+	UD		told_from;
+	CONST char	*name;
+} LKLOOP;
+
+LOCAL LKLOOP	lk_loops[LK_LOOPS];
+
+EXPORT INT knl_wdog_loop( ID tskid, CONST char *name )
+{
+	INT	i;
+
+	for ( i = 0; i < LK_LOOPS; i++ ) {
+		if ( lk_loops[i].tsk == tskid || lk_loops[i].tsk == 0 ) {
+			lk_loops[i].name = name;
+			lk_loops[i].at = lk_now();
+			lk_loops[i].waiting = FALSE;
+			lk_loops[i].told = FALSE;
+			__atomic_store_n(&lk_loops[i].tsk, tskid, __ATOMIC_RELEASE);
+			return i;
+		}
+	}
+	return -1;
+}
+
+EXPORT void knl_wdog_loop_end( INT slot )
+{
+	if ( slot >= 0 && slot < LK_LOOPS ) {
+		__atomic_store_n(&lk_loops[slot].tsk, 0, __ATOMIC_RELEASE);
+	}
+}
+
+EXPORT void knl_wdog_loop_beat( INT slot )
+{
+	if ( slot >= 0 && slot < LK_LOOPS ) {
+		lk_loops[slot].at = lk_now();
+	}
+}
+
+EXPORT void knl_wdog_loop_wait( INT slot, BOOL on )
+{
+	if ( slot >= 0 && slot < LK_LOOPS ) {
+		lk_loops[slot].at = lk_now();
+		lk_loops[slot].waiting = on;
+	}
+}
+
+LOCAL void lk_check_loops( UD now )
+{
+	INT	i;
+
+	for ( i = 0; i < LK_LOOPS; i++ ) {
+		LKLOOP	*l = &lk_loops[i];
+		ID	tsk = __atomic_load_n(&l->tsk, __ATOMIC_ACQUIRE);
+		UD	at;
+
+		if ( tsk <= 0 ) {
+			continue;
+		}
+		if ( l->waiting ) {
+			l->at = now;
+		}
+		at = l->at;
+		if ( at != 0 && at < now && now - at >= lk_silent_lim ) {
+			if ( !l->told && CHK_TSKID(tsk) ) {
+				UINT	s = tm_urgent_begin();
+
+				l->told = TRUE;
+				l->told_from = at;
+				lk_stat.silent++;
+				tm_printf_urgent((UB *)"\n!LOCKUP! %s (task %d) has not come round for %d ms\n",
+						 ( l->name != NULL ) ? l->name : "a loop", tsk, lk_ago(now, at));
+				lk_say_waiting_task(" ", get_tcb(tsk));
+				lk_say_chain(" ", get_tcb(tsk), TRUE);
+				tm_urgent_end(s);
+			}
+		} else if ( l->told ) {
+			if ( at > l->told_from ) {
+				tm_printf_urgent((UB *)"!LOCKUP! %s came round again, %d ms after it last had\n",
+						 ( l->name != NULL ) ? l->name : "a loop", lk_ms(at - l->told_from));
+			}
+			l->told = FALSE;
+		}
+	}
+}
 
 #endif /* CPU_CORE_ARMV8A */

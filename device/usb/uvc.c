@@ -42,6 +42,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/cam.h>
 #include "usbdev.h"
 
@@ -354,12 +355,12 @@ LOCAL ER probe_commit( UVC *u, CONST T_CAMMODE *m, UW interval )
 		break;
 	}
 	if ( i >= 3 ) {
-		USB_LOG("uvc: probe failed (%d)\n", (INT)er);
+		DLOG(USB, (UB *)"uvc: probe failed (%d)\n", (INT)er);
 		return er;
 	}
 	er = vs_ctl(u, UVC_SET_CUR, VS_COMMIT_CONTROL, pb, u->probe_len);
 	if ( er < E_OK ) {
-		USB_LOG("uvc: commit failed (%d)\n", (INT)er);
+		DLOG(USB, (UB *)"uvc: commit failed (%d)\n", (INT)er);
 	}
 
 	return er;
@@ -635,7 +636,7 @@ LOCAL ER uvc_set_mode( T_CAMSRC *s, T_CAMSETMODE *m )
 	er = agree(u, m->mode, m->interval);
 	if ( er >= E_OK ) {
 		*m = u->cur;
-		USB_LOG("uvc: mode %d: interval %d, frame %d, payload %d, setting %d\n",
+		DLOG(USB, (UB *)"uvc: mode %d: interval %d, frame %d, payload %d, setting %d\n",
 			u->curmode, (INT)u->cur.interval, (INT)u->cur.maxFrame,
 			(INT)u->cur.maxPayload, u->cur.altSetting);
 	}
@@ -709,7 +710,7 @@ LOCAL ER uvc_start( T_CAMSRC *s )
 		ep = &a->ep;
 		er = knl_usb_set_interface(u->dev, u->vs_if, a->alt);
 		if ( er < E_OK ) {
-			USB_LOG("uvc: SET_INTERFACE %d/%d failed (%d)\n", u->vs_if, a->alt, (INT)er);
+			DLOG(USB, (UB *)"uvc: SET_INTERFACE %d/%d failed (%d)\n", u->vs_if, a->alt, (INT)er);
 			knl_usb_unlock();
 			return E_IO;
 		}
@@ -728,7 +729,7 @@ LOCAL ER uvc_start( T_CAMSRC *s )
 		er = hc->ops->stream_open(hc, u->dev, ep, ep->esit, iso_xfer, u, &u->pipe);
 	}
 	if ( er < E_OK ) {
-		USB_LOG("uvc: stream open failed (%d)\n", (INT)er);
+		DLOG(USB, (UB *)"uvc: stream open failed (%d)\n", (INT)er);
 		u->streaming = FALSE;
 		u->pipe = NULL;
 		if ( !u->bulk ) {
@@ -737,7 +738,7 @@ LOCAL ER uvc_start( T_CAMSRC *s )
 		knl_usb_unlock();
 		return E_IO;
 	}
-	USB_LOG("uvc: cama%d streaming mode %d, %s ep %02x, %d bytes a %s\n", s->unit,
+	DLOG(USB, (UB *)"uvc: cama%d streaming mode %d, %s ep %02x, %d bytes a %s\n", s->unit,
 		u->curmode, u->bulk ? "bulk" : "iso", ep->addr, u->xfer,
 		u->bulk ? "transfer" : "service");
 	knl_usb_unlock();
@@ -830,18 +831,18 @@ EXPORT ER knl_uvc_attach( USBDEV *dev )
 	u->curmode = -1;
 	er = parse_config(u, dev);
 	if ( er < E_OK ) {
-		USB_LOG("uvc: no VideoControl and VideoStreaming interfaces\n");
+		DLOG(USB, (UB *)"uvc: no VideoControl and VideoStreaming interfaces\n");
 		return er;
 	}
 	if ( u->nalts > 0 ) {
 		u->bulk = FALSE;			/* isochronous when it has both */
 	}
 	if ( u->nalts == 0 && !u->bulk ) {
-		USB_LOG("uvc: no streaming endpoint\n");
+		DLOG(USB, (UB *)"uvc: no streaming endpoint\n");
 		return E_NOSPT;
 	}
 	if ( u->nmodes == 0 ) {
-		USB_LOG("uvc: no format taken (YUY2, NV12, UYVY, MJPEG)\n");
+		DLOG(USB, (UB *)"uvc: no format taken (YUY2, NV12, UYVY, MJPEG)\n");
 		return E_NOSPT;
 	}
 	u->dev = dev;
@@ -865,13 +866,13 @@ EXPORT ER knl_uvc_attach( USBDEV *dev )
 	u->used = TRUE;
 	dev->camera = u;
 	uvc_changed = TRUE;
-	USB_LOG("usb: camera, UVC %x.%02x: %d modes, %d isochronous settings%s\n",
+	DLOG(USB, (UB *)"usb: camera, UVC %x.%02x: %d modes, %d isochronous settings%s\n",
 		u->bcd >> 8, u->bcd & 0xff, u->nmodes, u->nalts,
 		u->bulk ? ", bulk" : "");
 	for ( i = 0; i < u->nmodes; i++ ) {
 		T_CAMMODE	*m = &u->modes[i];
 
-		USB_LOG("uvc:  mode %d: %s %dx%d, %d bytes\n", i,
+		DLOG(USB, (UB *)"uvc:  mode %d: %s %dx%d, %d bytes\n", i,
 			m->format == CAMFMT_MJPEG ? "MJPEG" :
 			m->format == CAMFMT_YUY2 ? "YUY2" :
 			m->format == CAMFMT_NV12 ? "NV12" : "UYVY",

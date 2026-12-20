@@ -78,7 +78,7 @@ typedef struct {
 
 /*
  * An output as its driver describes it to the layer of outputs
- * (dispout.c, docs/tessronos 10.4.9): the connector, how to read its EDID
+ * (dispout.c, docs/design 10.4.9): the connector, how to read its EDID
  * and what is plugged in, and how to set it to a mode. ctx is given back
  * to each call. A NULL function is a thing the driver does not do.
  *

@@ -18,7 +18,7 @@
  *	console.
  *
  *	NOT VERIFIED ON HARDWARE. The addresses and the bit come from the
- *	device tree (docs/private/tessronos-design/04, HW-06);
+ *	device tree;
  *	whether the firmware leaves the pin in GPIO mode has to be checked
  *	on the board itself.
  */

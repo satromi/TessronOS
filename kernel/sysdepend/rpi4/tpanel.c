@@ -11,7 +11,7 @@
  *	tpanel.c (rpi4)
  *	A touch screen on the 40 pin header: a Goodix GT911 on two pins
  *	driven as an I2C bus (device/i2c/i2c_gpio.c, gt911.c), its INT on a
- *	third (design 6.4.2; docs/tessronos/03-platform.md 3.6.7).
+ *	third (design 6.4.2; docs/design/03-platform.md 3.6.7).
  *
  *	The panels this is for are wired in one of two ways, as their
  *	makers' device tree overlays say:
@@ -42,6 +42,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef RPI4
 
@@ -133,7 +134,7 @@ LOCAL BOOL try_wiring( WIRING *w )
 
 	if ( !pin_free(w->sda, (INT)w->bus_alt, &d_sda) || !pin_free(w->scl, (INT)w->bus_alt, &d_scl)
 	  || !pin_free(w->irq, -1, &d_irq) ) {
-		tm_printf((UB *)"tpanel: %s: GPIO %d, %d, %d are %d, %d, %d (0 input, 1 output, 2+ alternate): in use, not tried\n",
+		DLOG(SYS, (UB *)"tpanel: %s: GPIO %d, %d, %d are %d, %d, %d (0 input, 1 output, 2+ alternate): in use, not tried\n",
 			  w->what, w->sda, w->scl, w->irq, d_sda, d_scl, d_irq);
 		return FALSE;
 	}
@@ -167,7 +168,7 @@ LOCAL BOOL try_wiring( WIRING *w )
 		gd = knl_gt911_attach(&c);
 	}
 	if ( gd < 0 ) {
-		tm_printf((UB *)"tpanel: %s: no controller on GPIO %d and %d (%d)\n", w->what, w->sda, w->scl, gd);
+		DLOG(SYS, (UB *)"tpanel: %s: no controller on GPIO %d and %d (%d)\n", w->what, w->sda, w->scl, gd);
 		if ( w->pull[0] >= 0 ) (void)gpio_set_pull(0, w->sda, (UINT)w->pull[0]);
 		if ( w->pull[1] >= 0 ) (void)gpio_set_pull(0, w->scl, (UINT)w->pull[1]);
 		if ( w->g.mtx > 0 ) {
@@ -180,7 +181,7 @@ LOCAL BOOL try_wiring( WIRING *w )
 	(void)gpio_claim(0, w->sda);
 	(void)gpio_claim(0, w->scl);
 	(void)gpio_claim(0, w->irq);
-	tm_printf((UB *)"tpanel: %s: GPIO %d (SDA), %d (SCL), %d (INT)\n", w->what, w->sda, w->scl, w->irq);
+	DLOG(SYS, (UB *)"tpanel: %s: GPIO %d (SDA), %d (SCL), %d (INT)\n", w->what, w->sda, w->scl, w->irq);
 	return TRUE;
 }
 

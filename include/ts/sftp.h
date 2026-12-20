@@ -58,7 +58,7 @@ IMPORT ER   ssh_login( T_SSH *c, CONST char *user, CONST char *pass );
 IMPORT ER   ssh_login_key( T_SSH *c, CONST char *user, CONST char *pem, SZ len );
 /*
  * The person's key, kept in two objects of their own (lib/libsftp/sftp_key.c,
- * docs/tessronos/09-network.md 9.7.2). load gives its length, E_NOEXS when
+ * docs/design/09-network.md 9.7.2). load gives its length, E_NOEXS when
  * there is none, E_OACV when its objects have been opened to others.
  */
 IMPORT ER   ssh_key_store( CONST char *pem, SZ len );

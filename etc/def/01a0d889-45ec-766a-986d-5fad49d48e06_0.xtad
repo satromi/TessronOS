@@ -4,6 +4,7 @@
 <p>どのウインドウのメニューにも末尾に出る項目。メニューの定義。</p>
 </document>
 <menu>
+<item code="func" hide="true">機能<link id="01a0d889-46f8-7a81-8c92-3d4e5f6a46f8_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a40-c1d2e3f40a40"/></item>
 <item code="vobj">仮身操作<link id="01a0d889-45e8-730d-9735-a0a4cd451326_0.xtad" vobjid="01a0d8c3-2002-7b97-adc3-b7a4e0f2d6ee"/></item>
 <item code="real">実身操作<link id="01a0d889-45e9-7bcc-9400-508a2870f95b_0.xtad" vobjid="01a0d8c3-2002-763a-a155-35ce709ce799"/></item>
 <item code="trash">屑実身操作</item>

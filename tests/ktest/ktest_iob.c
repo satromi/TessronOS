@@ -1223,6 +1223,7 @@ LOCAL void test_vol_key( void )
 {
 	T_FSTAT	st;
 	T_FSSTAT vs;
+	T_FSRDEV use;
 	TS_UUID	u;
 	char	path[64];
 	INT	vd, ro, fd, n;
@@ -1274,23 +1275,39 @@ LOCAL void test_vol_key( void )
 	fd = fs_openat(vd, "B2/TWO.BIN", O_RDONLY);
 	KT_ASSERT(fd >= 0);
 	KT_ASSERT_EQ(fs_openat(fd, "x", O_RDONLY), EX_BADF);	/* not a disk's root */
+
+	/* what holds the mount, as fs_ref_dev tells it: two roots and a file, all the kernel's */
+	KT_ASSERT_ER(fs_ref_dev(key, &use), EX_OK);
+	KT_ASSERT(use.mounted && !use.media && !use.system && use.path[0] == 0);
+	KT_ASSERT_EQ(use.nvol, 2);
+	KT_ASSERT_EQ(use.nfile, 1);
+	KT_ASSERT_EQ(use.nown, 3);
 	if ( fd >= 0 ) fs_close(fd);
 
 	/* shared with the path of FS_MEDIA_DIR, and the path let go while the vds stay */
 	KT_ASSERT_ER(fs_attach_dev(key, NULL, 0), EX_OK);
+	KT_ASSERT_ER(fs_ref_dev(key, &use), EX_OK);
+	KT_ASSERT(use.mounted && use.media && !use.system && use.nfile == 0);
 	knl_strcpy(path, FS_MEDIA_DIR "/");
 	knl_strcat(path, fat_dev);
+	KT_ASSERT(knl_strcmp((CONST char *)use.path, path) == 0);
 	knl_strcat(path, "/B2/TWO.BIN");
 	KT_ASSERT_ER(fs_stat(path, &st), EX_OK);
 	KT_ASSERT_ER(fs_detach_dev(key), EX_OK);
 	KT_ASSERT(fs_stat(path, &st) < EX_OK);
 	KT_ASSERT_ER(fs_statat(vd, "B2/TWO.BIN", &st), EX_OK);
+	KT_ASSERT_ER(fs_ref_dev(key, &use), EX_OK);
+	KT_ASSERT(use.mounted && !use.media && use.nvol == 2);
 
 	KT_ASSERT_ER(fs_unlinkat(vd, "B2/TWO.BIN"), EX_OK);
 	KT_ASSERT_ER(fs_rmdirat(vd, "B2"), EX_OK);
 	fs_close(ro);
 	fs_close(vd);
-	/* the last descriptor gone, the mount with it: the disk mounts again by name */
+	/* the last descriptor gone, the mount with it: nothing holds the disk */
+	KT_ASSERT_ER(fs_ref_dev(key, &use), EX_OK);
+	KT_ASSERT(!use.mounted && use.nvol == 0 && use.nfile == 0);
+	KT_ASSERT_ER(fs_ref_dev(0, &use), EX_BADF);
+	/* the disk mounts again by name */
 	KT_ASSERT_ER(fs_attach("fatfs", fat_dev, FAT_AT, 0), EX_OK);
 
 	/* a disk the system mounted by name keeps its mount when the vds of it close */

@@ -2,5 +2,6 @@
 <document>
 <p>電子手帳</p>
 <p>個人情報管理のアプリ。予定表(1990年1月1日から2050年12月31日の1日ずつ)、カレンダー(1か月ずつ、休日は太字、今日に枠)、住所録(よみの50音順、インデックス)をそれぞれのウインドウで扱う。記入欄への入力、ドラッグとトレーでの文字のやり取り、検索パネル(ひらがなとカタカナ、英字の大小を区別しない。住所録は欄を指定できる)、用紙設定と印刷。実身は文章で、タブ書式で区切った予定表・住所録・休日のデータを持ち、基本文章編集でも編集できる。プロセスとして動くアプリ。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-53c0-7a59-9f0b-04bddb2dbf50" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -38,8 +38,6 @@
 #define MOVE_MIN	4			/* a carry shorter than this is a press */
 #define FRAME_W		16
 #define TITLE_H		34
-#define OUT_MAX		( 4 * 1024 * 1024 )
-#define CHUNK		( 64 * 1024 )
 
 /* The windows: one for each 機能 */
 #define W_SCHED		0			/* 予定表 */
@@ -58,6 +56,7 @@
 /* What the fields are drawn with */
 #define FIELD_PX	16
 #define ROW_H		26
+#define SCHED_TOP	42			/* the 予定表's first row */
 
 /* Keys: the keyboard's usages */
 #define K_A		0x04
@@ -121,11 +120,12 @@ IMPORT INT	g_day;			/* the day the 予定表 shows */
 IMPORT INT	g_cy, g_cm;		/* the month the カレンダー shows */
 IMPORT INT	g_cur;			/* the person the 住所録 shows */
 IMPORT INT	g_today;
-IMPORT UB	g_rows[TC_ROWS][TC_LINE_MAX];	/* the rows of the day shown */
+IMPORT UB	**g_rows;		/* the rows of the day shown, g_nrows of them */
+IMPORT INT	g_nrows, g_row_top;	/* and the first the 予定表's window shows */
+IMPORT BOOL	g_rows_lost;		/* memory ran out: none is held, and none is written */
 IMPORT BOOL	g_idx_open;		/* the 住所録's list of indexes is out */
 IMPORT INT	g_drop_w, g_drop_f;	/* the 記入欄 letters carried would go into; -1 none */
 IMPORT INT	g_drop_x;		/* and where in it */
-IMPORT UB	g_out[OUT_MAX];
 
 IMPORT void note( CONST char *s );
 IMPORT void say( CONST char *s );
@@ -135,6 +135,8 @@ IMPORT CONST UB *field_text( INT w, INT f );
 /* What was typed into a 記入欄, kept */
 IMPORT void field_commit( INT w, INT f, CONST UB *s, INT n );
 IMPORT INT  field_count( INT w );
+/* Rows the 予定表's window shows at once */
+IMPORT INT  rows_shown( void );
 
 /* ---------------------------------------------------------------- tc_draw.c */
 
@@ -163,7 +165,8 @@ IMPORT void ed_caret_at( INT x, BOOL extend );
 /* The letters taken: whether there are any, whether x is over them, and they themselves */
 IMPORT BOOL ed_has_sel( void );
 IMPORT BOOL ed_in_sel( INT x );
-IMPORT INT  ed_sel_text( UB *out, INT max );
+/* The letters taken, in memory of their own (free it), their length in *p_n; NULL none */
+IMPORT UB   *ed_sel_text( INT *p_n );
 IMPORT void ed_sel_delete( void );
 IMPORT void ed_select_all( void );
 IMPORT INT  ed_sel_from( void );		/* where the letters taken begin */

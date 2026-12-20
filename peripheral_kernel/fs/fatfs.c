@@ -53,10 +53,12 @@
 #include <ts/fs.h>
 #include <ts/blk.h>
 #include <ts/proc.h>
+#include <ts/dlog.h>
 
 #define SECTOR_SIZE		BLK_SECTOR_SIZE
 #define DIRENT_SIZE		32
 #define DIRENT_PER_SECT		(SECTOR_SIZE / DIRENT_SIZE)
+#define DIR_MAX_ENT		65536		/* the entries a directory may hold */
 
 #define ATTR_READ_ONLY		0x01
 #define ATTR_HIDDEN		0x02
@@ -117,6 +119,19 @@
 #define FAT_DH_SLOTS		4
 #define FAT_DX_SLOTS		4
 
+/* Runs of clusters of files kept (FATVOL.run) */
+#define FAT_RUN_SLOTS		16
+
+/*
+ * Sectors of the table read in one request (FATVOL.ra): the one asked
+ * for and those after it, 64KB. A file's chain is gone through entry
+ * after entry, and on a volume of small clusters the chain of a large
+ * file fills thousands of sectors of the table (512 bytes a cluster: a
+ * sector for every 64KB of the file); read one at a time, they cost a
+ * request each.
+ */
+#define FAT_RA_SECTS		128
+
 /*
  * A name of a directory, as a hash, and where its group of entries is.
  * A name with a long form is kept twice, long and short, since either
@@ -175,6 +190,16 @@ typedef struct {
 	FCSLOT	*fc;			/* FC_SLOTS of them */
 	INT	fc_cur;			/* the slot buf is, -1 for none */
 	UD	fc_tick;
+
+	/*
+	 * Sectors of the table read ahead: ra_n of them from ra_sect, as
+	 * they are on the disk. A sector is taken from here into a slot
+	 * when no slot holds it (a slot may hold what is newer); what is
+	 * written to the disk is written here too.
+	 */
+	UB	*ra;			/* FAT_RA_SECTS sectors, NULL for none */
+	UD	ra_sect;
+	UD	ra_n;			/* 0 for none */
 	BOOL	no_zero;		/* a cluster taken now is written whole: not zeroed */
 
 	/*
@@ -204,6 +229,25 @@ typedef struct {
 		UD	used;
 	}	dh[FAT_DH_SLOTS];
 	UD	dh_tick;
+
+	/*
+	 * Runs of files' clusters found so far: the idx-th cluster of the
+	 * file that starts at 'first' is clus, and the len - 1 after it
+	 * follow it on the volume. A file read at places in no order (the
+	 * pages of a program, each read when first touched) finds its
+	 * cluster from the run that holds it, or walks on from the end of
+	 * the furthest one before it, instead of from its first cluster.
+	 * Forgotten with the places of the directories (dh) when a chain
+	 * is cut.
+	 */
+	struct {
+		UD	first;		/* 0 for none */
+		UD	idx;
+		UD	clus;
+		UD	len;
+		UD	used;
+	}	run[FAT_RUN_SLOTS];
+	UD	run_tick;
 
 	/*
 	 * The names of the last few directories looked in (dir_lookup),
@@ -355,6 +399,17 @@ LOCAL ER sects_write( FATVOL *v, UD sect, CONST void *buf, UD n )
 	if ( er < E_OK ) {
 		v->ioerr = TRUE;
 	}
+	if ( v->ra_n > 0 && sect < v->ra_sect + v->ra_n && sect + n > v->ra_sect ) {
+		if ( er < E_OK ) {
+			v->ra_n = 0;		/* what the disk holds now is not known */
+		} else {
+			UD	lo = ( sect > v->ra_sect ) ? sect : v->ra_sect;
+			UD	hi = ( sect + n < v->ra_sect + v->ra_n ) ? sect + n : v->ra_sect + v->ra_n;
+
+			knl_memcpy(v->ra + ( lo - v->ra_sect ) * SECTOR_SIZE,
+				   (CONST UB *)buf + ( lo - sect ) * SECTOR_SIZE, (INT)( ( hi - lo ) * SECTOR_SIZE ));
+		}
+	}
 	return er;
 }
 
@@ -394,6 +449,9 @@ LOCAL void fc_forget( FATVOL *v, UD sect )
 	INT	i;
 
 	fc_park(v);
+	if ( v->ra_n > 0 && sect >= v->ra_sect && sect < v->ra_sect + v->ra_n ) {
+		v->ra_n = 0;
+	}
 	i = fc_find(v, sect);
 	if ( i < 0 ) {
 		return;
@@ -405,6 +463,35 @@ LOCAL void fc_forget( FATVOL *v, UD sect )
 		v->buf_sect = ~0ULL;
 		v->dirty = FALSE;
 	}
+}
+
+LOCAL BOOL sect_in_fat( FATVOL *v, UD sect );
+
+/*
+ * A sector into a slot's data. One of the table is taken from those read
+ * ahead, which are read first, from it on to the end of its copy of the
+ * table or FAT_RA_SECTS, in one request when it is not among them.
+ */
+LOCAL ER sect_load( FATVOL *v, UD sect, UB *data )
+{
+	UD	copy, end, n;
+
+	if ( v->ra == NULL || !sect_in_fat(v, sect) ) {
+		return sect_read(v, sect, data);
+	}
+	if ( v->ra_n == 0 || sect < v->ra_sect || sect >= v->ra_sect + v->ra_n ) {
+		copy = ( sect - v->fat_sect ) / v->fat_sects;
+		end = v->fat_sect + ( copy + 1 ) * v->fat_sects;
+		n = ( end - sect < FAT_RA_SECTS ) ? end - sect : FAT_RA_SECTS;
+		v->ra_n = 0;
+		if ( sects_read(v, sect, v->ra, n) < E_OK ) {
+			return sect_read(v, sect, data);
+		}
+		v->ra_sect = sect;
+		v->ra_n = n;
+	}
+	knl_memcpy(data, v->ra + ( sect - v->ra_sect ) * SECTOR_SIZE, SECTOR_SIZE);
+	return E_OK;
 }
 
 /* Sector in hand: taken from the slots, or read into the one used longest ago */
@@ -434,7 +521,7 @@ LOCAL ER buf_load( FATVOL *v, UD sect )
 			if ( er < E_OK ) return EX_IO;
 			v->fc[i].dirty = FALSE;
 		}
-		er = sect_read(v, sect, v->fc[i].data);
+		er = sect_load(v, sect, v->fc[i].data);
 		if ( er < E_OK ) {
 			v->fc[i].sect = ~0ULL;
 			v->fc_cur = -1;
@@ -583,6 +670,9 @@ LOCAL void dh_forget( FATVOL *v )
 
 	for ( i = 0; i < FAT_DH_SLOTS; i++ ) {
 		v->dh[i].first = 0;
+	}
+	for ( i = 0; i < FAT_RUN_SLOTS; i++ ) {
+		v->run[i].first = 0;
 	}
 }
 
@@ -902,32 +992,128 @@ LOCAL ER chain_nth( FATVOL *v, UD first, UD n, BOOL grow, UD *p_clus )
 }
 
 /*
- * The cluster that holds the n-th cluster's worth of a file, carrying
- * on from where that file got to last time.
+ * A run of the file starting at first kept: joined to a run kept that
+ * it meets or overlaps on the same stretch of clusters (a walk starts
+ * where a run ends, so a file in one piece stays one run, however it is
+ * read), else in a slot of the same start, or the one used longest ago
+ */
+LOCAL void run_put( FATVOL *v, UD first, UD idx, UD clus, UD len )
+{
+	INT	i, pick = 0;
+
+	if ( len < 2 ) return;			/* the file's hint keeps a single place */
+	for ( i = 0; i < FAT_RUN_SLOTS; i++ ) {
+		UD	ri = v->run[i].idx, rl = v->run[i].len, lo, hi;
+
+		if ( v->run[i].first != first || first == 0
+		  || clus - idx != v->run[i].clus - ri		/* another stretch */
+		  || idx > ri + rl || ri > idx + len ) {		/* apart */
+			continue;
+		}
+		lo = ( idx < ri ) ? idx : ri;
+		hi = ( idx + len > ri + rl ) ? idx + len : ri + rl;
+		v->run[i].clus -= ri - lo;
+		v->run[i].idx = lo;
+		v->run[i].len = hi - lo;
+		v->run[i].used = ++v->run_tick;
+		return;
+	}
+	for ( i = 0; i < FAT_RUN_SLOTS; i++ ) {
+		if ( v->run[i].first == first && v->run[i].idx == idx ) {
+			pick = i;
+			break;
+		}
+		if ( v->run[i].first == 0 ) {
+			pick = i;
+			break;
+		}
+		if ( v->run[i].used < v->run[pick].used ) pick = i;
+	}
+	v->run[pick].first = first;
+	v->run[pick].idx = idx;
+	v->run[pick].clus = clus;
+	v->run[pick].len = len;
+	v->run[pick].used = ++v->run_tick;
+}
+
+/*
+ * The n-th cluster of f when a run kept holds it (TRUE, in *p_clus);
+ * else the furthest place before it known, from the runs and the
+ * file's hint, in *p_idx and *p_clus (the first cluster at worst).
+ */
+LOCAL BOOL run_get( FATVOL *v, T_FILE *f, UD n, UD *p_idx, UD *p_clus )
+{
+	UD	idx = 0, clus = f->ino;
+	INT	i;
+
+	if ( f->hint_clus != 0 && f->hint_idx <= n && clus_valid(v, f->hint_clus) ) {
+		idx = f->hint_idx;
+		clus = f->hint_clus;
+	}
+	for ( i = 0; i < FAT_RUN_SLOTS; i++ ) {
+		if ( v->run[i].first != f->ino || f->ino == 0 || v->run[i].idx > n ) continue;
+		if ( n < v->run[i].idx + v->run[i].len ) {
+			*p_clus = v->run[i].clus + ( n - v->run[i].idx );
+			v->run[i].used = ++v->run_tick;
+			return TRUE;
+		}
+		if ( v->run[i].idx + v->run[i].len - 1 > idx ) {
+			idx = v->run[i].idx + v->run[i].len - 1;
+			clus = v->run[i].clus + v->run[i].len - 1;
+		}
+	}
+	*p_idx = idx;
+	*p_clus = clus;
+	return FALSE;
+}
+
+/*
+ * The cluster that holds the n-th cluster's worth of a file.
  *
  * A file read or written from beginning to end asks for cluster 0, then
  * 1, then 2, and walking to each from the first cluster reads the whole
- * table again every time. With the hint, going forward costs one step
- * per cluster however large the file is; going backwards, or to a file
- * that has been wound back, starts from the beginning as before.
+ * table again every time. The file's hint (where it got to last time)
+ * makes going forward cost one step per cluster; the runs of clusters
+ * kept for the volume (FATVOL.run) make a place behind it, or another
+ * open file of the same file, cost none when a run holds it. The runs
+ * met on a walk are kept.
  */
 LOCAL ER file_clus( FATVOL *v, T_FILE *f, UD n, BOOL grow, UD *p_clus )
 {
-	UD	from = f->ino, step = n;
+	UD	idx, c, next, ridx, rclus;
 	ER	er;
 
-	if ( f->hint_clus != 0 && f->hint_idx <= n
-	  && clus_valid(v, f->hint_clus) ) {
-		from = f->hint_clus;
-		step = n - f->hint_idx;
+	if ( !run_get(v, f, n, &idx, &c) ) {
+		if ( !clus_valid(v, c) ) return EX_IO;
+		ridx = idx;
+		rclus = c;
+		while ( idx < n ) {
+			er = fat_get(v, c, &next);
+			if ( er < EX_OK ) return er;
+			if ( clus_is_eoc(v, next) || !clus_valid(v, next) ) {
+				run_put(v, f->ino, ridx, rclus, idx - ridx + 1);
+				if ( !grow ) return EX_NOENT;
+				er = clus_alloc(v, &next);
+				if ( er < EX_OK ) return er;
+				er = fat_set(v, c, next);
+				if ( er < EX_OK ) return er;
+				ridx = idx + 1;			/* the runs were forgotten as the chain grew */
+				rclus = next;
+			} else if ( next != c + 1 ) {
+				run_put(v, f->ino, ridx, rclus, idx - ridx + 1);
+				ridx = idx + 1;
+				rclus = next;
+			}
+			c = next;
+			idx++;
+		}
+		run_put(v, f->ino, ridx, rclus, idx - ridx + 1);
 	}
-	er = chain_nth(v, from, step, grow, p_clus);
-	if ( er >= EX_OK ) {
-		f->hint_idx  = n;
-		f->hint_clus = *p_clus;
-	}
+	*p_clus = c;
+	f->hint_idx  = n;
+	f->hint_clus = c;
 
-	return er;
+	return EX_OK;
 }
 
 /* ---------------------------------------------------------------- directories */
@@ -981,6 +1167,10 @@ LOCAL ER dir_sect( FATVOL *v, UD dirclus, UD n, BOOL grow, UD *p_sect )
 	UD	clus;
 	ER	er;
 
+	/* a chain that goes round in a damaged directory is not followed for ever */
+	if ( n >= DIR_MAX_ENT / DIRENT_PER_SECT ) {
+		return ( grow ) ? EX_NOSPC : EX_NOENT;
+	}
 	if ( dirclus == 0 ) {
 		if ( v->root_sects != 0 ) {
 			if ( n >= v->root_sects ) {
@@ -1000,7 +1190,7 @@ LOCAL ER dir_sect( FATVOL *v, UD dirclus, UD n, BOOL grow, UD *p_sect )
 
 /*
  * A name in the short 8.3 form. Lower case is kept through the two case
- * bits of the entry, as Windows does, so "readme.txt" needs no long name
+ * bits of the entry (the byte of NT flags), so "readme.txt" needs no long name
  * entry; a name whose base or extension mixes cases does, and is refused
  * here. p_ntflags may be NULL.
  */
@@ -1395,6 +1585,9 @@ LOCAL ER dir_next( FATVOL *v, UD dirclus, UD *p_idx, UB *name, INT namemax,
 		UINT	off = (UINT)(idx % DIRENT_PER_SECT) * DIRENT_SIZE;
 		UB	*e;
 
+		if ( idx >= DIR_MAX_ENT ) {
+			return EX_NOENT;	/* past what a directory may hold: a chain going round */
+		}
 		er = dir_sect(v, dirclus, idx / DIRENT_PER_SECT, FALSE, &sect);
 		if ( er < EX_OK ) return EX_NOENT;
 		er = buf_load(v, sect);
@@ -1691,6 +1884,9 @@ LOCAL ER dir_alloc_ent_n( FATVOL *v, UD dirclus, INT want, UD *p_idx )
 		UINT	off = (UINT)(idx % DIRENT_PER_SECT) * DIRENT_SIZE;
 		UB	*e;
 
+		if ( idx + (UD)( want - run ) > DIR_MAX_ENT ) {
+			return EX_NOSPC;	/* a directory holds no more, or its chain goes round */
+		}
 		er = dir_sect(v, dirclus, idx / DIRENT_PER_SECT, TRUE, &sect);
 		if ( er < EX_OK ) return er;
 		er = buf_load(v, sect);
@@ -2054,7 +2250,6 @@ LOCAL ER path_walk( FATVOL *v, CONST char *path, UD *p_clus, UD *p_size, UINT *p
 #define CHK_DIRS		65536
 #define CHK_MARKS		8
 #define CHK_RUN			16		/* sectors of the table compared at a time */
-#define DIR_MAX_ENT		65536
 
 typedef struct {
 	UD	dirclus;		/* 0: the root */
@@ -2672,9 +2867,10 @@ LOCAL ER fat_mount( T_MOUNT *m )
 	}
 	v->fc_cur = -1;
 	v->buf = v->fc[0].data;
+	v->ra = (UB *)Kmalloc(FAT_RA_SECTS * SECTOR_SIZE);	/* none: the table is read a sector at a time */
 
 	bpb = (UB *)Kmalloc(SECTOR_SIZE);
-	if ( bpb == NULL ) { Kfree(v->fc); Kfree(v); return EX_NOMEM; }
+	if ( bpb == NULL ) { if ( v->ra != NULL ) Kfree(v->ra); Kfree(v->fc); Kfree(v); return EX_NOMEM; }
 
 	if ( sect_read(v, 0, bpb) < E_OK ) { er = EX_IO; goto err; }
 
@@ -2801,7 +2997,7 @@ LOCAL ER fat_mount( T_MOUNT *m )
 
 			v->free_known = FALSE;
 			er = fat_check(v);
-			tm_printf((UB *)"fat: %s was not unmounted: looked over in %d ms (%d)\n", m->dev,
+			DLOG(FS, (UB *)"fat: %s was not unmounted: looked over in %d ms (%d)\n", m->dev,
 				  (INT)( now_ms() - t0 ), (INT)er);
 			if ( er < EX_OK ) goto err;
 		}
@@ -2827,6 +3023,7 @@ LOCAL ER fat_mount( T_MOUNT *m )
 
     err:
 	Kfree(bpb);
+	if ( v->ra != NULL ) Kfree(v->ra);
 	Kfree(v->fc);
 	Kfree(v);
 
@@ -2847,6 +3044,7 @@ LOCAL ER fat_unmount( T_MOUNT *m )
 	tk_del_mtx(v->mtxid);
 	dx_drop(v, 0);
 	if ( v->ofile != NULL ) Kfree(v->ofile);
+	if ( v->ra != NULL ) Kfree(v->ra);
 	Kfree(v->fc);
 	Kfree(v);
 	m->exinf = NULL;
@@ -2899,10 +3097,38 @@ LOCAL BOOL ofile_at( FATVOL *v, UD sect, UINT off )
 	return FALSE;
 }
 
+/*
+ * The other open files of f's file brought up to its first cluster and
+ * size, under the volume's lock, after f changed them: every open file
+ * of one file sees one size and one chain, as the one inode of Linux
+ * gives them, so that a write through one (O_APPEND above all) is at the
+ * end another made, and a read through another reaches it. What one
+ * remembered of a chain that was cut or let go means nothing after.
+ */
+LOCAL void ofile_follow( FATVOL *v, T_FILE *f )
+{
+	T_FILE	*g;
+	INT	i;
+
+	if ( f->dir_sect == 0 || f->mode != FS_IFREG ) return;
+	for ( i = 0; i < v->nofile; i++ ) {
+		g = v->ofile[i];
+		if ( g == f || g->dir_sect != f->dir_sect || g->dir_off != f->dir_off || g->mode != FS_IFREG ) {
+			continue;
+		}
+		if ( g->ino != f->ino || f->size < g->size ) {
+			g->hint_idx = 0;
+			g->hint_clus = 0;
+		}
+		g->ino = f->ino;
+		g->size = f->size;
+	}
+}
+
 LOCAL ER fat_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 {
 	FATVOL	*v = (FATVOL *)m->exinf;
-	UD	clus, size, sect = 0, parent;
+	UD	clus, size, sect = 0, parent, dirent_dir;
 	UINT	attr, off = 0;
 	CONST char *last;
 	ER	er;
@@ -2910,6 +3136,7 @@ LOCAL ER fat_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 	tk_loc_mtx(v->mtxid, TMO_FEVR);
 
 	er = path_walk(v, path, &clus, &size, &attr, &sect, &off, NULL, NULL);
+	dirent_dir = v->walk_dirclus;
 
 	if ( er == EX_NOENT && (oflags & O_CREAT) != 0 ) {
 		INT	len;
@@ -2922,6 +3149,7 @@ LOCAL ER fat_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 		if ( er < EX_OK ) goto exit;
 		er = dir_create(v, parent, (CONST UB *)last, len, ATTR_ARCHIVE, 0, 0, NULL, 0, &sect, &off);
 		if ( er < EX_OK ) goto exit;
+		dirent_dir = parent;
 
 		clus = 0;
 		size = 0;
@@ -2946,7 +3174,8 @@ LOCAL ER fat_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 	f->ino      = clus;
 	f->dir_sect = sect;
 	f->dir_off  = off;
-	f->priv     = 0;
+	/* a file: the directory its entry lies in (fat_name_of); a directory: where getdents is */
+	f->priv     = ( (attr & ATTR_DIRECTORY) != 0 ) ? 0 : dirent_dir;
 
 	if ( (oflags & O_TRUNC) != 0 && f->mode == FS_IFREG && f->size > 0 ) {
 		/* the entry lets go of the chain before the chain is freed */
@@ -2965,6 +3194,7 @@ LOCAL ER fat_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 		}
 		er = chain_free(v, clus);
 		if ( er >= EX_OK ) er = buf_flush(v);
+		ofile_follow(v, f);		/* the others' chain is gone with it */
 	}
 	if ( er >= EX_OK ) {
 		er = ofile_add(v, f);
@@ -2983,10 +3213,14 @@ LOCAL ER fat_close( T_FILE *f )
 
 	tk_loc_mtx(v->mtxid, TMO_FEVR);
 	ofile_del(v, f);
-	er = buf_flush(v);
-	/* FSInfo follows the count now and then, not at every close */
-	if ( er >= EX_OK && v->fsi_dirty && now_ms() - v->fsi_ms >= FSI_WRITE_MS ) {
-		er = fsi_write(v);
+	if ( f->mount->gone ) {
+		er = EX_IO;			/* the medium is not there: nothing written */
+	} else {
+		er = buf_flush(v);
+		/* FSInfo follows the count now and then, not at every close */
+		if ( er >= EX_OK && v->fsi_dirty && now_ms() - v->fsi_ms >= FSI_WRITE_MS ) {
+			er = fsi_write(v);
+		}
 	}
 	tk_unl_mtx(v->mtxid);
 
@@ -3228,14 +3462,25 @@ LOCAL INT fat_write( T_FILE *f, CONST void *buf, SZ len )
 	if ( len <= 0 ) {
 		return 0;
 	}
+
+	tk_loc_mtx(v->mtxid, TMO_FEVR);
+
+	/*
+	 * O_APPEND: at the end the file has now, which another open file of
+	 * it may have moved (ofile_follow), found and written under one
+	 * hold of the volume's lock, so that two appending writes do not
+	 * land on one another
+	 */
+	if ( (f->oflags & O_APPEND) != 0 && f->mode == FS_IFREG ) {
+		f->offset = f->size;
+	}
 	if ( f->offset >= FAT_FILE_MAX ) {
+		tk_unl_mtx(v->mtxid);
 		return EX_FBIG;
 	}
 	if ( (UD)len > FAT_FILE_MAX - f->offset ) {
 		len = (SZ)( FAT_FILE_MAX - f->offset );
 	}
-
-	tk_loc_mtx(v->mtxid, TMO_FEVR);
 
 	er = vol_touch(v);
 	if ( er < EX_OK ) goto exit;
@@ -3300,6 +3545,7 @@ LOCAL INT fat_write( T_FILE *f, CONST void *buf, SZ len )
 		if ( er >= EX_OK ) er = e;
 		if ( v->dirty_ms == 0 ) v->dirty_ms = now_ms();	/* the flusher's clock starts */
 	}
+	ofile_follow(v, f);		/* a first cluster taken counts even when nothing was written */
 
     exit:
 	tk_unl_mtx(v->mtxid);
@@ -3340,6 +3586,7 @@ LOCAL ER fat_truncate( T_FILE *f, UD len )
 		f->size = 0;
 		if ( f->offset > 0 ) f->offset = 0;
 		er = fat_update_ent(v, f);
+		ofile_follow(v, f);
 		if ( er >= EX_OK && clus != 0 ) {
 			er = chain_free(v, clus);
 			if ( er >= EX_OK ) er = buf_flush(v);
@@ -3375,6 +3622,7 @@ LOCAL ER fat_truncate( T_FILE *f, UD len )
 		if ( f->offset > len ) f->offset = len;
 		er = fat_update_ent(v, f);
 	}
+	ofile_follow(v, f);		/* the chain may have changed even when the entry was not written */
 
     exit:
 	tk_unl_mtx(v->mtxid);
@@ -3856,6 +4104,9 @@ LOCAL ER fat_rename( T_MOUNT *m, CONST char *from, CONST char *to )
 		if ( v->ofile[i]->dir_sect == ssect && v->ofile[i]->dir_off == soff ) {
 			v->ofile[i]->dir_sect = nsect;
 			v->ofile[i]->dir_off  = noff;
+			if ( v->ofile[i]->mode == FS_IFREG ) {
+				v->ofile[i]->priv = tdir;
+			}
 		}
 	}
 
@@ -3962,7 +4213,7 @@ LOCAL void vols_add( FATVOL *v )
 		if ( fat_flush_tsk > 0 ) {
 			(void)tk_sta_tsk(fat_flush_tsk, 0);
 		} else {
-			tm_printf((UB *)"fatfs: the flusher could not be made (%d)\n", (INT)fat_flush_tsk);
+			DLOG(FS, (UB *)"fatfs: the flusher could not be made (%d)\n", (INT)fat_flush_tsk);
 		}
 	}
 }
@@ -3995,6 +4246,92 @@ LOCAL ER fat_fsync( T_FILE *f )
 	return er;
 }
 
+/*
+ * The name an entry of a directory has now: the entry whose short entry
+ * sits at (sect, off) when sect is not 0, else the directory whose first
+ * cluster is clus. "." and ".." are not looked at.
+ */
+LOCAL ER ent_name_in( FATVOL *v, UD dirclus, UD sect, UINT off, UD clus, UB *name )
+{
+	UD	idx = 0, s;
+	UINT	o;
+	UB	*e;
+	ER	er;
+
+	for (;;) {
+		er = dir_next(v, dirclus, &idx, name, FS_NAME_MAX, &s, &o, NULL);
+		if ( er < EX_OK ) return er;		/* the end: EX_NOENT */
+		e = v->buf + o;
+		if ( e[0] == '.' && ( e[1] == ' ' || ( e[1] == '.' && e[2] == ' ' ) ) ) {
+			continue;
+		}
+		if ( sect != 0 ) {
+			if ( s == sect && o == off ) return EX_OK;
+		} else if ( (e[11] & ATTR_DIRECTORY) != 0 && ent_clus(v, e) == clus ) {
+			return EX_OK;
+		}
+	}
+}
+
+/*
+ * The path that names an open file or directory now. A directory is
+ * named up from its own first cluster: its ".." tells the directory it
+ * lies in, where the entry with its first cluster has its name. A file
+ * has no cluster of its own to be known by (an empty one has none): its
+ * entry is the one at (dir_sect, dir_off) in the directory it was opened
+ * or moved to, kept in priv (fat_open, fat_rename). A rename of any
+ * directory on the way is seen; an entry no longer there is EX_NOENT.
+ */
+LOCAL ER fat_name_of( T_FILE *f, char *path, INT max )
+{
+	FATVOL	*v = (FATVOL *)f->mount->exinf;
+	UB	name[FS_NAME_MAX];
+	UD	c, p, n;
+	INT	pos = max - 1, k, i;
+	ER	er = EX_OK;
+
+	if ( max < 2 ) return EX_NAMETOOLONG;
+	path[pos] = '\0';
+
+	tk_loc_mtx(v->mtxid, TMO_FEVR);
+	if ( f->mode == FS_IFREG ) {
+		c = (UD)f->priv;
+		er = ent_name_in(v, c, f->dir_sect, f->dir_off, 0, name);
+		if ( er < EX_OK ) goto exit;
+		k = str_len(name);
+		if ( pos - k - 1 < 0 ) { er = EX_NAMETOOLONG; goto exit; }
+		pos -= k;
+		knl_memcpy(path + pos, name, (SZ)k);
+		path[--pos] = '/';
+	} else {
+		c = f->ino;
+	}
+	for ( n = 0; c != 0; n++ ) {
+		if ( n > v->nclus ) { er = EX_IO; goto exit; }		/* a loop */
+		er = dir_parent(v, c, &p);
+		if ( er < EX_OK ) goto exit;
+		er = ent_name_in(v, p, 0, 0, c, name);
+		if ( er < EX_OK ) goto exit;
+		k = str_len(name);
+		if ( pos - k - 1 < 0 ) { er = EX_NAMETOOLONG; goto exit; }
+		pos -= k;
+		knl_memcpy(path + pos, name, (SZ)k);
+		path[--pos] = '/';
+		c = p;
+	}
+	if ( pos == max - 1 ) {
+		path[--pos] = '/';			/* the root itself */
+	}
+	for ( i = 0; path[pos + i] != '\0'; i++ ) {
+		path[i] = path[pos + i];
+	}
+	path[i] = '\0';
+
+    exit:
+	tk_unl_mtx(v->mtxid);
+	return er;
+}
+
 EXPORT CONST T_FIMP knl_fimp_fat = {
 	.name     = "fatfs",
 	.mount    = fat_mount,
@@ -4014,4 +4351,5 @@ EXPORT CONST T_FIMP knl_fimp_fat = {
 	.sync     = fat_sync,
 	.utime    = fat_utime,
 	.fsync    = fat_fsync,
+	.name_of  = fat_name_of,
 };

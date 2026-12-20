@@ -38,7 +38,7 @@
  *	for older ones the controller skipped without an event of their own
  *	(an isochronous service interval it missed).
  *
- *	Events are only taken in task context, under ev_sem. The interrupt
+ *	Events are only taken in task context, under ev_mtx. The interrupt
  *	handler acknowledges the controller and wakes whoever is waiting.
  *
  *	TD Size is written as xHCI 1.0 defines it: the packets still to come.
@@ -49,7 +49,9 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/snd.h>
+#include <ts/sysnote.h>
 #include "sysdepend.h"
 #include "usbdev.h"
 
@@ -286,6 +288,15 @@ typedef struct xep {
 	INT	actual;
 	BOOL	is_bulk;
 	INT	soft;		/* transaction errors taken up again since the last success */
+	/*
+	 * A bulk transfer waited for without the manager's lock has a buffer
+	 * of its own endpoint's, made the first time: the controller's one
+	 * is for transfers under the lock.
+	 */
+	DMABUF	bbuf;
+	BOOL	bbuf_ok;
+	volatile ID waiting;	/* the flag its waiter outside the lock sleeps on, told when it is done; 0 none */
+	volatile BOOL busy;	/* a transfer waited for outside the lock is on it: no other is put on it */
 } XEP;
 
 struct xhci;
@@ -387,7 +398,7 @@ typedef struct xhci {
 	XDEV	*slots[MAX_SLOTS + 1];
 	void	*next;		/* the next controller (XHCI *), NULL the last */
 	DMABUF	ctrl_buf, bulk_buf;
-	ID	cmd_sem, xfer_sem, ev_sem, ev_flg;
+	ID	cmd_mtx, xfer_mtx, ev_mtx, ev_flg;
 	PIPECHUNK pipes;	/* the streams: the first chunk, and those added after it */
 	BOOL	running;
 	BOOL	dead;		/* stopped on an error: it may still read memory */
@@ -467,14 +478,25 @@ LOCAL BOOL wait_reg( UBINT base, UINT off, UW mask, UW want, INT ms )
 	return FALSE;
 }
 
-LOCAL void sem_take( ID id )
+/*
+ * The controller's own locks (commands, synchronous transfers, the
+ * event ring): mutexes that pass their waiters' priority on to their
+ * holder, counted as locks of the kernel's layers (knl_klock_hold), as
+ * a task stopped holding one would leave the controller's rings half
+ * written.
+ */
+IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
+
+LOCAL void hc_lock( ID id )
 {
-	tk_wai_sem(id, 1, TMO_FEVR);
+	tk_loc_mtx(id, TMO_FEVR);
+	knl_klock_hold(1);
 }
 
-LOCAL void sem_give( ID id )
+LOCAL void hc_unlock( ID id )
 {
-	tk_sig_sem(id, 1);
+	knl_klock_hold(-1);
+	tk_unl_mtx(id);
 }
 
 /* ---------------------------------------------------------------- rings */
@@ -680,12 +702,15 @@ LOCAL void sync_event( XEP *e, INT idx, UW st )
 		e->cc = cc;
 		e->done = TRUE;
 	}
+	if ( e->done && e->waiting > 0 ) {
+		tk_set_flg(e->waiting, 1);
+	}
 }
 
 /* ---------------------------------------------------------------- port records */
 
 /*
- * The bits of a PORTSC that bear on a connection, for the console: the
+ * The bits of a PORTSC that bear on a connection, for the log: the
  * state bits that are set (PP when it is clear), then the change bits
  * that are set.
  */
@@ -735,7 +760,7 @@ LOCAL void port_seen_set( XHCI *x, INT p, UW v )
  * A Port Status Change Event: the port as it is now, said when it
  * differs from what the previous event found, at most PORT_EV_SAY_MAX
  * times in PORT_EV_WIN_MS for a port, so a port that keeps changing
- * does not fill the console.
+ * does not fill the log (DLOG USB).
  */
 LOCAL void port_event_say( XHCI *x, INT p )
 {
@@ -752,12 +777,12 @@ LOCAL void port_event_say( XHCI *x, INT p )
 			x->port_ev_said[p] = 0;
 		}
 		if ( x->port_ev_said[p] < PORT_EV_SAY_MAX ) {
-			USB_LOG("usb: %d-%d port event (USB%d): PORTSC %08x link %s" PS_FL_FMT
+			DLOG(USB, (UB *)"usb: %d-%d port event (USB%d): PORTSC %08x link %s" PS_FL_FMT
 				", was %08x at %u ms, now %u ms\n", x->hc.index, p,
 				(INT)x->port_major[p], v, pls_name(v), PS_FL(v),
 				x->port_ev[p], x->port_ev_ms[p], now);
 		} else if ( x->port_ev_said[p] == PORT_EV_SAY_MAX ) {
-			USB_LOG("usb: %d-%d port events: the rest of %d s not said\n",
+			DLOG(USB, (UB *)"usb: %d-%d port events: the rest of %d s not said\n",
 				x->hc.index, p, PORT_EV_WIN_MS / 1000);
 		}
 		if ( x->port_ev_said[p] <= PORT_EV_SAY_MAX ) {
@@ -778,7 +803,7 @@ LOCAL void events_service( XHCI *x )
 	PIPECHUNK	*pc;
 	INT	i;
 
-	sem_take(x->ev_sem);
+	hc_lock(x->ev_mtx);
 	for (;;) {
 		TRB	*t = &x->ev_seg[x->ev_seg_idx][x->ev_idx];
 		UW	p0, p1, st, ctl, type;
@@ -846,7 +871,7 @@ LOCAL void events_service( XHCI *x )
 			tk_set_flg(x->hc.flgid, USBF_RESCAN);
 			break;
 		case T_EV_HC:
-			USB_LOG("usb: xhci%d: controller event, code %d\n",
+			DLOG(USB, (UB *)"usb: xhci%d: controller event, code %d\n",
 				x->hc.index, (INT)(st >> 24));
 			break;
 		default:
@@ -863,7 +888,7 @@ LOCAL void events_service( XHCI *x )
 			doorbell(x, s->xd->slot, (UW)s->xe->dci);
 		}
 	}
-	sem_give(x->ev_sem);
+	hc_unlock(x->ev_mtx);
 }
 
 /*
@@ -937,8 +962,11 @@ LOCAL void cmd_abort( XHCI *x )
 	/* only the abort bit counts while the ring runs */
 	wr64(x->op, OP_CRCR, CRCR_CA);
 	if ( !wait_reg(x->op, OP_CRCR, CRCR_CRR, 0, 100) ) {
-		USB_LOG("usb: xhci%d: the command ring did not stop, controller given up\n",
+		DLOG(USB, (UB *)"usb: xhci%d: the command ring did not stop, controller given up\n",
 			x->hc.index);
+		knl_sys_note(SN_ERROR, "usb.controller", NULL, NULL, "ＵＳＢのコントローラが止まりました",
+			     "ＵＳＢのコントローラにエラーが起きたため、そこにつないだ機器を使えません。\n"
+			     "コンピュータを再起動してください。");
 		wr32(x->op, OP_USBCMD, rd32(x->op, OP_USBCMD) & ~CMD_INTE);
 		x->running = FALSE;
 		x->dead = TRUE;
@@ -966,19 +994,19 @@ LOCAL INT x_cmd( XHCI *x, UD p, UW ctl, INT *p_slot )
 	if ( !x->running ) {
 		return -1;
 	}
-	sem_take(x->cmd_sem);
+	hc_lock(x->cmd_mtx);
 	x->cmd_done = FALSE;
 	x->cmd_bus = ring_bus_of(&x->cmd, x->cmd.enq);
 	x->cmd_wait = TRUE;
 	ring_put(&x->cmd, p, 0, ctl, NULL, FALSE, NULL);
 	doorbell(x, 0, 0);
 	if ( !wait_for(x, &x->cmd_done, CMD_TMO) ) {
-		USB_LOG("usb: xhci%d: command %d timed out (sts %08x)\n", x->hc.index,
+		DLOG(USB, (UB *)"usb: xhci%d: command %d timed out (sts %08x)\n", x->hc.index,
 			(INT)TRB_GETTYPE(ctl), rd32(x->op, OP_USBSTS));
 		knl_usb_stat.cmd_timeouts++;
 		x->cmd_wait = FALSE;
 		cmd_abort(x);
-		sem_give(x->cmd_sem);
+		hc_unlock(x->cmd_mtx);
 		return -1;
 	}
 	x->cmd_wait = FALSE;
@@ -986,7 +1014,7 @@ LOCAL INT x_cmd( XHCI *x, UD p, UW ctl, INT *p_slot )
 	if ( p_slot != NULL ) {
 		*p_slot = x->cmd_slot;
 	}
-	sem_give(x->cmd_sem);
+	hc_unlock(x->cmd_mtx);
 
 	return cc;
 }
@@ -1140,6 +1168,9 @@ LOCAL void xep_free( XEP *e )
 		return;
 	}
 	ring_free(&e->ring);
+	if ( e->bbuf_ok ) {
+		knl_dmabuf_free(&e->bbuf);
+	}
 	Kfree(e);
 }
 
@@ -1155,7 +1186,7 @@ LOCAL void xep_release( XEP *e, BOOL stopped )
 		return;
 	}
 	if ( !stopped ) {
-		USB_LOG("usb: endpoint %d not stopped: its ring is kept\n", e->dci);
+		DLOG(USB, (UB *)"usb: endpoint %d not stopped: its ring is kept\n", e->dci);
 		return;
 	}
 	xep_free(e);
@@ -1172,7 +1203,7 @@ LOCAL ER xhci_dev_init( USBHC *hc, USBDEV *dev )
 
 	cc = x_cmd(x, 0, TRB_TYPE(T_ENABLE_SLOT), &slot);
 	if ( cc != CC_SUCCESS || slot < 1 || slot > MAX_SLOTS ) {
-		USB_LOG("usb: xhci%d: Enable Slot failed (cc %d slot %d)\n",
+		DLOG(USB, (UB *)"usb: xhci%d: Enable Slot failed (cc %d slot %d)\n",
 			hc->index, cc, slot);
 		if ( cc == CC_SUCCESS && slot > 0 ) {
 			x_cmd(x, 0, TRB_TYPE(T_DISABLE_SLOT) | TRB_SLOT(slot), NULL);
@@ -1218,7 +1249,7 @@ LOCAL ER xhci_dev_init( USBHC *hc, USBDEV *dev )
 	USB_MB();
 	cc = x_cmd(x, d->in_bus, TRB_TYPE(T_ADDRESS_DEV) | TRB_SLOT(slot), NULL);
 	if ( cc != CC_SUCCESS ) {
-		USB_LOG("usb: xhci%d: Address Device slot %d failed (cc %d)\n",
+		DLOG(USB, (UB *)"usb: xhci%d: Address Device slot %d failed (cc %d)\n",
 			hc->index, slot, cc);
 		xhci_dev_free(hc, dev);
 		return E_IO;
@@ -1351,7 +1382,7 @@ LOCAL XEP *ep_get( XDEV *d, CONST USBEP *ep, INT npg, ER *p_er )
 		 * out, and the controller would then read the ring: it goes
 		 * back only when the endpoint is confirmed dropped.
 		 */
-		USB_LOG("usb: slot %d: endpoint %02x not configured\n",
+		DLOG(USB, (UB *)"usb: slot %d: endpoint %02x not configured\n",
 			d->slot, (INT)ep->addr);
 		xep_release(e, ep_drop(d, dci));
 		*p_er = er;
@@ -1397,7 +1428,7 @@ LOCAL void xhci_dev_free( USBHC *hc, USBDEV *dev )
 		knl_usb_page_free(d->in);
 		Kfree(d);
 	} else {
-		USB_LOG("usb: slot %d not disabled: its contexts are kept\n", d->slot);
+		DLOG(USB, (UB *)"usb: slot %d not disabled: its contexts are kept\n", d->slot);
 	}
 	dev->hcpriv = NULL;
 }
@@ -1423,7 +1454,7 @@ LOCAL BOOL ep_recover( XDEV *d, XEP *e, BOOL halted )
 	cc = x_cmd(x, ring_bus_of(&e->ring, e->ring.enq) | e->ring.pcs,
 		   TRB_TYPE(T_SET_DEQ) | TRB_EP(e->dci) | TRB_SLOT(d->slot), NULL);
 	if ( cc != CC_SUCCESS ) {
-		USB_LOG("usb: slot %d endpoint %d: dequeue pointer not set (cc %d)\n",
+		DLOG(USB, (UB *)"usb: slot %d endpoint %d: dequeue pointer not set (cc %d)\n",
 			d->slot, e->dci, cc);
 		return FALSE;
 	}
@@ -1459,7 +1490,7 @@ LOCAL BOOL soft_retry( XDEV *d, XEP *e )
 		e->done = TRUE;
 		return FALSE;
 	}
-	USB_LOG("usb: slot %d endpoint %02x: transaction error, the transfer taken up again (%d)\n",
+	DLOG(USB, (UB *)"usb: slot %d endpoint %02x: transaction error, the transfer taken up again (%d)\n",
 		d->slot, (INT)e->ep.addr, e->soft);
 	doorbell(d->x, d->slot, (UW)e->dci);
 
@@ -1524,6 +1555,86 @@ LOCAL ER cc_to_er( INT cc )
 	}
 }
 
+/*
+ * A transfer waited for without the manager's lock (xfer_away): until
+ * it is done, the device is to be let go (dev->leaving), or tmo passes.
+ * Events are taken here only when the lock is free at once, so that the
+ * streams' handlers run under it as they expect; otherwise the holder
+ * takes them, as every wait under the lock does, or the manager on the
+ * interrupt. sync_event tells the flag when it is done; the wait is in
+ * slices all the same, for a controller without an interrupt.
+ */
+#define AWAY_SLICE	10		/* ms */
+
+LOCAL BOOL away_wait( XHCI *x, USBDEV *dev, XEP *e, TMO tmo )
+{
+	UW	start = knl_usb_ms();
+	UINT	ptn;
+
+	for (;;) {
+		if ( e->done ) {
+			return TRUE;
+		}
+		if ( knl_usb_trylock() ) {
+			events_service(x);
+			knl_usb_unlock();
+			if ( e->done ) {
+				return TRUE;
+			}
+		}
+		if ( dev->leaving || (INT)(knl_usb_ms() - start) > tmo ) {
+			return FALSE;
+		}
+		tk_wai_flg(x->ev_flg, 1, TWF_ORW | TWF_CLR, &ptn, ( x->hc.intno != 0 ) ? AWAY_SLICE : 1);
+	}
+}
+
+/*
+ * The transfer put on e waited for outside the lock, from a task other
+ * than the manager's that holds the lock and the controller's transfer
+ * lock: both let go meanwhile and taken again before it returns. The
+ * device is not let go nor reset while it is under way (dev->xfers,
+ * knl_usb_dev_quiet), and no other transfer is put on e (e->busy).
+ */
+LOCAL BOOL xfer_away( XHCI *x, USBDEV *dev, XEP *e, TMO tmo )
+{
+	BOOL	done;
+
+	dev->xfers++;
+	e->busy = TRUE;
+	e->waiting = x->ev_flg;
+	hc_unlock(x->xfer_mtx);
+	knl_usb_unlock();
+	done = away_wait(x, dev, e, tmo);
+	knl_usb_lock();
+	hc_lock(x->xfer_mtx);
+	e->waiting = 0;
+	e->busy = FALSE;
+	dev->xfers--;
+	return done;
+}
+
+/* The endpoint's own buffer for a transfer waited for outside the lock, made the first time */
+LOCAL ER ep_bbuf( XEP *e, SZ size )
+{
+	ER	er;
+
+	if ( !e->bbuf_ok ) {
+		er = knl_dmabuf_alloc(&e->bbuf, size);
+		if ( er < E_OK ) {
+			return er;
+		}
+		e->bbuf_ok = TRUE;
+	}
+	return E_OK;
+}
+
+/*
+ * A control transfer, waited for under the manager's lock (wait_for).
+ * Every caller holds the lock, and the class drivers keep their own
+ * state under it across a request (an interface's setting, the stream
+ * it starts), so the lock is not let go while it is waited for.
+ */
 LOCAL ER xhci_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data,
 		       INT *actual, TMO tmo )
 {
@@ -1538,18 +1649,21 @@ LOCAL ER xhci_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data,
 	UD	req;
 	ER	er;
 
+	BOOL	done;
+	DMABUF	*buf = &x->ctrl_buf;
+
 	if ( actual != NULL ) {
 		*actual = 0;
-	}
-	if ( d == NULL || (e = d->ep[1]) == NULL || !x->running ) {
-		return E_NOEXS;
 	}
 	if ( len > CTRL_BUF_BYTES ) {
 		return E_PAR;
 	}
-	sem_take(x->xfer_sem);
+	if ( d == NULL || (e = d->ep[1]) == NULL || !x->running ) {
+		return E_NOEXS;
+	}
+	hc_lock(x->xfer_mtx);
 	if ( !in && len > 0 ) {
-		knl_dmabuf_write(&x->ctrl_buf, 0, data, len);
+		knl_dmabuf_write(buf, 0, data, len);
 	}
 
 	r = &e->ring;
@@ -1566,7 +1680,7 @@ LOCAL ER xhci_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data,
 	first = ring_put(r, req, 8, TRB_TYPE(T_SETUP) | TRB_IDT | (trt << 16),
 			 &inf, TRUE, &cyc);
 	if ( len > 0 ) {
-		queue_data(r, &x->ctrl_buf, len, dev->mps0, T_DATA,
+		queue_data(r, buf, len, dev->mps0, T_DATA,
 			   in ? TRB_DIR_IN : 0, e->gen, TI_DATA, 0, FALSE, NULL);
 	}
 	/* the handshake goes the other way from the data */
@@ -1576,12 +1690,13 @@ LOCAL ER xhci_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data,
 	ring_release(r, first, cyc);
 	doorbell(x, d->slot, 1);
 
-	if ( !wait_for(x, &e->done, tmo) ) {
-		USB_LOG("usb: control %02x %02x slot %d timed out\n",
-			setup[0], setup[1], d->slot);
+	done = wait_for(x, &e->done, tmo);
+	if ( !done ) {
+		DLOG(USB, (UB *)"usb: control %02x %02x slot %d %s\n", setup[0], setup[1], d->slot,
+			  dev->leaving ? "stopped: the device goes" : "timed out");
 		e->gen++;
 		ep_recover(d, e, FALSE);
-		er = E_TMOUT;
+		er = dev->leaving ? E_IO : E_TMOUT;
 	} else if ( e->cc != CC_SUCCESS ) {
 		e->gen++;
 		ep_recover(d, e, TRUE);
@@ -1589,49 +1704,86 @@ LOCAL ER xhci_control( USBHC *hc, USBDEV *dev, CONST UB *setup, UB *data,
 	} else {
 		er = E_OK;
 		if ( in && len > 0 && data != NULL ) {
-			knl_dmabuf_read(&x->ctrl_buf, 0, data, e->actual);
+			knl_dmabuf_read(buf, 0, data, e->actual);
 		}
 		if ( actual != NULL ) {
 			*actual = ( len > 0 ) ? e->actual : 0;
 		}
 	}
-	sem_give(x->xfer_sem);
+	hc_unlock(x->xfer_mtx);
 
 	return er;
 }
 
+/*
+ * One bulk transfer. The manager's task waits for it under the lock
+ * (wait_for), the controller's buffer carrying the data, and so does a
+ * task that holds the lock, whose driver keeps its state under it
+ * across the transfer. A task that asks without the lock -- a disk's
+ * request, which may take a device tens of seconds -- takes the lock to
+ * put it on the ring and to take its end, and waits for it outside the
+ * lock (xfer_away) with the endpoint's own buffer.
+ */
 LOCAL ER xhci_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len,
 		    INT *actual, TMO tmo )
 {
 	XHCI	*x = (XHCI *)hc;
-	XDEV	*d = (XDEV *)dev->hcpriv;
+	XDEV	*d;
 	XEP	*e;
 	XRING	*r;
-	BOOL	in = ( (ep->addr & 0x80) != 0 ), done;
+	DMABUF	*buf;
+	BOOL	in = ( (ep->addr & 0x80) != 0 ), done, unlocked = !knl_usb_held();
+	BOOL	away = ( unlocked && !knl_usb_is_manager() );
 	UW	t0;
 	ER	er;
 
 	if ( actual != NULL ) {
 		*actual = 0;
 	}
-	if ( d == NULL || !x->running ) {
-		return E_NOEXS;
-	}
 	if ( len < 0 || len > BULK_BUF_BYTES ) {
 		return E_PAR;
 	}
-	sem_take(x->xfer_sem);
-	e = ep_get(d, ep, 1, &er);
-	if ( e == NULL ) {
-		sem_give(x->xfer_sem);
-		return er;
+	if ( unlocked ) {
+		knl_usb_lock();
+		if ( dev->leaving || dev->resetting > 0 ) {
+			knl_usb_unlock();
+			return E_IO;
+		}
+	}
+	for (;;) {
+		d = (XDEV *)dev->hcpriv;
+		if ( d == NULL || !x->running ) {
+			er = E_NOEXS;
+			goto out;
+		}
+		hc_lock(x->xfer_mtx);
+		e = ep_get(d, ep, 1, &er);
+		if ( e == NULL ) {
+			hc_unlock(x->xfer_mtx);
+			goto out;
+		}
+		if ( !e->busy ) {
+			break;
+		}
+		hc_unlock(x->xfer_mtx);
+		knl_usb_wait(1);		/* another's transfer on it, waited for outside the lock */
 	}
 	if ( e->pipe != NULL ) {
-		sem_give(x->xfer_sem);
-		return E_BUSY;			/* the endpoint carries a stream */
+		hc_unlock(x->xfer_mtx);
+		er = E_BUSY;			/* the endpoint carries a stream */
+		goto out;
+	}
+	buf = &x->bulk_buf;
+	if ( away ) {
+		er = ep_bbuf(e, BULK_BUF_BYTES);
+		if ( er < E_OK ) {
+			hc_unlock(x->xfer_mtx);
+			goto out;
+		}
+		buf = &e->bbuf;
 	}
 	if ( !in && len > 0 ) {
-		knl_dmabuf_write(&x->bulk_buf, 0, data, len);
+		knl_dmabuf_write(buf, 0, data, len);
 	}
 	r = &e->ring;
 	e->gen++;
@@ -1643,12 +1795,12 @@ LOCAL ER xhci_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len,
 		TRBINFO	inf;
 
 		inf.td = TI_DATA; inf.gen = e->gen; inf.off = 0; inf.len = 0; inf.last = TRUE;
-		ring_put(r, x->bulk_buf.bus[0], 0, TRB_TYPE(T_NORMAL) | TRB_IOC, &inf,
+		ring_put(r, buf->bus[0], 0, TRB_TYPE(T_NORMAL) | TRB_IOC, &inf,
 			 FALSE, NULL);
 	} else {
 		/* the first entry is handed over once the whole TD is written */
 		UW	cyc = 0;
-		INT	first = queue_data(r, &x->bulk_buf, len, ep->size, T_NORMAL, 0,
+		INT	first = queue_data(r, buf, len, ep->size, T_NORMAL, 0,
 					   e->gen, TI_DATA, TRB_IOC, TRUE, &cyc);
 
 		ring_release(r, first, cyc);
@@ -1656,16 +1808,23 @@ LOCAL ER xhci_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len,
 	doorbell(x, d->slot, (UW)e->dci);
 
 	t0 = knl_usb_ms();
-	while ( ( done = wait_for(x, &e->done, tmo - (TMO)(INT)( knl_usb_ms() - t0 )) )
-	     && e->cc == CC_TRANSACTION && soft_retry(d, e) ) ;
+	for (;;) {
+		TMO	left = tmo - (TMO)(INT)( knl_usb_ms() - t0 );
+
+		done = away ? xfer_away(x, dev, e, left) : wait_for(x, &e->done, left);
+		if ( !( done && e->cc == CC_TRANSACTION && soft_retry(d, e) ) ) {
+			break;
+		}
+	}
 	if ( !done ) {
-		USB_LOG("usb: bulk %02x of %d bytes timed out\n", (INT)ep->addr, len);
+		DLOG(USB, (UB *)"usb: bulk %02x of %d bytes %s\n", (INT)ep->addr, len,
+			  dev->leaving ? "stopped: the device goes" : "timed out");
 		e->gen++;
 		ep_recover(d, e, FALSE);
-		er = E_TMOUT;
+		er = dev->leaving ? E_IO : E_TMOUT;
 	} else if ( e->cc != CC_SUCCESS ) {
 		if ( e->cc != CC_STALL ) {
-			USB_LOG("usb: slot %d endpoint %02x: bulk of %d bytes ended with completion code %d"
+			DLOG(USB, (UB *)"usb: slot %d endpoint %02x: bulk of %d bytes ended with completion code %d"
 				" (taken up again %d times)\n", d->slot, (INT)ep->addr, len, e->cc, e->soft);
 		}
 		e->soft = 0;
@@ -1676,14 +1835,17 @@ LOCAL ER xhci_bulk( USBHC *hc, USBDEV *dev, CONST USBEP *ep, UB *data, INT len,
 		e->soft = 0;
 		er = E_OK;
 		if ( in && e->actual > 0 && data != NULL ) {
-			knl_dmabuf_read(&x->bulk_buf, 0, data, e->actual);
+			knl_dmabuf_read(buf, 0, data, e->actual);
 		}
 		if ( actual != NULL ) {
 			*actual = e->actual;
 		}
 	}
-	sem_give(x->xfer_sem);
-
+	hc_unlock(x->xfer_mtx);
+    out:
+	if ( unlocked ) {
+		knl_usb_unlock();
+	}
 	return er;
 }
 
@@ -1773,7 +1935,7 @@ LOCAL ER xhci_port_warm_reset( USBHC *hc, INT port )
 		return E_NOSPT;
 	}
 	v = rd32(x->op, OP_PORTSC(port));
-	USB_LOG("usb: xhci%d port %d link state %d: warm reset\n", hc->index, port, (INT)PS_PLS(v));
+	DLOG(USB, (UB *)"usb: xhci%d port %d link state %d: warm reset\n", hc->index, port, (INT)PS_PLS(v));
 	wr32(x->op, OP_PORTSC(port), (v & PS_NEUTRAL) | PS_WPR);
 	for ( i = 0; i < 50; i++ ) {
 		knl_usb_wait(10);
@@ -1862,7 +2024,7 @@ LOCAL ER xhci_port_reset( USBHC *hc, INT port, INT *speed )
 		v = rd32(x->op, OP_PORTSC(port));
 	}
 	if ( (v & PS_PED) == 0 ) {
-		USB_LOG("usb: xhci%d port %d not enabled after reset (%08x)\n",
+		DLOG(USB, (UB *)"usb: xhci%d port %d not enabled after reset (%08x)\n",
 			hc->index, port, v);
 		return E_IO;
 	}
@@ -2231,10 +2393,10 @@ LOCAL ER open_stream( USBHC *hc, USBDEV *dev, CONST USBEP *ep, INT xfer,
 		return E_PAR;
 	}
 
-	sem_take(x->xfer_sem);
+	hc_lock(x->xfer_mtx);
 	dci = (ep->addr & 15) * 2 + ( is_out ? 0 : 1 );
 	if ( d->ep[dci] != NULL && d->ep[dci]->pipe != NULL ) {
-		sem_give(x->xfer_sem);
+		hc_unlock(x->xfer_mtx);
 		return E_BUSY;			/* the endpoint carries a stream */
 	}
 	if ( d->ep[dci] != NULL ) {
@@ -2246,7 +2408,7 @@ LOCAL ER open_stream( USBHC *hc, USBDEV *dev, CONST USBEP *ep, INT xfer,
 	}
 	s->xe = ep_get(d, ep, s->iso ? RING_MAXPG : 1, &er);
 	if ( s->xe == NULL ) {
-		sem_give(x->xfer_sem);
+		hc_unlock(x->xfer_mtx);
 		return er;
 	}
 	er = pipe_buffers(s);
@@ -2256,19 +2418,19 @@ LOCAL ER open_stream( USBHC *hc, USBDEV *dev, CONST USBEP *ep, INT xfer,
 		pipe_free(s, FALSE);		/* no TD was armed yet */
 		xep_release(s->xe, stopped);
 		s->xe = NULL;
-		sem_give(x->xfer_sem);
+		hc_unlock(x->xfer_mtx);
 		return er;
 	}
-	sem_take(x->ev_sem);
+	hc_lock(x->ev_mtx);
 	s->open = TRUE;
 	s->xe->pipe = s;
 	for ( i = 0; i < s->ntd; i++ ) {
 		pipe_arm(s, i);
 	}
 	s->ring = FALSE;
-	sem_give(x->ev_sem);
+	hc_unlock(x->ev_mtx);
 	doorbell(x, d->slot, (UW)s->xe->dci);
-	sem_give(x->xfer_sem);
+	hc_unlock(x->xfer_mtx);
 	*out = s;
 
 	return E_OK;
@@ -2300,10 +2462,10 @@ LOCAL void xhci_stream_close( USBHC *hc, USBPIPE *s )
 	d = s->xd;
 	e = s->xe;
 	dci = e->dci;
-	sem_take(x->xfer_sem);
-	sem_take(x->ev_sem);
+	hc_lock(x->xfer_mtx);
+	hc_lock(x->ev_mtx);
 	s->open = FALSE;
-	sem_give(x->ev_sem);
+	hc_unlock(x->ev_mtx);
 	if ( x->running ) {
 		/*
 		 * Stop Endpoint is refused for an endpoint that halted or
@@ -2320,7 +2482,7 @@ LOCAL void xhci_stream_close( USBHC *hc, USBPIPE *s )
 	xep_release(e, stopped);
 	pipe_free(s, !stopped);
 	s->xe = NULL;
-	sem_give(x->xfer_sem);
+	hc_unlock(x->xfer_mtx);
 }
 
 /*
@@ -2352,8 +2514,11 @@ LOCAL void xhci_poll( USBHC *hc )
 	sts = rd32(x->op, OP_USBSTS);
 	if ( (sts & (STS_HCE | STS_HSE)) != 0 ) {
 		/* every command and transfer from here on would time out */
-		USB_LOG("usb: xhci%d: controller error, sts %08x; given up\n",
+		DLOG(USB, (UB *)"usb: xhci%d: controller error, sts %08x; given up\n",
 			hc->index, sts);
+		knl_sys_note(SN_ERROR, "usb.controller", NULL, NULL, "ＵＳＢのコントローラが止まりました",
+			     "ＵＳＢのコントローラにエラーが起きたため、そこにつないだ機器を使えません。\n"
+			     "コンピュータを再起動してください。");
 		wr32(x->rt, RT_IMAN, IMAN_IP);
 		wr32(x->op, OP_USBCMD, rd32(x->op, OP_USBCMD) & ~(CMD_RS | CMD_INTE));
 		x->dead = !wait_reg(x->op, OP_USBSTS, STS_HCH, STS_HCH, 20);
@@ -2375,7 +2540,7 @@ LOCAL void xhci_poll( USBHC *hc )
 		if ( !s->open || !s->out ) {
 			continue;
 		}
-		sem_take(x->ev_sem);
+		hc_lock(x->ev_mtx);
 		for ( k = 0; k < s->ntd; k++ ) {
 			if ( !s->td[k].pending ) {
 				pipe_arm(s, k);
@@ -2386,7 +2551,7 @@ LOCAL void xhci_poll( USBHC *hc )
 		}
 		ring = s->ring;
 		s->ring = FALSE;
-		sem_give(x->ev_sem);
+		hc_unlock(x->ev_mtx);
 		if ( ring ) {
 			doorbell(x, s->xd->slot, (UW)s->xe->dci);
 		}
@@ -2403,49 +2568,49 @@ LOCAL void xhci_poll( USBHC *hc )
 		/* a device that stalls again at once is left alone */
 		if ( ++s->halts > STALL_MAX ) {
 			if ( s->halts == STALL_MAX + 1 ) {
-				USB_LOG("usb: stream %02x keeps stalling, given up\n",
+				DLOG(USB, (UB *)"usb: stream %02x keeps stalling, given up\n",
 					(INT)s->ep.addr);
 			}
 			s->halted = FALSE;
 			continue;
 		}
-		sem_take(x->xfer_sem);
+		hc_lock(x->xfer_mtx);
 		ok = ep_recover(s->xd, s->xe, TRUE);
 		if ( ok ) {
 			/*
 			 * Where the endpoint reads moved past every TD armed,
 			 * so their events are stale from here on.
 			 */
-			sem_take(x->ev_sem);
+			hc_lock(x->ev_mtx);
 			s->o_head = s->o_count = 0;
 			for ( k = 0; k < s->ntd; k++ ) {
 				s->td[k].pending = FALSE;
 				s->td[k].gen++;
 			}
-			sem_give(x->ev_sem);
+			hc_unlock(x->ev_mtx);
 		}
-		sem_give(x->xfer_sem);
+		hc_unlock(x->xfer_mtx);
 		if ( !ok ) {
 			s->halted = FALSE;
 			continue;
 		}
 		/* the device keeps its own halt until it is cleared */
 		knl_usb_clear_halt(s->xd->dev, s->ep.addr);
-		sem_take(x->xfer_sem);
-		sem_take(x->ev_sem);
+		hc_lock(x->xfer_mtx);
+		hc_lock(x->ev_mtx);
 		s->halted = FALSE;
 		if ( !x->running || !s->open ) {
-			sem_give(x->ev_sem);
-			sem_give(x->xfer_sem);
+			hc_unlock(x->ev_mtx);
+			hc_unlock(x->xfer_mtx);
 			continue;
 		}
 		for ( k = 0; k < s->ntd; k++ ) {
 			pipe_arm(s, k);
 		}
 		s->ring = FALSE;
-		sem_give(x->ev_sem);
+		hc_unlock(x->ev_mtx);
 		doorbell(x, s->xd->slot, (UW)s->xe->dci);
-		sem_give(x->xfer_sem);
+		hc_unlock(x->xfer_mtx);
 	}
 }
 
@@ -2566,7 +2731,7 @@ LOCAL BOOL xhci_quiet( UBINT regs, UD size, UD mmio, BOOL say )
 		}
 		wr32(c, 4, (rd32(c, 4) & LEGCTL_RSVDP) | LEGCTL_SMI_STS);
 		if ( say ) {
-			USB_LOG("usb: xhci handoff: USBLEGSUP %08x -> %08x%s, USBLEGCTLSTS %08x -> %08x\n",
+			DLOG(USB, (UB *)"usb: xhci handoff: USBLEGSUP %08x -> %08x%s, USBLEGCTLSTS %08x -> %08x\n",
 				leg, rd32(c, 0), freed ? "" : " (the firmware never let go: taken)",
 				ctl, rd32(c, 4));
 		}
@@ -2598,7 +2763,7 @@ LOCAL BOOL xhci_quiet( UBINT regs, UD size, UD mmio, BOOL say )
 		wr32(rt, RT_IMAN, IMAN_IP);		/* the pending bit cleared, the enable off */
 	}
 	if ( say ) {
-		USB_LOG("usb: xhci at %lx quieted before its interrupt is set: as found USBCMD %08x USBSTS %08x"
+		DLOG(USB, (UB *)"usb: xhci at %lx quieted before its interrupt is set: as found USBCMD %08x USBSTS %08x"
 			" IMAN %08x%s; now USBCMD %08x USBSTS %08x IMAN %08x%s\n", mmio, cmd, sts, iman,
 			( (cmd & CMD_RS) != 0 && (cmd & CMD_INTE) != 0 && (iman & IMAN_IE) != 0 )
 			? " (left running with its interrupt on)" : "",
@@ -2617,7 +2782,7 @@ LOCAL BOOL xhci_quiet( UBINT regs, UD size, UD mmio, BOOL say )
 EXPORT ER knl_xhci_quiesce( UBINT regs, UD size, UD mmio )
 {
 	if ( !regs_inside(regs, size) ) {
-		USB_LOG("usb: xhci at %08x: registers outside its window\n", (UW)mmio);
+		DLOG(USB, (UB *)"usb: xhci at %08x: registers outside its window\n", (UW)mmio);
 		return E_NOSPT;
 	}
 	return xhci_quiet(regs, size, mmio, TRUE) ? E_OK : E_IO;
@@ -2650,9 +2815,9 @@ LOCAL void xhci_free( XHCI *x )
 {
 	INT	i;
 
-	if ( x->cmd_sem > 0 ) tk_del_sem(x->cmd_sem);
-	if ( x->xfer_sem > 0 ) tk_del_sem(x->xfer_sem);
-	if ( x->ev_sem > 0 ) tk_del_sem(x->ev_sem);
+	if ( x->cmd_mtx > 0 ) tk_del_mtx(x->cmd_mtx);
+	if ( x->xfer_mtx > 0 ) tk_del_mtx(x->xfer_mtx);
+	if ( x->ev_mtx > 0 ) tk_del_mtx(x->ev_mtx);
 	if ( x->ev_flg > 0 ) tk_del_flg(x->ev_flg);
 	ring_free(&x->cmd);
 	for ( i = 0; i < EV_SEGS; i++ ) {
@@ -2703,10 +2868,10 @@ LOCAL ER xhci_ep_reset( USBHC *hc, USBDEV *dev, UB addr )
 	if ( d == NULL || !x->running ) {
 		return E_NOEXS;
 	}
-	sem_take(x->xfer_sem);
+	hc_lock(x->xfer_mtx);
 	e = d->ep[dci];
 	if ( e == NULL || e->pipe != NULL ) {
-		sem_give(x->xfer_sem);
+		hc_unlock(x->xfer_mtx);
 		return E_OK;
 	}
 	(void)x_cmd(x, 0, TRB_TYPE(T_STOP_EP) | TRB_EP(e->dci) | TRB_SLOT(d->slot), NULL);
@@ -2721,9 +2886,9 @@ LOCAL ER xhci_ep_reset( USBHC *hc, USBDEV *dev, UB addr )
 	c[3] = (UW)( b >> 32 );
 	USB_MB();
 	cc = x_cmd(x, d->in_bus, TRB_TYPE(T_CONFIG_EP) | TRB_SLOT(d->slot), NULL);
-	sem_give(x->xfer_sem);
+	hc_unlock(x->xfer_mtx);
 	if ( cc != CC_SUCCESS ) {
-		USB_LOG("usb: slot %d endpoint %d: not started over (cc %d)\n", d->slot, dci, cc);
+		DLOG(USB, (UB *)"usb: slot %d endpoint %d: not started over (cc %d)\n", d->slot, dci, cc);
 		return E_IO;
 	}
 	return E_OK;
@@ -2756,7 +2921,7 @@ LOCAL ER xhci_pm_suspend( USBHC *hc )
 	xpm_cmd = rd32(x->op, OP_USBCMD);
 	wr32(x->op, OP_USBCMD, xpm_cmd & ~(CMD_RS | CMD_INTE));
 	if ( !wait_reg(x->op, OP_USBSTS, STS_HCH, STS_HCH, 100) ) {
-		tm_printf((UB *)"usb: xhci %d did not halt for the sleep\n", hc->index);
+		DLOG(USB, (UB *)"usb: xhci %d did not halt for the sleep\n", hc->index);
 	}
 	if ( x->hc.intno != 0 ) DisableInt(x->hc.intno);
 	xpm_config = rd32(x->op, OP_CONFIG);
@@ -2766,7 +2931,7 @@ LOCAL ER xhci_pm_suspend( USBHC *hc )
 	xpm_erdp = (UD)rd32(x->rt, RT_ERDP) | ( (UD)rd32(x->rt, RT_ERDP + 4) << 32 );
 	wr32(x->op, OP_USBCMD, ( xpm_cmd & ~(CMD_RS | CMD_INTE) ) | CMD_CSS);
 	if ( !wait_reg(x->op, OP_USBSTS, STS_SSS, 0, 1000) ) {
-		tm_printf((UB *)"usb: xhci %d: the state was not saved (USBSTS %08x)\n", hc->index,
+		DLOG(USB, (UB *)"usb: xhci %d: the state was not saved (USBSTS %08x)\n", hc->index,
 			  rd32(x->op, OP_USBSTS));
 	}
 	return E_OK;
@@ -2840,11 +3005,11 @@ LOCAL void xhci_ports_wake( XHCI *x )
 			wr32(x->op, OP_PORTSC(p), ( v & PS_NEUTRAL ) | PS_PLC);
 		}
 		if ( ( v & PS_CCS ) != 0 ) {
-			tm_printf((UB *)"usb: xhci %d: port %d after the wake: PORTSC %08x link %s\n", x->hc.index, p, v,
+			DLOG(USB, (UB *)"usb: xhci %d: port %d after the wake: PORTSC %08x link %s\n", x->hc.index, p, v,
 				  pls_name(v));
 		}
 	}
-	tm_printf((UB *)"usb: xhci %d: %d root ports woken from U3\n", x->hc.index, n);
+	DLOG(USB, (UB *)"usb: xhci %d: %d root ports woken from U3\n", x->hc.index, n);
 }
 
 /* From the reset, on the memory the controller already has */
@@ -2908,7 +3073,7 @@ LOCAL ER xhci_pm_resume( USBHC *hc )
 	if ( !wait_reg(x->op, OP_USBSTS, STS_RSS, 0, 1000) ) lost = TRUE;
 	st = rd32(x->op, OP_USBSTS);
 	if ( ( st & STS_SRE ) != 0 ) lost = TRUE;
-	tm_printf((UB *)"usb: xhci %d: the state %s (USBSTS %08x)\n", hc->index, lost ? "is lost" : "restored", st);
+	DLOG(USB, (UB *)"usb: xhci %d: the state %s (USBSTS %08x)\n", hc->index, lost ? "is lost" : "restored", st);
 	if ( x->hc.intno != 0 ) EnableInt(x->hc.intno, INTPRI_DEVICE);
 	if ( !lost ) {
 		wr32(x->rt, RT_IMAN, xpm_iman | IMAN_IP);
@@ -2919,10 +3084,13 @@ LOCAL ER xhci_pm_resume( USBHC *hc )
 			xhci_ring_all(x);
 			return E_OK;
 		}
-		tm_printf((UB *)"usb: xhci %d would not run after the restore\n", hc->index);
+		DLOG(USB, (UB *)"usb: xhci %d would not run after the restore\n", hc->index);
 	}
 	if ( xhci_restart(x) < E_OK ) {
-		tm_printf((UB *)"usb: xhci %d did not start again after the sleep\n", hc->index);
+		DLOG(USB, (UB *)"usb: xhci %d did not start again after the sleep\n", hc->index);
+		knl_sys_note(SN_ERROR, "usb.resume", NULL, NULL, "ＵＳＢのコントローラが動きません",
+			     "スリープから戻った後、ＵＳＢのコントローラが動かないため、そこにつないだ機器を使えません。\n"
+			     "コンピュータを再起動してください。");
 		x->dead = TRUE;
 		hc->lost = TRUE;
 	}
@@ -3084,7 +3252,7 @@ EXPORT void knl_xhci_port_say( USBHC *hc, INT p, BOOL conn )
 	}
 	v = x->port_seen[p];
 	b = x->port_before[p];
-	USB_LOG("usb: %d-%d root port (USB%d) let go: %s; PORTSC %08x link %s" PS_FL_FMT
+	DLOG(USB, (UB *)"usb: %d-%d root port (USB%d) let go: %s; PORTSC %08x link %s" PS_FL_FMT
 		", before %08x link %s" PS_FL_FMT " (read at %u ms)\n", hc->index, p,
 		(INT)x->port_major[p],
 		!conn ? "CCS 0, nothing connected" : "connected, but not enabled or another device",
@@ -3095,28 +3263,27 @@ EXPORT void knl_xhci_port_say( USBHC *hc, INT p, BOOL conn )
 	li = rd32(x->op, OP_PORTLI(p));
 #ifdef X64
 	if ( knl_xhci_pc_role(hc, &c0, &c1, &c0w, &c1w, &host) ) {
-		USB_LOG("usb: %d-%d   now %u ms: PORTSC %08x link %s PORTPMSC %08x PORTLI %08x,"
+		DLOG(USB, (UB *)"usb: %d-%d   now %u ms: PORTSC %08x link %s PORTPMSC %08x PORTLI %08x,"
 			" last event %08x at %u ms; dual role CFG0 %08x CFG1 %08x (%s role), at start %08x %08x\n",
 			hc->index, p, now, v, pls_name(v), pmsc, li, x->port_ev[p], x->port_ev_ms[p],
 			c0, c1, host ? "host" : "device", c0w, c1w);
 		return;
 	}
 #endif
-	USB_LOG("usb: %d-%d   now %u ms: PORTSC %08x link %s PORTPMSC %08x PORTLI %08x,"
+	DLOG(USB, (UB *)"usb: %d-%d   now %u ms: PORTSC %08x link %s PORTPMSC %08x PORTLI %08x,"
 		" last event %08x at %u ms\n", hc->index, p, now, v, pls_name(v), pmsc, li,
 		x->port_ev[p], x->port_ev_ms[p]);
 }
 
-LOCAL ID new_sem( void )
+LOCAL ID new_mtx( void )
 {
-	T_CSEM	csem;
+	T_CMTX	cmtx;
 
-	csem.exinf = NULL;
-	csem.sematr = TA_TFIFO;
-	csem.isemcnt = 1;
-	csem.maxsem = 1;
+	cmtx.exinf = NULL;
+	cmtx.mtxatr = TA_INHERIT;
+	cmtx.ceilpri = 0;
 
-	return tk_cre_sem(&csem);
+	return tk_cre_mtx(&cmtx);
 }
 
 /*
@@ -3233,14 +3400,14 @@ LOCAL ER xhci_start( XHCI *x )
 	if ( er < E_OK ) {
 		return er;
 	}
-	x->cmd_sem = new_sem();
-	x->xfer_sem = new_sem();
-	x->ev_sem = new_sem();
+	x->cmd_mtx = new_mtx();
+	x->xfer_mtx = new_mtx();
+	x->ev_mtx = new_mtx();
 	cflg.exinf = NULL;
 	cflg.flgatr = TA_TFIFO | TA_WMUL;
 	cflg.iflgptn = 0;
 	x->ev_flg = tk_cre_flg(&cflg);
-	if ( x->cmd_sem <= 0 || x->xfer_sem <= 0 || x->ev_sem <= 0 || x->ev_flg <= 0 ) {
+	if ( x->cmd_mtx <= 0 || x->xfer_mtx <= 0 || x->ev_mtx <= 0 || x->ev_flg <= 0 ) {
 		return E_LIMIT;
 	}
 
@@ -3270,7 +3437,7 @@ LOCAL ER xhci_start( XHCI *x )
 		tk_dly_tsk(20);
 	}
 #ifdef X64
-	USB_LOG("usb: xhci started: version %x, %d ports, %d slots, %d scratch pages, %d event segments,"
+	DLOG(USB, (UB *)"usb: xhci started: version %x, %d ports, %d slots, %d scratch pages, %d event segments,"
 		" ports powered by %s\n", x->version, x->nports, x->max_slots, x->nsp, x->nevseg,
 		( (x->hcc1 & HCC1_PPC) != 0 ) ? "software" : "the controller");
 #endif
@@ -3342,6 +3509,7 @@ EXPORT ER knl_xhci_attach( UBINT regs, UD size, UD mmio, UINT intno,
 		return E_NOMEM;
 	}
 	x->hc.ops   = &xhci_ops;
+	x->hc.bulk_unlocked = TRUE;
 	x->hc.intno = intno;
 	x->hc.flgid = flgid;
 	x->mmio     = mmio;
@@ -3370,7 +3538,7 @@ EXPORT ER knl_xhci_attach( UBINT regs, UD size, UD mmio, UINT intno,
 	 * it was given, or reading one would reach outside what is mapped.
 	 */
 	if ( !regs_inside(regs, size) ) {
-		USB_LOG("usb: xhci at %08x: registers outside its window\n", (UW)mmio);
+		DLOG(USB, (UB *)"usb: xhci at %08x: registers outside its window\n", (UW)mmio);
 		Kfree(x);
 		return E_NOSPT;
 	}
@@ -3379,7 +3547,7 @@ EXPORT ER knl_xhci_attach( UBINT regs, UD size, UD mmio, UINT intno,
 	xhci_link(x);
 	er = xhci_start(x);
 	if ( er < E_OK ) {
-		USB_LOG("usb: xhci at %08x would not start (%d), sts %08x\n",
+		DLOG(USB, (UB *)"usb: xhci at %08x would not start (%d), sts %08x\n",
 			(UW)mmio, (INT)er, rd32(x->op, OP_USBSTS));
 		if ( x->hc.intno != 0 ) {
 			DisableInt(x->hc.intno);

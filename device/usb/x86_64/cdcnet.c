@@ -39,6 +39,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include <ts/net.h>
 #include "../usbdev.h"
 
@@ -249,7 +250,7 @@ LOCAL ER use_config( USBDEV *dev, FOUND *f )
 			Kfree(c);
 			return E_IO;
 		}
-		USB_LOG("usb: cdc: %04x:%04x configuration %d set (of %d) for its %s function\n",
+		DLOG(USB, (UB *)"usb: cdc: %04x:%04x configuration %d set (of %d) for its %s function\n",
 			(INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10), c[5], ncfg, f->ncm ? "NCM" : "ECM");
 		Kfree(dev->cfg);
 		dev->cfg = c;
@@ -326,7 +327,7 @@ EXPORT ER knl_cdcnet_attach( USBDEV *dev )
 	knl_usb_ep_from_desc(&cn.ep_in, dev, f.ep_in, NULL);
 	knl_usb_ep_from_desc(&cn.ep_out, dev, f.ep_out, NULL);
 	if ( read_mac(dev, f.mac_str, cn.mac) < E_OK ) {
-		USB_LOG("usb: cdc: no address in its descriptors (string %d)\n", f.mac_str);
+		DLOG(USB, (UB *)"usb: cdc: no address in its descriptors (string %d)\n", f.mac_str);
 		return E_NOEXS;
 	}
 	if ( cn.ncm ) {
@@ -370,7 +371,7 @@ EXPORT ER knl_cdcnet_attach( USBDEV *dev )
 		Kfree(cn.txbuf);
 		return er;
 	}
-	USB_LOG("usb: cdc: %s, %04x:%04x configuration %d, interfaces %d/%d alt %d, endpoints %02x/%02x,"
+	DLOG(USB, (UB *)"usb: cdc: %s, %04x:%04x configuration %d, interfaces %d/%d alt %d, endpoints %02x/%02x,"
 		" address %02x:%02x:%02x:%02x:%02x:%02x\n", cn.ncm ? "NCM" : "ECM",
 		(INT)GET16(dev->ddesc + 8), (INT)GET16(dev->ddesc + 10), cn.cfg_value, cn.ctrl_if, cn.data_if,
 		cn.data_alt, cn.ep_in.addr, cn.ep_out.addr, cn.mac[0], cn.mac[1], cn.mac[2], cn.mac[3], cn.mac[4],
@@ -390,7 +391,7 @@ EXPORT void knl_cdcnet_detach( USBDEV *dev )
 		dev->hc->ops->stream_close(dev->hc, cn.pipe);
 		cn.pipe = NULL;
 	}
-	USB_LOG("usb: cdc: the adapter is gone\n");
+	DLOG(USB, (UB *)"usb: cdc: the adapter is gone\n");
 	knl_net_link_said();
 }
 

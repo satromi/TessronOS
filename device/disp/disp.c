@@ -63,6 +63,9 @@
 #include <ts/time.h>
 #include "sysman/pfalloc.h"
 #include "disp_hw.h"
+#include <ts/dlog.h>
+#include <ts/ob.h>
+#include <ts/sysnote.h>
 
 LOCAL T_DISPSPEC	disp_spec;
 
@@ -757,7 +760,7 @@ LOCAL void out_task_start( void )
 	}
 	if ( disp_out_tsk <= 0 ) {
 		disp_out_tsk = 0;
-		tm_printf((UB *)"disp: no task for the outputs' flips: they are sent to the page shown\n");
+		DLOG(DISP, (UB *)"disp: no task for the outputs' flips: they are sent to the page shown\n");
 	}
 }
 
@@ -880,7 +883,7 @@ LOCAL void settle( void )
 			/* a blank missed now and then is waited for by the time; three in a row, for good */
 			if ( ++disp_vs_miss >= 3 ) {
 				disp_hw.vsync = NULL;
-				tm_printf((UB *)"disp: flip: the wait for the vertical blank failed %d times in a row; "
+				DLOG(DISP, (UB *)"disp: flip: the wait for the vertical blank failed %d times in a row; "
 					  "waiting %d us after each flip from now on\n", disp_vs_miss, (INT)disp_hw.latch_us);
 			}
 			(void)ts_get_mono(&t1);
@@ -934,7 +937,7 @@ LOCAL void flush_locked( void )
 		send_list(&all, disp_shown);
 		disp_flipping = FALSE;
 		disp_old.n = 0;
-		tm_printf((UB *)"disp: flip: the screen did not take page %d; "
+		DLOG(DISP, (UB *)"disp: flip: the screen did not take page %d; "
 			  "sending to the page it shows from now on\n", (INT)to);
 	} else {
 		(void)ts_get_mono(&t1);
@@ -1670,7 +1673,7 @@ EXPORT ER ts_disp_setmode( UINT w, UINT h )
 		return er;
 	}
 	tk_unl_mtx(disp_mtxid);
-	tm_printf((UB *)"TessronOS: display now %d x %d%s\n", (INT)hw.width, (INT)hw.height,
+	DLOG(DISP, (UB *)"TessronOS: display now %d x %d%s\n", (INT)hw.width, (INT)hw.height,
 		  disp_flipping ? ", two pages" : "");
 	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
 	if ( knl_hid_screen_changed != NULL ) knl_hid_screen_changed();
@@ -1755,13 +1758,13 @@ LOCAL void out_tell( INT screen, CONST char *what )
 	CONST DISPOUT	*o = &disp_out[screen - 1];
 
 	if ( o->side == DISP_SIDE_MIRROR ) {
-		tm_printf((UB *)"disp: output %d %s: %d x %d, %d bpp, the main screen's %d x %d at %d, %d%s, via %s%s\n",
+		DLOG(DISP, (UB *)"disp: output %d %s: %d x %d, %d bpp, the main screen's %d x %d at %d, %d%s, via %s%s\n",
 			  screen, what, (INT)o->hw.width, (INT)o->hw.height, (INT)o->hw.bpp, (INT)o->sw, (INT)o->sh,
 			  o->x, o->y, o->scaled ? " scaled in the send" : "", ( o->hw.via != NULL ) ? o->hw.via : "?",
 			  o->flipping ? ", two pages flipped at its own refresh" : "");
 		return;
 	}
-	tm_printf((UB *)"disp: screen %d %s: %d x %d, %d bpp, at %d, %d of the back buffer (%d x %d), via %s%s\n",
+	DLOG(DISP, (UB *)"disp: screen %d %s: %d x %d, %d bpp, at %d, %d of the back buffer (%d x %d), via %s%s\n",
 		  screen, what, (INT)o->hw.width, (INT)o->hw.height, (INT)o->hw.bpp, o->x, o->y,
 		  (INT)disp_spec.width, (INT)disp_spec.height, ( o->hw.via != NULL ) ? o->hw.via : "?",
 		  o->flipping ? ", two pages flipped at its own refresh" : "");
@@ -1857,7 +1860,7 @@ EXPORT ER knl_disp_out_detach( INT screen )
 		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
 		return er;
 	}
-	tm_printf((UB *)"disp: screen %d taken away: the back buffer is %d x %d\n",
+	DLOG(DISP, (UB *)"disp: screen %d taken away: the back buffer is %d x %d\n",
 		  screen, (INT)disp_spec.width, (INT)disp_spec.height);
 	tk_unl_mtx(disp_mtxid);
 	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
@@ -1897,7 +1900,7 @@ EXPORT ER ts_disp_setscale( UINT scale )
 		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
 		return E_OK;
 	}
-	tm_printf((UB *)"TessronOS: display drawn at %d%%, a view of %d x %d\n", (INT)disp_spec.scale,
+	DLOG(DISP, (UB *)"TessronOS: display drawn at %d%%, a view of %d x %d\n", (INT)disp_spec.scale,
 		  (INT)disp_spec.view_w, (INT)disp_spec.view_h);
 	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
 	if ( knl_hid_screen_changed != NULL ) knl_hid_screen_changed();
@@ -2097,9 +2100,9 @@ LOCAL BOOL flip_check( void )
 
 	how = ( disp_hw.vsync != NULL ) ? "the next vertical blank"
 	    : ( disp_hw.latch_us > 0 ) ? "a refresh, without a blank to wait for" : "nothing: taken at once";
-	tm_printf((UB *)"disp: flip: check passed: %d sends, %ld Kpx read back from the page shown, "
+	DLOG(DISP, (UB *)"disp: flip: check passed: %d sends, %ld Kpx read back from the page shown, "
 		  "all as the back buffer holds them\n", FC_SENDS, (D)( b.read / 1000 ));
-	tm_printf((UB *)"disp: flip: whole screen %d x %d: one page %ld us; two pages %ld us "
+	DLOG(DISP, (UB *)"disp: flip: whole screen %d x %d: one page %ld us; two pages %ld us "
 		  "(copy %ld, flip %ld, waiting %ld for the flip before to be taken); waits for %s\n",
 		  (INT)disp_spec.width, (INT)disp_spec.height, (D)one, (D)two,
 		  (D)copy, (D)flip, (D)wait, how);
@@ -2107,14 +2110,14 @@ LOCAL BOOL flip_check( void )
 
 bad:
 	if ( k < 0 ) {
-		tm_printf((UB *)"disp: flip: check FAILED: the page shown does not hold what was sent "
+		DLOG(DISP, (UB *)"disp: flip: check FAILED: the page shown does not hold what was sent "
 			  "to it: (%d,%d) holds %08x, meant %08x; one page\n",
 			  b.x, b.y, b.got, b.want);
 	} else if ( !disp_flipping ) {
-		tm_printf((UB *)"disp: flip: check FAILED at send %d: the screen did not take a flip; "
+		DLOG(DISP, (UB *)"disp: flip: check FAILED at send %d: the screen did not take a flip; "
 			  "one page\n", k + 1);
 	} else {
-		tm_printf((UB *)"disp: flip: check FAILED at send %d: (%d,%d) of page %d holds %08x, "
+		DLOG(DISP, (UB *)"disp: flip: check FAILED at send %d: (%d,%d) of page %d holds %08x, "
 			  "meant %08x; one page\n", k + 1, b.x, b.y, (INT)disp_shown, b.got, b.want);
 	}
 	settle();
@@ -2154,14 +2157,20 @@ LOCAL void outs_found( void )
 		}
 		er = out_put(&hw, side, offset);
 		if ( er < E_OK ) {
-			tm_printf((UB *)"disp: a further screen of %d x %d, %d bpp, via %s, cannot be used (%d)\n",
+			DLOG(DISP, (UB *)"disp: a further screen of %d x %d, %d bpp, via %s, cannot be used (%d)\n",
 				  (INT)hw.width, (INT)hw.height, (INT)hw.bpp, ( hw.via != NULL ) ? hw.via : "?", (INT)er);
+			knl_sys_note(SN_ERROR, "disp.output", NULL, &ob_uuid_display, "外部ディスプレイを使えません",
+				     "外部ディスプレイに表示できませんでした。\n"
+				     "ケーブルを挿し直すか、システム環境設定の〈画面サイズ／色数〉で解像度を下げてください。");
 		}
 	}
 	n = disp_nout;
 	if ( n > 0 && lay_locked(&disp_hw, FALSE) < E_OK ) {
 		disp_nout = 0;
-		tm_printf((UB *)"disp: no room for a back buffer round %d screens: the main one only\n", n + 1);
+		DLOG(DISP, (UB *)"disp: no room for a back buffer round %d screens: the main one only\n", n + 1);
+		knl_sys_note(SN_ERROR, "disp.memory", NULL, &ob_uuid_display, "増設した画面を使えません",
+			     "メモリが足りないため、増設した画面を使えません。いまは主な画面だけに表示しています。\n"
+			     "システム環境設定の〈画面サイズ／色数〉で、解像度を下げてください。");
 	}
 	for ( k = 1; k <= disp_nout; k++ ) {
 		out_tell(k, "found");
@@ -2242,7 +2251,7 @@ EXPORT INT knl_disp_init( void )
 	disp_found = TRUE;
 	disp_hw = hw;
 
-	tm_printf((UB *)"TessronOS: display %d x %d, %d bpp%s, pitch %d, at %lx, via %s%s\n",
+	DLOG(DISP, (UB *)"TessronOS: display %d x %d, %d bpp%s, pitch %d, at %lx, via %s%s\n",
 		  (INT)disp_spec.width, (INT)disp_spec.height, (INT)hw.bpp,
 		  ( hw.format == DISP_FMT_XBGR8888 ) ? " (red lowest)" : "",
 		  (INT)hw.pitch, hw.fb_pa, ( hw.via != NULL ) ? hw.via : "?",
@@ -2258,7 +2267,7 @@ EXPORT INT knl_disp_init( void )
 			main_told(&w);
 		}
 		tk_unl_mtx(disp_mtxid);
-		tm_printf((UB *)"disp: flip: %s\n", disp_flipping
+		DLOG(DISP, (UB *)"disp: flip: %s\n", disp_flipping
 			  ? "on: each send goes to the page not shown, which is then shown"
 			  : "off: each send goes to the page shown");
 	}

@@ -309,6 +309,7 @@ LOCAL void test_mount_dev( void )
 	T_OBNTF		req;
 	T_FSMNT		*mnt;
 	T_FSTAT		st;
+	T_FSRDEV	use;
 	TS_UUID		uw, ub, ch;
 	UB		b[8];
 	char		f[48], want[96];
@@ -350,6 +351,14 @@ LOCAL void test_mount_dev( void )
 	KT_ASSERT(!shows_mount(ka, NULL));
 	KT_ASSERT(!notice(port, OB_E_CHANGE, &mobj, 0));
 	KT_ASSERT(shows_mount(kb, "\"mount\":{\"path\":\"/boot\",\"fs\":\"fatfs\""));
+
+	/* how a disk is in use, told to any key of it: mounted nowhere, and /boot the system's */
+	KT_ASSERT_ER(fs_ref_dev(0, &use), EX_BADF);
+	KT_ASSERT_ER(fs_ref_dev(kc, &use), EX_NOTBLK);
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(!use.mounted && !use.media && use.nvol == 0 && use.nfile == 0 && use.path[0] == 0);
+	KT_ASSERT_ER(fs_ref_dev(kb, &use), EX_OK);
+	KT_ASSERT(use.mounted && use.system && !use.media && str_is(use.path, "/boot"));
 
 	/* no fimp named: the kind on the disk chooses it (FAT here), and the mount is undone */
 	KT_ASSERT_ER(fs_attach_dev(kr, NULL, FS_MNT_RDONLY), EX_OK);
@@ -397,6 +406,14 @@ LOCAL void test_mount_dev( void )
 	KT_ASSERT_ER(fs_unlink(f), EX_ROFS);
 	KT_ASSERT_ER(fs_stat(f, &st), EX_OK);
 
+	/* what keeps it from being taken off: the file open, at the place under /media */
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(use.mounted && use.media && !use.system && str_is(use.path, mpath));
+	KT_ASSERT_EQ(use.flags, FS_MNT_RDONLY);
+	KT_ASSERT_EQ(use.nvol, 0);
+	KT_ASSERT_EQ(use.nfile, ( fd >= 0 ) ? 1 : 0);
+	KT_ASSERT_EQ(use.nown, use.nfile);
+
 	/* taken off: not while a file is open, not with a key that only looks */
 	KT_ASSERT_ER(fs_detach_dev(kr), EX_BUSY);
 	KT_ASSERT_ER(fs_detach_dev(ka), EX_ACCES);
@@ -406,6 +423,26 @@ LOCAL void test_mount_dev( void )
 	KT_ASSERT(!shows_mount(ka, NULL));
 	KT_ASSERT_ER(fs_stat(f, &st), EX_NOENT);
 	KT_ASSERT_ER(fs_detach_dev(kr), EX_NOENT);
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(!use.mounted);
+
+	/* its root opened from the key: a mount no path reaches, gone with the last root */
+	fd = fs_opn_vol(kr, NULL, FS_MNT_RDONLY);
+	KT_ASSERT(fd >= 0);
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(use.mounted && !use.media && !use.system && use.path[0] == 0);
+	KT_ASSERT_EQ(use.nvol, ( fd >= 0 ) ? 1 : 0);
+	KT_ASSERT_EQ(use.nfile, 0);
+	KT_ASSERT_ER(fs_attach_dev(kr, NULL, FS_MNT_RDONLY), EX_OK);	/* the same mount takes the path */
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(use.mounted && use.media && str_is(use.path, mpath));
+	KT_ASSERT_ER(fs_detach_dev(kr), EX_OK);				/* the path goes, the root holds it */
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(use.mounted && !use.media && use.nvol == 1);
+	if ( fd >= 0 ) KT_ASSERT_ER(fs_close(fd), EX_OK);
+	KT_ASSERT_ER(fs_ref_dev(ka, &use), EX_OK);
+	KT_ASSERT(!use.mounted);
+	while ( notice(port, OB_E_CHANGE, &mobj, 0) ) ;			/* the changes told meanwhile */
 
 	/* written to as well; then taken off only with a key that writes */
 	KT_ASSERT_ER(fs_attach_dev(krw, "fatfs", 0), EX_OK);
@@ -649,6 +686,48 @@ LOCAL void test_prc_exit( void )
 LOCAL void test_prc_fault( void )
 {
 	hold_run(1);
+}
+
+/*
+ * A process asked to end while its task waits for a message (ts_rcv_msg,
+ * the semaphore of its queue) ends at once: the wait is cut, not left
+ * to its 10 seconds
+ */
+LOCAL void test_prc_msg_cut( void )
+{
+	T_RPRC	r;
+	T_RTSK	rt;
+	T_PSTS	psts;
+	INT	kfd, t;
+	ID	pid;
+	UD	t0 = 0, t1 = 0;
+
+	if ( !have_prog ) KT_SKIP("no program");
+	if ( !have_stack ) KT_SKIP("no stack");
+	kfd = fs_open(HELLO, O_RDONLY);
+	KT_ASSERT(kfd >= 0);
+	pid = start_prog(SP_HOLD, (UW)kfd, 0, 0);
+	KT_ASSERT(pid > 0);
+	if ( pid <= 0 ) goto done;
+	KT_ASSERT_ER(ts_ref_prc(pid, &r), E_OK);
+	rt.tskstat = 0;
+	rt.tskwait = 0;
+	for ( t = 0; t < 100; t++ ) {
+		if ( tk_ref_tsk(r.maintsk, &rt) >= E_OK && ( rt.tskstat & TTS_WAI ) != 0
+		  && rt.tskwait == TTW_SEM ) break;
+		tk_dly_tsk(50);
+	}
+	KT_ASSERT(( rt.tskstat & TTS_WAI ) != 0 && rt.tskwait == TTW_SEM);
+	(void)ts_get_mono(&t0);
+	KT_ASSERT_ER(ts_ter_prc(pid, TS_ABORT_TERM), E_OK);
+	psts.exitcd = -1;
+	KT_ASSERT_ER(ts_wai_prc(pid, &psts, 5000), E_OK);
+	(void)ts_get_mono(&t1);
+	KT_ASSERT_EQ(psts.exitcd, TS_ABORT_TERM);
+	KT_ASSERT(t1 - t0 < 3000000000ULL);
+	tm_printf((UB*)"  ended %d ms after it was asked\n", (INT)( ( t1 - t0 ) / 1000000ULL ));
+    done:
+	if ( kfd >= 0 ) KT_ASSERT_ER(fs_close(kfd), EX_OK);
 }
 
 /* The process's object links to the object of the one socket it has */
@@ -1061,6 +1140,151 @@ LOCAL void kill_ob_after( void )
 }
 
 /*
+ * The same program ended by force (knl_prc_kill, what 強制終了 does) at
+ * moments that differ: in the program or inside a call that holds the
+ * volume whole. A task inside a call is not stopped there; it ends as
+ * the call returns, so the volume's lock is never left held by a task
+ * that is gone, and the store takes a call at once after each end.
+ */
+LOCAL void kill_force_runs( INT runs )
+{
+	T_PSTS	psts;
+	INT	r, t, busy = 0;
+	ER	er;
+	ID	pid;
+
+	for ( r = 0; r < runs; r++ ) {
+		pid = start_path(SP_KILLOB, KILL_STORE);
+		KT_ASSERT(pid > 0);
+		if ( pid <= 0 ) return;
+		for ( t = 0; t < 100 && owned_files(pid) < 1; t++ ) {
+			tk_dly_tsk(20);
+		}
+		tk_dly_tsk(30 + ( r * 137 ) % 500);
+		er = knl_prc_kill(pid);
+		KT_ASSERT(er == E_OK || er == E_BUSY);
+		if ( er == E_BUSY ) busy++;
+		psts.exitcd = 0;
+		KT_ASSERT_ER(ts_wai_prc(pid, &psts, 20000), E_OK);
+		KT_ASSERT_EQ(psts.exitcd, TS_ABORT_TERM);
+		KT_ASSERT_EQ(owned_files(pid), 0);
+		kill_ob_after();
+	}
+	tm_printf((UB*)"  ended by force %d times, %d of them with a task inside a call\n", runs, busy);
+}
+
+/*
+ * Ended by force while it holds the volume whole and waits inside the
+ * call (knl_tsfs_test_take): knl_prc_kill reports E_BUSY and leaves the
+ * task where it is, holding the lock (knl_klock_held); a task of the
+ * system that asks for the volume meanwhile waits, and once the call
+ * goes on the process ends, the lock is given back and the store takes
+ * calls again.
+ */
+IMPORT void	knl_tsfs_test_take( ID pid, ID mtx );
+IMPORT INT	knl_klock_held( ID tid );
+IMPORT UW	knl_prc_stuck_wait( ID pid, ID *p_wid );
+
+LOCAL volatile INT	vol_asked;
+
+LOCAL void vol_asker( INT stacd, void *exinf )
+{
+	T_OBCRE	c;
+	TS_UUID	u;
+
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.vol = KILL_STORE;
+	vol_asked = ( ob_cre_obj(&c, &u) == E_OK && ob_del_obj(&u) == E_OK ) ? 1 : -1;
+	tk_exd_tsk();
+}
+
+LOCAL void kill_held_vol( void )
+{
+	T_CMTX	cm;
+	T_CTSK	ct;
+	T_RPRC	r;
+	T_RTSK	rt;
+	T_PSTS	psts;
+	ID	pid, mt, mtx, at;
+	INT	t;
+	ER	er;
+
+	cm.exinf = NULL;
+	cm.mtxatr = TA_INHERIT;
+	cm.ceilpri = 0;
+	mtx = tk_cre_mtx(&cm);
+	KT_ASSERT(mtx > 0);
+	if ( mtx <= 0 ) return;
+	(void)tk_loc_mtx(mtx, TMO_FEVR);
+
+	pid = start_path(SP_KILLOB, KILL_STORE);
+	KT_ASSERT(pid > 0);
+	if ( pid <= 0 ) goto out;
+	for ( t = 0; t < 100 && owned_files(pid) < 1; t++ ) {
+		tk_dly_tsk(20);
+	}
+	KT_ASSERT_ER(ts_ref_prc(pid, &r), E_OK);
+	mt = r.maintsk;
+	knl_tsfs_test_take(pid, mtx);
+	for ( t = 0; t < 100; t++ ) {
+		if ( tk_ref_tsk(mt, &rt) >= E_OK && ( rt.tskstat & TTS_WAI ) != 0
+		  && rt.tskwait == TTW_MTX && rt.wid == mtx ) break;
+		tk_dly_tsk(20);
+	}
+	KT_ASSERT(( rt.tskstat & TTS_WAI ) != 0 && rt.tskwait == TTW_MTX && rt.wid == mtx);
+	KT_ASSERT(knl_klock_held(mt) > 0);
+
+	er = knl_prc_kill(pid);
+	KT_ASSERT_ER(er, E_BUSY);
+	KT_ASSERT(tk_ref_tsk(mt, &rt) >= E_OK && rt.tskstat != TTS_DMT);
+	KT_ASSERT(knl_klock_held(mt) > 0);
+	KT_ASSERT_ER(knl_prc_kill(pid), E_OBJ);		/* once is all it takes */
+	{
+		ID	wid = 0;
+
+		/* what holds it, as the list of 強制終了 shows it */
+		KT_ASSERT_EQ(knl_prc_stuck_wait(pid, &wid), TTW_MTX);
+		KT_ASSERT_EQ(wid, mtx);
+	}
+
+	/* the volume is still the killed task's: a call of the system's waits for it */
+	vol_asked = 0;
+	ct.exinf = NULL;
+	ct.tskatr = TA_HLNG | TA_RNG0;
+	ct.task = (FP)vol_asker;
+	ct.itskpri = KT_PRI_HIGH;
+	ct.stksz = 16 * 1024;
+	at = tk_cre_tsk(&ct);
+	KT_ASSERT(at > 0);
+	if ( at > 0 ) (void)tk_sta_tsk(at, 0);
+	tk_dly_tsk(300);
+	KT_ASSERT_EQ(vol_asked, 0);
+
+	/* the call goes on: the task ends as it comes out, and the lock is given back */
+	(void)tk_unl_mtx(mtx);
+	mtx = -mtx;
+	psts.exitcd = 0;
+	KT_ASSERT_ER(ts_wai_prc(pid, &psts, 20000), E_OK);
+	KT_ASSERT_EQ(psts.exitcd, TS_ABORT_TERM);
+	KT_ASSERT_EQ(owned_files(pid), 0);
+	for ( t = 0; t < 100 && vol_asked == 0; t++ ) {
+		tk_dly_tsk(20);
+	}
+	KT_ASSERT_EQ(vol_asked, 1);
+	kill_ob_after();
+out:
+	knl_tsfs_test_take(0, 0);
+	if ( mtx > 0 ) {
+		(void)tk_unl_mtx(mtx);
+		(void)tk_del_mtx(mtx);
+	} else {
+		(void)tk_del_mtx(-mtx);
+	}
+}
+
+/*
  * A process ended while it writes, cuts short and reads a record of an
  * object on a store on /boot: it leaves the store's calls before it
  * goes, the store goes on taking calls, and the volume is whole. The
@@ -1077,6 +1301,8 @@ LOCAL void test_prc_kill_ob( void )
 	if ( !have_prog ) KT_SKIP("no program");
 	KT_ASSERT_ER(ob_att_vol(KILL_STORE, 0), E_OK);
 	kill_runs(SP_KILLOB, KILL_STORE, 6, kill_ob_after);
+	kill_force_runs(6);
+	kill_held_vol();
 
 	knl_memset(&c, 0, sizeof(c));
 	c.type = OB_T_STORAGE;
@@ -1100,7 +1326,7 @@ LOCAL void test_prc_kill_ob( void )
 		if ( cnt < 256 ) break;
 	}
 	if ( list != NULL ) Kfree(list);
-	KT_ASSERT(n >= 7);			/* the mark and one of each process's */
+	KT_ASSERT(n >= 14);			/* the mark and one of each process's */
 	KT_ASSERT_ER(ob_det_vol(KILL_STORE), E_OK);
 	volume_whole("/boot", TRUE);
 }
@@ -1878,6 +2104,7 @@ EXPORT void ktest_svcio( void )
 	KT_RUN(test_program);
 	KT_RUN(test_prc_exit);
 	KT_RUN(test_prc_fault);
+	KT_RUN(test_prc_msg_cut);
 	KT_RUN(test_prc_net);
 	KT_RUN(test_prc_mount);
 	KT_RUN(test_prc_obptr);

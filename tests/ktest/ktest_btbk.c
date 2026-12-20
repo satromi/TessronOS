@@ -819,7 +819,7 @@ LOCAL void test_tad_doc( void )
 	KT_ASSERT_EQ(wk.ntext, 1);
 	KT_ASSERT_EQ(wk.nfig, 0);
 	KT_ASSERT_EQ(rd16(b + 14 + 16), (UINT)(UH)-72);	/* docScale */
-	KT_ASSERT_EQ(st.nlink, 0);
+	KT_ASSERT_EQ(st.nlink, 1);			/* the link to 書庫実身 in the text */
 	KT_ASSERT_EQ(st.nuni, 0);			/* all of it in JIS X 0208 */
 	KT_ASSERT(st.nchar > 100);
 	KT_ASSERT_ER(bk_tad_check(b, len, NULL, NULL), E_OK);

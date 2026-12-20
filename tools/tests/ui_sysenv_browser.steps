@@ -1,0 +1,53 @@
+# システム環境設定's 〈機器〉〈機器情報〉「ブラウザ」: how many renderers the browser keeps at once
+# (docs/design 14.13.3, 11.6), for tools/ui_run.py with the kernel of make TARGET=_QEMU_VIRT_
+# DESKTOP=1 UITEST=1 BROWSER=1 BROWSER_BLINK=1 and the test disk of a KTEST=1 build. QEMU virt has
+# 1938MB of memory: 自動 is 2 and 3 is the most. The window is at 160,80: 「ブラウザ」 is the tenth
+# line of 〈機器情報〉 at 270,337 and 表示 at 706,185; on the page 自動 at 394,221, the number at
+# 478,221 and 設定 at 702,220. The number set is what the browser says at its start.
+open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
+expect sysenv: ready
+wait 800
+click 270 337
+wait 300
+click 706 185
+expect sysenv: browser renderers 2 (set 0, memory 1938 MB)
+shot br_auto
+# 自動 off, and 3
+click 394 221
+wait 500
+click 478 221
+wait 300
+key 2a
+key 2a
+text 03
+wait 300
+click 702 220
+expect sysenv: browser BROWSER_RENDERERS 3 (0)
+expect sysenv: browser renderers 3 (set 3, memory 1938 MB)
+shot br_four
+# more than the memory allows: the most, 3
+click 478 221
+key 2a
+key 2a
+text 30
+wait 300
+click 702 220
+expect sysenv: browser BROWSER_RENDERERS 3 (0)
+# the browser, started with the 3 kept
+logmark
+open 01a0d8c4-5b20-7a10-9b31-6c2e8f4d1a57
+expectsincein 60 browser: renderers: 3 at most
+# back to 自動, in the settings' window again
+key 08 01
+wait 2000
+win システム環境設定
+click 300 95
+wait 500
+shot br_back
+logmark
+click 394 221
+wait 300
+click 702 220
+expectsince sysenv: browser BROWSER_RENDERERS 0 (0)
+expectsince sysenv: browser renderers 2 (set 0, memory 1938 MB)
+absent !OACV!

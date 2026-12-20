@@ -46,6 +46,15 @@
 #include <ts/conf.h>
 #include <ts/om.h>
 #include "obj.h"
+#include <ts/dlog.h>
+
+/* The window manager's leave to watch another program's windows (ts/wm.h): none in a kernel without it */
+IMPORT ER knl_wmobj_peek( CONST TS_UUID *uuid, INT recno ) __attribute__((weak));
+/* and whether the calling process has it at all: the moves of the keys between windows (OB_E_FOCUS) */
+IMPORT ER knl_wmobj_peek_self( void ) __attribute__((weak));
+IMPORT ER knl_wmobj_content_peek( CONST TS_UUID *uuid ) __attribute__((weak));
+IMPORT ER knl_wmobj_reqq_peek( CONST TS_UUID *uuid, UINT ops ) __attribute__((weak));
+IMPORT void knl_wmfunc_prc_end( ID pid ) __attribute__((weak));
 
 /*
  * The tables are sized for as many processes as the system may have,
@@ -98,6 +107,28 @@ LOCAL OBHND		*ob_hndp[OB_HND_MAX];	/* NULL until the slot is first used */
 LOCAL INT		ob_hnd_next = 0;	/* where to look for a free slot first */
 LOCAL INT		ob_key_next = 0;
 LOCAL OBKEY		ob_key[OB_KEY_MAX];
+
+/*
+ * An operation under way on a key: the handle it holds from key_take
+ * to key_done, kept in the frame of the function that does it and
+ * chained to the task doing it (the TCB's obtake, the innermost call
+ * first). A task stopped where it stands -- the desktop's by 強制終了,
+ * a process's that did not come out of its call (knl_prc_kill) --
+ * cannot give back the holds of the calls it was in, most often a wait
+ * for a message; whoever stopped it has them given back from its chain
+ * (knl_ob_tsk_stopped), so that the object is closed as it would have
+ * been. Each call, however deep, brings its own link, and nothing is
+ * made for one: no hold goes unrecorded for want of room.
+ */
+typedef struct obtake {
+	struct obtake	*next;		/* the call this one is inside */
+	INT		hnd;
+} OBTAKE;
+
+#if USE_KTEST
+LOCAL ID		ob_test_take_pid = 0;	/* knl_ob_test_take */
+LOCAL ID		ob_test_take_mtx = 0;
+#endif
 LOCAL CRDSET		*ob_crdsets = NULL;
 LOCAL CONST T_OBCRD	*ob_crd_pid[CNF_PID_MAX];
 LOCAL ID		ob_mtx = 0;
@@ -113,6 +144,7 @@ typedef struct {
 	TS_UUID	port;
 	ID	key;			/* closing it ends the request */
 	ID	pid;
+	ID	tid;			/* a request of the system's tasks (pid 0): the task that made it */
 	UINT	lost;			/* not delivered since the last that was */
 	INT	next;			/* the next in its chain, as index + 1; 0 at the end */
 } OBNTF;
@@ -188,20 +220,16 @@ EXPORT CONST T_OBCRD knl_ob_crd_system = {
 	OB_USER_SYSTEM_INIT, 1, { OB_GROUP_ADMIN_INIT }
 };
 
-/* The ordinary user 利用者: what a program from the desktop acts as when no one logged in */
-EXPORT CONST T_OBCRD knl_ob_crd_person = {
+/*
+ * The ordinary users' group alone, under 利用者: what that group may do is
+ * judged by it; no process acts as it (design 8.7.8)
+ */
+EXPORT CONST T_OBCRD knl_ob_crd_users = {
 	OB_USER_PERSON_INIT, 1, { OB_GROUP_USERS_INIT }
 };
 
 /* A process whose credentials were lost: nobody, in no group */
 LOCAL CONST T_OBCRD ob_crd_nobody;
-
-/*
- * The person logged in at the desktop (knl_ob_session), as a kept set
- * without the administrators' group; NULL: no one, and the programs
- * the desktop starts act as 利用者.
- */
-LOCAL CONST T_OBCRD	*ob_session = NULL;
 
 /*
  * The processes acting as administrators for a while (knl_ob_adm_give):
@@ -509,6 +537,9 @@ LOCAL CONST T_OBCRD *crd_intern( CONST T_OBCRD *crd )
 	if ( same_crd(crd, &knl_ob_crd_system) ) {
 		return &knl_ob_crd_system;
 	}
+	if ( same_crd(crd, &knl_ob_crd_users) ) {
+		return &knl_ob_crd_users;
+	}
 	for ( c = ob_crdsets; c != NULL; c = c->next ) {
 		if ( same_crd(crd, &c->crd) ) {
 			return &c->crd;
@@ -637,12 +668,21 @@ EXPORT UINT knl_ob_rank_take( ID pid, UINT *p_rank )
  * rights the parent may have for a while: they were given for what the
  * parent was doing, not for what it starts. One the kernel starts acts
  * as the system, or for the person at the machine when 'person' says so
- * (TS_PRC_USER): the user logged in at the desktop, or 利用者.
+ * (TS_PRC_USER): as the owner of the session it joins (knl_ses_join).
+ * E_NOEXS when there is no session for it to join (one ending): the
+ * process is not to run, and acts as nobody.
  */
-EXPORT void knl_ob_prc_start( ID pid, ID ppid, BOOL person )
+EXPORT ER knl_ob_prc_start( ID pid, ID ppid, BOOL person )
 {
+	CONST T_OBCRD	*sc;
+	ID		sid;
+
 	if ( ob_mtx <= 0 || pid <= 0 || pid >= CNF_PID_MAX ) {
-		return;
+		return E_OK;
+	}
+	sid = knl_ses_join(pid, ppid, person, &sc);	/* its session: taken before this lock, never under it */
+	if ( sid < 0 ) {
+		return (ER)sid;
 	}
 	LOCK();
 	ob_act_pid[pid] = ( ob_act_tsk != 0 && ob_act_tsk == tk_get_tid() ) ? ob_act_arm : 0;
@@ -656,54 +696,26 @@ EXPORT void knl_ob_prc_start( ID pid, ID ppid, BOOL person )
 	if ( ppid > 0 ) {
 		ob_crd_pid[pid] = crd_base(ppid);
 	} else if ( person ) {
-		ob_crd_pid[pid] = ( ob_session != NULL ) ? ob_session : &knl_ob_crd_person;
+		ob_crd_pid[pid] = sc;
 	} else {
 		ob_crd_pid[pid] = &knl_ob_crd_system;
 	}
 	UNLOCK();
+	return E_OK;
 }
 
-/*
- * The person logged in at the desktop: the programs the desktop starts
- * from now on act as crd (NULL: as 利用者). The administrators' group is
- * left out, so that a program does not act as an administrator because
- * the person is one; it asks for the rights when it needs them, as any
- * program does (DT_RQ_ADMIN).
- */
-EXPORT ER knl_ob_session( CONST T_OBCRD *crd )
+/* The kept set equal to crd, made when there is none yet (knl_ses_create); NULL for no memory */
+EXPORT CONST T_OBCRD *knl_ob_crd_keep( CONST T_OBCRD *crd )
 {
-	T_OBCRD		*s;
-	CONST T_OBCRD	*c = NULL;
-	INT		g;
+	CONST T_OBCRD	*c;
 
-	if ( crd == NULL ) {
-		LOCK();
-		ob_session = NULL;
-		UNLOCK();
-		return E_OK;
-	}
-	s = (T_OBCRD *)Kmalloc(sizeof(T_OBCRD));
-	if ( s == NULL ) {
-		return E_NOMEM;
-	}
-	knl_memset(s, 0, sizeof(*s));
-	s->user = crd->user;
-	for ( g = 0; g < crd->ngrp && g < CNF_OB_MAX_GROUPS; g++ ) {
-		if ( !same_uuid(&crd->grp[g], &ob_group_admin) ) {
-			s->grp[s->ngrp++] = crd->grp[g];
-		}
+	if ( ob_mtx <= 0 ) {
+		return NULL;
 	}
 	LOCK();
-	if ( !same_uuid(&s->user, &ob_user_system) ) {
-		c = crd_intern(s);
-		if ( c != NULL ) {
-			ob_session = c;
-		}
-	}
+	c = crd_intern(crd);
 	UNLOCK();
-	Kfree(s);
-
-	return ( c != NULL ) ? E_OK : same_uuid(&crd->user, &ob_user_system) ? E_PAR : E_NOMEM;
+	return c;
 }
 
 /*
@@ -741,14 +753,6 @@ LOCAL BOOL maker_for_person( void )
 		if ( ob_maker_tsk[i] == me ) return TRUE;
 	}
 	return FALSE;
-}
-
-/* What the programs the desktop starts act as now */
-EXPORT CONST T_OBCRD *knl_ob_session_crd( void )
-{
-	CONST T_OBCRD	*c = ob_session;
-
-	return ( c != NULL ) ? c : &knl_ob_crd_person;
 }
 
 /*
@@ -829,6 +833,44 @@ EXPORT ER knl_ob_adm_give( ID pid, UINT ms )
 	return er;
 }
 
+/*
+ * The same for the process of UUID proc, which asked while pid was its
+ * number: the desktop asks the person in a panel first, and meanwhile
+ * the process may end and its number be given to another. Looked at
+ * before the rights are given and after: one given them in between to a
+ * process that came in the same number has them taken back.
+ */
+LOCAL BOOL prc_is( ID pid, CONST TS_UUID *proc )
+{
+	TS_UUID	u;
+
+	return (BOOL)( knl_prc_uuid(pid, &u, NULL) >= E_OK && ts_uuid_cmp(&u, proc) == 0 );
+}
+
+EXPORT ER knl_ob_adm_give_to( ID pid, CONST TS_UUID *proc, UINT ms )
+{
+	INT	i;
+	ER	er;
+
+	if ( proc == NULL || pid <= 0 ) {
+		return E_PAR;
+	}
+	if ( !prc_is(pid, proc) ) {
+		return E_NOEXS;
+	}
+	er = knl_ob_adm_give(pid, ms);
+	if ( er >= E_OK && !prc_is(pid, proc) ) {
+		LOCK();
+		i = adm_slot(pid);
+		if ( i >= 0 ) {
+			adm_drop(i, TRUE);
+		}
+		UNLOCK();
+		er = E_NOEXS;
+	}
+	return er;
+}
+
 /* Whether pid acts as an administrator for a while now */
 EXPORT BOOL knl_ob_adm_held( ID pid )
 {
@@ -880,6 +922,7 @@ EXPORT void knl_ob_prc_end( ID pid )
 	}
 	ntf_drop(0, pid);
 	grant_drop(pid);
+	if ( knl_wmfunc_prc_end != NULL ) knl_wmfunc_prc_end(pid);	/* its items and calls of 〈機能〉 */
 	for ( i = 0; i < OB_KEY_MAX; ) {
 		INT	his[16], n = 0, j;
 
@@ -903,7 +946,8 @@ EXPORT void knl_ob_prc_end( ID pid )
 /*
  * The keys the kernel's tasks tids opened, closed: the desktop's tasks
  * were stopped where they stood and cannot close them themselves
- * (fquit.c). An object a key kept open is let go with it.
+ * (fquit.c). An object a key kept open is let go with it, and so are
+ * the holds of the calls the tasks were stopped in.
  */
 EXPORT INT knl_ob_tsk_end( CONST ID *tids, INT ntid )
 {
@@ -949,10 +993,38 @@ EXPORT INT knl_ob_tsk_end( CONST ID *tids, INT ntid )
 		}
 		c += n;
 	}
+	(void)knl_ob_tsk_stopped(tids, ntid);
 	return c;
 }
 
 #if USE_KTEST
+/*
+ * How many handles are open (used): what a test compares to find objects
+ * left open. The slots made (knl_ob_hnd_made) say nothing of that, since
+ * hnd_new goes on to the next slot each time.
+ */
+EXPORT INT knl_ob_hnd_used( void )
+{
+	INT	i, n = 0;
+
+	LOCK();
+	for ( i = 0; i < OB_HND_MAX; i++ ) {
+		if ( ob_hndp[i] != NULL && ob_hndp[i]->used ) n++;
+	}
+	UNLOCK();
+	return n;
+}
+
+/*
+ * A test's process kept inside its calls on keys, each with its hold
+ * taken, for as long as the test holds mutex mtx (pid 0: no more)
+ */
+EXPORT void knl_ob_test_take( ID pid, ID mtx )
+{
+	ob_test_take_mtx = mtx;
+	ob_test_take_pid = pid;
+}
+
 /* The objects' lock held by a test, for a process's call to wait on */
 EXPORT void knl_ob_test_hold( BOOL on )
 {
@@ -975,6 +1047,7 @@ EXPORT void knl_ob_prc_gone( ID pid )
 	}
 	ob_crd_pid[pid] = NULL;
 	UNLOCK();
+	knl_ses_leave(pid);
 }
 
 EXPORT ER ob_get_crd( T_OBCRD *pk_crd )
@@ -1118,15 +1191,29 @@ LOCAL OBKEY *key_of( ID key )
 /*
  * A hold of a handle given back; the last one closes it with its
  * manager, whose error comes back (a store that makes sure at closing
- * that what was written is on the medium says when it is not)
+ * that what was written is on the medium says when it is not). t, an
+ * operation's link (key_done), comes off the calling task's chain under
+ * the same lock as the hold it stood for.
  */
-LOCAL ER hnd_release( INT hi )
+LOCAL ER hnd_drop( INT hi, OBTAKE *t )
 {
 	CONST T_OBMGR	*m = NULL;
 	T_OBPRT		*prt = NULL;
 	INT		h = 0;
+	TCB		*me = ( t != NULL ) ? knl_tsk_tcb(tk_get_tid()) : NULL;
 
 	LOCK();
+	if ( me != NULL ) {
+		/* the operation's link off its task's chain, with the hold it stood for */
+		OBTAKE	**pp = (OBTAKE **)&me->obtake;
+
+		while ( *pp != NULL && *pp != t ) {
+			pp = &(*pp)->next;
+		}
+		if ( *pp != NULL ) {
+			*pp = t->next;
+		}
+	}
 	if ( --(*ob_hndp[hi]).refs <= 0 ) {
 		m = ob_mgr[(*ob_hndp[hi]).mgr];
 		h = (*ob_hndp[hi]).h;
@@ -1144,18 +1231,88 @@ LOCAL ER hnd_release( INT hi )
 	return E_OK;
 }
 
+LOCAL ER hnd_release( INT hi )
+{
+	return hnd_drop(hi, NULL);
+}
+
+/*
+ * The holds of the operations tasks tids were stopped in, given back
+ * from their chains (OBTAKE). Each task is to be dormant, its stack
+ * (where the links are) not yet given back: the caller stopped it and
+ * deletes it after this. The number given back comes back.
+ */
+EXPORT INT knl_ob_tsk_stopped( CONST ID *tids, INT ntid )
+{
+	INT	i, c = 0;
+
+	if ( ob_mtx <= 0 ) {
+		return 0;
+	}
+	for ( i = 0; i < ntid; i++ ) {
+		TCB	*t = knl_tsk_tcb(tids[i]);
+		T_RTSK	r;
+
+		if ( t == NULL || tk_ref_tsk(tids[i], &r) < E_OK || r.tskstat != TTS_DMT ) {
+			continue;
+		}
+		for ( ;; ) {
+			OBTAKE	*o;
+			INT	hi = -1;
+
+			LOCK();
+			o = (OBTAKE *)t->obtake;
+			if ( o != NULL ) {
+				t->obtake = o->next;
+				hi = o->hnd;
+			}
+			UNLOCK();
+			if ( o == NULL ) {
+				break;
+			}
+			(void)hnd_release(hi);
+			c++;
+		}
+	}
+	return c;
+}
+
 /*
  * A key taken up for an operation: it must be the caller's and allow
  * what is asked (on the record, when there is one). The handle is held
  * until key_done, so closing the key meanwhile does not pull it away.
  */
-LOCAL ER key_take( ID key, UINT need, INT recno, INT *p_hi, BOOL *p_nowait )
+/*
+ * What of ops is left on record recno of o (recno < 0: the object
+ * whole), with the limits its protection puts on that record: one that
+ * names x only for a key that may control the object. Under our lock.
+ */
+LOCAL UINT rec_ops( CONST OBHND *o, UINT ops, INT recno )
+{
+	CONST UINT	onrec = OB_OP_READ | OB_OP_WRITE | OB_OP_RECORD;
+	INT		i;
+
+	if ( recno < 0 ) {
+		return ops;
+	}
+	for ( i = 0; o->prt != NULL && i < o->prt->nrmask; i++ ) {
+		if ( OB_PRT_RMASK(o->prt)[i].recno == recno ) {
+			UINT	lim = OB_PRT_RMASK(o->prt)[i].ops;
+
+			if ( ( lim & OB_OP_EXEC ) != 0 && ( ops & OB_OP_EXEC ) == 0 ) lim = 0;
+			return ( ops & ~onrec ) | ( ops & lim & onrec );
+		}
+	}
+	return ops;
+}
+
+LOCAL ER key_take( OBTAKE *t, ID key, UINT need, INT recno, INT *p_hi, BOOL *p_nowait )
 {
 	OBKEY	*k;
 	OBHND	*o;
 	UINT	ops;
-	INT	i;
 	ID	pid = ts_get_pid();	/* before our lock: it takes the process table's */
+	TCB	*me = knl_tsk_tcb(tk_get_tid());
 
 	LOCK();
 	k = key_of(key);
@@ -1168,21 +1325,7 @@ LOCAL ER key_take( ID key, UINT need, INT recno, INT *p_hi, BOOL *p_nowait )
 		return E_OACV;			/* someone else's key */
 	}
 	o = &(*ob_hndp[k->hnd]);
-	ops = k->ops;
-	if ( recno >= 0 ) {
-		CONST UINT	onrec = OB_OP_READ | OB_OP_WRITE | OB_OP_RECORD;
-
-		for ( i = 0; o->prt != NULL && i < o->prt->nrmask; i++ ) {
-			if ( OB_PRT_RMASK(o->prt)[i].recno == recno ) {
-				UINT	lim = OB_PRT_RMASK(o->prt)[i].ops;
-
-				/* a limit that names x: only a key that may control the object */
-				if ( ( lim & OB_OP_EXEC ) != 0 && ( ops & OB_OP_EXEC ) == 0 ) lim = 0;
-				ops = ( ops & ~onrec ) | ( ops & lim & onrec );
-				break;
-			}
-		}
-	}
+	ops = rec_ops(o, k->ops, recno);
 	if ( ( ops & need ) != need ) {
 		TS_UUID	u = o->uuid;
 
@@ -1195,12 +1338,29 @@ LOCAL ER key_take( ID key, UINT need, INT recno, INT *p_hi, BOOL *p_nowait )
 	if ( p_nowait != NULL ) {
 		*p_nowait = k->nowait;
 	}
+	t->hnd = k->hnd;
+	t->next = ( me != NULL ) ? (OBTAKE *)me->obtake : NULL;
+	if ( me != NULL ) {
+		me->obtake = t;
+	}
 	UNLOCK();
+#if USE_KTEST
+	if ( pid > 0 && pid == ob_test_take_pid && ob_test_take_mtx > 0 ) {
+		/* the test's process kept inside its call with the hold taken (knl_ob_test_take) */
+		if ( tk_loc_mtx(ob_test_take_mtx, TMO_FEVR) >= E_OK ) {
+			(void)tk_unl_mtx(ob_test_take_mtx);
+		}
+	}
+#endif
 
 	return E_OK;
 }
 
-#define key_done(hi)	hnd_release(hi)
+/* The handle given back by the operation that took it (key_take), off the task's chain */
+LOCAL ER key_done( OBTAKE *t )
+{
+	return hnd_drop(t->hnd, t);
+}
 
 #define MGR(hi)		ob_mgr[(*ob_hndp[hi]).mgr]
 #define HND(hi)		(*ob_hndp[hi]).h
@@ -1288,7 +1448,7 @@ EXPORT ID ob_opn_obj( CONST TS_UUID *uuid, UINT ops )
 	CONST T_OBMGR	*m;
 	T_OBPRT		*prt;
 	BOOL		nowait = (BOOL)( ( ops & OB_O_NOWAIT ) != 0 );
-	UINT		excl = ops & OB_O_EXCLS, allowed;
+	UINT		excl = ops & ( OB_O_EXCLS | OB_O_KEPT ), allowed;
 	INT		mi, h, hi;
 	ID		key, pid = ts_get_pid();
 
@@ -1313,6 +1473,24 @@ EXPORT ID ob_opn_obj( CONST TS_UUID *uuid, UINT ops )
 		Kfree(prt);
 		knl_ob_deny_note("open", uuid, ops, allowed);
 		return E_OACV;
+	}
+	/* another program's window's content object: only with the leave to look at its windows */
+	if ( pid > 0 && m->type == OB_T_STORAGE && knl_wmobj_content_peek != NULL ) {
+		ER	per = knl_wmobj_content_peek(uuid);
+
+		if ( per < E_OK ) {
+			Kfree(prt);
+			return per;
+		}
+	}
+	/* the queue of requests of another program's content: written only, under the same leave */
+	if ( pid > 0 && m->type == OB_T_CHANNEL && m->sub == OB_S_QUEUE && knl_wmobj_reqq_peek != NULL ) {
+		ER	per = knl_wmobj_reqq_peek(uuid, ops);
+
+		if ( per < E_OK ) {
+			Kfree(prt);
+			return per;
+		}
 	}
 	h = m->open(uuid, ops | excl);		/* the exclusive mode for the manager that keeps it */
 	if ( h <= 0 ) {
@@ -1358,14 +1536,15 @@ EXPORT ER ob_cls_obj( ID key )
 
 EXPORT ER knl_ob_key_rec( ID key, UINT ops, INT recno, TS_UUID *p_uuid )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
-	ER	er = key_take(key, ops, recno, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, ops, recno, &hi, NULL);
 
 	if ( er < E_OK ) {
 		return er;
 	}
 	*p_uuid = (*ob_hndp[hi]).uuid;
-	key_done(hi);
+	key_done(&tk_hi);
 
 	return E_OK;
 }
@@ -1373,6 +1552,24 @@ EXPORT ER knl_ob_key_rec( ID key, UINT ops, INT recno, TS_UUID *p_uuid )
 EXPORT ER knl_ob_key_uuid( ID key, UINT ops, TS_UUID *p_uuid )
 {
 	return knl_ob_key_rec(key, ops, -1, p_uuid);
+}
+
+EXPORT UINT knl_ob_key_type( ID key, TS_UUID *p_uuid )
+{
+	OBKEY	*k;
+	UINT	type = 0;
+	ID	pid = ts_get_pid();	/* before our lock: it takes the process table's */
+
+	LOCK();
+	k = key_of(key);
+	if ( k != NULL && k->pid == pid ) {
+		type = ob_mgr[(*ob_hndp[k->hnd]).mgr]->type;
+		if ( p_uuid != NULL ) {
+			*p_uuid = (*ob_hndp[k->hnd]).uuid;
+		}
+	}
+	UNLOCK();
+	return type;
 }
 
 /*
@@ -1502,6 +1699,38 @@ EXPORT void knl_ob_key_drop( T_OBKHOLD *h )
 	}
 }
 
+/*
+ * What is held used as a key (obj.h). The hold is a reference to the
+ * opened object, so the handle stays while the manager is called; whoever
+ * shares the hold lets it go only after its last use.
+ */
+EXPORT ER knl_ob_hold_rtm( CONST T_OBKHOLD *h, INT recno, void *buf, SZ size, SZ *p_asize, TMO tmo )
+{
+	INT	hi = h->hnd;
+
+	if ( hi < 0 ) return E_PAR;
+	if ( ( h->ops & OB_OP_READ ) == 0 ) return E_OACV;
+	return ( MGR(hi)->rtm != NULL ) ? MGR(hi)->rtm(HND(hi), recno, 0, buf, size, p_asize, tmo) : E_NOSPT;
+}
+
+EXPORT ER knl_ob_hold_wri( CONST T_OBKHOLD *h, INT recno, CONST void *buf, SZ size, SZ *p_asize, BOOL nowait )
+{
+	INT	hi = h->hnd;
+
+	if ( hi < 0 ) return E_PAR;
+	if ( ( h->ops & OB_OP_WRITE ) == 0 ) return E_OACV;
+	return ( MGR(hi)->wri != NULL ) ? MGR(hi)->wri(HND(hi), recno, 0, buf, size, p_asize, nowait) : E_NOSPT;
+}
+
+EXPORT INT knl_ob_hold_pol( CONST T_OBKHOLD *h, OBPWAIT *w )
+{
+	INT	hi = h->hnd;
+
+	if ( hi < 0 ) return E_PAR;
+	if ( ( h->ops & ( OB_OP_READ | OB_OP_WRITE ) ) == 0 ) return E_OACV;
+	return ( MGR(hi)->pol != NULL ) ? MGR(hi)->pol(HND(hi), w) : E_NOSPT;
+}
+
 EXPORT INT knl_ob_key_objs( ID pid, UINT type, UINT sub, TS_UUID *buf, INT max )
 {
 	INT	i, j, n = 0;
@@ -1534,6 +1763,23 @@ EXPORT INT knl_ob_key_objs( ID pid, UINT type, UINT sub, TS_UUID *buf, INT max )
 	return n;
 }
 
+EXPORT BOOL knl_ob_key_held( ID pid, CONST TS_UUID *uuid, UINT ops )
+{
+	INT	i;
+	BOOL	held = FALSE;
+
+	if ( ob_mtx <= 0 || pid <= 0 || uuid == NULL || ops == 0 ) {
+		return FALSE;
+	}
+	LOCK();
+	for ( i = 0; i < OB_KEY_MAX && !held; i++ ) {
+		held = (BOOL)( ob_key[i].used && ob_key[i].pid == pid && ( ob_key[i].ops & ops ) == ops
+			       && same_uuid(&(*ob_hndp[ob_key[i].hnd]).uuid, uuid) );
+	}
+	UNLOCK();
+	return held;
+}
+
 /* ---------------------------------------------------------------- records and attributes */
 
 /*
@@ -1544,6 +1790,7 @@ EXPORT INT knl_ob_key_objs( ID pid, UINT type, UINT sub, TS_UUID *buf, INT max )
 typedef struct {
 	BOOL	on;
 	BOOL	bump;			/* a change of storage: its serial moves on */
+	BOOL	win;			/* of a window object: not told to the process that wrote it */
 	TS_UUID	uuid;
 	INT	recno;
 } OBCHG;
@@ -1583,9 +1830,25 @@ EXPORT UW knl_ob_chg_serial( CONST TS_UUID *uuid )
 	return ( uuid != NULL ) ? __atomic_load_n(chg_slot(uuid), __ATOMIC_ACQUIRE) : 0;
 }
 
+EXPORT void knl_ob_chg_bump( CONST TS_UUID *uuid )
+{
+	if ( uuid != NULL ) {
+		chg_bump(uuid);
+	}
+}
+
 LOCAL void chg_take( INT hi, INT recno, OBCHG *c )
 {
-	c->bump = (BOOL)( ob_mgr[(*ob_hndp[hi]).mgr]->type != OB_T_CHANNEL );
+	UINT	type = ob_mgr[(*ob_hndp[hi]).mgr]->type;
+
+	c->win = (BOOL)( type == OB_T_WINDOW );
+	/*
+	 * An operation written (OB_WR_OPE) changes nothing of itself: what it
+	 * does is told, and moves the serial on, as it is done. Its write does
+	 * not move the serial, so that an operation that names the serial its
+	 * writer read (OB_OPE_SERIAL) is not refused for being written.
+	 */
+	c->bump = (BOOL)( type != OB_T_CHANNEL && !( c->win && recno == OB_WR_OPE ) );
 	c->on = (BOOL)( ob_nntf > 0 && c->bump );
 	c->uuid = (*ob_hndp[hi]).uuid;
 	c->recno = recno;
@@ -1599,7 +1862,9 @@ LOCAL void chg_post( CONST OBCHG *c )
 	if ( c->bump ) {
 		chg_bump(&c->uuid);
 	}
-	if ( c->on ) {
+	if ( c->on && c->win ) {
+		knl_ob_post_by(&c->uuid, &c->uuid, c->recno, OB_E_CHANGE, NULL, ts_get_pid(), OB_BY_WRITE);
+	} else if ( c->on ) {
 		knl_ob_post(&c->uuid, c->recno, OB_E_CHANGE, NULL);
 	}
 }
@@ -1632,9 +1897,10 @@ LOCAL ER rec_bytes( INT hi, INT recno, SZ *p_size )
 
 EXPORT ER ob_rea_rec( ID key, INT recno, D off, void *buf, SZ size, SZ *p_asize )
 {
+	OBTAKE	tk_hi;
 	BOOL	nowait;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_READ, recno, &hi, &nowait);
+	ER	er = key_take(&tk_hi, key, OB_OP_READ, recno, &hi, &nowait);
 
 	if ( er < E_OK ) return er;
 	if ( buf == NULL && size == 0 && p_asize != NULL && MGR(hi)->type == OB_T_STORAGE ) {
@@ -1644,39 +1910,42 @@ EXPORT ER ob_rea_rec( ID key, INT recno, D off, void *buf, SZ size, SZ *p_asize 
 		er = ( MGR(hi)->rea != NULL )
 		   ? MGR(hi)->rea(HND(hi), recno, off, buf, size, p_asize, nowait) : E_NOSPT;
 	}
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_rea_tmo( ID key, INT recno, D off, void *buf, SZ size, SZ *p_asize, TMO tmo )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_READ, recno, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_READ, recno, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->rtm != NULL ) ? MGR(hi)->rtm(HND(hi), recno, off, buf, size, p_asize, tmo) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_wri_rec( ID key, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize )
 {
+	OBTAKE	tk_hi;
 	BOOL	nowait;
 	OBCHG	chg;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_WRITE, recno, &hi, &nowait);
+	ER	er = key_take(&tk_hi, key, OB_OP_WRITE, recno, &hi, &nowait);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->wri != NULL )
 	   ? MGR(hi)->wri(HND(hi), recno, off, buf, size, p_asize, nowait) : E_NOSPT;
 	chg_take(hi, recno, &chg);
-	key_done(hi);
+	key_done(&tk_hi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
 
 EXPORT ER ob_rpl_rec( ID key, INT recno, CONST void *buf, SZ size )
 {
+	OBTAKE	tk_hi;
 	BOOL	nowait;
 	OBCHG	chg;
 	SZ	asz = 0;
@@ -1686,7 +1955,7 @@ EXPORT ER ob_rpl_rec( ID key, INT recno, CONST void *buf, SZ size )
 	if ( size < 0 || ( buf == NULL && size > 0 ) ) {
 		return E_PAR;
 	}
-	er = key_take(key, OB_OP_WRITE, recno, &hi, &nowait);
+	er = key_take(&tk_hi, key, OB_OP_WRITE, recno, &hi, &nowait);
 	if ( er < E_OK ) return er;
 	if ( MGR(hi)->type == OB_T_CHANNEL ) {
 		er = E_NOSPT;			/* a channel's record is a message */
@@ -1699,72 +1968,289 @@ EXPORT ER ob_rpl_rec( ID key, INT recno, CONST void *buf, SZ size )
 		if ( er >= E_OK ) er = MGR(hi)->trn(HND(hi), recno, (UD)size);
 	}
 	chg_take(hi, recno, &chg);
-	key_done(hi);
+	key_done(&tk_hi);
+	if ( er >= E_OK ) chg_post(&chg);
+	return er;
+}
+
+EXPORT ER ob_pat_rec( ID key, INT recno, UD expect, UD off, CONST void *buf, SZ size, BOOL end )
+{
+	OBTAKE	tk_hi;
+	BOOL	nowait;
+	OBCHG	chg;
+	INT	hi;
+	ER	er;
+
+	if ( buf == NULL || size <= 0 ) {
+		return E_PAR;
+	}
+	er = key_take(&tk_hi, key, OB_OP_WRITE, recno, &hi, &nowait);
+	if ( er < E_OK ) return er;
+	er = ( MGR(hi)->pat != NULL ) ? MGR(hi)->pat(HND(hi), recno, expect, off, buf, size, end) : E_NOSPT;
+	chg_take(hi, recno, &chg);
+	key_done(&tk_hi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
 
 EXPORT ER ob_syn_obj( ID key )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
-	ER	er = key_take(key, 0, -1, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, 0, -1, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->syn != NULL ) ? MGR(hi)->syn(HND(hi)) : E_OK;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_apd_rec( ID key, UINT rt, UINT sub, INT *p_recno )
 {
+	OBTAKE	tk_hi;
 	OBCHG	chg;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_RECORD, -1, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_RECORD, -1, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->apd != NULL ) ? MGR(hi)->apd(HND(hi), rt, sub, p_recno) : E_NOSPT;
 	chg_take(hi, ( er >= E_OK && p_recno != NULL ) ? *p_recno : -1, &chg);
-	key_done(hi);
+	key_done(&tk_hi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
 
 EXPORT ER ob_trn_rec( ID key, INT recno, UD size )
 {
+	OBTAKE	tk_hi;
 	OBCHG	chg;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_WRITE, recno, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_WRITE, recno, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->trn != NULL ) ? MGR(hi)->trn(HND(hi), recno, size) : E_NOSPT;
 	chg_take(hi, recno, &chg);
-	key_done(hi);
+	key_done(&tk_hi);
+	if ( er >= E_OK ) chg_post(&chg);
+	return er;
+}
+
+/*
+ * The records of what is held read, written, cut and made sure of as
+ * through a key (obj.h): the limits of the record's protection apply,
+ * and a change is told (OB_E_CHANGE) and moves the serial on as
+ * ob_wri_rec and ob_trn_rec do. The hold is the opened object's
+ * reference, so that one open file of the POSIX layer shared by
+ * several processes keeps one opening of the object.
+ */
+LOCAL ER hold_take( CONST T_OBKHOLD *h, UINT need, INT recno )
+{
+	UINT	ops;
+
+	if ( h->hnd < 0 ) return E_PAR;
+	LOCK();
+	ops = rec_ops(&(*ob_hndp[h->hnd]), h->ops, recno);
+	UNLOCK();
+	return ( ( ops & need ) == need ) ? E_OK : E_OACV;
+}
+
+EXPORT ER knl_ob_hold_rea_rec( CONST T_OBKHOLD *h, INT recno, D off, void *buf, SZ size, SZ *p_asize )
+{
+	INT	hi = h->hnd;
+	ER	er = hold_take(h, OB_OP_READ, recno);
+
+	if ( er < E_OK ) return er;
+	return ( MGR(hi)->rea != NULL ) ? MGR(hi)->rea(HND(hi), recno, off, buf, size, p_asize, h->nowait) : E_NOSPT;
+}
+
+EXPORT ER knl_ob_hold_wri_rec( CONST T_OBKHOLD *h, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize )
+{
+	OBCHG	chg;
+	INT	hi = h->hnd;
+	ER	er = hold_take(h, OB_OP_WRITE, recno);
+
+	if ( er < E_OK ) return er;
+	er = ( MGR(hi)->wri != NULL ) ? MGR(hi)->wri(HND(hi), recno, off, buf, size, p_asize, h->nowait) : E_NOSPT;
+	chg_take(hi, recno, &chg);
+	if ( er >= E_OK ) chg_post(&chg);
+	return er;
+}
+
+EXPORT ER knl_ob_hold_trn_rec( CONST T_OBKHOLD *h, INT recno, UD size )
+{
+	OBCHG	chg;
+	INT	hi = h->hnd;
+	ER	er = hold_take(h, OB_OP_WRITE, recno);
+
+	if ( er < E_OK ) return er;
+	er = ( MGR(hi)->trn != NULL ) ? MGR(hi)->trn(HND(hi), recno, size) : E_NOSPT;
+	chg_take(hi, recno, &chg);
+	if ( er >= E_OK ) chg_post(&chg);
+	return er;
+}
+
+EXPORT ER knl_ob_hold_syn( CONST T_OBKHOLD *h )
+{
+	INT	hi = h->hnd;
+
+	if ( hi < 0 ) return E_PAR;
+	return ( MGR(hi)->syn != NULL ) ? MGR(hi)->syn(HND(hi)) : E_OK;
+}
+
+/*
+ * Written after the record's end, the end taken by the manager with the
+ * write (T_OBMGR.wre): an open file of the POSIX layer opened with
+ * O_APPEND, through its hold or through a key opened for the one write.
+ */
+EXPORT ER knl_ob_hold_wre_rec( CONST T_OBKHOLD *h, INT recno, CONST void *buf, SZ size,
+			       SZ *p_asize, UD *p_end )
+{
+	OBCHG	chg;
+	INT	hi = h->hnd;
+	ER	er = hold_take(h, OB_OP_WRITE, recno);
+
+	if ( er < E_OK ) return er;
+	er = ( MGR(hi)->wre != NULL ) ? MGR(hi)->wre(HND(hi), recno, buf, size, p_asize, p_end) : E_NOSPT;
+	chg_take(hi, recno, &chg);
+	if ( er >= E_OK ) chg_post(&chg);
+	return er;
+}
+
+/*
+ * An object opened by the kernel for its own work with the system's
+ * rights, whichever task asks (obj.h): the opener of a pseudo terminal
+ * links the slave in dev, which is the system's. Judged against the
+ * system's credentials only, never the calling process's, and given as
+ * a hold, not a key: no process has it, and the caller lets it go
+ * (knl_ob_key_drop) in the same function that opened it.
+ */
+EXPORT ER knl_ob_opn_sys( CONST TS_UUID *uuid, UINT ops, T_OBKHOLD *h )
+{
+	CONST T_OBMGR	*m;
+	T_OBPRT		*prt;
+	UINT		excl = ops & ( OB_O_EXCLS | OB_O_KEPT ), allowed;
+	INT		mi, hd, hi;
+
+	h->hnd = -1;
+	ops &= OB_OP_ALL;
+	mi = mgr_index(uuid);
+	if ( mi < 0 ) {
+		return E_NOEXS;
+	}
+	m = ob_mgr[mi];
+	if ( m->open == NULL ) {
+		return E_NOSPT;
+	}
+	prt = prot_of(m, uuid);
+	if ( prt == NULL ) {
+		return E_NOMEM;
+	}
+	allowed = permit_on(m, uuid, &knl_ob_crd_system, prt);
+	if ( ( ops & ~allowed ) != 0 ) {
+		Kfree(prt);
+		return E_OACV;
+	}
+	hd = m->open(uuid, ops | excl);
+	if ( hd <= 0 ) {
+		Kfree(prt);
+		return ( hd < 0 ) ? (ER)hd : E_SYS;
+	}
+	LOCK();
+	hi = hnd_new(mi, hd, uuid, prt);
+	if ( hi >= 0 ) {
+		(*ob_hndp[hi]).refs++;		/* the hold's, as a key's would be */
+	}
+	UNLOCK();
+	if ( hi < 0 ) {
+		Kfree(prt);
+		if ( m->close != NULL ) (void)m->close(hd);
+		return E_LIMIT;
+	}
+	h->hnd = hi;
+	h->ops = ops;
+	h->nowait = FALSE;
+	h->type = m->type;
+	h->sub = m->sub;
+	return E_OK;
+}
+
+/* The records of what is held listed, as ob_lst_rec through a key would */
+EXPORT ER knl_ob_hold_lst_rec( CONST T_OBKHOLD *h, T_OBREC *buf, INT n, INT *p_cnt )
+{
+	INT	hi = h->hnd;
+	ER	er = hold_take(h, OB_OP_ATRRD, -1);
+
+	if ( er < E_OK ) return er;
+	return ( MGR(hi)->lrc != NULL ) ? MGR(hi)->lrc(HND(hi), buf, n, p_cnt) : E_NOSPT;
+}
+
+/* A record of what is held replaced in one change, as ob_rpl_rec through a key would */
+EXPORT ER knl_ob_hold_rpl_rec( CONST T_OBKHOLD *h, INT recno, CONST void *buf, SZ size )
+{
+	OBCHG	chg;
+	SZ	asz = 0;
+	INT	hi = h->hnd;
+	ER	er;
+
+	if ( size < 0 || ( buf == NULL && size > 0 ) ) {
+		return E_PAR;
+	}
+	er = hold_take(h, OB_OP_WRITE, recno);
+	if ( er < E_OK ) return er;
+	if ( MGR(hi)->type == OB_T_CHANNEL ) {
+		er = E_NOSPT;			/* a channel's record is a message */
+	} else if ( MGR(hi)->rpl != NULL ) {
+		er = MGR(hi)->rpl(HND(hi), recno, buf, size);
+	} else if ( MGR(hi)->wri == NULL || MGR(hi)->trn == NULL ) {
+		er = E_NOSPT;
+	} else {
+		er = ( size > 0 ) ? MGR(hi)->wri(HND(hi), recno, 0, buf, size, &asz, h->nowait) : E_OK;
+		if ( er >= E_OK ) er = MGR(hi)->trn(HND(hi), recno, (UD)size);
+	}
+	chg_take(hi, recno, &chg);
+	if ( er >= E_OK ) chg_post(&chg);
+	return er;
+}
+
+EXPORT ER knl_ob_wre_rec( ID key, INT recno, CONST void *buf, SZ size, SZ *p_asize, UD *p_end )
+{
+	OBTAKE	tk_hi;
+	OBCHG	chg;
+	INT	hi;
+	ER	er = key_take(&tk_hi, key, OB_OP_WRITE, recno, &hi, NULL);
+
+	if ( er < E_OK ) return er;
+	er = ( MGR(hi)->wre != NULL ) ? MGR(hi)->wre(HND(hi), recno, buf, size, p_asize, p_end) : E_NOSPT;
+	chg_take(hi, recno, &chg);
+	key_done(&tk_hi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
 
 EXPORT ER ob_del_rec( ID key, INT recno )
 {
+	OBTAKE	tk_hi;
 	OBCHG	chg;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_RECORD, recno, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_RECORD, recno, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->drc != NULL ) ? MGR(hi)->drc(HND(hi), recno) : E_NOSPT;
 	chg_take(hi, recno, &chg);
-	key_done(hi);
+	key_done(&tk_hi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
 
 EXPORT ER ob_lst_rec( ID key, T_OBREC *buf, INT n, INT *p_cnt )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_ATRRD, -1, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_ATRRD, -1, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->lrc != NULL ) ? MGR(hi)->lrc(HND(hi), buf, n, p_cnt) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
@@ -1932,19 +2418,21 @@ LOCAL BOOL icon_ok( CONST UB *b, SZ size )
 
 EXPORT ER ob_get_ico( ID key, UB *buf, SZ size, SZ *p_asize )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
 	ER	er;
 
 	if ( size < 0 || ( size > 0 && buf == NULL ) ) return E_PAR;
-	er = key_take(key, OB_OP_ATRRD, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, OB_OP_ATRRD, -1, &hi, NULL);
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->gic != NULL ) ? MGR(hi)->gic(HND(hi), buf, size, p_asize) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_set_ico( ID key, CONST UB *buf, SZ size )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
 	OBCHG	chg;
 	ER	er;
@@ -1952,17 +2440,18 @@ EXPORT ER ob_set_ico( ID key, CONST UB *buf, SZ size )
 	if ( size < 0 || size > OB_ICO_MAX || ( size > 0 && ( buf == NULL || !icon_ok(buf, size) ) ) ) {
 		return E_PAR;
 	}
-	er = key_take(key, OB_OP_ATRWR, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, OB_OP_ATRWR, -1, &hi, NULL);
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->sic != NULL ) ? MGR(hi)->sic(HND(hi), buf, size) : E_NOSPT;
 	chg_take(hi, -1, &chg);
-	key_done(hi);
+	key_done(&tk_hi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
 
 EXPORT ER ob_rea_res( ID key, CONST UB *name, D off, void *buf, SZ size, SZ *p_asize )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
 	ER	er;
 
@@ -1970,22 +2459,23 @@ EXPORT ER ob_rea_res( ID key, CONST UB *name, D off, void *buf, SZ size, SZ *p_a
 	if ( is_icon_name(name) ) {
 		/* the icon, under the icon's rights */
 		if ( off < 0 || size < 0 ) return E_PAR;
-		er = key_take(key, OB_OP_ATRRD, -1, &hi, NULL);
+		er = key_take(&tk_hi, key, OB_OP_ATRRD, -1, &hi, NULL);
 		if ( er < E_OK ) return er;
 		er = icon_read(hi, off, (UB *)buf, size, p_asize);
-		key_done(hi);
+		key_done(&tk_hi);
 		return er;
 	}
-	er = key_take(key, OB_OP_READ, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, OB_OP_READ, -1, &hi, NULL);
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->rres != NULL )
 	   ? MGR(hi)->rres(HND(hi), name, off, buf, size, p_asize) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_wri_res( ID key, CONST UB *name, CONST void *buf, SZ size )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
 	ER	er;
 
@@ -1993,15 +2483,16 @@ EXPORT ER ob_wri_res( ID key, CONST UB *name, CONST void *buf, SZ size )
 	if ( is_icon_name(name) ) {
 		return ob_set_ico(key, (CONST UB *)buf, size);
 	}
-	er = key_take(key, OB_OP_WRITE, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, OB_OP_WRITE, -1, &hi, NULL);
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->wres != NULL ) ? MGR(hi)->wres(HND(hi), name, buf, size) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_del_res( ID key, CONST UB *name )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
 	ER	er;
 	SZ	had = 0;
@@ -2011,21 +2502,22 @@ EXPORT ER ob_del_res( ID key, CONST UB *name )
 		er = ob_get_ico(key, NULL, 0, &had);
 		return ( er < E_OK ) ? er : ob_set_ico(key, NULL, 0);
 	}
-	er = key_take(key, OB_OP_WRITE, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, OB_OP_WRITE, -1, &hi, NULL);
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->dres != NULL ) ? MGR(hi)->dres(HND(hi), name) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
 EXPORT ER ob_lst_res( ID key, UB *buf, SZ size, INT *p_cnt )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_ATRRD, -1, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_ATRRD, -1, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->lres != NULL ) ? MGR(hi)->lres(HND(hi), buf, size, p_cnt) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
@@ -2121,61 +2613,147 @@ EXPORT ER ob_get_atv( ID key, CONST UB *path, UB *buf, SZ size, SZ *p_asize )
 
 EXPORT ER ob_get_atr( ID key, UB *json, SZ size, SZ *p_asize )
 {
+	OBTAKE	tk_hi;
 	INT	hi;
-	ER	er = key_take(key, OB_OP_ATRRD, -1, &hi, NULL);
+	ER	er = key_take(&tk_hi, key, OB_OP_ATRRD, -1, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	er = ( MGR(hi)->gat != NULL ) ? MGR(hi)->gat(HND(hi), json, size, p_asize) : E_NOSPT;
-	key_done(hi);
+	key_done(&tk_hi);
 	return er;
 }
 
-/* The text of the protection a piece of metadata carries, as a span */
-LOCAL BOOL access_span( CONST UB *j, INT len, INT *p_off, INT *p_len )
-{
-	INT	v = knl_oj_path(j, len, "tessronos", "access");
-	INT	e = ( v >= 0 ) ? knl_oj_skip(j, len, v) : -1;
+/*
+ * The members of "tessronos" that only the kernel writes: the protection
+ * (changed by ob_set_prt alone, by its rules of who may give what), a
+ * user's account (its groups, the hash of its password: obuser.c), what
+ * ties a person's own object to them (USERS: obusres.c), and what 管理者
+ * keeps for the system (the seal keys, the list of the accounts).
+ * Metadata written through a key keeps what the object had of them,
+ * whatever the writer gave; one the object did not have is not added.
+ * The owner of a person's own object, or of anything that says it is an
+ * account, could otherwise make it say another user, another group or
+ * a hash of a password they know.
+ */
+LOCAL CONST char *CONST knl_only[] = { "access", "user", "usres", "seal", "accounts" };
 
-	if ( e < 0 ) {
-		return FALSE;
+#define KNL_ONLY_N	( (INT)( sizeof(knl_only) / sizeof(knl_only[0]) ) )
+
+/*
+ * Those members of nw (len bytes, room for cap) made what old (olen
+ * bytes; NULL none) has: every one nw gives taken out -- a member said
+ * twice would show its second once the first is gone -- and old's put
+ * in. The new length, or -1 when it cannot be done.
+ */
+LOCAL INT knl_only_keep( UB *nw, INT len, INT cap, CONST UB *old, INT olen )
+{
+	INT	i, v, e, t, was;
+
+	for ( i = 0; i < KNL_ONLY_N && len >= 0; i++ ) {
+		while ( len >= 0 && knl_oj_path(nw, len, "tessronos", knl_only[i]) >= 0 ) {
+			was = len;
+			t = knl_oj_root(nw, len);
+			t = ( t >= 0 ) ? knl_oj_member(nw, len, t, "tessronos") : -1;
+			len = ( t >= 0 ) ? knl_oj_drop(nw, len, t, knl_only[i]) : -1;
+			if ( len == was ) len = -1;	/* found yet not taken out: not written */
+		}
+		v = ( old != NULL && olen > 0 ) ? knl_oj_path(old, olen, "tessronos", knl_only[i]) : -1;
+		e = ( v >= 0 ) ? knl_oj_skip(old, olen, v) : -1;
+		if ( len >= 0 && e > v ) {
+			len = knl_oj_set_path(nw, len, cap, "tessronos", knl_only[i], old + v, e - v);
+		}
 	}
-	*p_off = v;
-	*p_len = e - v;
-	return TRUE;
+	return len;
 }
 
 /*
- * Attributes written. The protection rides in the same text, so a
- * writer of attributes who may not change the protection gets the old
- * protection kept whatever it wrote.
+ * Attributes written, with what only the kernel writes kept as it was
+ * (knl_only_keep). When the names the object is shown by change
+ * (name_changed), the boxes watched that link to it are told too
+ * (name_post).
  */
+LOCAL BOOL name_changed( CONST UB *old, INT olen, CONST UB *nw, INT nlen );
+LOCAL void name_post( CONST TS_UUID *x );
+LOCAL ER lnk_text( CONST TS_UUID *box, UB **p_t, SZ *p_len );
+LOCAL BOOL lnk_next( CONST UB *t, SZ len, SZ *p_at, TS_UUID *u );
+
+/*
+ * What ob_set_atr gives the manager to change the attributes in place
+ * (eat): the text the writer gave, with the members only the kernel
+ * writes made what the metadata has in the same hold of the manager's
+ * lock, so that a protection set (ob_set_prt) after the writer read the
+ * metadata is not put back to what it read.
+ */
+typedef struct {
+	CONST UB	*json;
+	SZ		size;
+	BOOL		renamed;	/* the names the object is shown by changed */
+} SATEDIT;
+
+LOCAL INT sat_edit( UB **p_buf, INT len, INT *p_cap, void *arg )
+{
+	SATEDIT	*e = (SATEDIT *)arg;
+	UB	*old = *p_buf, *nw;
+	INT	cap, n;
+
+	cap = (INT)e->size + len + 32 * ( KNL_ONLY_N + 1 );
+	nw = (UB *)Kmalloc((SZ)cap + 1);
+	if ( nw == NULL ) {
+		return E_NOMEM;
+	}
+	knl_memcpy(nw, e->json, (INT)e->size);
+	nw[e->size] = 0;
+	n = knl_only_keep(nw, (INT)e->size, cap, old, len);
+	if ( n < 0 ) {
+		Kfree(nw);
+		return E_PAR;
+	}
+	e->renamed = name_changed(old, len, nw, n);
+	Kfree(old);
+	*p_buf = nw;
+	*p_cap = cap;
+	return n;
+}
+
 EXPORT ER ob_set_atr( ID key, CONST UB *json, SZ size )
 {
+	OBTAKE	tk_hi;
 	UB	*old = NULL, *nw = NULL;
 	SZ	olen = 0;
-	INT	hi, ao, al, no, nl, len, cap;
-	BOOL	may_prot, had, has;
-	OBKEY	*k;
-	ER	er = key_take(key, OB_OP_ATRWR, -1, &hi, NULL);
+	INT	hi, len, cap;
+	BOOL	renamed = FALSE;
+	TS_UUID	self;
+	ER	er = key_take(&tk_hi, key, OB_OP_ATRWR, -1, &hi, NULL);
 
 	if ( er < E_OK ) return er;
 	if ( MGR(hi)->sat == NULL || MGR(hi)->gat == NULL ) {
-		key_done(hi);
+		key_done(&tk_hi);
 		return E_NOSPT;
 	}
 	if ( json == NULL || size <= 0 || size > 0x3FFFFFFF ) {
-		key_done(hi);
+		key_done(&tk_hi);
 		return E_PAR;
 	}
-	LOCK();
-	k = key_of(key);
-	may_prot = (BOOL)( k != NULL && ( k->ops & OB_OP_PROT ) != 0 );
-	UNLOCK();
+	/* read, changed and written in one hold of the manager's lock where it can */
+	if ( MGR(hi)->eat != NULL ) {
+		SATEDIT	e;
 
-	/* the metadata there is, whole, and room for the new with the old's protection put in */
+		e.json = json;
+		e.size = size;
+		e.renamed = FALSE;
+		er = MGR(hi)->eat(HND(hi), sat_edit, &e);
+		if ( er != E_NOSPT ) {
+			if ( er >= E_OK ) {
+				renamed = e.renamed;
+				self = (*ob_hndp[hi]).uuid;
+			}
+			goto written;
+		}
+	}
+	/* the metadata there is, whole, and room for the new with the old's kept members put in */
 	len = mgr_meta_all(MGR(hi), HND(hi), 0, &old, NULL);
 	olen = ( len > 0 ) ? (SZ)len : 0;
-	cap = (INT)size + (INT)olen + 64;
+	cap = (INT)size + (INT)olen + 32 * ( KNL_ONLY_N + 1 );
 	nw = (UB *)Kmalloc((SZ)cap + 1);
 	if ( nw == NULL ) {
 		er = E_NOMEM;
@@ -2185,22 +2763,17 @@ EXPORT ER ob_set_atr( ID key, CONST UB *json, SZ size )
 	nw[size] = 0;
 	len = (INT)size;
 
-	had = ( old != NULL && access_span(old, (INT)olen, &ao, &al) );
-	has = access_span(nw, len, &no, &nl);
-	if ( !may_prot ) {
-		if ( had ) {
-			len = knl_oj_set_path(nw, len, cap, "tessronos", "access",
-					      old + ao, al);
-		} else if ( has ) {
-			er = E_OACV;		/* protection added by one who may not */
-			goto out;
-		}
-		if ( len < 0 ) {
-			er = E_PAR;
-			goto out;
-		}
+	len = knl_only_keep(nw, len, cap, old, (INT)olen);
+	if ( len < 0 ) {
+		er = E_PAR;
+		goto out;
 	}
 	er = MGR(hi)->sat(HND(hi), nw, (SZ)len);
+	if ( er >= E_OK ) {
+		renamed = name_changed(old, (INT)olen, nw, len);
+		self = (*ob_hndp[hi]).uuid;
+	}
+    written:
 	if ( er >= E_OK ) {
 		T_OBPRT	*np = prot_of(MGR(hi), &(*ob_hndp[hi]).uuid), *op = NULL;
 
@@ -2219,10 +2792,116 @@ EXPORT ER ob_set_atr( ID key, CONST UB *json, SZ size )
 		OBCHG	chg;
 
 		chg_take(hi, -1, &chg);
-		key_done(hi);
+		key_done(&tk_hi);
 		if ( er >= E_OK ) chg_post(&chg);
 	}
+	if ( renamed ) {
+		name_post(&self);
+		knl_ob_passwd_renamed(&self);	/* an account or a HOME the files name (obpasswd.c) */
+	}
 	return er;
+}
+
+/* The string of j at p, or nothing (p < 0): its bytes at *p_s, how many */
+LOCAL INT name_span( CONST UB *j, INT len, INT p, CONST UB **p_s )
+{
+	INT	e;
+
+	*p_s = NULL;
+	if ( j == NULL || p < 0 || p >= len || j[p] != '"' ) return -1;
+	e = knl_oj_skip(j, len, p);
+	if ( e <= p ) return -1;
+	*p_s = j + p;
+	return e - p;
+}
+
+/* Where the name an object is shown by sits in its metadata: "name", or the file's name (tessronos.file.name) */
+LOCAL INT name_at( CONST UB *j, INT len, BOOL file )
+{
+	INT	p, r;
+
+	if ( j == NULL || len <= 0 ) return -1;
+	if ( file ) {
+		p = knl_oj_path(j, len, "tessronos", "file");
+		return ( p >= 0 && j[p] == '{' ) ? knl_oj_member(j, len, p, "name") : -1;
+	}
+	r = knl_oj_root(j, len);
+	return ( r >= 0 ) ? knl_oj_member(j, len, r, "name") : -1;
+}
+
+/* Whether the names an object is shown by differ between its metadata old and nw */
+LOCAL BOOL name_changed( CONST UB *old, INT olen, CONST UB *nw, INT nlen )
+{
+	CONST UB *a, *b;
+	INT	la, lb, f, i;
+
+	for ( f = 0; f < 2; f++ ) {
+		la = name_span(old, olen, name_at(old, olen, (BOOL)f), &a);
+		lb = name_span(nw, nlen, name_at(nw, nlen, (BOOL)f), &b);
+		if ( la != lb ) return TRUE;
+		for ( i = 0; i < la; i++ ) {
+			if ( a[i] != b[i] ) return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/*
+ * The name of x changed: told as OB_E_CHANGE on record 0 (its links) of
+ * each box someone watches for OB_E_CHANGE that links to x, as a link
+ * added or taken out is (om_obj_link_add), so that what shows the box's
+ * links by their names shows them again. Only a box watched could be
+ * told, so only those are looked at, every one of them: the table of
+ * requests is gone through NAME_POST_STEP entries at a time, each part
+ * read under the lock into the caller's stack and its boxes read with
+ * no lock held. A box whose links cannot be read for want of memory is
+ * told all the same: what reads it again finds nothing changed.
+ */
+#define NAME_POST_STEP	16
+
+LOCAL void name_post( CONST TS_UUID *x )
+{
+	TS_UUID	w[NAME_POST_STEP];
+	UB	*t;
+	SZ	len, at;
+	TS_UUID	u;
+	INT	n, i, j, from = 0;
+	ER	er;
+
+	while ( from < OB_NTF_MAX && __atomic_load_n(&ob_nntf, __ATOMIC_RELAXED) > 0 ) {
+		n = 0;
+		LOCK();
+		for ( i = from; i < OB_NTF_MAX && n < NAME_POST_STEP; i++ ) {
+			if ( !ob_ntf[i].used || ( ob_ntf[i].events & OB_E_CHANGE ) == 0
+			  || ts_uuid_cmp(&ob_ntf[i].uuid, x) == 0 ) {
+				continue;
+			}
+			for ( j = 0; j < n && ts_uuid_cmp(&w[j], &ob_ntf[i].uuid) != 0; j++ ) ;
+			if ( j == n ) w[n++] = ob_ntf[i].uuid;
+		}
+		UNLOCK();
+		from = i;
+
+		/* a box watched by requests of two parts is told twice: read again once more */
+		for ( i = 0; i < n; i++ ) {
+			t = NULL;
+			len = 0;
+			at = 0;
+			er = lnk_text(&w[i], &t, &len);
+			if ( er == E_NOMEM ) {
+				knl_ob_post(&w[i], 0, OB_E_CHANGE, NULL);	/* not looked at: told, to be read again */
+				continue;
+			}
+			if ( er < E_OK ) continue;
+			while ( t != NULL && lnk_next(t, len, &at, &u) ) {
+				if ( ts_uuid_cmp(&u, x) == 0 ) {
+					knl_ob_post(&w[i], 0, OB_E_CHANGE, NULL);
+					break;
+				}
+			}
+			if ( t != NULL ) Kfree(t);
+		}
+	}
 }
 
 /* ---------------------------------------------------------------- objects */
@@ -2241,9 +2920,47 @@ LOCAL INT mgr_for( UINT type, UINT sub )
 	return -1;
 }
 
+/*
+ * What a process makes, with nothing of what only the kernel writes
+ * (knl_only) in its metadata: c itself when there is none of it, else a
+ * copy of c in *mine whose metadata has it taken out (Kfree mine->json).
+ * The protection given is put in its place by the manager in any case.
+ */
+LOCAL CONST T_OBCRE *cre_own( CONST T_OBCRE *c, T_OBCRE *mine )
+{
+	UB	*j;
+	INT	len, i;
+	BOOL	any = FALSE;
+
+	*mine = *c;
+	if ( ts_get_pid() <= 0 || c->json == NULL || c->jsonsz <= 0 || c->jsonsz >= 0x3FFFFFFF ) {
+		return c;
+	}
+	len = (INT)c->jsonsz;
+	for ( i = 0; i < KNL_ONLY_N && !any; i++ ) {
+		any = (BOOL)( knl_oj_path(c->json, len, "tessronos", knl_only[i]) >= 0 );
+	}
+	if ( !any ) {
+		return c;
+	}
+	j = (UB *)Kmalloc((SZ)len + 1);
+	if ( j == NULL ) {
+		mine->json = NULL;
+		mine->jsonsz = 0;		/* made with the manager's own metadata rather than with what it may not say */
+		return mine;
+	}
+	knl_memcpy(j, c->json, len);
+	j[len] = 0;
+	len = knl_only_keep(j, len, len, NULL, 0);
+	mine->json = j;
+	mine->jsonsz = ( len > 0 ) ? (SZ)len : 0;
+	return mine;
+}
+
 EXPORT ER ob_cre_obj( CONST T_OBCRE *c, TS_UUID *p_uuid )
 {
 	CONST T_OBCRD	*crd;
+	T_OBCRE		mine;
 	T_OBPRT		*prt;
 	INT		mi;
 	ER		er;
@@ -2312,14 +3029,21 @@ EXPORT ER ob_cre_obj( CONST T_OBCRE *c, TS_UUID *p_uuid )
 		/*
 		 * A real object the desktop makes with nothing said of its
 		 * protection -- a document made from a template, a copy, a
-		 * new version -- is made for the person at the machine, whose
-		 * programs are to open and change it.
+		 * new version -- is made for the owner of the session the
+		 * desktop works for, whose programs are to open and change it.
 		 */
-		knl_ob_prt_default(prt, knl_ob_session_crd());
+		CONST T_OBCRD	*sc = knl_ses_crd(knl_ses_of(0));
+
+		knl_ob_prt_default(prt, ( sc != NULL ) ? sc : crd);
 	} else {
 		knl_ob_prt_default(prt, crd);
 	}
-	er = ob_mgr[mi]->create(c, prt, p_uuid);
+	if ( c->prt == NULL && c->type == OB_T_STORAGE && c->sub == OB_S_FILE && c->json != NULL
+	  && c->jsonsz > 0 && c->jsonsz < 0x3FFFFFFF && knl_ob_json_box(c->json, (INT)c->jsonsz) ) {
+		knl_ob_prt_box(prt);		/* a box made: gone through by whoever may list it */
+	}
+	er = ob_mgr[mi]->create(cre_own(c, &mine), prt, p_uuid);
+	if ( mine.json != NULL && mine.json != c->json ) Kfree((void *)mine.json);
 	Kfree(prt);
 
 	return er;
@@ -2327,20 +3051,26 @@ EXPORT ER ob_cre_obj( CONST T_OBCRE *c, TS_UUID *p_uuid )
 
 /*
  * An object without a name made and opened at once (include/ts/ob.h):
- * a queue, a pair of streams (both ends opened), or memory that goes
- * with its last key. Nothing names it but the keys, which are the
- * caller's from the start, as memfd_create and socketpair give
- * descriptors and not names; a restricted process, which opens nothing
- * by its UUID, makes them so (design 5.9).
+ * a queue, a pair of streams (both ends opened), memory that goes with
+ * its last key, or a BO of the GPU (OB_S_GPUBO, whose T_OBGBMAKE is the
+ * one arg taken), which the object holds for as long as a key to it is
+ * open. Nothing names it but the keys, which are the caller's from the
+ * start, as memfd_create and socketpair give descriptors and not names;
+ * a restricted process, which opens nothing by its UUID, makes them so
+ * (design 5.9).
  */
 LOCAL BOOL anonymous_kind( CONST T_OBCRE *c )
 {
+	BOOL	gpubo = (BOOL)( c->type == OB_T_STORAGE && c->sub == OB_S_GPUBO );
 	BOOL	plain = (BOOL)( c->name == NULL && c->json == NULL && c->vol == NULL && c->prt == NULL
-				&& c->icon == NULL && c->arg == NULL && knl_ob_uuid_zero(&c->uuid)
-				&& knl_ob_uuid_zero(&c->near) );
+				&& c->icon == NULL && ( gpubo ? c->arg != NULL : c->arg == NULL )
+				&& knl_ob_uuid_zero(&c->uuid) && knl_ob_uuid_zero(&c->near) );
 
 	if ( !plain ) {
 		return FALSE;
+	}
+	if ( gpubo ) {
+		return (BOOL)( c->flags == 0 );
 	}
 	if ( c->type == OB_T_CHANNEL ) {
 		return (BOOL)( ( c->sub == OB_S_QUEUE || c->sub == OB_S_STREAM || c->sub == OB_S_POLL )
@@ -2423,7 +3153,12 @@ LOCAL ER allowed_any( CONST T_OBMGR *m, CONST TS_UUID *uuid, UINT ops )
 	return E_OK;
 }
 
-EXPORT ER ob_del_obj( CONST TS_UUID *uuid )
+/*
+ * The object deleted, judged against the caller's credentials, or with
+ * sys against the system's (knl_ob_del_sys): the attributes (OB_A_PERM)
+ * bind both.
+ */
+LOCAL ER del_obj( CONST TS_UUID *uuid, BOOL sys )
 {
 	CONST T_OBMGR	*m = knl_ob_mgr_of(uuid);
 	ER		er;
@@ -2434,7 +3169,15 @@ EXPORT ER ob_del_obj( CONST TS_UUID *uuid )
 	if ( m->remove == NULL ) {
 		return E_NOSPT;
 	}
-	er = allowed(m, uuid, OB_OP_DELETE);
+	if ( sys ) {
+		T_OBPRT	*prt = prot_of(m, uuid);
+
+		er = ( prt == NULL ) ? E_NOMEM
+		   : ( ( permit_on(m, uuid, &knl_ob_crd_system, prt) & OB_OP_DELETE ) == 0 ) ? E_OACV : E_OK;
+		if ( prt != NULL ) Kfree(prt);
+	} else {
+		er = allowed(m, uuid, OB_OP_DELETE);
+	}
 	if ( er >= E_OK ) {
 		TS_UUID	gone = *uuid;		/* the caller's may go with the object */
 
@@ -2448,6 +3191,16 @@ EXPORT ER ob_del_obj( CONST TS_UUID *uuid )
 		}
 	}
 	return er;
+}
+
+EXPORT ER ob_del_obj( CONST TS_UUID *uuid )
+{
+	return del_obj(uuid, FALSE);
+}
+
+EXPORT ER knl_ob_del_sys( CONST TS_UUID *uuid )
+{
+	return del_obj(uuid, TRUE);
 }
 
 EXPORT ER ob_ref_obj( CONST TS_UUID *uuid, T_OBREF *pk_ref )
@@ -2613,8 +3366,23 @@ LOCAL ER lnk_by( CONST TS_UUID *uuid, INT delta )
 	 * still the deleter's (OB_OP_DELETE, DT_RQ_PURGE).
 	 */
 	er = allowed_any(m, uuid, OB_OP_LINK | OB_OP_ATRRD);
-
-	return ( er < E_OK ) ? er : m->lnk(uuid, delta);
+	if ( er >= E_OK ) {
+		er = m->lnk(uuid, delta);
+	}
+	/*
+	 * The count is one of its attributes ("refCount"): its change is told
+	 * as any change of them is (record -1), so that whoever watches the
+	 * object sees a last link taken out -- the object is not gone then,
+	 * only garbage that a link may take back, and OB_E_DELETE is told
+	 * when it is thrown away
+	 */
+	if ( er >= E_OK ) {
+		chg_bump(uuid);
+		if ( ob_nntf > 0 ) {
+			knl_ob_post(uuid, -1, OB_E_CHANGE, NULL);
+		}
+	}
+	return er;
 }
 
 EXPORT ER ob_lnk_obj( CONST TS_UUID *uuid )
@@ -2625,6 +3393,33 @@ EXPORT ER ob_lnk_obj( CONST TS_UUID *uuid )
 EXPORT ER ob_unl_obj( CONST TS_UUID *uuid )
 {
 	return lnk_by(uuid, -1);
+}
+
+/*
+ * The count set as a whole by what counted the links itself (ob.h), in
+ * one hold of the volume's lock, and told as lnk_by tells a change of it.
+ * Only a stored object has a count kept by its volume.
+ */
+EXPORT ER knl_ob_set_ref( CONST TS_UUID *uuid, INT cnt )
+{
+	TS_UUID	ru;
+	ID	vol;
+	ER	er;
+
+	if ( uuid == NULL || cnt < 0 ) {
+		return E_PAR;
+	}
+	er = knl_obfile_real(uuid, &vol, &ru);
+	if ( er >= E_OK ) {
+		er = knl_tsfs_set_ref(vol, &ru, cnt);
+	}
+	if ( er >= E_OK ) {
+		chg_bump(uuid);
+		if ( ob_nntf > 0 ) {
+			knl_ob_post(uuid, -1, OB_E_CHANGE, NULL);
+		}
+	}
+	return er;
 }
 
 /*
@@ -2731,17 +3526,60 @@ EXPORT ER ob_fnd_nam( CONST UB *name, TS_UUID *p_uuid )
 #define LNK_CHUNK	( 16 * 1024 )	/* bytes of the box's record 0 read at a time */
 #define LNK_TEXT_MAX	( 4 * 1024 * 1024 )	/* and at most */
 
-/* Record 0 of the box, read whole with the caller's rights, in a buffer the caller frees */
-LOCAL ER lnk_text( CONST TS_UUID *box, UB **p_t, SZ *p_len )
+/*
+ * Record 0 of the box, read whole in a buffer the caller frees: with
+ * the caller's rights, or with the kernel's (kernel) for the file layer,
+ * which has judged the caller's itself -- x of a box to look a name up
+ * in it, where the name is looked for among all the box holds and none
+ * of them is shown to the caller. Only a stored object, a process
+ * (whose record 0 lists what is below it) and the list of the devices
+ * (whose record 0 links each device, and is read without waiting) have
+ * links: any other (a channel, a window, a device) is E_NOEXS, without
+ * reading it, since a read of an empty channel would wait for someone
+ * to write.
+ */
+LOCAL ER lnk_text_as( CONST TS_UUID *box, BOOL kernel, UB **p_t, SZ *p_len )
 {
+	OBTAKE	tk_hi;
+	CONST T_OBMGR *m = NULL;
 	UB	*t = NULL, *nt;
 	SZ	have = 0, room = 0, got;
-	ID	key;
+	ID	key = 0;
+	INT	hi, h = 0;
+	BOOL	nowait;
 	ER	er = E_OK;
 
-	key = ob_opn_obj(box, OB_OP_READ);
-	if ( key < E_OK ) {
-		return (ER)key;
+	if ( kernel ) {
+		m = knl_ob_mgr_of(box);
+		if ( m == NULL ) {
+			return E_NOEXS;
+		}
+		if ( m->type != OB_T_STORAGE && m->type != OB_T_PROCESS
+		  && ts_uuid_cmp(box, &ob_uuid_devlist) != 0 ) {
+			return E_NOEXS;
+		}
+		if ( m->open == NULL || m->rea == NULL ) {
+			return E_NOSPT;
+		}
+		h = m->open(box, OB_OP_READ);
+		if ( h <= 0 ) {
+			return ( h < 0 ) ? (ER)h : E_SYS;
+		}
+	} else {
+		key = ob_opn_obj(box, OB_OP_READ);
+		if ( key < E_OK ) {
+			return (ER)key;
+		}
+		er = key_take(&tk_hi, key, OB_OP_READ, -1, &hi, &nowait);
+		if ( er >= E_OK ) {
+			if ( MGR(hi)->type != OB_T_STORAGE && MGR(hi)->type != OB_T_PROCESS
+			  && ts_uuid_cmp(box, &ob_uuid_devlist) != 0 ) er = E_NOEXS;
+			key_done(&tk_hi);
+		}
+		if ( er < E_OK ) {
+			(void)ob_cls_obj(key);
+			return er;
+		}
 	}
 	for ( ;; ) {
 		if ( room - have < LNK_CHUNK ) {
@@ -2761,7 +3599,8 @@ LOCAL ER lnk_text( CONST TS_UUID *box, UB **p_t, SZ *p_len )
 			room += LNK_CHUNK;
 		}
 		got = 0;
-		er = ob_rea_rec(key, 0, (D)have, t + have, room - have, &got);
+		er = kernel ? m->rea(h, 0, (D)have, t + have, room - have, &got, TRUE)
+			    : ob_rea_rec(key, 0, (D)have, t + have, room - have, &got);
 		if ( er < E_OK ) {
 			/* past the end, or no record 0: no more links */
 			er = ( have > 0 || er == E_NOEXS ) ? E_OK : er;
@@ -2775,7 +3614,11 @@ LOCAL ER lnk_text( CONST TS_UUID *box, UB **p_t, SZ *p_len )
 			break;			/* read to the end */
 		}
 	}
-	(void)ob_cls_obj(key);
+	if ( kernel ) {
+		if ( m->close != NULL ) (void)m->close(h);
+	} else {
+		(void)ob_cls_obj(key);
+	}
 	if ( er < E_OK ) {
 		if ( t != NULL ) Kfree(t);
 		return er;
@@ -2783,6 +3626,11 @@ LOCAL ER lnk_text( CONST TS_UUID *box, UB **p_t, SZ *p_len )
 	*p_t = t;
 	*p_len = have;
 	return E_OK;
+}
+
+LOCAL ER lnk_text( CONST TS_UUID *box, UB **p_t, SZ *p_len )
+{
+	return lnk_text_as(box, FALSE, p_t, p_len);
 }
 
 LOCAL BOOL lnk_blank( UB c )
@@ -2886,7 +3734,8 @@ LOCAL BOOL lnk_named( CONST TS_UUID *u, CONST UB *name )
 	return is;
 }
 
-EXPORT ER ob_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt )
+LOCAL ER lst_lnk_as( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt,
+		     BOOL kernel )
 {
 	UB	*t = NULL;
 	SZ	len = 0, at = 0;
@@ -2898,7 +3747,7 @@ EXPORT ER ob_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, I
 	if ( box == NULL || p_cnt == NULL || n < 0 || ( n > 0 && buf == NULL ) ) {
 		return E_PAR;
 	}
-	er = lnk_text(box, &t, &len);
+	er = lnk_text_as(box, kernel, &t, &len);
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -2914,6 +3763,39 @@ EXPORT ER ob_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, I
 	if ( t != NULL ) Kfree(t);
 	*p_cnt = cnt;
 	return E_OK;
+}
+
+EXPORT ER ob_lst_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt )
+{
+	return lst_lnk_as(box, name, buf, n, p_cnt, FALSE);
+}
+
+EXPORT ER knl_ob_lnk_all( CONST TS_UUID *box, TS_UUID *buf, INT n, INT *p_cnt )
+{
+	return lst_lnk_as(box, NULL, buf, n, p_cnt, TRUE);
+}
+
+/* Whether the caller may look a name up in the box: its OB_OP_EXEC, as x of a directory */
+EXPORT BOOL knl_ob_may_search( CONST TS_UUID *box )
+{
+	return (BOOL)( ob_acc_obj(box, OB_OP_EXEC) >= E_OK );
+}
+
+/*
+ * The links of a box named 'name', as ob_lst_lnk names them, looked up
+ * as a name in a directory is: the box's OB_OP_EXEC, not its OB_OP_READ,
+ * and the box read with the kernel's rights for it. Every link is not
+ * given (a name is needed): that is listing, which needs OB_OP_READ.
+ */
+EXPORT ER ob_sch_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *buf, INT n, INT *p_cnt )
+{
+	if ( box == NULL || name == NULL || name[0] == 0 ) {
+		return E_PAR;
+	}
+	if ( !knl_ob_may_search(box) ) {
+		return E_OACV;
+	}
+	return lst_lnk_as(box, name, buf, n, p_cnt, TRUE);
 }
 
 EXPORT ER ob_fnd_lnk( CONST TS_UUID *box, CONST UB *name, TS_UUID *p_uuid )
@@ -3005,6 +3887,7 @@ LOCAL CONST T_OBREC *rec_find( CONST T_OBREC *r, INT n, INT recno )
 
 EXPORT ER ob_sch_rec( ID key, INT from, UINT rt, UINT sub, UINT mask, INT *p_recno )
 {
+	OBTAKE	tk_hi;
 	T_OBREC	*r;
 	INT	hi, n, i, best = -1;
 	ER	er;
@@ -3012,10 +3895,10 @@ EXPORT ER ob_sch_rec( ID key, INT from, UINT rt, UINT sub, UINT mask, INT *p_rec
 	if ( p_recno == NULL ) {
 		return E_PAR;
 	}
-	er = key_take(key, OB_OP_ATRRD, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, OB_OP_ATRRD, -1, &hi, NULL);
 	if ( er < E_OK ) return er;
 	er = rec_list(MGR(hi), HND(hi), &r, &n);
-	key_done(hi);
+	key_done(&tk_hi);
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -3087,6 +3970,8 @@ LOCAL ER rec_target( CONST T_OBMGR *dm, INT dh, INT want, INT have, CONST T_OBRE
 
 EXPORT ER ob_trs_rec( ID dst, INT drec, ID src, INT srec, INT n )
 {
+	OBTAKE	tk_dhi;
+	OBTAKE	tk_shi;
 	T_OBREC	*sr = NULL, *dr = NULL;
 	UB	*buf = NULL;
 	SZ	bsize = 0;
@@ -3097,11 +3982,11 @@ EXPORT ER ob_trs_rec( ID dst, INT drec, ID src, INT srec, INT n )
 	if ( n <= 0 || srec < 0 ) {
 		return E_PAR;
 	}
-	er = key_take(src, OB_OP_READ, -1, &shi, NULL);
+	er = key_take(&tk_shi, src, OB_OP_READ, -1, &shi, NULL);
 	if ( er < E_OK ) return er;
-	er = key_take(dst, OB_OP_WRITE | OB_OP_RECORD, -1, &dhi, NULL);
+	er = key_take(&tk_dhi, dst, OB_OP_WRITE | OB_OP_RECORD, -1, &dhi, NULL);
 	if ( er < E_OK ) {
-		key_done(shi);
+		key_done(&tk_shi);
 		return er;
 	}
 	if ( MGR(shi)->type == OB_T_CHANNEL || MGR(dhi)->type == OB_T_CHANNEL ) {
@@ -3133,8 +4018,8 @@ EXPORT ER ob_trs_rec( ID dst, INT drec, ID src, INT srec, INT n )
 	}
     out:
 	chg_take(dhi, -1, &chg);
-	key_done(shi);
-	key_done(dhi);
+	key_done(&tk_shi);
+	key_done(&tk_dhi);
 	if ( sr != NULL ) Kfree(sr);
 	if ( dr != NULL ) Kfree(dr);
 	if ( buf != NULL ) Kfree(buf);
@@ -3383,6 +4268,7 @@ EXPORT ER ob_cpy_obj( CONST TS_UUID *uuid, CONST T_OBCRE *pk_cre, TS_UUID *p_uui
  */
 LOCAL ER map_to_process( INT hi, INT recno, ID target, T_OBMAP *m )
 {
+	OBTAKE	tk_thi;
 	ID	pid;
 	INT	thi;
 	ER	er;
@@ -3390,11 +4276,11 @@ LOCAL ER map_to_process( INT hi, INT recno, ID target, T_OBMAP *m )
 	if ( target == 0 ) {
 		pid = ts_get_pid();		/* the caller's own */
 	} else {
-		er = key_take(target, OB_OP_RECORD, -1, &thi, NULL);
+		er = key_take(&tk_thi, target, OB_OP_RECORD, -1, &thi, NULL);
 		if ( er < E_OK ) return er;
 		pid = ( MGR(thi)->type == OB_T_PROCESS )
 		    ? knl_prc_of_uuid(&(*ob_hndp[thi]).uuid) : 0;
-		key_done(thi);
+		key_done(&tk_thi);
 	}
 	if ( pid <= 0 ) {
 		return E_OBJ;			/* no space to map into */
@@ -3421,6 +4307,8 @@ LOCAL BOOL key_is_process( ID key )
 
 LOCAL ER map_by( ID key, INT recno, ID target, T_OBMAP *m )
 {
+	OBTAKE	tk_hi;
+	OBTAKE	tk_thi;
 	OBCHG	chg;
 	INT	hi, thi;
 	UINT	need = OB_OP_READ;
@@ -3429,16 +4317,16 @@ LOCAL ER map_by( ID key, INT recno, ID target, T_OBMAP *m )
 	if ( m != NULL && ( m->flags & OB_M_WRITE ) != 0 ) {
 		need |= OB_OP_WRITE;
 	}
-	er = key_take(key, need, recno, &hi, NULL);
+	er = key_take(&tk_hi, key, need, recno, &hi, NULL);
 	if ( er < E_OK ) return er;
 	if ( target == 0 || key_is_process(target) ) {
 		er = map_to_process(hi, recno, target, m);
-		key_done(hi);
+		key_done(&tk_hi);
 		return er;
 	}
-	er = key_take(target, OB_OP_RECORD, -1, &thi, NULL);
+	er = key_take(&tk_thi, target, OB_OP_RECORD, -1, &thi, NULL);
 	if ( er < E_OK ) {
-		key_done(hi);
+		key_done(&tk_hi);
 		return er;
 	}
 	if ( (*ob_hndp[hi]).mgr != (*ob_hndp[thi]).mgr ) {
@@ -3451,8 +4339,8 @@ LOCAL ER map_by( ID key, INT recno, ID target, T_OBMAP *m )
 		   ? MGR(hi)->unm(HND(hi), recno, HND(thi)) : E_NOSPT;
 	}
 	chg_take(thi, -1, &chg);
-	key_done(hi);
-	key_done(thi);
+	key_done(&tk_hi);
+	key_done(&tk_thi);
 	if ( er >= E_OK ) chg_post(&chg);
 	return er;
 }
@@ -3489,6 +4377,8 @@ LOCAL void ntf_drop( ID key, ID pid )
 
 EXPORT ID ob_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 {
+	OBTAKE	tk_hi;
+	OBTAKE	tk_phi;
 	CONST T_OBMGR	*pm, *wm;
 	TS_UUID		watched, to;
 	UINT		need;
@@ -3502,34 +4392,49 @@ EXPORT ID ob_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 	/* what happens in a window is seen by one who may read it; that
 	   it changed or went, by one who may read its attributes */
 	need = ( ( pk_ntf->events & OB_E_INPUT ) != 0 ) ? OB_OP_READ : OB_OP_ATRRD;
-	er = key_take(key, need, -1, &hi, NULL);
+	er = key_take(&tk_hi, key, need, -1, &hi, NULL);
 	if ( er < E_OK ) {
 		return er;
 	}
 	watched = (*ob_hndp[hi]).uuid;
 	wm = MGR(hi);
-	key_done(hi);
+	key_done(&tk_hi);
 	if ( wm->find != NULL && wm->find(&watched) < E_OK ) {
 		return E_NOEXS;			/* it has gone: nothing will be told of it */
 	}
+	/* another program's window, panel, part or menu: watched only by a program allowed to */
+	if ( pid > 0 && wm->type == OB_T_WINDOW && knl_wmobj_peek != NULL
+	  && ( er = knl_wmobj_peek(&watched, OB_REC_ANY) ) < E_OK ) {
+		return er;
+	}
+	/* another program's window's content object: watched under the same leave */
+	if ( pid > 0 && wm->type == OB_T_STORAGE && knl_wmobj_content_peek != NULL
+	  && ( er = knl_wmobj_content_peek(&watched) ) < E_OK ) {
+		return er;
+	}
+	/* where the keys go tells what the person works on in every program: the same leave */
+	if ( pid > 0 && ( pk_ntf->events & OB_E_FOCUS ) != 0 && knl_wmobj_peek_self != NULL
+	  && ( er = knl_wmobj_peek_self() ) < E_OK ) {
+		return er;
+	}
 
 	/* the port must be one that notices can be written into */
-	er = key_take(port, OB_OP_WRITE, -1, &phi, NULL);
+	er = key_take(&tk_phi, port, OB_OP_WRITE, -1, &phi, NULL);
 	if ( er < E_OK ) {
 		return er;
 	}
 	pm = MGR(phi);
 	to = (*ob_hndp[phi]).uuid;
-	key_done(phi);
+	key_done(&tk_phi);
 	if ( pm->type != OB_T_CHANNEL && pm->type != OB_T_STORAGE ) {
 		return E_PAR;
 	}
 	if ( pm->type == OB_T_STORAGE ) {
-		er = key_take(port, OB_OP_RECORD, -1, &phi, NULL);
+		er = key_take(&tk_phi, port, OB_OP_RECORD, -1, &phi, NULL);
 		if ( er < E_OK ) {
 			return er;
 		}
-		key_done(phi);
+		key_done(&tk_phi);
 	}
 
 	LOCK();
@@ -3548,6 +4453,7 @@ EXPORT ID ob_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 			n->port = to;
 			n->key = key;
 			n->pid = pid;
+			n->tid = ( pid <= 0 ) ? tk_get_tid() : 0;
 			n->lost = 0;
 			ntf_on(i);
 			ob_ntf_next = i + 1;
@@ -3569,7 +4475,49 @@ EXPORT ID ob_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 		UNLOCK();
 		return E_NOEXS;
 	}
+	/* a queue watched for what comes: told of the first message after a read found it empty */
+	if ( nid > 0 && wm->type == OB_T_CHANNEL && wm->sub == OB_S_QUEUE
+	  && ( pk_ntf->events & OB_E_CHANGE ) != 0 && ( recno == 0 || recno == OB_REC_ANY ) ) {
+		knl_obchan_edge_on(&watched);
+	}
 	return nid;
+}
+
+EXPORT INT knl_ob_ntf_list( ID pid, INT *p_at, ID *nid, TS_UUID *uuid, UINT *events, INT max )
+{
+	INT	i, n = 0;
+
+	if ( ob_mtx <= 0 || pid <= 0 || p_at == NULL || *p_at < 0 ) {
+		return 0;
+	}
+	LOCK();
+	for ( i = *p_at; i < OB_NTF_MAX && n < max; i++ ) {
+		if ( ob_ntf[i].used && ob_ntf[i].pid == pid ) {
+			nid[n] = (ID)( i + 1 );
+			uuid[n] = ob_ntf[i].uuid;
+			events[n] = ob_ntf[i].events;
+			n++;
+		}
+	}
+	UNLOCK();
+	*p_at = i;
+	return n;
+}
+
+EXPORT BOOL knl_ob_ntf_take( ID nid, ID pid, CONST TS_UUID *uuid )
+{
+	BOOL	took = FALSE;
+
+	if ( ob_mtx <= 0 || nid < 1 || nid > OB_NTF_MAX || uuid == NULL ) {
+		return FALSE;
+	}
+	LOCK();
+	if ( ob_ntf[nid - 1].used && ob_ntf[nid - 1].pid == pid && same_uuid(&ob_ntf[nid - 1].uuid, uuid) ) {
+		ntf_off(nid - 1);
+		took = TRUE;
+	}
+	UNLOCK();
+	return took;
 }
 
 EXPORT ER ob_can_evt( ID nid )
@@ -3621,7 +4569,12 @@ LOCAL CONST T_OBMGR *port_mgr( CONST TS_UUID *uuid )
 	return NULL;
 }
 
-LOCAL ER ntf_deliver( CONST TS_UUID *port, CONST T_OBNTM *msg )
+/*
+ * mark (0 none): the notice put on a channel marked (knl_obchan_wri_mark),
+ * *p_marked TRUE when it went in so; a port that is not a channel takes
+ * it unmarked.
+ */
+LOCAL ER ntf_deliver( CONST TS_UUID *port, CONST T_OBNTM *msg, SZ size, UW mark, BOOL *p_marked )
 {
 	CONST T_OBMGR	*m = port_mgr(port);
 	SZ		asz = 0;
@@ -3635,13 +4588,19 @@ LOCAL ER ntf_deliver( CONST TS_UUID *port, CONST T_OBNTM *msg )
 	if ( h <= 0 ) {
 		return ( h < 0 ) ? (ER)h : E_SYS;
 	}
-	if ( m->type == OB_T_CHANNEL ) {
+	if ( m->type == OB_T_CHANNEL && mark != 0 ) {
+		er = knl_obchan_wri_mark(h, msg, size, mark);
+		if ( er >= E_OK && p_marked != NULL ) {
+			*p_marked = TRUE;
+		}
+	} else if ( m->type == OB_T_CHANNEL ) {
 		/* a move behind a move still waiting: that one says where the pointer is now */
-		er = knl_obchan_merge_move(port, msg) ? E_OK : m->wri(h, 0, 0, msg, sizeof(*msg), &asz, TRUE);
+		er = ( size == (SZ)sizeof(*msg) && knl_obchan_merge_move(port, msg) ) ? E_OK
+		   : m->wri(h, 0, 0, msg, size, &asz, TRUE);
 	} else {
 		er = ( m->apd != NULL ) ? m->apd(h, OB_RT_SYSDATA, 0, &rec) : E_NOSPT;
 		if ( er >= E_OK ) {
-			er = m->wri(h, rec, 0, msg, sizeof(*msg), &asz, FALSE);
+			er = m->wri(h, rec, 0, msg, size, &asz, FALSE);
 		}
 	}
 	if ( m->close != NULL ) {
@@ -3683,18 +4642,59 @@ EXPORT void knl_ob_post( CONST TS_UUID *uuid, INT recno, UINT event, CONST T_OBN
 EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno,
 			    UINT event, CONST T_OBNTM *n )
 {
+	knl_ob_post_by(watched, uuid, recno, event, n, 0, OB_BY_PERSON);
+}
+
+LOCAL BOOL ntf_post( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno, UINT event,
+		     CONST T_OBNTM *n, ID by, UINT how, ID mark_pid, UW mark, CONST TS_UUID *only );
+
+EXPORT void knl_ob_post_by( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno,
+			    UINT event, CONST T_OBNTM *n, ID by, UINT how )
+{
+	(void)ntf_post(watched, uuid, recno, event, n, by, how, 0, 0, NULL);
+}
+
+EXPORT void knl_ob_post_for( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno,
+			     UINT event, CONST TS_UUID *user )
+{
+	(void)ntf_post(watched, uuid, recno, event, NULL, 0, OB_BY_PERSON, 0, 0, user);
+}
+
+EXPORT BOOL knl_ob_post_mark( CONST TS_UUID *uuid, UINT event, CONST T_OBNTM *n, ID pid, UW mark )
+{
+	return ntf_post(uuid, uuid, -1, event, n, 0, OB_BY_PERSON, pid, mark, NULL);
+}
+
+/* Whether the request of process pid may be told of what concerns user only (knl_ob_post_for) */
+LOCAL BOOL ntf_for( ID pid, CONST TS_UUID *only )
+{
+	CONST T_OBCRD	*c = knl_ob_crd_of(pid);
+
+	return (BOOL)( knl_ob_is_admin(c)
+		    || ( !knl_ob_uuid_zero(only) && same_uuid(&c->user, only) ) );
+}
+
+LOCAL BOOL ntf_post( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno, UINT event,
+		     CONST T_OBNTM *n, ID by, UINT how, ID mark_pid, UW mark, CONST TS_UUID *only )
+{
 	struct {
 		TS_UUID	port;
 		ID	nid;
 		UINT	id;
 		UINT	lost;
+		BOOL	who;
+		UW	mark;
 	} to[NTF_BATCH];
+	UW	serial;
 	SYSTIM	now;
 	INT	i, cnt = 0, next;
+	ID	me;
+	BOOL	marking = (BOOL)( mark != 0 && mark_pid > 0 ), marked = FALSE;
 
 	if ( ob_nntf == 0 || ob_mtx <= 0 || watched == NULL || uuid == NULL ) {
-		return;
+		return FALSE;
 	}
+	me = ( how == OB_BY_WRITE && by <= 0 ) ? tk_get_tid() : 0;	/* the system's task that wrote */
 	LOCK();
 	for ( i = ob_ntf_chain[ntf_hash(watched)] - 1, next = -1; i >= 0 && cnt < NTF_BATCH; i = next ) {
 		OBNTF	*r = &ob_ntf[i];
@@ -3704,6 +4704,25 @@ EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 			continue;
 		}
 		if ( r->recno != OB_REC_ANY && recno != OB_REC_ANY && r->recno != recno ) {
+			continue;
+		}
+		/*
+		 * What was written is not told back to whoever wrote it: a
+		 * process by its number; the system's tasks, which all are
+		 * process 0, by the task, which made the request and writes
+		 * (a panel of the system's worked from one task of its own),
+		 * unless the request asked for that too (OB_N_SELF)
+		 */
+		if ( how == OB_BY_WRITE && r->pid == by && ( by > 0 || r->tid == me )
+		  && ( r->flags & OB_N_SELF ) == 0 ) {
+			continue;
+		}
+		/* what names something of one user's: not told to those of another */
+		if ( only != NULL && !ntf_for(r->pid, only) ) {
+			continue;
+		}
+		/* a call of 〈機能〉 for an item: told to the process that put the item (by) alone */
+		if ( event == OB_E_FUNC && by > 0 && r->pid != by ) {
 			continue;
 		}
 		if ( event == OB_E_KEY && n != NULL && ( n->mods & OB_KEY_SEEN ) != 0 ) {
@@ -3718,6 +4737,8 @@ EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 		to[cnt].nid = (ID)( i + 1 );
 		to[cnt].id = r->id;
 		to[cnt].lost = r->lost;
+		to[cnt].who = (BOOL)( ( r->flags & OB_N_WHO ) != 0 );
+		to[cnt].mark = ( marking && r->pid == mark_pid ) ? mark : 0;
 		r->lost = 0;
 		if ( ( r->flags & OB_N_ONCE ) != 0 ) {
 			ntf_off(i);
@@ -3727,15 +4748,18 @@ EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 	UNLOCK();
 
 	if ( cnt == 0 ) {
-		return;
+		return FALSE;
 	}
 	now.hi = 0;
 	now.lo = 0;
 	if ( n == NULL ) {
 		(void)tk_get_otm(&now);
 	}
+	serial = knl_ob_chg_serial(uuid);	/* after what is told of: the change was made before it is told */
 	for ( i = 0; i < cnt; i++ ) {
+		T_OBNTMW wm;
 		T_OBNTM	msg;
+		UW	mk;
 
 		if ( n != NULL ) {
 			msg = *n;
@@ -3749,6 +4773,13 @@ EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 		msg.recno = recno;
 		msg.event = event;
 		msg.lost = to[i].lost;
+		msg.serial = serial;
+		if ( to[i].who ) {
+			knl_memset(&wm, 0, sizeof(wm));
+			wm.n = msg;
+			wm.by = ( by > 0 && event != OB_E_FUNC ) ? by : 0;	/* who chose it is in OB_WR_FCALL */
+			wm.how = how;
+		}
 
 		/*
 		 * A notice that does not go in is counted against the
@@ -3756,7 +4787,10 @@ EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 		 * A move or a redraw is not counted: the next one says the
 		 * same thing newer.
 		 */
-		if ( ntf_deliver(&to[i].port, &msg) < E_OK
+		/* the mark rides on the first notice of the process asked for that goes in */
+		mk = marked ? 0 : to[i].mark;
+		if ( ( to[i].who ? ntf_deliver(&to[i].port, &wm.n, sizeof(wm), mk, &marked)
+				 : ntf_deliver(&to[i].port, &msg, sizeof(msg), mk, &marked) ) < E_OK
 		  && ( event & ( OB_E_MOVE | OB_E_REDRAW ) ) == 0 ) {
 			LOCK();
 			if ( ob_ntf[to[i].nid - 1].used ) {
@@ -3765,6 +4799,7 @@ EXPORT void knl_ob_post_as( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT rec
 			UNLOCK();
 		}
 	}
+	return marked;
 }
 
 /* ---------------------------------------------------------------- protection */
@@ -4211,13 +5246,16 @@ EXPORT ER knl_ob_init( void )
 	if ( er >= E_OK ) er = knl_obmem_init();
 	if ( er >= E_OK ) er = knl_obdev_init();
 	if ( er >= E_OK ) er = knl_obprc_init();
+	if ( er >= E_OK ) er = knl_ses_init();		/* the sessions (obsess.c), shown by the process manager */
 	if ( er >= E_OK ) er = knl_obchan_init();
 	if ( er >= E_OK ) er = knl_obsock_init();
 	if ( er >= E_OK ) er = knl_obstrm_init();
 	if ( er >= E_OK ) er = knl_obpoll_init();
 	if ( er >= E_OK ) er = knl_gpbo_init();
+	if ( er >= E_OK ) er = knl_ob_seal_init();	/* the lock of the seal keys (obuser.c) */
+	if ( er >= E_OK ) er = knl_sysnote_init();	/* システムの知らせ: the task that tells them (obnote.c) */
 	if ( er < E_OK ) {
-		tm_printf((UB *)"ob: a manager did not start (%d)\n", (INT)er);
+		DLOG(OB, (UB *)"ob: a manager did not start (%d)\n", (INT)er);
 		return er;
 	}
 	/* the volume the system's objects are on: the native system volume
@@ -4229,7 +5267,7 @@ EXPORT ER knl_ob_init( void )
 	knl_sysvol_grow(CNF_OB_SYSVOL);		/* the card's room taken in, the first time */
 	er = knl_obfile_attach(CNF_OB_SYSVOL, TSFS_STORE_BLK);
 	if ( er >= E_OK ) {
-		tm_printf((UB *)"ob: the system volume is %s\n", CNF_OB_SYSVOL);
+		DLOG(OB, (UB *)"ob: the system volume is %s\n", CNF_OB_SYSVOL);
 		knl_sys_clear_start(CNF_OB_SYSVOL);
 	}
 #endif
@@ -4239,6 +5277,7 @@ EXPORT ER knl_ob_init( void )
 	}
 #endif
 	knl_dt_zone_load();			/* the zone the calendar keeps */
+	(void)knl_ob_seal_ready();		/* 管理者, which keeps the users' seal keys (obuser.c) */
 	knl_obdev_start();			/* the devices outside the device management */
 	return E_OK;
 }

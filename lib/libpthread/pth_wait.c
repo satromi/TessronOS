@@ -34,6 +34,8 @@
 #include <ts/time.h>
 #include <errno.h>
 #include "pth_int.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 IMPORT ER tm_putstring( CONST UB *s );	/* the monitor's console (lib/libts) */
 
@@ -85,7 +87,7 @@ static void pth_stray( const char *what, long v )
 	p = put_num(p, (long)k);
 	*p++ = '\n';
 	*p = '\0';
-	(void)tm_putstring((const UB *)b);
+	DLOG(APP, (const UB *)b);
 }
 
 void pth_glock( void )

@@ -10,7 +10,7 @@
 /*
  *	igt_vtest.h
  *	The pictures the H.264 decoder of the video engine is checked with
- *	before it is offered (igt_vdec.c; docs/tessronos/13-gpu.md 13.12):
+ *	before it is offered (igt_vdec.c; docs/design/13-gpu.md 13.12):
  *	their result is known without a decoder. Plain C, so that the host
  *	test (tools/x64/mesa/test_igt_vtest.c) has FFmpeg decode the same
  *	stream and sets it against the same samples.

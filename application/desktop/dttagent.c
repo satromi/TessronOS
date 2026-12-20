@@ -69,6 +69,9 @@
 #include <ts/uuid.h>
 #include "desktop.h"
 
+/* dtuitest.c: the object put last, for the lines that take it on (lastput) */
+IMPORT void dt_uitest_put( CONST TS_UUID *u );
+
 #ifdef USE_TESTAGENT
 #include "ta_tls.h"
 
@@ -478,6 +481,7 @@ LOCAL BOOL do_put( CONST char *s )
 		}
 		return (BOOL)( left == 0 );
 	}
+	dt_uitest_put(&u);		/* for the steps that take it on: lastput */
 	knl_memcpy(t, "ok ", 3);
 	(void)ts_uuid_to_str(&u, t + 3, TS_UUID_STRLEN + 1);
 	answer(t);

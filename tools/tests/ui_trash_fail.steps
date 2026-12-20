@@ -1,0 +1,41 @@
+# 屑実身操作 (design 11.2.4): a 屑実身 that does not go when it is deleted is told on the
+# standard panel, and stays with its count as it was. For tools/ui_run.py (tools/x64/ui_run64.py)
+# with the kernel of make DESKTOP=1 UITEST=1. Keys: Ctrl+A 04 01, Delete 4C, Enter 28.
+waitwin 原紙箱
+# one that goes and one whose attributes keep it (OB_A_PERM)
+mkjunk
+keep GO
+mkjunk perm
+keep KEPT
+logmark
+open 01a0d6d1-08d6-7896-adb0-7469517f6b4b
+waitwin 屑実身操作 30
+expectsince trash: opened 屑実身操作
+win 屑実身操作
+want ok 140 100 740 600
+logmark
+click 400 400
+key 04 01
+key 4C
+expectsince trash: ask panel open
+wait 600
+key 28
+expectsince trash: ask panel answered yes
+# the person may not delete the one kept: the administrator's password is asked (that of the
+# person logged in, who is of the administrators' group), and the attribute still keeps it
+wait 1000
+text ktest-login
+key 28
+expectsince trash: purge (-
+expectsince trash: tell panel open
+wait 800
+shot st_trash_fail
+key 28
+expectsince trash: tell panel put away
+refs {GO}
+want ok -1
+refs {KEPT}
+want ok 0
+logmark
+key 08 01
+expectsince trash: closed

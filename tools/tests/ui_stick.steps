@@ -1,0 +1,84 @@
+# スクリプトの付箋 (docs/design/11-desktop.md 11.34.1), for tools/ui_run.py: the sample
+# 電卓で計算する付箋 stuck on 電卓 (its window at 600,120) by letting its link go on the band
+# of 電卓's window, and again by 実行's 付箋として貼る. Each time the script finds the
+# buttons by their names and pushes C 1 2 3 + 4 5 6 =, and 電卓 is told the pushes as the
+# person's presses ("calculator: shown 579"). The first push asks whether マイクロスクリプト
+# may work other programs' windows; 〈許可〉 is pressed. The 付箋 is a window of its own
+# at 電卓's band, subordinate to it; closing it takes it off. Closing 電卓 takes the second off.
+ready
+open 01a0d8c4-5320-7a41-8b52-6c7d8e9fa020
+expect calculator: ready
+wait 800
+win 電卓
+xml <tad version="1.0" encoding="UTF-8"><figure>
+xml <link id="01a20c22-0aab-7988-9015-d3882036ba69_0.xtad" vobjid="01a20c22-0aab-7000-8000-00000000f001"
+xml vobjleft="20" vobjtop="20" vobjright="200" vobjbottom="39" height="19" chsz="14" frcol="#000000"
+xml chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true"/>
+xml </figure></tad>
+xmlopen 付箋の試験
+waitwin 付箋の試験
+wait 1500
+#
+# let go on 電卓's band
+logmark
+linkdrag 付箋の試験 電卓で計算する付箋 700 128
+expectsince desktop: script stuck on window
+waitwin 電卓で計算する付箋
+win 電卓で計算する付箋
+shot stick_ask
+# the first push asks: 〈許可〉
+wait 1500
+shot stick_panel
+click 854 439
+expectsincein 30 calculator: shown 579
+expectsince 電卓のボタンを9個押しました
+wait 500
+shot stick_done
+win 電卓で計算する付箋
+# taken off: the 付箋's window closed (Ctrl+E), the script stops, 電卓 stays
+click 860 40
+wait 300
+key 08 01
+hidden h1 電卓で計算する付箋
+win 電卓
+# opened by itself, the script runs in a window of its own
+open 01a20c22-0aab-7988-9015-d3882036ba69
+waitwin 電卓で計算する付箋
+wait 1500
+shot stick_alone
+key 08 01
+hidden h2 電卓で計算する付箋
+wait 1500
+# 実行 of the link's menu
+click 220 117
+wait 300
+click 220 117 1
+wait 500
+click 228 377
+wait 500
+shot stick_menu
+logmark
+click 370 417
+expectsince desktop: script to stick
+wait 1500
+shot stick_list
+# 電卓, the second of the windows it can go on, nearest first, and 〈決定〉
+click 497 316
+wait 300
+click 772 522
+expectsince desktop: script stuck on window
+expectsince cabinet: exec 電卓で計算する付箋 -stick (0)
+expectsincein 30 calculator: shown 579
+expectsince 電卓のボタンを9個押しました
+waitwin 電卓で計算する付箋
+win 電卓で計算する付箋
+shot stick_exec
+# 電卓 closed (Ctrl+E): the 付箋 goes with it
+logmark
+click 740 190
+wait 300
+key 08 01
+expectsince microscript: the window it was stuck on closed
+hidden h3 電卓で計算する付箋
+hidden h4 電卓
+absent !OACV!

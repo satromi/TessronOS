@@ -30,6 +30,9 @@ typedef struct {
 } FS_DIRENT;
 
 extern int fs_open( const char *path, unsigned int oflags );
+/* A path a restricted process was refused, said on the console (ts_syscalls.c) */
+extern void ts_sbx_path_refused( const char *what, const char *path, int er );
+extern void ts_sbx_path_ends( const char *what, const char *path );
 extern int fs_close( int fd );
 extern int fs_getdents( int fd, FS_DIRENT *buf, int nent );
 
@@ -48,9 +51,12 @@ struct ts_dir {
 DIR *opendir( const char *path )
 {
 	struct ts_dir	*d;
-	int		fd = fs_open(path, FS_O_DIRECTORY);
+	int		fd;
 
+	ts_sbx_path_ends("opendir", path);
+	fd = fs_open(path, FS_O_DIRECTORY);
 	if ( fd < 0 ) {
+		ts_sbx_path_refused("opendir", path, fd);
 		errno = ( fd > -200 ) ? -fd : ENOENT;
 		return NULL;
 	}

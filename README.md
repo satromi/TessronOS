@@ -9,9 +9,9 @@ TessronOSは、μT-Kernel 3.0をベースに、Raspberry Pi 5(Broadcom BCM2712�
 - 実身/仮身、xmlTAD: ファイル、デバイス、プロセス、ウインドウを、UUIDで識別する実身として同じ操作で扱う。コマンドから見える道(`/`、`/bin`、`/dev`など)も実身の木である。実身を格納するファイルシステムTSFSは、TADjs Desktop形式のファイル群と相互に変換できる
 - デスクトップ: BTRONの操作に合わせたデスクトップ、文章と図形の編集、かな漢字変換、小物(コンソール、音量ミキサーなど)
 - デバイス: SDカード、USB、Ethernet、サウンド(I2S、HDMI、USBの出力先を選べ、プログラムごとの音量で混ぜる)、カメラ、GPU(V3D)、HEVCの復号器
-- ブラウザ: Chromium 153のBlinkとV8を移植したブラウザ(別のリポジトリ[tessron-chromium](https://github.com/satromi/tessron-chromium))。YouTubeなどの動画のサイトも再生できる
+- ブラウザ: Chromium 158のBlinkとV8を移植したブラウザ(別のリポジトリ[tessron-chromium](https://github.com/satromi/tessron-chromium))。YouTubeなどの動画のサイトも再生できる
 
-仕様書は[docs/tessronos.md](docs/tessronos.md)にあります。
+仕様書は[docs/design.md](docs/design.md)にあります。
 
 ビルド、Raspberry Pi 5への書き込み、WindowsのQEMUでの試し方は[docs/build-and-run.md](docs/build-and-run.md)にまとめています。
 

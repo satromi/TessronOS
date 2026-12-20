@@ -151,11 +151,10 @@ T_TAD *dc_tray_frag( void )
 	SZ	asz = 0;
 	INT	i;
 
-	for ( i = 0; i < TR_REC_MAX; i++ ) {
+	for ( i = 0; ; i++ ) {	/* to the last record of the set: tr_ref_rec ends it */
 		if ( tr_ref_rec(TR_HAND, i, &inf) < E_OK ) return NULL;
 		if ( inf.kind == TR_TAD && inf.size > 0 ) break;
 	}
-	if ( i == TR_REC_MAX ) return NULL;
 	buf = malloc((size_t)inf.size + 1);
 	if ( buf == NULL ) return NULL;
 	if ( tr_rea_rec(TR_HAND, i, buf, inf.size, &asz) >= E_OK ) {
@@ -292,7 +291,7 @@ static BOOL h_ask_name( T_DDED *e, CONST char *prompt, CONST UB *start, UB *out,
 }
 
 static BOOL h_fields_form( T_DDED *e, CONST char *title, INT n, CONST char *CONST *labels,
-			   CONST char *CONST *hints, UB (*vals)[DE_FIELD_MAX] )
+			   CONST char *CONST *hints, UB **vals )
 {
 	(void)e;
 	return ta_fields_form(title, n, labels, hints, vals);
@@ -326,10 +325,11 @@ static BOOL h_pick_colour( T_DDED *e, UW *io )
 static INT h_faces( T_DDED *e, UB (*names)[64], INT max )
 {
 	INT	i, n = 0, all = fn_nface();
+	UB	one[64];
 
 	(void)e;
-	for ( i = 0; i < all && n < max; i++ ) {
-		if ( fn_family(fn_face_at(i), names[n], 64) > 0 ) n++;
+	for ( i = 0; i < all && ( names == NULL || n < max ); i++ ) {
+		if ( fn_family(fn_face_at(i), ( names != NULL ) ? names[n] : one, 64) > 0 ) n++;
 	}
 	return n;
 }

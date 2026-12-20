@@ -2,5 +2,6 @@
 <document>
 <p>ディスク修復</p>
 <p>実身を格納するディスク(TSFSのボリューム)を検査し、壊れた所を修復する小物。ファイルヘッダー、リンクインデックス、通常インデックスと接続インデックス、フラグメント・区切り・レコードサイズ、ファイルヘッダー情報を調べ、参照数の食い違い、屑実身の一覧の食い違い、壊れたリンク、使われていない領域、割当て漏れを直し、隠れ屑実身をTRASHに集める。処理方式は検査と修復、簡易・通常・完全。システムのディスクは再起動して、使い始める前に修復する。障害情報は文章実身「ディスク修復記録」に保存できる。プロセスとして動き、検査はカーネルに、障害情報の保存はデスクトップに頼む(disk-repair)</p>
+<p>操作説明：<link id="01a23f1c-9e16-7029-99d8-a1c23d9eeca7_0.xtad" vobjid="01a0d8c4-53e0-753c-8390-3e474117cac6" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -16,7 +16,9 @@ little-endian, the TC strings too.
       volume.json, and a directory for each object holding obj.json,
       meta.bin (its 20 TC name and 96 byte F_STATE as the archive has
       them) and one file for each record: rNNNN.tT.sS.bin for data,
-      rNNNN.tT.sS.link for the 146 byte link descriptor.
+      rNNNN.tT.sS.link for the 146 byte link descriptor. The files and
+      the directory are given the times the archive kept of the object
+      (f_atime, f_mtime), as the restore gives them to the object.
 
   btbackup.py recompress --check ARCHIVE [--jobs N]
       Every object stream expanded and compressed again; the result must
@@ -747,6 +749,28 @@ def cmd_list(args):
     return 0
 
 
+TRON_EPOCH = 473385600          # 1985-01-01 in seconds since 1970-01-01
+
+
+def stime_unix(t):
+    """An STIME of F_STATE (seconds since 1985, 0 for none) as a time of
+    the host, None for none."""
+    return None if t in (0, 0xFFFFFFFF) else t + TRON_EPOCH
+
+
+def times_back(paths, st):
+    """The times the archive kept of an object (the last read and the last
+    write) given to what it was extracted as, as the restore gives them
+    to the object it makes. The creation time (f_ctime) stays in
+    obj.json: a file of the host has none to set."""
+    mtime = stime_unix(st.get("f_mtime", 0))
+    if mtime is None:
+        return
+    atime = stime_unix(st.get("f_atime", 0))
+    for p in paths:
+        os.utime(p, (atime if atime is not None else mtime, mtime))
+
+
 def cmd_extract(args):
     vols = load(args.archive, lazy=True)
     objs = join(vols, args.loose)
@@ -766,10 +790,13 @@ def cmd_extract(args):
         info.update(o.st)
         with open(os.path.join(d, "obj.json"), "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
+        written = [os.path.join(d, "meta.bin"), os.path.join(d, "obj.json")]
         for n, (t, s, data) in enumerate(o.records):
             ext = "link" if t == 0 else "bin"
-            with open(os.path.join(d, "r%04d.t%d.s%d.%s" % (n, t, s, ext)), "wb") as f:
+            written.append(os.path.join(d, "r%04d.t%d.s%d.%s" % (n, t, s, ext)))
+            with open(written[-1], "wb") as f:
                 f.write(data)
+        times_back(written + [d], o.st)
     print("%d objects in %s" % (len(objs), args.output))
     return 0
 

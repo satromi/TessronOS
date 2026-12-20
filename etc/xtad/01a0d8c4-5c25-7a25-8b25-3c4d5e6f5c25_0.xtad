@@ -1,0 +1,89 @@
+<tad version="1.0" encoding="UTF-8" filename="箱の中身を一覧にする">
+<document>
+<p>// 箱の中身を一覧にする</p>
+<p>//</p>
+<p>// 何をするか:</p>
+<p>//<tab/>箱(仮身一覧で開く実身)の中の仮身が指す実身について、名前、種類、</p>
+<p>//<tab/>更新日時を一覧にして新しい文章の実身に書き出し、その仮身を箱の</p>
+<p>//<tab/>終わりに置いて開きます。</p>
+<p>//</p>
+<p>// 使い方:</p>
+<p>//<tab/>・この台本の仮身をダブルクリックすると、下の「boxDefault」の行に</p>
+<p>//<tab/>　置いた仮身が指す箱(見本の書類)を一覧にします。</p>
+<p>//<tab/>・ほかの箱を一覧にするには、その行の仮身を、一覧にしたい箱の仮身に</p>
+<p>//<tab/>　置き換えて保存します。</p>
+<p>//<tab/>・どの箱でも使えるようにするには、箱の管理情報の〈付箋指定〉に</p>
+<p>//<tab/>　この台本の仮身をドロップして付箋にします。付箋から動かすと、</p>
+<p>//<tab/>　その箱が相手になります。</p>
+<p>//</p>
+<p>// 必要な権限: object(文章の実身を作り、箱に仮身を置く)</p>
+<p>//<tab/>初めて動かすときに、許可を尋ねるパネルが出ます。</p>
+<p></p>
+<p>import { place } from 'btron:obj';</p>
+<p>import { Device } from 'btron:dev';</p>
+<p>import { open, message } from 'btron:desk';</p>
+<p></p>
+<p>// 一覧にする箱(付箋から動かしたときは、付箋の相手の箱)</p>
+<p>const boxDefault = <link id="01a0d8c4-5c21-7a21-8b21-3c4d5e6f5c21_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000001" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="106" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;virtual-object-list&quot;:{&quot;name&quot;:&quot;仮身一覧&quot;,&quot;defaultOpen&quot;:true},&quot;basic-figure-editor&quot;:{&quot;name&quot;:&quot;基本図形編集&quot;,&quot;defaultOpen&quot;:false}}"/>;</p>
+<p>// 一覧を書く文章のもとにする原紙</p>
+<p>const paper = <link id="019a1132-762b-7b02-ba2a-a918a9b37c39_0.xtad" vobjid="01a0d8c4-5c30-7a30-8c30-5c3000000002" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="120" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>;</p>
+<p></p>
+<p>const pad = (n) =&gt; String(n).padStart(2, '0');</p>
+<p>function stamp(d) {</p>
+<p><tab/>return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;</p>
+<p>}</p>
+<p>const esc = (s) =&gt; String(s).replace(/&amp;/g, '&amp;amp;').replace(/&lt;/g, '&amp;lt;').replace(/&gt;/g, '&amp;gt;');</p>
+<p></p>
+<p>// 付箋の相手がウインドウなら、その表す実身</p>
+<p>function theBox() {</p>
+<p><tab/>const t = tacl.target;</p>
+<p><tab/>if (t === null) return boxDefault;</p>
+<p><tab/>if ('shows' in t) return t.shows || boxDefault;</p>
+<p><tab/>return t;</p>
+<p>}</p>
+<p></p>
+<p>function kindOf(o) {</p>
+<p><tab/>if (o instanceof Device) return 'デバイス';</p>
+<p><tab/>const apps = o.attr('applist') || {};</p>
+<p><tab/>if (apps.tacl &amp;&amp; apps.tacl.defaultOpen) return 'TACLの台本';</p>
+<p><tab/>return o.kind;</p>
+<p>}</p>
+<p></p>
+<p>function updated(o) {</p>
+<p><tab/>const u = o.attr('updateDate');</p>
+<p><tab/>if (typeof u !== 'string') return '-';</p>
+<p><tab/>const d = new Date(u);</p>
+<p><tab/>return isNaN(d.getTime()) ? '-' : stamp(d);</p>
+<p>}</p>
+<p></p>
+<p>export default async function () {</p>
+<p><tab/>const box = theBox();</p>
+<p><tab/>const rows = [];</p>
+<p><tab/>for (const o of box.links()) {</p>
+<p><tab/><tab/>if (o === null || !o.exists) continue;</p>
+<p><tab/><tab/>rows.push([o.name, kindOf(o), updated(o)]);</p>
+<p><tab/>}</p>
+<p><tab/>const now = new Date();</p>
+<p><tab/>const name = `「${box.name}」の一覧 ${stamp(now).slice(0, 10)}`;</p>
+<p><tab/>const p = (s) =&gt; `&lt;p&gt;${s}&lt;/p&gt;`;</p>
+<p><tab/>const xml = [</p>
+<p><tab/><tab/>`&lt;tad version="1.0" encoding="UTF-8" filename="${esc(name)}"&gt;`,</p>
+<p><tab/><tab/>'&lt;document&gt;',</p>
+<p><tab/><tab/>p(`&lt;bold&gt;「${esc(box.name)}」の中身&lt;/bold&gt;`),</p>
+<p><tab/><tab/>p(`${stamp(now)} 現在、${rows.length} 件`),</p>
+<p><tab/><tab/>p(''),</p>
+<p><tab/><tab/>p('名前&lt;tab/&gt;種類&lt;tab/&gt;更新日時'),</p>
+<p><tab/><tab/>...rows.map((r) =&gt; p(r.map(esc).join('&lt;tab/&gt;'))),</p>
+<p><tab/><tab/>'&lt;/document&gt;',</p>
+<p><tab/><tab/>'&lt;/tad&gt;',</p>
+<p><tab/>].join('\n');</p>
+<p></p>
+<p><tab/>const list = paper.copy(name);</p>
+<p><tab/>list.write(0, xml);</p>
+<p><tab/>place(box, list);</p>
+<p><tab/>await open(list);</p>
+<p><tab/>message(`「${box.name}」の ${rows.length} 件を一覧にしました`);</p>
+<p><tab/>return rows.length;</p>
+<p>}</p>
+</document>
+</tad>

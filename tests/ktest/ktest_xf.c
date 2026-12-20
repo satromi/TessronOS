@@ -25,6 +25,7 @@
 #include <ts/om.h>
 #include <ts/xf.h>
 #include <ts/fs.h>
+#include <ts/tsfs.h>
 #include <ts/json.h>
 
 LOCAL CONST char text[]  = "一行目\n二行目 <tag> & \"quote\"\n";
@@ -304,6 +305,79 @@ LOCAL void test_box( void )
 	(void)ob_del_obj(&box);
 }
 
+/* The next notice at a port of the event given (others skipped), waited for up to a second */
+LOCAL BOOL told( ID port, UINT event, CONST TS_UUID *u, INT *p_recno )
+{
+	T_OBNTM	m;
+	SZ	asz;
+	INT	i;
+
+	for ( i = 0; i < 100; i++ ) {
+		asz = 0;
+		if ( ob_rea_rec(port, 0, 0, &m, sizeof(m), &asz) >= E_OK && asz == (SZ)sizeof(m) ) {
+			if ( m.event == event && ts_uuid_cmp(&m.uuid, u) == 0 ) {
+				if ( p_recno != NULL ) *p_recno = m.recno;
+				return TRUE;
+			}
+			continue;
+		}
+		tk_dly_tsk(10);
+	}
+	return FALSE;
+}
+
+/*
+ * The last link taken out is told to the object as a change of its
+ * attributes (its count of links), and it is not gone: only when the
+ * collection throws it away is OB_E_DELETE told.
+ */
+LOCAL void test_gone( void )
+{
+	T_OBCRE	c;
+	T_OBNTF	req;
+	T_OBREF	r;
+	TS_UUID	box, u, ch;
+	ID	port, key, vol;
+	INT	recno = 0;
+	ER	er;
+
+	KT_ASSERT_ER(make_box(&box), E_OK);
+	KT_ASSERT_ER(take("gone.txt", (CONST UB *)text, s_len(text), &box, &u), E_OK);
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	c.name = (CONST UB *)"ktest.gone";
+	KT_ASSERT_ER(ob_cre_obj(&c, &ch), E_OK);
+	port = ob_opn_obj(&ch, OB_OP_READ | OB_OP_WRITE | OB_O_NOWAIT);
+	key = ob_opn_obj(&u, OB_OP_ATRRD);
+	KT_ASSERT(port > 0 && key > 0);
+	knl_memset(&req, 0, sizeof(req));
+	req.events = OB_E_CHANGE | OB_E_DELETE;
+	req.id = 12;
+	KT_ASSERT(ob_ntf_evt(key, OB_REC_ANY, &req, port) > 0);
+
+	KT_ASSERT_ER(om_obj_link_del(&box, &u), E_OK);
+	KT_ASSERT(told(port, OB_E_CHANGE, &u, &recno));
+	KT_ASSERT_EQ(recno, -1);
+	KT_ASSERT(ob_ref_obj(&u, &r) >= E_OK && r.refcnt == 0);
+
+	vol = knl_obfile_vol_of(&u);
+	KT_ASSERT(vol > 0);
+	er = ts_gc_obj(vol, &u);
+	if ( er == E_NOSPT ) {
+		(void)ob_del_obj(&u);		/* a store on FAT keeps no garbage list */
+	} else {
+		KT_ASSERT_ER(er, E_OK);
+		KT_ASSERT(told(port, OB_E_DELETE, &u, &recno));
+		KT_ASSERT_EQ(recno, -1);
+		KT_ASSERT(ob_ref_obj(&u, &r) < E_OK);
+	}
+
+	if ( key > 0 ) ob_cls_obj(key);		/* the request goes with it */
+	ob_cls_obj(port);
+	(void)ob_del_obj(&ch);
+	(void)ob_del_obj(&box);
+}
+
 /*
  * A name longer than the 64 bytes of T_OBREF.name, taken by a rename
  * whole: 300 bytes of Japanese after one ASCII letter, so that any cut at
@@ -508,6 +582,7 @@ EXPORT void ktest_xf( void )
 	KT_RUN(test_xmltad);
 	KT_RUN(test_exec);
 	KT_RUN(test_box);
+	KT_RUN(test_gone);
 	KT_RUN(test_long_rename);
 	KT_RUN(test_tadjs);
 }

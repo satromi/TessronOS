@@ -49,10 +49,24 @@ LOCAL void put_cp( CTBUF *b, UINT c )
 	ct_putn(b, u, mc_u8_put(c, u));
 }
 
-/* A value as it is shown, in out */
-LOCAL INT value_text( CONST MCDB *db, CONST MCCARD *c, INT f, UB *out, INT max )
+/*
+ * What a value shows, whole: a text or a number as it is, a link its
+ * object's name in memory of its own (*p_free, to mc_free); its length
+ * in *p_n. NULL for none; *p_n -1 when memory ran out for a name.
+ */
+LOCAL CONST UB *value_of( CONST MCDB *db, CONST MCCARD *c, INT f, INT *p_n, UB **p_free )
 {
-	return mc_shown(db, c, f, out, max);
+	CONST UB	*v = mc_get(c, f);
+
+	*p_free = NULL;
+	*p_n = 0;
+	if ( v == NULL || f >= db->nf ) return NULL;
+	if ( db->f[f].type == MC_T_LINK ) {
+		*p_free = mc_shown_all(db, c, f, p_n);
+		return *p_free;
+	}
+	*p_n = mc_len(v);
+	return v;
 }
 
 LOCAL BOOL out_card( CONST MCDB *db, INT i, BOOL found_only )
@@ -91,13 +105,8 @@ EXPORT void mc_out_at( CTBUF *b, CONST MCDB *db, BOOL found_only )
 {
 	static CONST UINT esc[3] = { 0xFF1A, ESC_CH, ':' };	/* ：＼ */
 	static CONST char *CONST kind[3] = { "文字", "数値", "仮身" };
-	UB	*v = (UB *)mc_alloc(MC_VALUE_MAX + 8);
 	INT	i, k;
 
-	if ( v == NULL ) {
-		b->fail = TRUE;
-		return;
-	}
 	for ( k = 0; k < db->nf; k++ ) {
 		ct_put(b, "＠");
 		put_escaped(b, db->f[k].name, mc_len(db->f[k].name), TRUE, esc, 3);
@@ -128,31 +137,29 @@ EXPORT void mc_out_at( CTBUF *b, CONST MCDB *db, BOOL found_only )
 	for ( i = 0; i < db->n; i++ ) {
 		if ( !out_card(db, i, found_only) ) continue;
 		for ( k = 0; k < db->nf; k++ ) {
-			INT	n = value_text(db, db->c[i], k, v, MC_VALUE_MAX);
+			UB		*fr;
+			INT		n;
+			CONST UB	*v = value_of(db, db->c[i], k, &n, &fr);
 
+			if ( n < 0 ) b->fail = TRUE;
 			if ( n <= 0 ) continue;
 			ct_put(b, "＠");
 			put_escaped(b, db->f[k].name, mc_len(db->f[k].name), TRUE, esc, 3);
 			ct_put(b, "：");
 			put_escaped(b, v, n, TRUE, esc, 3);
 			ct_put(b, "\n");
+			mc_free(fr);
 		}
 		ct_put(b, "＄\n");
 	}
-	mc_free(v);
 }
 
 EXPORT void mc_out_rows( CTBUF *b, CONST MCDB *db, INT from, INT to, BOOL found_only, UINT how )
 {
 	static CONST UINT esc[3] = { '"', ESC_CH, 0xFF02 };
-	UB	*v = (UB *)mc_alloc(MC_VALUE_MAX + 8);
 	UB	sep = ( how & MC_OUT_CSV ) ? ',' : '\t';
 	INT	i, k, pos = 0;
 
-	if ( v == NULL ) {
-		b->fail = TRUE;
-		return;
-	}
 	if ( how & MC_OUT_HEAD ) {
 		for ( k = 0; k < db->nf; k++ ) {
 			if ( k > 0 ) ct_putn(b, &sep, 1);
@@ -171,25 +178,29 @@ EXPORT void mc_out_rows( CTBUF *b, CONST MCDB *db, INT from, INT to, BOOL found_
 		}
 		pos++;
 		for ( k = 0; k < db->nf; k++ ) {
-			INT	n = value_text(db, db->c[i], k, v, MC_VALUE_MAX);
-			BOOL	q = (BOOL)( ( how & MC_OUT_QUOTE ) && db->f[k].type != MC_T_NUM );
+			UB		*fr;
+			INT		n;
+			CONST UB	*v = value_of(db, db->c[i], k, &n, &fr);
+			BOOL		q = (BOOL)( ( how & MC_OUT_QUOTE ) && db->f[k].type != MC_T_NUM );
 
+			if ( n < 0 ) {
+				b->fail = TRUE;
+				n = 0;
+			}
 			if ( k > 0 ) ct_putn(b, &sep, 1);
 			if ( q ) ct_put(b, "\"");
-			put_escaped(b, v, n, FALSE, q ? esc : NULL, q ? 3 : 0);
+			if ( n > 0 ) put_escaped(b, v, n, FALSE, q ? esc : NULL, q ? 3 : 0);
 			if ( q ) ct_put(b, "\"");
+			mc_free(fr);
 		}
 		ct_put(b, "\n");
 	}
-	mc_free(v);
 }
 
 EXPORT void mc_out_sheet( CXSHEET *s, CONST MCDB *db, BOOL found_only )
 {
-	UB	*v = (UB *)mc_alloc(MC_VALUE_MAX + 8);
 	INT	i, k, row = 1;
 
-	if ( v == NULL ) return;
 	for ( k = 0; k < db->nf; k++ ) {
 		CXCELL	*c = cx_make(s, k + 1, 1);
 
@@ -199,16 +210,18 @@ EXPORT void mc_out_sheet( CXSHEET *s, CONST MCDB *db, BOOL found_only )
 		if ( !out_card(db, i, found_only) ) continue;
 		row++;
 		for ( k = 0; k < db->nf; k++ ) {
-			INT	n = value_text(db, db->c[i], k, v, MC_VALUE_MAX);
-			CXCELL	*c;
+			UB		*fr;
+			INT		n;
+			CONST UB	*v = value_of(db, db->c[i], k, &n, &fr);
+			CXCELL		*c;
 
 			if ( n <= 0 ) continue;
 			c = cx_make(s, k + 1, row);
 			if ( c != NULL ) (void)cx_set_text(c, v);
+			mc_free(fr);
 		}
 	}
 	cx_grow(s, db->nf > 0 ? db->nf : 1, row);
-	mc_free(v);
 }
 
 EXPORT void mc_text_doc( CTBUF *b, CONST UB *t, INT n, CONST UB *name )
@@ -415,20 +428,71 @@ LOCAL void name_make( CONST UB *s, INT n, UB *out )
 	out[k] = 0;
 }
 
-/* A field added to a database with none, as long as its longest value */
-LOCAL void field_add( MCDB *db, CONST UB *name, INT n, INT type, INT max, INT width )
+/* Where the values of a line are split to: made as large as the line wants */
+typedef struct {
+	UB	*buf;
+	INT	bcap;
+	INT	*at, *len;
+	INT	ccap;
+} SPW;
+
+LOCAL void sp_free( SPW *w )
+{
+	mc_free(w->buf);
+	mc_free(w->at);
+	mc_free(w->len);
+	w->buf = NULL;
+	w->at = w->len = NULL;
+	w->bcap = w->ccap = 0;
+}
+
+/*
+ * The values of a line split, at most max (0: as many as it has, one a
+ * letter at the most): how many, or -1 without memory. A value is never
+ * longer than the line, so the line's length is room for them all.
+ */
+LOCAL INT sp_line( SPW *w, CONST UB *s, INT n, UINT sep, INT max )
+{
+	if ( max <= 0 ) max = n + 1;
+	if ( w->bcap < n + 8 ) {
+		UB	*b = (UB *)mc_alloc(n + 8);
+
+		if ( b == NULL ) return -1;
+		mc_free(w->buf);
+		w->buf = b;
+		w->bcap = n + 8;
+	}
+	if ( w->ccap < max ) {
+		INT	*a = (INT *)mc_alloc((INT)sizeof(INT) * max), *l = (INT *)mc_alloc((INT)sizeof(INT) * max);
+
+		if ( a == NULL || l == NULL ) {
+			mc_free(a);
+			mc_free(l);
+			return -1;
+		}
+		mc_free(w->at);
+		mc_free(w->len);
+		w->at = a;
+		w->len = l;
+		w->ccap = max;
+	}
+	return split(s, n, sep, w->buf, w->bcap, w->at, w->len, max);
+}
+
+/* A field added to a database with none, as long as its longest value: FALSE without memory */
+LOCAL BOOL field_add( MCDB *db, CONST UB *name, INT n, INT type, INT max, INT width )
 {
 	MCFIELD	*f;
 	INT	k;
 
-	if ( db->nf >= MC_FIELD_MAX ) return;
+	if ( !mc_fields_room(db, db->nf + 1) ) return FALSE;
 	f = &db->f[db->nf];
 	for ( k = 0; k < (INT)sizeof(*f); k++ ) ( (UB *)f )[k] = 0;
 	name_make(name, n, f->name);
-	if ( f->name[0] == 0 || field_named(db, f->name, mc_len(f->name)) >= 0 ) return;
+	if ( f->name[0] == 0 || field_named(db, f->name, mc_len(f->name)) >= 0 ) return TRUE;
 	f->type = type;
 	if ( type == MC_T_TEXT ) {
-		f->max = ( max >= 1 && max <= MC_TEXT_MAX ) ? max : ( max > MC_TEXT_MAX ? MC_TEXT_MAX : 1 );
+		f->max = ( max >= 1 ) ? max : 1;
 		f->face = MC_FACE_MINCHO;
 	} else if ( type == MC_T_NUM ) {
 		f->max = ( max >= 1 && max <= MC_NUM_MAX ) ? max : MC_NUM_MAX;
@@ -438,6 +502,7 @@ LOCAL void field_add( MCDB *db, CONST UB *name, INT n, INT type, INT max, INT wi
 	f->width = ( width >= 0 ) ? width : ( f->max < 20 ? f->max : 20 );
 	if ( f->width > MC_WIDTH_MAX ) f->width = MC_WIDTH_MAX;
 	db->nf++;
+	return TRUE;
 }
 
 /* The fields grown on the cards there are, after fields were added */
@@ -484,13 +549,13 @@ LOCAL BOOL fresh( CONST MCDB *db )
 /* @形式 */
 LOCAL INT in_at( MCDB *db, CONST UB *t, INT n, INT at )
 {
-	UB	*buf = (UB *)mc_alloc(MC_VALUE_MAX * 2 + 8);
-	INT	p = 0, added = 0, cols[8], lens[8];
-	BOOL	define = TRUE, design = (BOOL)( db->nf == 0 ), was_fresh = fresh(db);
+	SPW	w = { NULL, 0, NULL, NULL, 0 };
+	UB	*buf;
+	INT	p = 0, added = 0, *cols, *lens;
+	BOOL	define = TRUE, design = (BOOL)( db->nf == 0 ), was_fresh = fresh(db), nomem = FALSE;
 	MCCARD	*card = NULL;
 
-	if ( buf == NULL ) return E_NOMEM;
-	while ( p < n ) {
+	while ( p < n && !nomem ) {
 		CONST UB	*s;
 		INT		l = line_of(t, n, &p, &s), k;
 		UINT		c;
@@ -508,11 +573,18 @@ LOCAL INT in_at( MCDB *db, CONST UB *t, INT n, INT at )
 			continue;
 		}
 		if ( c != '@' && c != 0xFF20 ) continue;
-		k = split(s + cl, l - cl, 0xFF1A, buf, MC_VALUE_MAX * 2, cols, lens, define ? 4 : 2);
-		if ( k < 2 && !( k == 1 && !define ) ) {
+		k = sp_line(&w, s + cl, l - cl, 0xFF1A, define ? 4 : 2);
+		if ( k >= 0 && k < 2 && !( k == 1 && !define ) ) {
 			/* a ':' of half width is taken too */
-			k = split(s + cl, l - cl, ':', buf, MC_VALUE_MAX * 2, cols, lens, define ? 4 : 2);
+			k = sp_line(&w, s + cl, l - cl, ':', define ? 4 : 2);
 		}
+		if ( k < 0 ) {
+			nomem = TRUE;
+			break;
+		}
+		buf = w.buf;
+		cols = w.at;
+		lens = w.len;
 		if ( define ) {
 			if ( design && k >= 2 ) {
 				UB	kind[16];
@@ -536,7 +608,7 @@ LOCAL INT in_at( MCDB *db, CONST UB *t, INT n, INT at )
 						for ( j = 0, width = 0; num[j] >= '0' && num[j] <= '9'; j++ ) width = width * 10 + ( num[j] - '0' );
 					}
 				}
-				field_add(db, buf + cols[0], lens[0], type, max > 0 ? max : 40, width);
+				if ( !field_add(db, buf + cols[0], lens[0], type, max > 0 ? max : 40, width) ) nomem = TRUE;
 			}
 			continue;
 		}
@@ -546,7 +618,10 @@ LOCAL INT in_at( MCDB *db, CONST UB *t, INT n, INT at )
 				at = 1;
 			} else {
 				card = mc_card_new(db, at++);
-				if ( card == NULL ) break;
+				if ( card == NULL ) {
+					nomem = TRUE;
+					break;
+				}
 			}
 			added++;
 		}
@@ -557,80 +632,81 @@ LOCAL INT in_at( MCDB *db, CONST UB *t, INT n, INT at )
 			value_put(db, card, field_named(db, nm, mc_len(nm)), ( k >= 2 ) ? buf + cols[1] : NULL, ( k >= 2 ) ? lens[1] : 0);
 		}
 	}
-	mc_free(buf);
-	return added;
+	sp_free(&w);
+	return nomem ? E_NOMEM : added;
 }
 
 /* Values separated by sep, the names on the first line */
 LOCAL INT in_rows( MCDB *db, CONST UB *t, INT n, INT at, UINT sep )
 {
-	INT	*cols, *lens, *map, *maxl, p = 0, k, nc, added = 0, i;
-	BOOL	*num, design = (BOOL)( db->nf == 0 ), was_fresh = fresh(db);
-	UB	*buf = (UB *)mc_alloc(MC_VALUE_MAX * 8 + 8);
+	SPW	w = { NULL, 0, NULL, NULL, 0 }, w2 = { NULL, 0, NULL, NULL, 0 };
+	INT	*map = NULL, *maxl = NULL, p = 0, k, nc, added = 0, i;
+	BOOL	*num = NULL, *any = NULL, design = (BOOL)( db->nf == 0 ), was_fresh = fresh(db), nomem = FALSE;
 	CONST UB *s;
 	INT	l;
 
-	cols = (INT *)mc_alloc((INT)sizeof(INT) * MC_FIELD_MAX * 6);
-	if ( buf == NULL || cols == NULL ) {
-		mc_free(buf);
-		mc_free(cols);
-		return E_NOMEM;
-	}
-	lens = cols + MC_FIELD_MAX;
-	map = lens + MC_FIELD_MAX;
-	maxl = map + MC_FIELD_MAX;
-	num = (BOOL *)( maxl + MC_FIELD_MAX );
 	do {
 		l = line_of(t, n, &p, &s);
 	} while ( l == 0 && p < n );
-	nc = split(s, l, sep, buf, MC_VALUE_MAX * 8, cols, lens, MC_FIELD_MAX);
+	/* the names: as many columns as the first line has */
+	nc = sp_line(&w, s, l, sep, 0);
+	if ( nc >= 0 ) {
+		map = (INT *)mc_alloc((INT)sizeof(INT) * ( nc + 1 ));
+		maxl = (INT *)mc_alloc((INT)sizeof(INT) * ( nc + 1 ));
+		num = (BOOL *)mc_alloc((INT)sizeof(BOOL) * ( nc + 1 ));
+		any = (BOOL *)mc_alloc((INT)sizeof(BOOL) * ( nc + 1 ));
+	}
+	if ( nc < 0 || map == NULL || maxl == NULL || num == NULL || any == NULL ) {
+		nomem = TRUE;
+		goto done;
+	}
 	if ( design ) {
 		/* the kinds and sizes from every value of each column */
-		INT	q = p;
+		INT	q = p, m;
 
 		for ( k = 0; k < nc; k++ ) {
 			maxl[k] = 1;
 			num[k] = TRUE;
+			any[k] = FALSE;
 		}
-		{
-			BOOL	any[MC_FIELD_MAX];
-			UB	*b2 = buf + MC_VALUE_MAX * 4;
-			INT	c2[MC_FIELD_MAX], l2[MC_FIELD_MAX], m;
+		while ( q < n ) {
+			CONST UB	*s2;
+			INT		ll = line_of(t, n, &q, &s2);
 
-			for ( k = 0; k < nc; k++ ) any[k] = FALSE;
-			while ( q < n ) {
-				CONST UB	*s2;
-				INT		ll = line_of(t, n, &q, &s2);
-
-				if ( ll == 0 ) continue;
-				m = split(s2, ll, sep, b2, MC_VALUE_MAX * 4, c2, l2, nc);
-				for ( k = 0; k < m; k++ ) {
-					INT	tl;
-
-					if ( l2[k] == 0 ) continue;
-					any[k] = TRUE;
-					if ( mc_num_norm(b2 + c2[k], l2[k], NULL, 0) < 0 ) num[k] = FALSE;
-					tl = mc_tron_fit(b2 + c2[k], l2[k], MC_TEXT_MAX * 2);
-					tl = mc_letters(b2 + c2[k], tl);
-					if ( tl > maxl[k] ) maxl[k] = tl;
-				}
+			if ( ll == 0 ) continue;
+			m = sp_line(&w2, s2, ll, sep, nc);
+			if ( m < 0 ) {
+				nomem = TRUE;
+				goto done;
 			}
-			for ( k = 0; k < nc; k++ ) {
-				if ( !any[k] ) num[k] = FALSE;
-				field_add(db, buf + cols[k], lens[k], num[k] ? MC_T_NUM : MC_T_TEXT,
-					  num[k] ? ( maxl[k] < MC_NUM_MAX ? maxl[k] : MC_NUM_MAX ) : maxl[k], -1);
+			for ( k = 0; k < m; k++ ) {
+				INT	tl, vl = w2.len[k];
+				CONST UB *v = w2.buf + w2.at[k];
+
+				if ( vl == 0 ) continue;
+				any[k] = TRUE;
+				if ( mc_num_norm(v, vl, NULL, 0) < 0 ) num[k] = FALSE;
+				/* its size in TRON characters, plane switches counted, as the field holds it */
+				tl = mc_letters(v, mc_tron_fit(v, vl, 0x3FFFFFFF));
+				if ( tl > maxl[k] ) maxl[k] = tl;
 			}
 		}
-		if ( !fields_grown(db) ) {
-			mc_free(buf);
-			mc_free(cols);
-			return E_NOMEM;
+		for ( k = 0; k < nc && !nomem; k++ ) {
+			if ( !any[k] ) num[k] = FALSE;
+			if ( !field_add(db, w.buf + w.at[k], w.len[k], num[k] ? MC_T_NUM : MC_T_TEXT,
+					num[k] ? ( maxl[k] < MC_NUM_MAX ? maxl[k] : MC_NUM_MAX ) : maxl[k], -1) ) {
+				nomem = TRUE;
+			}
+		}
+		if ( nomem || !fields_grown(db) ) {
+			nomem = TRUE;
+			goto done;
 		}
 	}
 	for ( k = 0; k < nc; k++ ) {
 		UB	nm[MC_NAME_MAX];
 
-		name_make(buf + cols[k], lens[k], nm);
+		name_make(w.buf + w.at[k], w.len[k], nm);
 		map[k] = field_named(db, nm, mc_len(nm));
 	}
 	while ( p < n ) {
@@ -638,20 +714,32 @@ LOCAL INT in_rows( MCDB *db, CONST UB *t, INT n, INT at, UINT sep )
 
 		l = line_of(t, n, &p, &s);
 		if ( l == 0 ) continue;
-		k = split(s, l, sep, buf, MC_VALUE_MAX * 8, cols, lens, nc);
+		k = sp_line(&w, s, l, sep, nc);
+		if ( k < 0 ) {
+			nomem = TRUE;
+			break;
+		}
 		if ( was_fresh && added == 0 && db->n == 1 && mc_card_empty(db, 0) ) {
 			c = db->c[0];
 			at = 1;
 		} else {
 			c = mc_card_new(db, at++);
 		}
-		if ( c == NULL ) break;
-		for ( i = 0; i < k; i++ ) value_put(db, c, map[i], buf + cols[i], lens[i]);
+		if ( c == NULL ) {
+			nomem = TRUE;
+			break;
+		}
+		for ( i = 0; i < k; i++ ) value_put(db, c, map[i], w.buf + w.at[i], w.len[i]);
 		added++;
 	}
-	mc_free(buf);
-	mc_free(cols);
-	return added;
+done:
+	sp_free(&w);
+	sp_free(&w2);
+	mc_free(map);
+	mc_free(maxl);
+	mc_free(num);
+	mc_free(any);
+	return nomem ? E_NOMEM : added;
 }
 
 EXPORT INT mc_in_text( MCDB *db, CONST UB *t, INT n, INT at, INT form )
@@ -676,41 +764,44 @@ EXPORT INT mc_in_text( MCDB *db, CONST UB *t, INT n, INT at, INT form )
 
 EXPORT INT mc_in_rows( MCDB *db, CONST UB *t, INT n, INT at )
 {
-	UB	*buf = (UB *)mc_alloc(MC_VALUE_MAX * 8 + 8);
-	INT	cols[MC_FIELD_MAX], lens[MC_FIELD_MAX], p = 0, added = 0, k, i;
+	SPW	w = { NULL, 0, NULL, NULL, 0 };
+	INT	p = 0, added = 0, k, i;
+	BOOL	nomem = FALSE;
 
-	if ( buf == NULL ) return E_NOMEM;
 	while ( p < n ) {
 		CONST UB	*s;
 		INT		l = line_of(t, n, &p, &s);
 		MCCARD		*c;
 
 		if ( l == 0 ) continue;
-		k = split(s, l, '\t', buf, MC_VALUE_MAX * 8, cols, lens, db->nf);
-		c = mc_card_new(db, at++);
-		if ( c == NULL ) break;
-		for ( i = 0; i < k; i++ ) value_put(db, c, i, buf + cols[i], lens[i]);
+		k = ( db->nf > 0 ) ? sp_line(&w, s, l, '\t', db->nf) : 0;
+		c = ( k >= 0 ) ? mc_card_new(db, at++) : NULL;
+		if ( c == NULL ) {
+			nomem = TRUE;
+			break;
+		}
+		for ( i = 0; i < k; i++ ) value_put(db, c, i, w.buf + w.at[i], w.len[i]);
 		added++;
 	}
-	mc_free(buf);
-	return added;
+	sp_free(&w);
+	return nomem ? E_NOMEM : added;
 }
 
 EXPORT INT mc_in_db( MCDB *db, CONST MCDB *src, INT at )
 {
-	INT	map[MC_FIELD_MAX], k, i, added = 0;
-	UB	*buf;
-	BOOL	was_fresh = fresh(db);
+	INT	*map, k, i, added = 0;
+	BOOL	was_fresh = fresh(db), nomem = FALSE;
 
 	if ( db->nf == 0 ) {
+		if ( !mc_fields_room(db, src->nf) ) return E_NOMEM;
 		for ( k = 0; k < src->nf; k++ ) db->f[k] = src->f[k];
 		db->nf = src->nf;
 		if ( !fields_grown(db) ) return E_NOMEM;
 	}
-	buf = (UB *)mc_alloc(MC_VALUE_MAX + 8);
-	if ( buf == NULL ) return E_NOMEM;
+	map = (INT *)mc_alloc((INT)sizeof(INT) * ( src->nf + 1 ));
+	if ( map == NULL ) return E_NOMEM;
 	for ( k = 0; k < src->nf; k++ ) map[k] = field_named(db, src->f[k].name, mc_len(src->f[k].name));
-	for ( i = 0; i < src->n; i++ ) {
+	for ( i = 0; i < src->n && !nomem; i++ ) {
 		MCCARD	*c;
 
 		if ( was_fresh && added == 0 && db->n == 1 && mc_card_empty(db, 0) ) {
@@ -719,35 +810,46 @@ EXPORT INT mc_in_db( MCDB *db, CONST MCDB *src, INT at )
 		} else {
 			c = mc_card_new(db, at++);
 		}
-		if ( c == NULL ) break;
+		if ( c == NULL ) {
+			nomem = TRUE;
+			break;
+		}
 		for ( k = 0; k < src->nf; k++ ) {
 			CONST UB	*v = mc_get(src->c[i], k);
 			INT		f = map[k], n;
+			UB		*fr;
 
 			if ( f < 0 || v == NULL ) continue;
 			if ( src->f[k].type == MC_T_LINK && db->f[f].type == MC_T_LINK ) {
 				(void)mc_set(db, c, f, v, mc_len(v));
 				continue;
 			}
-			n = mc_shown(src, src->c[i], k, buf, MC_VALUE_MAX);
-			value_put(db, c, f, buf, n);
+			v = value_of(src, src->c[i], k, &n, &fr);
+			if ( n < 0 ) nomem = TRUE;
+			if ( n > 0 ) value_put(db, c, f, v, n);
+			mc_free(fr);
 		}
 		added++;
 	}
-	mc_free(buf);
-	return added;
+	mc_free(map);
+	return nomem ? E_NOMEM : added;
 }
 
 EXPORT INT mc_in_sheet( MCDB *db, CONST CXSHEET *s, INT at )
 {
 	CTBUF	b;
 	UB	*mem;
-	INT	max = 1024 * 1024, row, col, r;
+	INT	row, col, r, pass;
+	UD	max = 16;
 
-	for ( ;; ) {
-		mem = (UB *)mc_alloc(max);
-		if ( mem == NULL ) return E_NOMEM;
-		ct_buf(&b, mem, max);
+	/* the text measured first, then written into as much as it takes */
+	for ( pass = 0; pass < 2; pass++ ) {
+		if ( pass == 1 ) {
+			if ( max >= 0x7FFFFFF0ULL ) return E_LIMIT;	/* a text's length is an INT */
+			mem = (UB *)mc_alloc((INT)max);
+			if ( mem == NULL ) return E_NOMEM;
+			ct_buf(&b, mem, (INT)max);
+		}
 		for ( row = 1; row <= s->maxrow; row++ ) {
 			INT	last = 0;
 
@@ -758,7 +860,10 @@ EXPORT INT mc_in_sheet( MCDB *db, CONST CXSHEET *s, INT at )
 			for ( col = 1; col <= last; col++ ) {
 				CONST CXCELL	*c = cx_get(s, col, row);
 
-				if ( col > 1 ) ct_put(&b, "\t");
+				if ( col > 1 ) {
+					if ( pass == 0 ) max++;
+					else ct_put(&b, "\t");
+				}
 				if ( c != NULL ) {
 					CONST UB	*w = cx_shown(c);
 					INT		k;
@@ -766,17 +871,16 @@ EXPORT INT mc_in_sheet( MCDB *db, CONST CXSHEET *s, INT at )
 					for ( k = 0; w[k] != 0; k++ ) {
 						UB	ch = ( w[k] == '\t' || w[k] == '\n' ) ? ' ' : w[k];
 
-						ct_putn(&b, &ch, 1);
+						if ( pass == 0 ) max++;
+						else ct_putn(&b, &ch, 1);
 					}
 				}
 			}
-			ct_put(&b, "\n");
+			if ( pass == 0 ) max++;
+			else ct_put(&b, "\n");
 		}
-		if ( !b.fail || max >= 64 * 1024 * 1024 ) break;
-		mc_free(mem);
-		max *= 4;
 	}
-	r = b.fail ? E_LIMIT : mc_in_text(db, b.p, b.n, at, MC_IN_TAB);
+	r = b.fail ? E_NOMEM : mc_in_text(db, b.p, b.n, at, MC_IN_TAB);
 	mc_free(mem);
 	return r;
 }

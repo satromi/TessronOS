@@ -1,0 +1,122 @@
+# コード編集 (design 11.36), for tools/ui_run.py: opened on the box コード編集テスト of the test
+# disk (etc/xtad: main.c, crlf.txt and the box src with util.h and sjis.txt in it), its window at 60,40 to
+# 860,500 and the terminal under it. The tree lists the three links; src pressed twice opens
+# below and closes again; main.c pressed twice opens in a tag, crlf.txt in a second one, and
+# the first tag shows main.c again; 〈表示〉〈行番号〉 takes the numbers away and back; the
+# terminal runs ls and echo in the shell; 〈表示〉〈端末〉 hides it and shows it again.
+openapp 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 {"tessronos-codeedit":{}}
+expect codeedit: opened 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 rows 3
+expect codeedit: shell tsh started
+waitwin コード編集テスト - コード編集
+win コード編集テスト - コード編集
+wait 500
+shot codeedit_open
+dclick 120 129
+expect codeedit: box opened 01a0d8c4-5633-7d34-8e45-6f7081925633 rows 5
+wait 300
+shot codeedit_src
+dclick 120 129
+expect codeedit: box closed 01a0d8c4-5633-7d34-8e45-6f7081925633 rows 3
+dclick 120 81
+expect codeedit: file opened main.c lines 10
+dclick 120 105
+expect codeedit: file opened crlf.txt lines 4
+expect codeedit: tags 2 (0) seen 2 first at 225
+wait 300
+shot codeedit_tabs
+# the menu at the text (from the second time, the item chosen last opens under the pointer): 〈表示〉〈行番号〉 takes the numbers away and back, 〈表示〉〈端末〉 hides the
+# terminal and shows it again
+logmark
+wait 1000
+click 600 250 1
+wait 600
+move 610 330
+wait 200
+move 610 350
+wait 300
+move 700 350
+wait 300
+move 710 370
+wait 300
+click 710 370
+expectsince codeedit: lineno off
+wait 300
+shot codeedit_nolineno
+logmark
+wait 1000
+click 600 250 1
+wait 600
+move 610 230
+wait 200
+move 610 250
+wait 300
+move 700 250
+wait 300
+move 710 270
+wait 300
+click 710 270
+expectsince codeedit: lineno on
+wait 300
+logmark
+wait 1000
+click 600 250 1
+wait 600
+move 610 230
+wait 200
+move 610 250
+wait 300
+move 700 250
+wait 300
+move 710 250
+wait 300
+click 710 250
+expectsince codeedit: terminal hidden
+wait 300
+shot codeedit_noterm
+logmark
+wait 1000
+click 600 250 1
+wait 600
+move 610 230
+wait 200
+move 610 250
+wait 300
+move 700 250
+wait 300
+move 710 250
+wait 300
+click 710 250
+expectsince codeedit: terminal shown
+wait 300
+click 450 600
+wait 200
+# the system starts in full-width input: 半角 first, as ui_console does
+key 35
+text ls
+key 28
+wait 1000
+text echo ok
+key 28
+wait 1000
+shot codeedit_term
+absent codeedit: shell exit
+# a full-width letter typed at the shell (back to 全角 with the same key): it stays on the
+# line and the shell goes on (libedit reads a character of UTF-8 as a whole, MB_LEN_MAX)
+key 35
+text a
+wait 1000
+shot codeedit_zen
+absent codeedit: shell exit
+# taken off again, and exit typed: the end is found with nothing more typed (the notice of
+# the process's end wakes the window's loop), and Enter starts the shell again
+key 2A
+key 35
+logmark
+text exit
+key 28
+expectsince codeedit: shell exit 0 (0)
+expectsince codeedit: shell ended
+logmark
+key 28
+expectsince codeedit: shell tsh started
+absent !OACV!

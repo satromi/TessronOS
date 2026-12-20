@@ -2,5 +2,6 @@
 <document>
 <p>歯車</p>
 <p>三つの歯車が回る様子をウインドウに描く小物。OpenGL ESとGLSLのシェーダで描き、eglSwapBuffersでウインドウに出す。GPUのない機械ではMesaのsoftpipeがCPUで描く。5秒ごとに描いたフレームの数をコンソールに書く。プロセスとして動き、実行形式はレコード1(make GL=1で作ったとき。そうでないときは、作り方を言うだけの小さなプログラム)。</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-52e0-745e-9319-90ad227abcbe" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

@@ -2,5 +2,6 @@
 <document>
 <p>仮身ネットワーク</p>
 <p>ある実身から、その仮身がつながる実身をたどり、段ごとの列(仮身ネットワーク表示)か、ばねで配置したグラフ(仮身グラフ表示)で見せるシステムの道具。プロセスとして動く(application/systool/nw_main.c)。</p>
+<p>操作説明：<link id="019b1c1a-eb61-721f-ac6d-b7e553382800_0.xtad" vobjid="01a0d6d1-08d8-7a23-9deb-fea770b63923" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

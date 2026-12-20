@@ -9,7 +9,7 @@
 
 /*
  *	igt_rcompose.c
- *	Compositing the windows on the render engine (docs/tessronos/
+ *	Compositing the windows on the render engine (docs/design/
  *	13-gpu.md 13.11.14): a part of the screen planned as rectangles
  *	(igt_rplan.c), each a compute shader of mesa/igt_cp_shaders.h, and
  *	the rectangles turned into one batch of the GPGPU pipeline, run and
@@ -57,6 +57,7 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "../v3d/v3d_cp_split.h"
 #pragma GCC diagnostic pop
+#include <ts/dlog.h>
 
 #define DYN_IDD		0			/* the interface descriptors */
 #define DYN_SYNC	512			/* the word an end of pipe sync writes */
@@ -79,6 +80,10 @@ typedef struct {
 LOCAL struct {
 	BOOL		ready;
 	KMEM		code, dyn, bat;
+	KMEM		covm;		/* the covers of the corners, each radius as it is first laid */
+	UD		cov_used;	/* bytes of covm taken */
+	UD		*cov_off;	/* where each radius's cover is in covm, 0 none; room for ncov radii */
+	INT		ncov;
 	T_GPUBO		*t1, *t2;
 	UD		t_bytes;
 	IGT_RD		*rd;
@@ -121,6 +126,72 @@ LOCAL ER kmem_alloc( KMEM *m, UD bytes )
 	return E_OK;
 }
 
+/* The kernel's memory of a KMEM given back */
+LOCAL void kmem_free( KMEM *m )
+{
+	if ( m->bo != NULL ) knl_gpu_bo_put(m->bo);
+	if ( m->p != NULL ) knl_vunmap(m->p, m->npages);
+	knl_memset(m, 0, sizeof(*m));
+}
+
+/*
+ * The GPU address of the cover of the corners of radius rad, put in
+ * covm the first time a corner of that radius is laid. covm grows, twice
+ * as large or as large as the radius needs, the covers in it copied
+ * along: only between jobs, the batch being run and waited for
+ * (igt_rc_lay), so no job reads the old one. 0 when there is not the
+ * memory: the corner is laid square.
+ */
+LOCAL UD cov_gpu( void *ctx, INT rad )
+{
+	CONST UB	*t;
+	UD		need;
+
+	(void)ctx;
+	if ( rad <= 0 ) return 0;
+	if ( rad >= rc.ncov ) {
+		INT	nc = ( rad + 1 > 2 * rc.ncov ) ? rad + 1 : 2 * rc.ncov;
+		UD	*no = (UD *)Kmalloc((SZ)nc * sizeof(UD));
+
+		if ( no == NULL ) return 0;
+		knl_memset(no, 0, (SZ)nc * sizeof(UD));
+		if ( rc.cov_off != NULL ) {
+			knl_memcpy(no, rc.cov_off, (SZ)rc.ncov * sizeof(UD));
+			Kfree(rc.cov_off);
+		}
+		rc.cov_off = no;
+		rc.ncov = nc;
+	}
+	if ( rc.cov_off[rad] != 0 ) return (UD)rc.covm.gpu + rc.cov_off[rad];
+	t = cp_corner_cov(rad);
+	if ( t == NULL ) return 0;
+	/* a word read past the last byte stays inside; each from 16 bytes on, past the first 16 */
+	need = ( (UD)rad * (UD)rad + 4 + 15 ) & ~15UL;
+	if ( rc.cov_used == 0 ) rc.cov_used = 16;
+	if ( rc.covm.p == NULL || rc.cov_used + need > ( rc.covm.npages << PAGE_SHIFT ) ) {
+		KMEM	nm;
+		UD	want = ( rc.covm.npages << PAGE_SHIFT ) * 2;
+
+		if ( want < rc.cov_used + need ) want = rc.cov_used + need;
+		knl_memset(&nm, 0, sizeof(nm));
+		if ( kmem_alloc(&nm, want) < E_OK ) {
+			kmem_free(&nm);
+			return 0;
+		}
+		if ( rc.covm.p != NULL ) {
+			knl_memcpy(nm.p, rc.covm.p, (SZ)rc.cov_used);
+			kmem_free(&rc.covm);
+		}
+		rc.covm = nm;
+		igt_clflush(rc.covm.p, rc.cov_used);
+	}
+	knl_memcpy(rc.covm.p + rc.cov_used, t, (SZ)( rad * rad ));
+	igt_clflush(rc.covm.p + rc.cov_used, need);
+	rc.cov_off[rad] = rc.cov_used;
+	rc.cov_used += need;
+	return (UD)rc.covm.gpu + rc.cov_off[rad];
+}
+
 /* The levels of a spread for a back buffer of 'rows' rows of 'pitch' bytes; FALSE when there is no room */
 LOCAL BOOL spread_room( UINT pitch, INT rows )
 {
@@ -139,7 +210,7 @@ LOCAL BOOL spread_room( UINT pitch, INT rows )
 		rc.t1 = NULL;
 		rc.t_bytes = 0;
 		rc.env.t1 = rc.env.t2 = 0;
-		tm_printf((UB *)"igt rcompose: no memory to spread what shows through (%d)\n", er);
+		DLOG(GPU, (UB *)"igt rcompose: no memory to spread what shows through (%d)\n", er);
 		return FALSE;
 	}
 	rc.t_bytes = want;
@@ -307,6 +378,7 @@ EXPORT INT igt_rc_lay( CONST T_CPDST *d, CONST UW *ground, UINT gpitch, CONST T_
 	len = batch(nrd);
 	bo_use(rc.code.bo);
 	bo_use(rc.dyn.bo);
+	if ( rc.covm.bo != NULL ) bo_use(rc.covm.bo);
 	bo_use(rc.bat.bo);
 	bo_use(rc.t1);
 	bo_use(rc.t2);
@@ -333,8 +405,7 @@ EXPORT void igt_rc_last( INT *p_nrd, INT *p_ngroup )
 
 EXPORT ER igt_rc_init( void )
 {
-	UD	off = DYN_COV;
-	INT	rad, ss;
+	INT	ss;
 	ER	er;
 
 	if ( rc.ready ) return E_OK;
@@ -344,26 +415,16 @@ EXPORT ER igt_rc_init( void )
 	if ( er >= E_OK ) er = kmem_alloc(&rc.dyn, DYN_BYTES);
 	if ( er >= E_OK ) er = kmem_alloc(&rc.bat, BAT_BYTES);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"igt rcompose: no memory for the code and the batch (%d)\n", er);
+		DLOG(GPU, (UB *)"igt rcompose: no memory for the code and the batch (%d)\n", er);
 		return er;
 	}
 
 	/* the code, the descriptors (the code's place from the instructions' base), each radius's cover */
 	knl_memcpy(rc.code.p, igt_cp_code, IGT_CP_CODE_BYTES);
 	knl_memcpy(rc.dyn.p + DYN_IDD, igt_cp_idd, CP_NFS * IGT_CP_IDD_LEN * 4);
-	rc.env.cov[0] = (UD)rc.dyn.gpu + DYN_COV;
-	for ( rad = 1; rad <= CP_ROUND_MAX; rad++ ) {
-		CONST UB	*t = cp_corner_cov(rad);
-
-		if ( t == NULL ) continue;
-		knl_memcpy(rc.dyn.p + off, t, (SZ)( rad * rad ));
-		rc.env.cov[rad] = (UD)rc.dyn.gpu + off;
-		off = ( off + (UD)( rad * rad ) + 4 + 15 ) & ~15UL;	/* a word read past the last byte stays inside */
-	}
-	if ( off > DYN_CURBE ) {
-		tm_printf((UB *)"igt rcompose: the covers of the corners do not fit\n");
-		return E_SYS;
-	}
+	/* memory any may read for corners that are not round; the covers of round ones go in covm as they are first laid */
+	rc.env.cov0 = (UD)rc.dyn.gpu + DYN_COV;
+	rc.env.cov = cov_gpu;
 	igt_clflush(rc.code.p, IGT_CP_CODE_BYTES);
 	igt_clflush(rc.dyn.p, DYN_CURBE);
 	rc.env.gpu = gpu_of;
@@ -379,7 +440,7 @@ EXPORT ER igt_rc_init( void )
 	if ( ss == 0 ) ss = 1;
 	rc.threads = (UW)ss * IGT_CP_THREADS_PER_SS;
 	rc.ready = TRUE;
-	tm_printf((UB *)"igt rcompose: %d shaders, %d bytes of code at %08x, descriptors and push constants at %08x, "
+	DLOG(GPU, (UB *)"igt rcompose: %d shaders, %d bytes of code at %08x, descriptors and push constants at %08x, "
 		  "%d threads\n", CP_NFS, IGT_CP_CODE_BYTES, rc.code.gpu, rc.dyn.gpu, rc.threads);
 	return E_OK;
 }

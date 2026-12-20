@@ -38,8 +38,18 @@
  *			      processors' clock (not on a PC, whose firmware
  *			      chooses it), and the watchdog, the limit and the
  *			      watchdog kept with [設定]
+ *	  〈ユーザ管理〉	   the persons' accounts, each with whether it is of
+ *			   the administrators' group and whether the person
+ *			   is logged in; 追加..., 削除..., 管理者にする,
+ *			   管理者を外す and ログアウト... asked of the desktop,
+ *			   which does them for an administrator alone and
+ *			   asks the password and what is deleted in panels
+ *			   of its own; for anyone else the buttons are off,
+ *			   and why is said under the list
  *	  〈画面〉〈背景〉	   the wallpaper, one of the wallpaper box's pictures
- *	  〈画面〉〈配色〉	   the colour scheme
+ *	  〈画面〉〈配色〉	   the colour scheme; both written to the system
+ *			   object, which lays them and keeps them as the
+ *			   person's own (usres.conf.look), not the machine's
  *	  〈画面〉〈ウィンドウ〉 the windows' look: how far the frame, or the
  *			      whole window, is seen through, the colours
  *			      washed over the frame and the title band, the
@@ -76,6 +86,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ts/ui.h>
+#include <ts/obatr.h>
 #include <ts/conf.h>
 #include <ts/sysdef.h>
 #include <ts/uuid.h>
@@ -90,31 +101,42 @@
 #include <ts/vobjsz.h>
 #include <ts/tvvop.h>
 #include <ts/tvpage.h>
+#include <ts/brlimit.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define TICK_MS		20
 
 /* The sheets: the tags, and the devices' pages opened from 〈機器情報〉 */
 #define S_DEVS		1
 #define S_POWER		2
-#define S_WALL		3
-#define S_SCHEME	4
-#define S_LOOK		5
-#define S_FONT		6
-#define S_VERSION	7
-#define S_D_SCREEN	8
-#define S_D_NET		9
-#define S_D_USB		10
-#define S_D_DISK	11
-#define S_D_VIDEO	12
-#define S_D_KBD		13
-#define S_D_SOUND	14
-#define S_D_CPU		15
-#define S_D_BT		16
+#define S_USERS		3
+#define S_WALL		4
+#define S_SCHEME	5
+#define S_LOOK		6
+#define S_FONT		7
+#define S_VERSION	8
+#define S_D_SCREEN	9
+#define S_D_NET		10
+#define S_D_USB		11
+#define S_D_DISK	12
+#define S_D_VIDEO	13
+#define S_D_KBD		14
+#define S_D_SOUND	15
+#define S_D_CPU		16
+#define S_D_BT		17
+#define S_D_BROWSER	18
 
 /* The parts, by the numbers the data box (SYSDEF_BOX_SYSENV) gives them */
 #define P_DEVS		1
 #define P_SHOW		2
+#define P_USERS		180		/* 〈ユーザ管理〉: the accounts, */
+#define P_U_ADD		181		/* 追加..., */
+#define P_U_ADMIN	182		/* 管理者権限: the switch, the chosen user's state (183 is not used) */
+#define P_U_DEL		184		/* 削除..., */
+#define P_U_LOGOUT	185		/* ログアウト..., */
+#define P_U_WHY		186		/* and why they cannot be worked */
 #define P_POWER_NOW	3
 #define P_BATTERY	4
 #define P_PM		5
@@ -182,6 +204,12 @@
 #define P_IRQ_CPU	134		/* the processor the chosen one's interrupts go to, 0 the system's choice */
 #define P_IRQ_SET	135
 
+/* 〈機器情報〉の〈ブラウザ〉: how many renderers the browser keeps at once */
+#define P_BR_AUTO	136		/* 自動: the memory says */
+#define P_BR_NUM	137		/* the number, when not 自動 */
+#define P_BR_SET	138
+#define P_BR_NOW	139		/* the limit that comes of it */
+
 /* 〈ウィンドウ〉: a volume's value is shown in the box numbered after it */
 #define P_LK_ON		50
 #define P_LK_OPA	51
@@ -230,10 +258,24 @@
 #define PN_SCREEN	12
 #define PN_PROG		13
 #define PN_SYSUP	22		/* the system being updated: what, and how far */
+#define PN_TREE		33		/* a tree's detail */
+#define PN_PKGRUN	34		/* a tree being installed or deleted: what, and how far */
 #define PN_TELL2	23		/* told in two lines */
 #define PN_ASK3		24		/* asked in three lines */
 #define B_ASK3		4
 #define PN_ASK4		25		/* asked in four lines: the update that converts the system's disk */
+/* a program's detail with the person's answer kept for watching other programs' windows, which it takes back */
+#define PN_PROG_PEEK	26
+/* the same two with a line more: the functions of 〈機能〉 the program declares */
+#define PN_PROG_FN	27
+#define PN_PROG_PEEK_FN	28
+#define B_PEEK_OFF	107
+/* the same four for TACL, with the button that makes the person's seal key anew (ob_seal_reset) */
+#define PN_PROG_SEAL		29
+#define PN_PROG_SEAL_FN		30
+#define PN_PROG_SEAL_PEEK	31
+#define PN_PROG_SEAL_PEEK_FN	32
+#define B_SEAL_RESET	108
 #define B_ASK4		5
 #define B_POWER		3
 #define B_RESTART	105
@@ -256,10 +298,10 @@
 
 LOCAL CONST char *CONST dev_names[] = {
 	"画面サイズ／色数", "ネットワークアダプタ", "ＵＳＢ接続機器", "ディスク",
-	"ビデオアダプタ", "キーボード", "サウンド", "プロセッサ", "Bluetooth",
+	"ビデオアダプタ", "キーボード", "サウンド", "プロセッサ", "Bluetooth", "ブラウザ",
 };
-LOCAL CONST INT dev_pages[] = { S_D_SCREEN, S_D_NET, S_D_USB, S_D_DISK, S_D_VIDEO, S_D_KBD, S_D_SOUND, S_D_CPU, S_D_BT };
-#define NDEV	9
+LOCAL CONST INT dev_pages[] = { S_D_SCREEN, S_D_NET, S_D_USB, S_D_DISK, S_D_VIDEO, S_D_KBD, S_D_SOUND, S_D_CPU, S_D_BT, S_D_BROWSER };
+#define NDEV	10
 
 LOCAL UI	ui;
 LOCAL BOOL	closing;
@@ -280,13 +322,18 @@ LOCAL INT	nprog;
 
 /* What each program's metadata says (tessronos.program) */
 typedef struct {
-	char	name[64];
-	char	id[40];
-	char	kind[16];
-	char	version[16];
+	char	name[64];		/* the list's row: what fits at a whole letter */
+	char	*id;			/* whole (malloc); NULL none */
+	char	kind[16];		/* app, accessory, utility, command */
+	char	version[24];		/* R, 13 digits, a dot and 3 digits at most (what a version is) */
 	BOOL	builtin;	/* carried in the desktop: not deleted */
 	BOOL	kept;		/* one the system's boxes need (SYSDEF_PROGS_KEPT): not deleted either */
 	BOOL	system;		/* the system's own ("source": "system"): said so, and deleted all the same */
+	char	*funcs;		/* the labels of the functions of 〈機能〉 it declares, split by 、, whole (malloc); NULL none */
+	BOOL	tree;		/* a package of a tree whose top "/" links to (design 12.1.1), not a program */
+	char	arch[16];	/* a tree's: the processor its programs run on */
+	INT	files, objs;	/* a tree's: its files, and the objects it was made into */
+	D	bytes;		/* a tree's: the bytes of its files */
 } PROGINFO;
 LOCAL PROGINFO	*prog_info = NULL;
 LOCAL char	**usb_line = NULL;	/* a USB device's line each, whole */
@@ -510,21 +557,27 @@ LOCAL INT box_links( CONST char *box, TS_UUID **p_ids, NAME64 **p_names )
 /* A program object's metadata read: its name, id, kind, version */
 LOCAL void prog_read( CONST TS_UUID *u, PROGINFO *pi )
 {
-	static UB	meta[4096];
-	T_JSON		root, tf, g;
-	SZ		asz = 0;
+	UB		*meta = NULL;
+	T_JSON		root, tf, g, v;
+	INT		asz;
 	ID		key;
 
 	memset(pi, 0, sizeof(*pi));
 	key = ob_opn_obj(u, OB_OP_R);
 	if ( key <= 0 ) return;
-	if ( ob_get_atr(key, meta, sizeof(meta) - 1, &asz) >= E_OK
-	  && js_parse(meta, (INT)asz, &root) >= E_OK
+	/* the metadata whole, however long */
+	asz = ob_atr_read(key, 0, &meta);
+	if ( asz > 0 && js_parse(meta, asz, &root) >= E_OK
 	  && js_get(&root, "tessronos", &tf) >= E_OK && js_get(&tf, "program", &g) >= E_OK ) {
 		if ( js_get_str(&g, "name", (UB *)pi->name, sizeof(pi->name)) <= 0 ) {
 			(void)js_get_str(&root, "name", (UB *)pi->name, sizeof(pi->name));
 		}
-		(void)js_get_str(&g, "id", (UB *)pi->id, sizeof(pi->id));
+		/* the id whole: never longer than the metadata it is in */
+		if ( js_get(&g, "id", &v) >= E_OK && ( pi->id = (char *)malloc((size_t)asz + 1) ) != NULL
+		  && js_str(&v, (UB *)pi->id, asz + 1) < 0 ) {
+			free(pi->id);
+			pi->id = NULL;
+		}
 		(void)js_get_str(&g, "kind", (UB *)pi->kind, sizeof(pi->kind));
 		(void)js_get_str(&g, "version", (UB *)pi->version, sizeof(pi->version));
 		{
@@ -542,13 +595,124 @@ LOCAL void prog_read( CONST TS_UUID *u, PROGINFO *pi )
 			pi->system = (BOOL)( js_get_str(&g, "source", (UB *)src, sizeof(src)) > 0
 					     && strcmp(src, "system") == 0 );
 		}
+		/* the functions of 〈機能〉 (tessronos.program.functions): their labels, every one */
+		if ( js_get(&g, "functions", &v) >= E_OK && js_type(&v) == JS_ARRAY ) {
+			T_JSON	it, lb;
+			size_t	room = 1, at = 0;
+
+			for ( it.s = NULL; js_next(&v, &it); ) {
+				if ( js_get(&it, "label", &lb) >= E_OK && js_type(&lb) == JS_STRING ) room += (size_t)lb.len + 4;
+			}
+			pi->funcs = ( room > 1 ) ? (char *)malloc(room) : NULL;
+			for ( it.s = NULL; pi->funcs != NULL && js_next(&v, &it); ) {
+				INT	l;
+
+				if ( js_get(&it, "label", &lb) < E_OK || js_type(&lb) != JS_STRING ) continue;
+				if ( at > 0 ) {
+					memcpy(pi->funcs + at, "、", 3);
+					at += 3;
+				}
+				l = js_str(&lb, (UB *)pi->funcs + at, (INT)( room - at ));
+				if ( l > 0 ) at += (size_t)l;
+				else if ( at >= 3 ) at -= 3;
+			}
+			if ( pi->funcs != NULL && at == 0 ) {
+				free(pi->funcs);
+				pi->funcs = NULL;
+			}
+			if ( pi->funcs != NULL ) pi->funcs[at] = 0;
+		}
 	}
+	free(meta);
 	ob_cls_obj(key);
 }
 
 LOCAL void val_of( INT len, CONST char *key, char *v, INT max )
 {
 	if ( len <= 0 || !cf_get(text, len, key, 0, v, max) ) snprintf(v, max, "（不明）");
+}
+
+/*
+ * A tree's top, as its record 1 says (package.json, "kind": "tree"):
+ * its name, id, version, processor, files and objects. FALSE when u is
+ * not the top of the tree its record 1 names.
+ */
+LOCAL BOOL tree_info( CONST TS_UUID *u, PROGINFO *pi )
+{
+	T_JSON	root, v;
+	char	us[TS_UUID_STRLEN + 1], top[TS_UUID_STRLEN + 1], kind[16];
+	INT	len;
+
+	memset(pi, 0, sizeof(*pi));
+	len = rec_of(u, 1);
+	if ( len <= 0 || js_parse(text, len, &root) < E_OK
+	  || js_get_str(&root, "kind", (UB *)kind, sizeof(kind)) <= 0 || strcmp(kind, "tree") != 0
+	  || js_get_str(&root, "top", (UB *)top, sizeof(top)) != TS_UUID_STRLEN ) {
+		return FALSE;
+	}
+	ts_uuid_text(u, us);
+	if ( strcmp(us, top) != 0 ) {
+		return FALSE;
+	}
+	(void)js_get_str(&root, "name", (UB *)pi->name, sizeof(pi->name));
+	if ( js_get(&root, "id", &v) >= E_OK && ( pi->id = (char *)malloc((size_t)len + 1) ) != NULL
+	  && js_str(&v, (UB *)pi->id, len + 1) < 0 ) {
+		free(pi->id);
+		pi->id = NULL;
+	}
+	(void)js_get_str(&root, "version", (UB *)pi->version, sizeof(pi->version));
+	(void)js_get_str(&root, "arch", (UB *)pi->arch, sizeof(pi->arch));
+	pi->files = (INT)js_get_num(&root, "files", 0);
+	pi->bytes = js_get_num(&root, "bytes", 0);
+	pi->objs = ( js_get(&root, "objects", &v) >= E_OK ) ? js_count(&v) : 0;
+	pi->tree = TRUE;
+	return TRUE;
+}
+
+/*
+ * The trees "/" links to, after the n programs of the lists: those whose
+ * UUID is of a tree (the first 48 bits 01a0d8c4-5d70, tools/mktpk.py) and
+ * whose top keeps its package.json. How many were added.
+ */
+LOCAL INT trees_add( INT n )
+{
+	static CONST UB	pre[6] = { 0x01, 0xa0, 0xd8, 0xc4, 0x5d, 0x70 };
+	TS_UUID		*tid, *ids;
+	NAME64		*tnm, *nm;
+	PROGINFO	*pi;
+	INT		tn, j, m = 0;
+	char		s[64];
+
+	tn = box_links(SYSDEF_ROOT, &tid, &tnm);
+	if ( tn <= 0 ) {
+		free(tid);
+		free(tnm);
+		return 0;
+	}
+	ids = (TS_UUID *)realloc(prog_id, sizeof(TS_UUID) * (size_t)( n + tn ));
+	if ( ids != NULL ) prog_id = ids;
+	nm = (NAME64 *)realloc(prog_name, sizeof(NAME64) * (size_t)( n + tn ));
+	if ( nm != NULL ) prog_name = nm;
+	pi = (PROGINFO *)realloc(prog_info, sizeof(PROGINFO) * (size_t)( n + tn ));
+	if ( pi != NULL ) prog_info = pi;
+	for ( j = 0; ids != NULL && nm != NULL && pi != NULL && j < tn; j++ ) {
+		PROGINFO	*t = &prog_info[n + m];
+
+		if ( memcmp(tid[j].b, pre, sizeof(pre)) != 0 || !tree_info(&tid[j], t) ) {
+			continue;
+		}
+		if ( t->name[0] == 0 ) snprintf(t->name, sizeof(t->name), "%s", tnm[j]);
+		prog_id[n + m] = tid[j];
+		/* the name, and the version against the right end, as a program's */
+		snprintf(prog_name[n + m], sizeof(NAME64), "%s\t%s", t->name,
+			 ( t->version[0] != 0 ) ? t->version : "－");
+		m++;
+	}
+	free(tid);
+	free(tnm);
+	snprintf(s, sizeof(s), "sysenv: trees %d\n", (INT)m);
+	DLOG(APP, (CONST UB *)s);
+	return m;
 }
 
 LOCAL void fill_version( void )
@@ -599,6 +763,10 @@ LOCAL void fill_version( void )
 	if ( pi == NULL ) n = 0;
 	free(prog_id);
 	free(prog_name);
+	for ( i = 0; prog_info != NULL && i < nprog; i++ ) {
+		free(prog_info[i].id);
+		free(prog_info[i].funcs);
+	}
 	free(prog_info);
 	prog_id = ids;
 	prog_name = nm;
@@ -612,6 +780,7 @@ LOCAL void fill_version( void )
 		snprintf(prog_name[i], sizeof(prog_name[i]), "%s\t%s", prog_info[i].name,
 			 ( prog_info[i].version[0] != 0 ) ? prog_info[i].version : "－");
 	}
+	n += trees_add(n);
 	nprog = n;
 	names_of(P_PROGS, prog_name, n);
 	ui_set_value(&ui, P_PROGS, 0);
@@ -799,9 +968,9 @@ LOCAL void fill_supply( void )
 	if ( strcmp(said, pw_said) != 0 ) {
 		/* told when it changes, for the tests of the screen */
 		snprintf(pw_said, sizeof(pw_said), "%s", said);
-		tm_putstring((CONST UB *)"sysenv: power ");
-		tm_putstring((CONST UB *)pw_said);
-		tm_putstring((CONST UB *)"\n");
+		DLOG(APP, (CONST UB *)"sysenv: power ");
+		DLOG(APP, (CONST UB *)pw_said);
+		DLOG(APP, (CONST UB *)"\n");
 	}
 }
 
@@ -963,9 +1132,9 @@ LOCAL void fill_perf_state( void )
 	if ( strcmp(s, perf_said) != 0 ) {
 		/* told when it changes, for the tests of the screen */
 		snprintf(perf_said, sizeof(perf_said), "%s", s);
-		tm_putstring((CONST UB *)"sysenv: clock ");
-		tm_putstring((CONST UB *)s);
-		tm_putstring((CONST UB *)"\n");
+		DLOG(APP, (CONST UB *)"sysenv: clock ");
+		DLOG(APP, (CONST UB *)s);
+		DLOG(APP, (CONST UB *)"\n");
 	}
 
 	thr = ( len > 0 && cf_get(text, len, "THROTTLED", 0, v, sizeof(v)) ) ? (UINT)cf_num(v, 0) : 0;
@@ -1021,7 +1190,7 @@ LOCAL void fill_perf( void )
 		char	s[80];
 
 		snprintf(s, sizeof(s), "sysenv: settings CPU_MHZ %d WATCHDOG %d\n", mhz, wd);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	}
 	fill_perf_state();
 }
@@ -1255,7 +1424,7 @@ LOCAL void fill_scale( INT len )
 		char	m[64];
 
 		snprintf(m, sizeof(m), "sysenv: screen scale %d%%, %d scales\n", scale_now, nscale);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 	}
 }
 
@@ -1362,7 +1531,7 @@ LOCAL void fill_screen( void )
 
 		snprintf(m, sizeof(m), "sysenv: screen page %dx%d fit \"%s\", %d sizes, %d chosen, output %d of %d\n",
 			 scr_w, scr_h, scr_fit, nmode, mode_cur, scr_out + 1, ( scr_nout > 0 ) ? scr_nout : 1);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 	}
 }
 
@@ -1379,7 +1548,7 @@ LOCAL void screen_chosen( void )
 		char	m[64];
 
 		snprintf(m, sizeof(m), "sysenv: screen size chosen %dx%d\n", f[0], f[1]);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 	}
 }
 
@@ -1398,15 +1567,19 @@ LOCAL void screen_chosen( void )
  * values that change all the time and are not told.
  */
 LOCAL void tell( CONST char *line );
-#define NET_ADP_MAX	8
 #define NET_MS		1000		/* the measured values read again, while the page is shown */
 #define NET_NTF_ADP	11		/* the id of the notices of the adapters' object */
 #define NET_NTF_DEVS	12		/* and of the list of the devices, until that object is there */
 
 LOCAL UB	*adp_text = NULL;	/* the adapters' record, whole */
 LOCAL char	*adp_said = NULL;	/* as it was last shown */
-LOCAL char	adp_line[NET_ADP_MAX + 2][128];	/* the list's rows: 自動, then the adapters */
-LOCAL char	adp_id[NET_ADP_MAX + 2][16];	/* each row's NET_ADAPTER, "" a row not to be set */
+/*
+ * The list's rows, 自動 then every adapter the record has, each row and
+ * its NET_ADAPTER ("" a row not to be set) as long as they are: made
+ * anew from the record each time it changes (adp_rows)
+ */
+LOCAL char	**adp_line = NULL;
+LOCAL char	**adp_id = NULL;
 LOCAL INT	nadp_use = 0;		/* the rows */
 LOCAL UD	net_at;			/* when the page is read again */
 LOCAL TS_UUID	adp_u;			/* the adapters' object, once found */
@@ -1506,12 +1679,151 @@ LOCAL void ssid_of( CONST char *hex, char *out, INT max )
 	out[n] = 0;
 }
 
+/* The rows let go */
+LOCAL void adp_rows_free( void )
+{
+	INT	i;
+
+	for ( i = 0; i < nadp_use; i++ ) {
+		if ( adp_line != NULL ) free(adp_line[i]);
+		if ( adp_id != NULL ) free(adp_id[i]);
+	}
+	free(adp_line);
+	free(adp_id);
+	adp_line = adp_id = NULL;
+	nadp_use = 0;
+}
+
+/* The words one after another in a string of its own, as long as they make it; NULL without the memory */
+LOCAL char *adp_cat( CONST char *a, CONST char *b, CONST char *c, CONST char *d, CONST char *e )
+{
+	CONST char	*w[5];
+	size_t		n = 1, k = 0, l;
+	INT		i;
+	char		*s;
+
+	w[0] = a; w[1] = b; w[2] = c; w[3] = d; w[4] = e;
+	for ( i = 0; i < 5; i++ ) n += ( w[i] != NULL ) ? strlen(w[i]) : 0;
+	s = (char *)malloc(n);
+	if ( s == NULL ) return NULL;
+	for ( i = 0; i < 5; i++ ) {
+		if ( w[i] == NULL ) continue;
+		l = strlen(w[i]);
+		memcpy(s + k, w[i], l);
+		k += l;
+	}
+	s[k] = 0;
+	return s;
+}
+
+/*
+ * The list's rows from the adapters' record of alen bytes (alen 0: no
+ * record): 自動, then a row for every ADAPTER line, each line read whole.
+ * *p_cur the row (from 1) of the adapter set now (SELECT). How many rows;
+ * -1 without the memory for them, the rows let go.
+ */
+LOCAL INT adp_rows( CONST UB *text, INT alen, INT *p_cur )
+{
+	char		w[5][48], using[48], sel[48], wifi[CF_VAL_MAX], ss[40], sp[64], sg_l[96];
+	CONST UB	*val;
+	INT		vl, n, i, k, at, cnt = 0;
+
+	adp_rows_free();
+	*p_cur = 1;
+	using[0] = sel[0] = wifi[0] = 0;
+	if ( alen > 0 ) {
+		(void)cf_get(text, alen, "USING", 0, using, sizeof(using));
+		(void)cf_get(text, alen, "SELECT", 0, sel, sizeof(sel));
+		(void)cf_get(text, alen, "WIFI", 0, wifi, sizeof(wifi));
+		while ( cf_find(text, alen, "ADAPTER", cnt, &val, &vl) ) cnt++;
+	}
+	/* 自動, the adapters, or the row that says there are none */
+	adp_line = (char **)calloc((size_t)( cnt + 2 ), sizeof(char *));
+	adp_id = (char **)calloc((size_t)( cnt + 2 ), sizeof(char *));
+	if ( adp_line == NULL || adp_id == NULL ) {
+		adp_rows_free();
+		return -1;
+	}
+	nadp_use = n = 1;
+	adp_line[0] = adp_cat("　自動\t有線を優先", NULL, NULL, NULL, NULL);
+	adp_id[0] = adp_cat("auto", NULL, NULL, NULL, NULL);
+	if ( adp_line[0] == NULL || adp_id[0] == NULL ) {
+		adp_rows_free();
+		return -1;
+	}
+	for ( i = 0; i < cnt; i++ ) {
+		BOOL		isw, up, wstart = FALSE, wfail = FALSE;
+		CONST char	*link;
+		char		*v, wst[16], *mid, *tail;
+
+		(void)cf_find(text, alen, "ADAPTER", i, &val, &vl);
+		v = (char *)malloc((size_t)vl + 1);
+		if ( v == NULL ) {
+			adp_rows_free();
+			return -1;
+		}
+		memcpy(v, val, (size_t)vl);
+		v[vl] = 0;
+		/* the card's name, kind, link, speed and address: words bounded by what they are */
+		for ( k = 0; k < 5; k++ ) {
+			if ( !cf_word(v, k, w[k], sizeof(w[k])) ) w[k][0] = 0;
+		}
+		/* what is after the address is the adapter's name, whole */
+		for ( k = 0, at = 0; k < 5 && v[at] != 0; k++ ) {
+			while ( v[at] != 0 && v[at] != ' ' ) at++;
+			while ( v[at] == ' ' ) at++;
+		}
+		isw = ( strcmp(w[1], "wifi") == 0 );
+		up = ( strcmp(w[2], "up") == 0 );
+		/* the Wi-Fi's card still starting, or not started: its address is not the card's yet */
+		if ( isw && wifi[0] != 0 && cf_word(wifi, 0, wst, sizeof(wst)) ) {
+			wstart = ( strcmp(wst, "starting") == 0 || strcmp(wst, "off") == 0 );
+			wfail = ( strcmp(wst, "nofirmware") == 0 );
+		}
+		link = up ? "接続" : wstart ? "準備中" : wfail ? "起動の失敗" : "未接続";
+		sp[0] = sg_l[0] = 0;
+		if ( up && atoi(w[3]) > 0 ) snprintf(sp, sizeof(sp), " %sMb/s", w[3]);
+		if ( isw && wifi[0] != 0 ) {
+			char	st[16], sg[8], hx[72];
+
+			if ( cf_word(wifi, 0, st, sizeof(st)) && strcmp(st, "connected") == 0
+			  && cf_word(wifi, 1, sg, sizeof(sg)) && cf_word(wifi, 2, hx, sizeof(hx)) ) {
+				ssid_of(hx, ss, sizeof(ss));
+				snprintf(sg_l, sizeof(sg_l), "「%s」%sdBm", ss, sg);
+			}
+		}
+		/* columns (the data box's cols): in use and kind, name, link, address */
+		mid = adp_cat(( strcmp(w[0], using) == 0 ) ? "＊" : "　", isw ? "Ｗｉ－Ｆｉ\t" : "有線\t", v + at, "\t", link);
+		tail = adp_cat(sp, sg_l, "\t", ( wstart || wfail ) ? "－" : w[4], NULL);
+		adp_line[n] = ( mid != NULL && tail != NULL ) ? adp_cat(mid, tail, NULL, NULL, NULL) : NULL;
+		adp_id[n] = adp_cat(w[0], NULL, NULL, NULL, NULL);
+		free(mid);
+		free(tail);
+		free(v);
+		nadp_use = n + 1;
+		if ( adp_line[n] == NULL || adp_id[n] == NULL ) {
+			adp_rows_free();
+			return -1;
+		}
+		if ( strcmp(w[0], sel) == 0 ) *p_cur = n + 1;
+		n++;
+	}
+	if ( n == 1 ) {
+		nadp_use = n = 2;
+		adp_line[1] = adp_cat("（アダプタの情報がありません）", NULL, NULL, NULL, NULL);
+		adp_id[1] = adp_cat("", NULL, NULL, NULL, NULL);
+		if ( adp_line[1] == NULL || adp_id[1] == NULL ) {
+			adp_rows_free();
+			return -1;
+		}
+	}
+	return n;
+}
+
 LOCAL void fill_net( void )
 {
-	char	v[CF_VAL_MAX], s[CF_VAL_MAX * 2], w[6][48], using[16], sel[16], wifi[CF_VAL_MAX], ss[40];
-	char	keep[16];
-	CONST char *nm[NET_ADP_MAX + 2];
-	INT	len = sys_rec(OB_SYS_NET), alen, n, i, k, at, cur = 1, was, pick;
+	char	v[CF_VAL_MAX], s[CF_VAL_MAX * 2], *keep = NULL;
+	INT	len = sys_rec(OB_SYS_NET), alen, n, k, cur = 1, was, pick;
 
 	val_of(len, "ADAPTER", v, sizeof(v));
 	ui_set_text(&ui, P_NET_1, v);
@@ -1519,6 +1831,8 @@ LOCAL void fill_net( void )
 	ui_set_text(&ui, ( P_NET_1 + 1 ), v);
 	val_of(len, "LINK", v, sizeof(v));
 	ui_set_text(&ui, ( P_NET_1 + 2 ), strcmp(v, "up") == 0 ? "接続" : strcmp(v, "down") == 0 ? "未接続" : v);
+	val_of(len, "IFUP", v, sizeof(v));
+	if ( strcmp(v, "down") == 0 ) ui_set_text(&ui, ( P_NET_1 + 2 ), "インタフェースは停止中");	/* taken down by ip, ifconfig */
 	val_of(len, "ADDRESS", v, sizeof(v));
 	ui_set_text(&ui, ( P_NET_1 + 3 ), v);
 	val_of(len, "DHCP", v, sizeof(v));
@@ -1542,80 +1856,28 @@ LOCAL void fill_net( void )
 	}
 	/* the adapter of the row chosen now, to be chosen again where its row is after this */
 	was = ui_value(&ui, P_NET_LIST);
-	keep[0] = 0;
-	if ( was > 0 && was <= nadp_use ) snprintf(keep, sizeof(keep), "%s", adp_id[was - 1]);
-	using[0] = sel[0] = wifi[0] = 0;
-	if ( alen > 0 ) {
-		(void)cf_get(adp_text, alen, "USING", 0, using, sizeof(using));
-		(void)cf_get(adp_text, alen, "SELECT", 0, sel, sizeof(sel));
-		(void)cf_get(adp_text, alen, "WIFI", 0, wifi, sizeof(wifi));
-	}
-	strcpy(adp_line[0], "　自動\t有線を優先");
-	strcpy(adp_id[0], "auto");
-	nm[0] = adp_line[0];
-	n = 1;
-	for ( i = 0; alen > 0 && n <= NET_ADP_MAX && cf_get(adp_text, alen, "ADAPTER", i, v, sizeof(v)); i++ ) {
-		BOOL	isw, up, wstart = FALSE, wfail = FALSE;
-		CONST char *name, *link;
-		char	wst[16];
+	if ( was > 0 && was <= nadp_use && adp_id != NULL ) keep = adp_cat(adp_id[was - 1], NULL, NULL, NULL, NULL);
+	n = adp_rows(adp_text, alen, &cur);
+	if ( n < 0 ) {
+		CONST char	*none = "（メモリが足りないため、アダプタを表示できません）";
 
-		for ( k = 0; k < 5; k++ ) {
-			if ( !cf_word(v, k, w[k], sizeof(w[k])) ) w[k][0] = 0;
-		}
-		/* what is after the address is the adapter's name */
-		for ( k = 0, at = 0; k < 5 && v[at] != 0; k++ ) {
-			while ( v[at] != 0 && v[at] != ' ' ) at++;
-			while ( v[at] == ' ' ) at++;
-		}
-		name = v + at;
-		isw = ( strcmp(w[1], "wifi") == 0 );
-		up = ( strcmp(w[2], "up") == 0 );
-		/* the Wi-Fi's card still starting, or not started: its address is not the card's yet */
-		if ( isw && wifi[0] != 0 && cf_word(wifi, 0, wst, sizeof(wst)) ) {
-			wstart = ( strcmp(wst, "starting") == 0 || strcmp(wst, "off") == 0 );
-			wfail = ( strcmp(wst, "nofirmware") == 0 );
-		}
-		link = up ? "接続" : wstart ? "準備中" : wfail ? "起動の失敗" : "未接続";
-		/* columns (the data box's cols): in use and kind, name, link, address */
-		at = snprintf(adp_line[n], sizeof(adp_line[n]), "%s%s\t%s\t%s", ( strcmp(w[0], using) == 0 ) ? "＊" : "　",
-			      isw ? "Ｗｉ－Ｆｉ" : "有線", name, link);
-		if ( up && atoi(w[3]) > 0 && at < (INT)sizeof(adp_line[n]) ) {
-			at += snprintf(adp_line[n] + at, sizeof(adp_line[n]) - at, " %sMb/s", w[3]);
-		}
-		if ( isw && wifi[0] != 0 && at < (INT)sizeof(adp_line[n]) ) {
-			char	st[16], sg[8], hx[72];
-
-			if ( cf_word(wifi, 0, st, sizeof(st)) && strcmp(st, "connected") == 0
-			  && cf_word(wifi, 1, sg, sizeof(sg)) && cf_word(wifi, 2, hx, sizeof(hx)) ) {
-				ssid_of(hx, ss, sizeof(ss));
-				at += snprintf(adp_line[n] + at, sizeof(adp_line[n]) - at, "「%s」%sdBm", ss, sg);
-			}
-		}
-		if ( at < (INT)sizeof(adp_line[n]) ) {
-			snprintf(adp_line[n] + at, sizeof(adp_line[n]) - at, "\t%s", ( wstart || wfail ) ? "－" : w[4]);
-		}
-		snprintf(adp_id[n], sizeof(adp_id[n]), "%s", w[0]);
-		if ( strcmp(w[0], sel) == 0 ) cur = n + 1;
-		nm[n] = adp_line[n];
-		n++;
-	}
-	if ( n == 1 ) {
-		strcpy(adp_line[1], "（アダプタの情報がありません）");
-		adp_id[1][0] = 0;
-		nm[1] = adp_line[1];
-		n = 2;
+		free(keep);
+		free(adp_said);
+		adp_said = NULL;		/* made again the next time the page is read */
+		DLOG(APP, (CONST UB *)"sysenv: adapters: no memory\n");
+		ui_names(&ui, P_NET_LIST, &none, 1);
+		return;
 	}
 	k = ( adp_id[1][0] != 0 ) ? n - 1 : 0;	/* the adapters listed */
 	if ( k != net_nadp ) {
 		char	m[48];
 
 		snprintf(m, sizeof(m), "sysenv: adapters %d\n", k);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 		net_nadp = k;
 	}
-	nadp_use = n;
 	/* the names written again do nothing to the row chosen (the part keeps its number) */
-	ui_names(&ui, P_NET_LIST, nm, n);
+	ui_names(&ui, P_NET_LIST, (CONST char *const *)adp_line, n);
 	/*
 	 * the row chosen and the one set now written only when they are other
 	 * than the part holds: the adapters' record changes every second while
@@ -1625,12 +1887,13 @@ LOCAL void fill_net( void )
 	 * the row set now is chosen.
 	 */
 	pick = 0;
-	for ( k = 0; keep[0] != 0 && k < n; k++ ) {
+	for ( k = 0; keep != NULL && keep[0] != 0 && k < n; k++ ) {
 		if ( strcmp(adp_id[k], keep) == 0 ) {
 			pick = k + 1;
 			break;
 		}
 	}
+	free(keep);
 	if ( pick == 0 ) pick = cur;
 	if ( pick != was || cur != net_now ) {
 		ui_set_now(&ui, P_NET_LIST, pick, cur);
@@ -1645,10 +1908,10 @@ LOCAL void net_set( void )
 	char	m[64];
 	ER	er;
 
-	if ( k < 0 || k >= nadp_use || adp_id[k][0] == 0 ) return;
+	if ( k < 0 || k >= nadp_use || adp_id == NULL || adp_id[k][0] == 0 ) return;
 	er = dev_put("NET_ADAPTER", adp_id[k]);
 	snprintf(m, sizeof(m), "sysenv: adapter %s: %d\n", adp_id[k], (INT)er);
-	tm_putstring((CONST UB *)m);
+	DLOG(APP, (CONST UB *)m);
 	if ( er < E_OK ) {
 		tell("設定した内容が保存できません。");
 		return;
@@ -2143,7 +2406,12 @@ LOCAL void fill_sound( void )
 
 		ui_set_text(&ui, P_SND_NOTE, say);
 		ui_show(&ui, P_SND_NOTE, ( say[0] != 0 ));
-		printf("sysenv: sound note %x\n", note);
+		if ( DLOG_ON(APP) ) {
+			char	l[40];
+
+			snprintf(l, sizeof(l), "sysenv: sound note %x\n", note);
+			DLOG(APP, l);
+		}
 	}
 	val_of(len, "RATE", v, sizeof(v));
 	if ( cf_num(v, 0) > 0 ) {
@@ -2159,11 +2427,11 @@ LOCAL void fill_sound( void )
 		char	s[48];
 
 		snprintf(s, sizeof(s), "sysenv: sound %d outputs, chosen ", nsnd);
-		tm_putstring((CONST UB *)s);
-		tm_putstring((CONST UB *)sel);
-		tm_putstring((CONST UB *)", playing ");
-		tm_putstring((CONST UB *)now);
-		tm_putstring((CONST UB *)"\n");
+		DLOG(APP, (CONST UB *)s);
+		DLOG(APP, (CONST UB *)sel);
+		DLOG(APP, (CONST UB *)", playing ");
+		DLOG(APP, (CONST UB *)now);
+		DLOG(APP, (CONST UB *)"\n");
 	}
 	free(sel);
 	free(now);
@@ -2200,10 +2468,10 @@ LOCAL void sound_set( void )
 	er = sys_write(OB_SYS_SOUND, v);
 	free(v);
 	if ( er >= E_OK ) er = dev_put("SOUND_OUT", snd_id[k]);
-	tm_putstring((CONST UB *)"sysenv: sound output ");
-	tm_putstring((CONST UB *)snd_id[k]);
+	DLOG(APP, (CONST UB *)"sysenv: sound output ");
+	DLOG(APP, (CONST UB *)snd_id[k]);
 	snprintf(s, sizeof(s), " (%d)\n", (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_OACV ) {
 		tell("機器の設定を変更する権限がありません。");
 	} else if ( er < E_OK ) {
@@ -2224,7 +2492,7 @@ LOCAL void sound_test( void )
 	char	s[64];
 
 	snprintf(s, sizeof(s), "sysenv: sound test %d\n", (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_NOSPT || er == E_NOEXS ) {
 		tell("音を出せる出力先がありません。");
 		return;
@@ -2250,8 +2518,8 @@ LOCAL void sound_keep( void )
 	er = sys_write(OB_SYS_SOUND, on ? "KEEP 1" : "KEEP 0");
 	if ( er >= E_OK ) er = dev_put("SOUND_KEEP", on ? "1" : "0");
 	snprintf(s, sizeof(s), "sysenv: sound keep %d (%d)", (INT)on, (INT)er);
-	tm_putstring((CONST UB *)s);
-	tm_putstring((CONST UB *)"\n");
+	DLOG(APP, (CONST UB *)s);
+	DLOG(APP, (CONST UB *)"\n");
 	if ( er == E_OACV ) {
 		tell("機器の設定を変更する権限がありません。");
 	} else if ( er < E_OK ) {
@@ -2283,7 +2551,7 @@ LOCAL void sound_level( void )
 		char	s[64];
 
 		snprintf(s, sizeof(s), "sysenv: sound volume %d (%d)\n", pct, (INT)er);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	}
 }
 
@@ -2351,7 +2619,7 @@ LOCAL void perf_set( void )
 #endif
 	snprintf(s, sizeof(s), "sysenv: performance CPU_MHZ %d WATCHDOG %d (%d)\n",
 		 ( k >= 0 && k < NCPU ) ? cpu_mhz_of[k] : -1, wd, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_OACV ) {
 		tell("機器の設定を変更する権限がありません。");
 	} else if ( er < E_OK ) {
@@ -2546,12 +2814,12 @@ LOCAL void fill_cpu( void )
 		char	s[96];
 
 		snprintf(s, sizeof(s), "sysenv: processors %d chores ", ncpu_shown);
-		tm_putstring((CONST UB *)s);
-		tm_putstring((CONST UB *)( ( c != NULL ) ? c : "?" ));
-		tm_putstring((CONST UB *)" real-time ");
-		tm_putstring((CONST UB *)( ( r != NULL ) ? r : "?" ));
+		DLOG(APP, (CONST UB *)s);
+		DLOG(APP, (CONST UB *)( ( c != NULL ) ? c : "?" ));
+		DLOG(APP, (CONST UB *)" real-time ");
+		DLOG(APP, (CONST UB *)( ( r != NULL ) ? r : "?" ));
 		snprintf(s, sizeof(s), " interrupts %d\n", nirq);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	}
 	free(c);
 	free(r);
@@ -2605,12 +2873,12 @@ LOCAL void cpu_set( void )
 	r = roles_text(ROLE_RT);
 	er = ( c == NULL || r == NULL ) ? E_NOMEM : dev_put("CPU_CHORE", c);
 	if ( er >= E_OK ) er = dev_put("CPU_RT", r);
-	tm_putstring((CONST UB *)"sysenv: roles CPU_CHORE ");
-	tm_putstring((CONST UB *)( ( c != NULL ) ? c : "?" ));
-	tm_putstring((CONST UB *)" CPU_RT ");
-	tm_putstring((CONST UB *)( ( r != NULL ) ? r : "?" ));
+	DLOG(APP, (CONST UB *)"sysenv: roles CPU_CHORE ");
+	DLOG(APP, (CONST UB *)( ( c != NULL ) ? c : "?" ));
+	DLOG(APP, (CONST UB *)" CPU_RT ");
+	DLOG(APP, (CONST UB *)( ( r != NULL ) ? r : "?" ));
 	snprintf(s, sizeof(s), " (%d)\n", (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_OACV ) {
 		tell("機器の設定を変更する権限がありません。");
 	} else if ( er < E_OK ) {
@@ -2647,7 +2915,7 @@ LOCAL void irq_set( void )
 	er = ( key < E_OK ) ? (ER)key : ob_set_atr(key, (CONST UB *)j, (SZ)strlen(j));
 	if ( key >= E_OK ) ob_cls_obj(key);
 	snprintf(s, sizeof(s), "sysenv: interrupts of %s to %d (%d)\n", irq_name[k], f[0], (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_OACV ) {
 		tell("この装置の設定を変更する権限がありません。");
 	} else if ( er == E_OBJ ) {
@@ -2667,8 +2935,10 @@ LOCAL void irq_set( void )
 LOCAL void devs_show( void )
 {
 	ui_show_sheet(&ui, S_DEVS);
-	tm_putstring((CONST UB *)"sysenv: devices\n");
+	DLOG(APP, (CONST UB *)"sysenv: devices\n");
 }
+
+LOCAL void fill_browser( void );
 
 LOCAL void open_page( INT sheet )
 {
@@ -2685,6 +2955,7 @@ LOCAL void open_page( INT sheet )
 	case S_D_SOUND:		fill_sound();	break;
 	case S_D_CPU:		fill_cpu();	break;
 	case S_D_BT:		fill_bt();	break;
+	case S_D_BROWSER:	fill_browser();	break;
 	default:		break;
 	}
 	ui_show_sheet(&ui, sheet);
@@ -2733,7 +3004,7 @@ LOCAL void screen_set( void )
 			char	m[80];
 
 			snprintf(m, sizeof(m), "sysenv: screen %s: %d\n", v, (INT)er);
-			tm_putstring((CONST UB *)m);
+			DLOG(APP, (CONST UB *)m);
 		}
 		if ( er == E_NOSPT ) {
 			tell("この画面はその大きさにできません。");
@@ -2759,7 +3030,7 @@ LOCAL void screen_set( void )
 		char	m[80];
 
 		snprintf(m, sizeof(m), "sysenv: screen %s: %d\n", v, (INT)er);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 	}
 	if ( er == E_NOSPT && sc[0] != 0 && f[0] == scr_w && f[1] == scr_h ) {
 		tell("この画面の大きさではその倍率にできません。");
@@ -2787,6 +3058,69 @@ LOCAL void kbd_set( void )
 	devs_show();
 }
 
+/*
+ * 〈ブラウザ〉: how many renderers (page processes) the browser keeps at
+ * once. The machine's settings' BROWSER_RENDERERS says (0 or no line:
+ * the memory says); the browser reads the line each time it needs the
+ * limit, so a change is used from the next renderer on. The number is
+ * kept between 2 and what the memory allows (brlimit.h).
+ */
+LOCAL long memory_mb( void )
+{
+	INT	len = sys_rec(OB_SYS_INFO);
+	char	v[24];
+
+	return ( len > 0 && cf_get(text, len, "MEMORY_MB", 0, v, sizeof(v)) ) ? (long)cf_num(v, 1024) : 1024L;
+}
+
+LOCAL void fill_browser( void )
+{
+	char	v[24], s[96];
+	long	mb = memory_mb();
+	INT	want = 0, f[1], lim;
+
+	if ( dev_get(TS_BR_RENDERERS_KEY, v, sizeof(v)) ) want = cf_num(v, 0);
+	if ( want < 0 ) want = 0;
+	lim = ts_br_renderers_of(mb, want);
+	ui_set_value(&ui, P_BR_AUTO, want == 0);
+	f[0] = ( want > 0 ) ? lim : ts_br_renderers_auto(mb);
+	ui_set_fields(&ui, P_BR_NUM, f, 1);
+	ui_off(&ui, P_BR_NUM, want == 0);
+	snprintf(s, sizeof(s), "%d個（メモリ %ldMB、自動は%d個、最大%d個）", lim, mb,
+		 ts_br_renderers_auto(mb), ts_br_renderers_max(mb));
+	ui_set_text(&ui, P_BR_NOW, s);
+	snprintf(s, sizeof(s), "sysenv: browser renderers %d (set %d, memory %ld MB)\n", lim, want, mb);
+	DLOG(APP, (CONST UB *)s);
+}
+
+LOCAL void browser_set( void )
+{
+	INT	f[1] = { 0 }, want = 0, max = ts_br_renderers_max(memory_mb());
+	char	v[16];
+	ER	er;
+
+	if ( ui_value(&ui, P_BR_AUTO) == 0 ) {
+		(void)ui_fields(&ui, P_BR_NUM, f, 1);
+		want = f[0];
+		if ( want < TS_BR_RENDERERS_MIN ) want = TS_BR_RENDERERS_MIN;
+		if ( want > max ) want = max;
+	}
+	snprintf(v, sizeof(v), "%d", want);
+	er = dev_put(TS_BR_RENDERERS_KEY, v);
+	if ( er == E_OACV ) {
+		tell("機器の設定を変更する権限がありません。");
+	} else if ( er < E_OK ) {
+		tell("設定した内容が保存できません。");
+	}
+	{
+		char	s[64];
+
+		snprintf(s, sizeof(s), "sysenv: browser BROWSER_RENDERERS %d (%d)\n", want, (INT)er);
+		DLOG(APP, (CONST UB *)s);
+	}
+	fill_browser();
+}
+
 /* A picture of the wallpaper box laid now, and kept for the next start */
 LOCAL void wall_set( void )
 {
@@ -2804,13 +3138,11 @@ LOCAL void wall_set( void )
 	us[8] = us[13] = us[18] = us[23] = '-';
 	us[36] = 0;
 	snprintf(v, sizeof(v), "%s %d", us, ui_value(&ui, P_WALL_MODE) - 1);
+	/* laid at once, and kept by the system in this person's look (usres.conf.look) */
 	if ( sys_write(OB_SYS_WALL, v) < E_OK ) {
 		tell("背景画面データは不正またはサポート範囲外です。");
 		return;
 	}
-	/* the picture is the link; the line keeps how it is laid, and the picture for a system before */
-	(void)dev_link_put(CF_ROLE_WALL, &wall_id[k], "壁紙：");
-	(void)dev_put("WALLPAPER", v);
 	wall_cur = k + 1;
 	ui_set_now(&ui, P_WALLS, wall_cur, wall_cur);
 }
@@ -2822,14 +3154,14 @@ LOCAL void scheme_set( void )
 
 	if ( k < 0 || k >= nscheme ) return;
 	snprintf(v, sizeof(v), "%d", k);
+	/* used at once, and kept by the system in this person's look (usres.conf.look) */
 	if ( sys_write(OB_SYS_SCHEME, v) < E_OK ) return;
-	(void)dev_put("SCHEME", v);
 	ui_set_now(&ui, P_SCHEMES, k + 1, k + 1);
 	{
 		char	m[40];
 
 		snprintf(m, sizeof(m), "sysenv: scheme %d\n", k);
-		tm_putstring((CONST UB *)m);
+		DLOG(APP, (CONST UB *)m);
 	}
 }
 
@@ -2883,7 +3215,7 @@ LOCAL void lk_put( UINT num, INT v )
 		char	s[80];
 
 		snprintf(s, sizeof(s), "sysenv: look %d = %d refused (%d)\n", (INT)num, v, (INT)er);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 		return;
 	}
 	lk_unkept = TRUE;
@@ -3200,16 +3532,307 @@ LOCAL BOOL confirm3( CONST char *l1, CONST char *l2, CONST char *l3, CONST char 
 	return (BOOL)( ui_ask(&ui, PN_ASK3, l, 4) == B_ASK3 );
 }
 
+/* ---------------------------------------------------------------- 〈ユーザ管理〉 */
+
+/*
+ * The persons' accounts, as the desktop lists them (DT_RQ_ACCOUNT,
+ * DT_ACC_LIST): whether the person here is an administrator, then each
+ * account with whether it is of the administrators' group, whether it
+ * has a session and whether it is the person's own. What is done to them
+ * is asked of the desktop, which judges whether the asker may and asks
+ * the person in panels of its own; the buttons here are off for one who
+ * may not only to say so, not to keep them from it.
+ */
+typedef struct {
+	TS_UUID	u;
+	BOOL	admin, in, self;
+	char	*name;
+} UROW;
+
+#define U_AGAIN_MS	1500		/* the list read again this long after a ログアウト asked */
+
+LOCAL UROW	*urow = NULL;
+LOCAL INT	nurow = 0;
+LOCAL BOOL	u_admin = FALSE;
+LOCAL UD	u_again = 0;		/* when the list is read again, ms; 0 not */
+
+LOCAL void users_free( void )
+{
+	INT	i;
+
+	for ( i = 0; i < nurow; i++ ) free(urow[i].name);
+	free(urow);
+	urow = NULL;
+	nurow = 0;
+}
+
+LOCAL void users_buttons( void )
+{
+	INT	k = ui_value(&ui, P_USERS) - 1;
+	BOOL	sel = (BOOL)( k >= 0 && k < nurow );
+
+	ui_off(&ui, P_U_ADD, !u_admin);
+	ui_set_value(&ui, P_U_ADMIN, sel && urow[k].admin);
+	ui_off(&ui, P_U_ADMIN, !u_admin || !sel);
+	ui_off(&ui, P_U_DEL, !u_admin || !sel || urow[k].self);
+	ui_off(&ui, P_U_LOGOUT, !u_admin || !sel || urow[k].self || !urow[k].in);
+}
+
+/* One line of the list: "UUID<tab>A<tab>L<tab>S<tab>name"; FALSE when it is not one */
+LOCAL BOOL users_line( CONST char *s, size_t len, UROW *r )
+{
+	char	us[TS_UUID_STRLEN + 1];
+
+	if ( len < TS_UUID_STRLEN + 7 || s[TS_UUID_STRLEN] != '\t' ) return FALSE;
+	memcpy(us, s, TS_UUID_STRLEN);
+	us[TS_UUID_STRLEN] = 0;
+	if ( ui_uuid(us, &r->u) < E_OK ) return FALSE;
+	s += TS_UUID_STRLEN + 1;
+	r->admin = (BOOL)( s[0] == '1' );
+	r->in = (BOOL)( s[2] == '1' );
+	r->self = (BOOL)( s[4] == '1' );
+	len -= TS_UUID_STRLEN + 7;
+	r->name = (char *)malloc(len + 1);
+	if ( r->name == NULL ) return FALSE;
+	memcpy(r->name, s + 6, len);
+	r->name[len] = 0;
+	return TRUE;
+}
+
+/* The list read again from the desktop and shown, the row chosen kept where it can be */
+LOCAL void users_fill( void )
+{
+	T_DTANS		an;
+	TS_UUID		nil;
+	CONST char	*t, *e;
+	char		**line = NULL, s[96];
+	INT		keep = ui_value(&ui, P_USERS), cap = 0, i;
+	ER		er;
+
+	memset(&nil, 0, sizeof(nil));
+	users_free();
+	u_admin = FALSE;
+	er = desk_req(DT_RQ_ACCOUNT, &nil, DT_ACC_LIST, 0, NULL, &an);
+	t = ( er >= E_OK ) ? DESK_TEXT : "";
+	for ( ; t[0] != 0; t = ( *e != 0 ) ? e + 1 : e ) {
+		e = strchr(t, '\n');
+		if ( e == NULL ) e = t + strlen(t);
+		if ( strncmp(t, "admin\t", 6) == 0 ) {
+			u_admin = (BOOL)( t[6] == '1' );
+			continue;
+		}
+		if ( nurow >= cap ) {
+			INT	nc = ( cap > 0 ) ? cap * 2 : 8;
+			UROW	*nr = (UROW *)realloc(urow, sizeof(UROW) * (size_t)nc);
+
+			if ( nr == NULL ) break;
+			urow = nr;
+			cap = nc;
+		}
+		if ( users_line(t, (size_t)( e - t ), &urow[nurow]) ) nurow++;
+	}
+	line = (char **)calloc((size_t)( nurow + 1 ), sizeof(char *));
+	for ( i = 0; line != NULL && i < nurow; i++ ) {
+		size_t	n = strlen(urow[i].name) + 64;
+
+		line[i] = (char *)malloc(n);
+		if ( line[i] != NULL ) {
+			snprintf(line[i], n, "%s%s%s%s", urow[i].name, urow[i].admin ? "　（管理者）" : "",
+				 urow[i].in ? "　（ログイン中）" : "", urow[i].self ? "　（自分）" : "");
+		}
+	}
+	if ( line != NULL ) {
+		(void)ui_names(&ui, P_USERS, (CONST char *const *)line, nurow);
+		for ( i = 0; i < nurow; i++ ) free(line[i]);
+		free(line);
+	}
+	ui_set_value(&ui, P_USERS, ( keep >= 1 && keep <= nurow ) ? keep : 0);
+	ui_set_text(&ui, P_U_WHY, u_admin ? "" : "ユーザの管理は、管理者の権限のあるユーザだけが行えます。");
+	users_buttons();
+	snprintf(s, sizeof(s), "sysenv: users %d (administrator %d, %d)\n", (INT)nurow, (INT)u_admin, (INT)er);
+	DLOG(APP, (CONST UB *)s);
+}
+
+/* A button of 〈ユーザ管理〉 pressed: asked of the desktop, and the list read again */
+LOCAL void users_do( INT id )
+{
+	T_DTANS	an;
+	TS_UUID	nil;
+	INT	k = ui_value(&ui, P_USERS) - 1, op;
+	UINT	flags = 0;
+	char	s[80];
+	ER	er;
+
+	memset(&nil, 0, sizeof(nil));
+	if ( id != P_U_ADD && ( k < 0 || k >= nurow ) ) return;
+	switch ( id ) {
+	case P_U_ADD:		op = DT_ACC_MAKE;	break;
+	case P_U_ADMIN:		op = DT_ACC_ADMIN;
+		if ( ui_value(&ui, P_U_ADMIN) == 0 ) flags = DT_F_ACC_OFF;
+		break;
+	case P_U_DEL:		op = DT_ACC_DROP;	break;
+	default:		op = DT_ACC_LOGOUT;	break;
+	}
+	er = desk_req(DT_RQ_ACCOUNT, ( id == P_U_ADD ) ? &nil : &urow[k].u, op, flags, NULL, &an);
+	snprintf(s, sizeof(s), "sysenv: users: %d asked (%d)\n", (INT)op, (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	if ( er == E_OACV ) tell("ユーザの管理は、管理者の権限のあるユーザだけが行えます。");
+	users_fill();
+	if ( op == DT_ACC_LOGOUT && er >= E_OK ) u_again = ui_now() + U_AGAIN_MS;	/* logged out by the desktop's loop */
+}
+
+/*
+ * What the person kept as their answer to program object u's watching
+ * and working other programs' windows (docs/design/10-display.md
+ * 10.11.1): in their own object in USERS (tessronos.peek and the
+ * program's UUID), each person's own; with none of theirs, the answer
+ * the program object carries for everyone (tessronos.program.peekAnswer),
+ * which the desktop takes back the same way. 1 allowed, 0 refused, -1
+ * none kept (or the program does not say it would)
+ */
+LOCAL INT peek_kept( CONST TS_UUID *u )
+{
+	UB	b[8];
+	char	path[64];
+	SZ	asz = 0;
+	TS_UUID	own;
+	ID	key = ob_opn_obj(u, OB_OP_ATRRD);
+	INT	st = -1, given = -1;
+	BOOL	wants;
+
+	if ( key <= 0 ) return -1;
+	wants = (BOOL)( ob_get_atv(key, (CONST UB *)"tessronos.program.peek", b, sizeof(b), &asz) >= E_OK
+			&& asz == 4 && memcmp(b, "true", 4) == 0 );
+	asz = 0;
+	if ( ob_get_atv(key, (CONST UB *)"tessronos.program.peekAnswer", b, sizeof(b), &asz) >= E_OK
+	  && asz == 1 && ( b[0] == '0' || b[0] == '1' ) ) {
+		given = b[0] - '0';
+	}
+	ob_cls_obj(key);
+	if ( !wants ) return -1;
+	strcpy(path, "tessronos.peek.");
+	ts_uuid_text(u, path + strlen(path));
+	if ( ob_fnd_usr(NULL, OB_USR_FIND, &own) >= E_OK && ( key = ob_opn_obj(&own, OB_OP_ATRRD) ) > 0 ) {
+		asz = 0;
+		if ( ob_get_atv(key, (CONST UB *)path, b, sizeof(b), &asz) >= E_OK
+		  && asz == 1 && ( b[0] == '0' || b[0] == '1' ) ) {
+			st = b[0] - '0';
+		}
+		ob_cls_obj(key);
+	}
+	return ( st >= 0 ) ? st : given;
+}
+
+/* The answer kept taken back by the desktop: asked again the next time the program watches */
+LOCAL void peek_revoke( INT k )
+{
+	T_DTANS	an;
+	char	s[128];
+	ER	er = desk_ask(DT_RQ_PEEK_OFF, &prog_id[k], 0, &an);
+
+	snprintf(s, sizeof(s), "sysenv: peek answer of %s taken back %d\n", prog_info[k].id, (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	tell(( er >= E_OK ) ? "許可の記録を取り消しました。"
+			    : "許可の記録を取り消せませんでした。");
+}
+
+/*
+ * The leave every TACL 付箋 keeps for the person taken back: the person's
+ * seal key made anew (ob_seal_reset, design 8.7.5), so that no seal made
+ * before fits, and each script asks again when it is run
+ */
+LOCAL void seal_reset( void )
+{
+	char	s[96];
+	ER	er;
+
+	if ( !confirm3("台本(TACLの付箋)に与えた許可を、すべて取り消します。",
+		       "封印の鍵を作り直すので、どの付箋も次に動かすときに尋ねます。",
+		       "取り消しますか", "取り消す") ) {
+		return;
+	}
+	er = ob_seal_reset(NULL);
+	snprintf(s, sizeof(s), "sysenv: seal key made anew %d\n", (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	tell(( er >= E_OK ) ? "台本の許可をすべて取り消しました。" : "台本の許可を取り消せませんでした。");
+}
+
+/* A count with a comma every three digits */
+LOCAL void count_text( char *s, size_t max, D v )
+{
+	char	d[32];
+	INT	n, i, at = 0;
+
+	n = snprintf(d, sizeof(d), "%lld", (long long)v);
+	for ( i = 0; i < n && (size_t)at + 2 < max; i++ ) {
+		if ( i > 0 && d[i - 1] != '-' && ( n - i ) % 3 == 0 ) s[at++] = ',';
+		s[at++] = d[i];
+	}
+	s[at] = 0;
+}
+
+/* Bytes as the person reads them: MB, or KB when less */
+LOCAL void bytes_text( char *s, size_t max, D v )
+{
+	char	c[32];
+
+	if ( v >= 1024 * 1024 ) {
+		count_text(c, sizeof(c), ( v + 512 * 1024 ) / ( 1024 * 1024 ));
+		snprintf(s, max, "%sMB", c);
+	} else {
+		count_text(c, sizeof(c), ( v + 1023 ) / 1024);
+		snprintf(s, max, "%sKB", c);
+	}
+}
+
+/* A tree's 詳細情報: what its package.json says, where it is, and its top */
+LOCAL void tree_detail( INT k )
+{
+	PROGINFO	*pi = &prog_info[k];
+	char		l[7][128], us[TS_UUID_STRLEN + 1], fc[24], oc[24], bc[24], top[64], *idl = NULL;
+	CONST char	*lp[7];
+	size_t		n;
+	INT		i;
+
+	ts_uuid_text(&prog_id[k], us);
+	count_text(fc, sizeof(fc), pi->files);
+	count_text(oc, sizeof(oc), pi->objs);
+	bytes_text(bc, sizeof(bc), pi->bytes);
+	snprintf(l[0], sizeof(l[0]), "名前：%s", pi->name);
+	snprintf(l[1], sizeof(l[1]), "バージョン：%s", ( pi->version[0] != 0 ) ? pi->version : "（なし）");
+	snprintf(l[2], sizeof(l[2]), "識別子：%s", ( pi->id != NULL ) ? pi->id : "");
+	snprintf(l[3], sizeof(l[3]), "種類：ファイルのツリー（%s用）", ( pi->arch[0] != 0 ) ? pi->arch : "不明");
+	/* the top's own name, the path "/" reaches it by */
+	top[0] = 0;
+	(void)ob_ref_nam(&prog_id[k], (UB *)top, (SZ)sizeof(top), NULL);
+	snprintf(l[4], sizeof(l[4]), "場所：/%s", ( top[0] != 0 ) ? top : pi->name);
+	snprintf(l[5], sizeof(l[5]), "中身：ファイル%s個、%s（実身%s個）", fc, bc, oc);
+	snprintf(l[6], sizeof(l[6]), "実身：%s", us);
+	for ( i = 0; i < 7; i++ ) lp[i] = l[i];
+	/* the id whole on its line, however long */
+	n = ( pi->id != NULL ) ? strlen(pi->id) + 16 : 0;
+	if ( n > 0 && ( idl = (char *)malloc(n) ) != NULL ) {
+		snprintf(idl, n, "識別子：%s", pi->id);
+		lp[2] = idl;
+	}
+	(void)ui_ask(&ui, PN_TREE, lp, 7);
+	free(idl);
+}
+
 LOCAL void prog_detail( void )
 {
 	INT		k = ui_value(&ui, P_PROGS) - 1;
 	PROGINFO	*pi;
-	char		l[6][96], us[40];
-	CONST char	*lp[6];
-	INT		i;
+	char		l[7][96], us[40];
+	CONST char	*lp[8];
+	INT		i, peek, ans, nl, pn;
 
 	if ( k < 0 || k >= nprog ) {
-		tell("アプリケーションを選んでください。");
+		tell("アプリケーションかパッケージを選んでください。");
+		return;
+	}
+	if ( prog_info[k].tree ) {
+		tree_detail(k);
 		return;
 	}
 	pi = &prog_info[k];
@@ -3221,7 +3844,7 @@ LOCAL void prog_detail( void )
 	us[36] = 0;
 	snprintf(l[0], sizeof(l[0]), "名前：%s", pi->name);
 	snprintf(l[1], sizeof(l[1]), "バージョン：%s", ( pi->version[0] != 0 ) ? pi->version : "（なし）");
-	snprintf(l[2], sizeof(l[2]), "識別子：%s", pi->id);
+	snprintf(l[2], sizeof(l[2]), "識別子：%s", ( pi->id != NULL ) ? pi->id : "");
 	snprintf(l[3], sizeof(l[3]), "種類：%s",
 		 ( strcmp(pi->kind, "accessory") == 0 ) ? "小物"
 		 : ( strcmp(pi->kind, "utility") == 0 ) ? "道具" : "アプリケーション");
@@ -3229,8 +3852,120 @@ LOCAL void prog_detail( void )
 	snprintf(l[5], sizeof(l[5]), "%s", pi->builtin ? "システムに組み込み（削除できません）"
 					   : pi->kept ? "システムに必要なもの（削除できません）"
 					   : pi->system ? "システムのもの（削除できます）" : "追加したもの（削除できます）");
-	for ( i = 0; i < 6; i++ ) lp[i] = l[i];
-	(void)ui_ask(&ui, PN_PROG, lp, 6);
+	peek = peek_kept(&prog_id[k]);
+	snprintf(l[6], sizeof(l[6]), "ほかのプログラムの部品を見る：%s（記録あり）",
+		 ( peek == 1 ) ? "許可" : "拒否");
+	for ( i = 0; i < 7; i++ ) lp[i] = l[i];
+	{
+		/* the id whole on its line, however long */
+		size_t	n = ( pi->id != NULL ) ? strlen(pi->id) + 16 : 0;
+		char	*idl = ( n > 0 ) ? (char *)malloc(n) : NULL;
+		/* the functions it declares, on a line of their own after the rest */
+		size_t	fl = ( pi->funcs != NULL ) ? strlen(pi->funcs) + 16 : 0;
+		char	*fnl = ( fl > 0 ) ? (char *)malloc(fl) : NULL;
+
+		if ( idl != NULL ) {
+			snprintf(idl, n, "識別子：%s", pi->id);
+			lp[2] = idl;
+		}
+		nl = ( peek >= 0 ) ? 7 : 6;
+		pn = ( peek >= 0 ) ? PN_PROG_PEEK : PN_PROG;
+		if ( fnl != NULL ) {
+			snprintf(fnl, fl, "機能：%s", pi->funcs);
+			lp[nl++] = fnl;
+			pn = ( peek >= 0 ) ? PN_PROG_PEEK_FN : PN_PROG_FN;
+		}
+		/* TACL: the leave its 付箋 keep, all taken back at once by a new seal key */
+		if ( pi->id != NULL && strcmp(pi->id, "tacl") == 0 ) {
+			pn = ( pn == PN_PROG ) ? PN_PROG_SEAL : ( pn == PN_PROG_FN ) ? PN_PROG_SEAL_FN
+			   : ( pn == PN_PROG_PEEK ) ? PN_PROG_SEAL_PEEK : PN_PROG_SEAL_PEEK_FN;
+		}
+		/* an answer kept is shown, with the button that takes it back */
+		ans = ui_ask(&ui, pn, lp, nl);
+		free(idl);
+		free(fnl);
+	}
+	if ( peek >= 0 && ans == B_PEEK_OFF ) peek_revoke(k);
+	if ( ans == B_SEAL_RESET ) seal_reset();
+}
+
+/*
+ * The steps of a tree's install or delete the desktop has begun, asked
+ * for one after another (DT_PKG_STEP), with what is done and how far it
+ * has come shown in a panel (PN_PKGRUN) until they are all done: what the
+ * last answered, and in *p_done and *p_total the steps
+ */
+LOCAL ER pkg_steps( CONST TS_UUID *u, CONST char *l1, CONST char *l2, INT total, INT *p_done, INT *p_total )
+{
+	T_DTANS	an;
+	T_OBNTM	m;
+	UI	q;
+	char	s[64], dc[24], tc[24];
+	INT	done = 0, num = 0;
+	BOOL	shown;
+	ER	er;
+
+	shown = (BOOL)( ui_dlg_open(&ui, PN_PKGRUN, &q) >= E_OK );
+	if ( shown ) {
+		ui_set_text(&q, 1, l1);
+		ui_set_text(&q, 2, l2);
+	}
+	do {
+		if ( shown ) {
+			count_text(dc, sizeof(dc), done);
+			count_text(tc, sizeof(tc), total);
+			snprintf(s, sizeof(s), "%d％（%s／%s）", ( total > 0 ) ? done * 100 / total : 0, dc, tc);
+			ui_set_text(&q, 3, s);
+			/* what the panel told while the desktop worked, read and let go */
+			while ( ui_wait(&ui, &m, 0) >= E_OK ) (void)ui_dlg_take(&q, &m, &num);
+		}
+		er = desk_req(DT_RQ_INSTALL, u, DT_PKG_STEP, 0, NULL, &an);
+		done = (INT)an.how;
+		total = (INT)an.flags;
+	} while ( er >= E_OK && done < total );
+	if ( shown ) ui_dlg_close(&q);
+	*p_done = done;
+	*p_total = total;
+	return er;
+}
+
+/*
+ * A tree's 削除: asked, then its objects deleted for good by the desktop
+ * a step at a time (they are not 屑実身: a tree is put back by its
+ * package), and its top taken out of "/"
+ */
+LOCAL void tree_delete( INT k )
+{
+	PROGINFO	*pi = &prog_info[k];
+	T_DTANS		an;
+	char		l1[160], l2[160], oc[24], s[192];
+	INT		done = 0, total = 0;
+	ER		er;
+
+	snprintf(l1, sizeof(l1), "〈%s %s〉を削除します。", pi->name, pi->version);
+	count_text(oc, sizeof(oc), pi->objs);
+	snprintf(l2, sizeof(l2), "入れた実身%s個を消し、屑実身には残しません。", oc);
+	if ( !confirm3(l1, l2, "削除しますか？", "削除") ) return;
+	er = desk_req(DT_RQ_REMOVE, &prog_id[k], 0, DT_F_PKG_STEPS, NULL, &an);
+	total = (INT)an.flags;
+	if ( er >= E_OK && total > 0 ) {
+		snprintf(l1, sizeof(l1), "〈%s %s〉を削除しています。", pi->name, pi->version);
+		er = pkg_steps(&prog_id[k], l1, "途中で止まったときは、もう一度削除すると続きを行います。",
+			       total, &done, &total);
+	}
+	snprintf(s, sizeof(s), "sysenv: tree remove %s %d of %d (%d)\n", ( pi->id != NULL ) ? pi->id : "",
+		 done, total, (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	if ( er == E_OACV && total == 0 ) {
+		tell("パッケージを削除する権限がありません。");
+	} else if ( er == E_BUSY ) {
+		tell2("ほかのパッケージのインストールか削除が行われています。", "終わってから、もう一度削除してください。");
+	} else if ( er < E_OK && er != E_ABORT && total > 0 ) {
+		tell2("削除が途中で止まりました。", "もう一度削除すると続きを行います。");
+	} else if ( er < E_OK && er != E_ABORT ) {
+		tell("削除できませんでした。");
+	}
+	fill_version();
 }
 
 LOCAL void prog_delete( void )
@@ -3241,7 +3976,11 @@ LOCAL void prog_delete( void )
 	ER		er;
 
 	if ( ui_sheet(&ui) != S_VERSION || k < 0 || k >= nprog ) {
-		tell("削除するアプリケーションを選んでください。");
+		tell("削除するアプリケーションかパッケージを選んでください。");
+		return;
+	}
+	if ( prog_info[k].tree ) {
+		tree_delete(k);
 		return;
 	}
 	if ( prog_info[k].builtin || prog_info[k].kept ) {
@@ -3253,7 +3992,7 @@ LOCAL void prog_delete( void )
 	if ( !confirm(l1, "実身は屑実身になり、屑実身操作で取り出せます。", "削除") ) return;
 	er = desk_ask(DT_RQ_REMOVE, &prog_id[k], 0, &an);
 	snprintf(s, sizeof(s), "sysenv: remove %s %d\n", prog_info[k].id, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_OACV ) {
 		tell("アプリケーションを削除する権限がありません。");
 	} else if ( er < E_OK && er != E_ABORT ) {
@@ -3302,7 +4041,7 @@ LOCAL BOOL sys_drop( CONST TS_UUID *pkg )
 		*tab = 0;
 	}
 	snprintf(s, sizeof(s), "sysenv: system package %s (%s) %d\n", pv, sv, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er == E_NOSPT ) {
 		snprintf(l1, sizeof(l1), "%s用のシステムのパッケージなので、", machine_name(pv));
 		tell2(l1, "この機械には入れられません。");
@@ -3363,7 +4102,7 @@ LOCAL BOOL sys_drop( CONST TS_UUID *pkg )
 	} while ( er >= E_OK && done < total );
 	if ( shown ) ui_dlg_close(&q);
 	snprintf(s, sizeof(s), "sysenv: system update %d of %d (%d)\n", done, total, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	fill_version();
 	if ( er < E_OK ) {
 		tell2("システムを更新できませんでした。", "次に起動したときに続きを行います。");
@@ -3380,30 +4119,121 @@ LOCAL BOOL sys_drop( CONST TS_UUID *pkg )
 	return TRUE;
 }
 
+/* What the desktop said of a tree's package: "NAME<tab>VERSION<tab>VERSION THERE<tab>ARCH" */
+typedef struct {
+	char	name[64], ver[24], over[24], arch[16];
+} TREESAID;
+
+/* The answer's text read as a tree's package: FALSE when it is not one */
+LOCAL BOOL tree_said( TREESAID *t )
+{
+	CONST char	*p = DESK_TEXT, *e;
+	char		*f[4];
+	size_t		sz[4], n;
+	INT		i;
+
+	memset(t, 0, sizeof(*t));
+	if ( p[0] == 0 ) {
+		return FALSE;
+	}
+	f[0] = t->name;  sz[0] = sizeof(t->name);
+	f[1] = t->ver;   sz[1] = sizeof(t->ver);
+	f[2] = t->over;  sz[2] = sizeof(t->over);
+	f[3] = t->arch;  sz[3] = sizeof(t->arch);
+	for ( i = 0; i < 4; i++ ) {
+		e = strchr(p, '\t');
+		n = ( e != NULL ) ? (size_t)( e - p ) : strlen(p);
+		snprintf(f[i], sz[i], "%.*s", (INT)n, p);
+		if ( e == NULL ) break;
+		p = e + 1;
+	}
+	return (BOOL)( t->name[0] != 0 );
+}
+
+/*
+ * A package of a tree dropped: the desktop answered its beginning (er,
+ * an), asked to go ahead with one not newer, then its steps done with how
+ * far they have come shown, and the person told what came of it
+ */
+LOCAL void tree_drop( CONST TS_UUID *pkg, ER er, T_DTANS *an, TREESAID *ts )
+{
+	char	l1[192], l2[192], s[192];
+	INT	done = 0, total = 0;
+	BOOL	upd;
+
+	if ( er == E_LIMIT ) {
+		snprintf(l1, sizeof(l1), "〈%s %s〉は、入っているもの（%s）と", ts->name, ts->ver, ts->over);
+		if ( !confirm3(l1, "同じか古いバージョンです。", "置き換えますか？", "置き換え") ) return;
+		er = desk_req(DT_RQ_INSTALL, pkg, 1, DT_F_PKG_STEPS, NULL, an);
+		(void)tree_said(ts);
+	}
+	upd = (BOOL)( an->how == DT_HOW_UPDATED );
+	total = (INT)an->flags;
+	if ( er >= E_OK && total > 0 ) {
+		snprintf(l1, sizeof(l1), "〈%s %s〉を%sしています。", ts->name, ts->ver, upd ? "更新" : "インストール");
+		er = pkg_steps(pkg, l1, "途中で止まったときは、もう一度ドロップすると続きを行います。",
+			       total, &done, &total);
+	}
+	snprintf(s, sizeof(s), "sysenv: tree install %s %d of %d how %d (%d)\n", ts->name, done, total,
+		 (INT)an->how, (INT)er);
+	DLOG(APP, (CONST UB *)s);
+	if ( er == E_ABORT ) {
+		return;				/* the administrator's password was not given */
+	}
+	if ( er == E_NOSPT ) {
+		snprintf(l1, sizeof(l1), "〈%s〉は%s用のパッケージなので、", ts->name, ts->arch);
+		tell2(l1, "このシステムには入れられません。");
+	} else if ( er == E_BUSY ) {
+		tell2("ほかのパッケージのインストールか削除が行われています。", "終わってから、もう一度ドロップしてください。");
+	} else if ( er == E_ILUSE ) {
+		tell2("このパッケージはシステムの実身を書き換えようとしたので、", "インストールしませんでした。");
+	} else if ( er == E_OACV ) {
+		tell("パッケージをインストールする権限がありません。");
+	} else if ( er < E_OK && total > 0 ) {
+		snprintf(l1, sizeof(l1), "〈%s %s〉のインストールが途中で止まりました。", ts->name, ts->ver);
+		tell2(l1, "もう一度ドロップすると続きを行います。");
+	} else if ( er < E_OK ) {
+		tell("パッケージを読めませんでした。");
+	} else {
+		snprintf(l1, sizeof(l1), "〈%s %s〉を%sしました。", ts->name, ts->ver, upd ? "更新" : "インストール");
+		snprintf(l2, sizeof(l2), "「/%s」の下のプログラムを使えます。", ts->name);
+		tell2(l1, l2);
+	}
+}
+
 /* A package dropped on the list: installed, or the program it is a newer version of updated */
 LOCAL void prog_drop( CONST T_OBDROP *d )
 {
 	T_DTANS		an;
+	TREESAID	ts;
 	char		s[160];
 	INT		i, done = 0;
+	UINT		how = 0;
 	ER		er;
 
 	for ( i = 0; i < d->n; i++ ) {
 		if ( sys_drop(&d->v[i].target) ) {
 			continue;		/* the system's own package */
 		}
-		er = desk_ask(DT_RQ_INSTALL, &d->v[i].target, 0, &an);
+		er = desk_req(DT_RQ_INSTALL, &d->v[i].target, 0, DT_F_PKG_STEPS, NULL, &an);
+		if ( tree_said(&ts) ) {
+			tree_drop(&d->v[i].target, er, &an, &ts);
+			fill_version();
+			continue;		/* a package of a tree */
+		}
 		if ( er == E_LIMIT ) {
 			if ( !confirm("同じか、より新しいバージョンがすでにあります。",
 				      "置き換えますか？", "置き換え") ) continue;
-			er = desk_ask(DT_RQ_INSTALL, &d->v[i].target, 1, &an);
+			er = desk_req(DT_RQ_INSTALL, &d->v[i].target, 1, DT_F_PKG_STEPS, NULL, &an);
 		}
 		snprintf(s, sizeof(s), "sysenv: install %d how %d\n", (INT)er, (INT)an.how);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 		if ( er == E_OBJ ) {
 			tell("アプリケーションのパッケージではありません。");
 		} else if ( er == E_PAR ) {
 			tell("システムに組み込みのアプリケーションは置き換えられません。");
+		} else if ( er == E_ILUSE ) {
+			tell("このパッケージはシステムの実身を書き換えようとしたので、インストールしませんでした。");
 		} else if ( er == E_OACV ) {
 			tell("アプリケーションをインストールする権限がありません。");
 		} else if ( er == E_ABORT ) {
@@ -3412,12 +4242,13 @@ LOCAL void prog_drop( CONST T_OBDROP *d )
 			tell("インストールできませんでした。");
 		} else {
 			done++;
+			how = an.how;
 		}
 	}
 	fill_version();
 	if ( done > 0 ) {
-		tell(( an.how == DT_HOW_UPDATED ) ? "アプリケーションを更新しました。"
-						  : "アプリケーションをインストールしました。");
+		tell(( how == DT_HOW_UPDATED ) ? "アプリケーションを更新しました。"
+					       : "アプリケーションをインストールしました。");
 	}
 }
 
@@ -3429,7 +4260,9 @@ LOCAL void prog_drop( CONST T_OBDROP *d )
  * (ttcf) whose faces are counted from 0. What each face is registered
  * as -- 詳細名, used or not, the family documents name it by, its class,
  * its attributes, its base family -- is the JSON of the object's
- * resource DT_FONT_RES; a face it does not name is as its file says.
+ * resource DT_FONT_RES, over the defaults the system's own face objects
+ * carry in their metadata (tessronos.font.faces); a face neither names
+ * is as its file says.
  * The list shows one line a face. Whatever changes the box or what a
  * face is registered as is asked of the desktop (DT_RQ_FONT_*), which
  * opens the faces and draws with them.
@@ -3824,7 +4657,6 @@ LOCAL UINT hex4( CONST char *s )
 	return v;
 }
 
-/* An object's faces' settings as its resource has them: how many, and each one's index */
 /*
  * A resource of an object read whole, however long, into a buffer of its
  * own (free it): read from its start into twice the room while it fills
@@ -3858,51 +4690,95 @@ LOCAL INT res_all( ID key, CONST char *name, UB **p_buf )
 	return (INT)asz;
 }
 
-/*
- * What the object's settings say of its faces, every one of them, into
- * fs and idx of room for max (max 0: only how many). How many there are.
- */
-LOCAL INT faces_said( CONST TS_UUID *u, FSET *fs, INT *idx, INT max )
+/* A string member put over f's, when the JSON object has it and it is not empty */
+LOCAL void fstr_over( CONST T_JSON *o, CONST char *name, char *to, INT max )
 {
-	UB		*raw = NULL;
-	T_JSON		root, list, it;
-	ID		key;
-	INT		n = 0, len;
+	char	t[FNAME_MAX];
 
-	key = ob_opn_obj(u, OB_OP_R);
-	if ( key <= 0 ) return 0;
-	len = res_all(key, DT_FONT_RES, &raw);
-	if ( len > 0 && js_parse(raw, len, &root) >= E_OK && js_get(&root, "faces", &list) >= E_OK ) {
-		for ( it.s = NULL; js_next(&list, &it); ) {
-			if ( n >= max ) {
-				n++;			/* counted, not taken */
-				continue;
-			}
-			char	h[16];
-
-			memset(&fs[n], 0, sizeof(fs[n]));
-			idx[n] = (INT)js_get_num(&it, "index", 0);
-			fs[n].use = js_get_bool(&it, "use", TRUE);
-			(void)js_get_str(&it, "name", (UB *)fs[n].name, sizeof(fs[n].name));
-			(void)js_get_str(&it, "family", (UB *)fs[n].family, sizeof(fs[n].family));
-			(void)js_get_str(&it, "base", (UB *)fs[n].base, sizeof(fs[n].base));
-			if ( js_get_str(&it, "class", (UB *)h, sizeof(h)) > 0 ) fs[n].cls = hex4(h) & 0xFFFFU;
-			if ( js_get_str(&it, "attr", (UB *)h, sizeof(h)) > 0 ) fs[n].attr = hex4(h) & 0xFFFFU;
-			n++;
-		}
-	}
-	free(raw);
-	ob_cls_obj(key);
-	return n;
+	if ( js_get_str(o, name, (UB *)t, sizeof(t)) > 0 ) snprintf(to, (size_t)max, "%s", t);
 }
 
-/* The faces an object's settings name, every one, in arrays of their own (free them): how many */
+/*
+ * Each face of a JSON array put over the settings the arrays have for
+ * its index, a face not there yet added (used unless it says not): the
+ * arrays grow as they need to.
+ */
+LOCAL void faces_over( CONST T_JSON *list, FSET **p_fs, INT **p_idx, INT *p_n, INT *p_cap )
+{
+	T_JSON	it, v;
+	char	h[16];
+	INT	index, k;
+
+	for ( it.s = NULL; js_next(list, &it); ) {
+		FSET	*f;
+
+		index = (INT)js_get_num(&it, "index", 0);
+		if ( index < 0 || index >= 64 ) continue;
+		for ( k = 0; k < *p_n && (*p_idx)[k] != index; k++ ) ;
+		if ( k == *p_n ) {
+			if ( *p_n == *p_cap ) {
+				INT	nc = ( *p_cap > 0 ) ? *p_cap * 2 : 8;
+				FSET	*nf = (FSET *)realloc(*p_fs, sizeof(FSET) * (size_t)nc);
+				INT	*ni;
+
+				if ( nf == NULL ) return;
+				*p_fs = nf;
+				ni = (INT *)realloc(*p_idx, sizeof(INT) * (size_t)nc);
+				if ( ni == NULL ) return;
+				*p_idx = ni;
+				*p_cap = nc;
+			}
+			memset(&(*p_fs)[k], 0, sizeof(FSET));
+			(*p_fs)[k].use = TRUE;
+			(*p_idx)[k] = index;
+			(*p_n)++;
+		}
+		f = &(*p_fs)[k];
+		if ( js_get(&it, "use", &v) >= E_OK ) f->use = js_bool(&v, f->use);
+		fstr_over(&it, "name", f->name, sizeof(f->name));
+		fstr_over(&it, "family", f->family, sizeof(f->family));
+		fstr_over(&it, "base", f->base, sizeof(f->base));
+		if ( js_get_str(&it, "class", (UB *)h, sizeof(h)) > 0 ) f->cls = hex4(h) & 0xFFFFU;
+		if ( js_get_str(&it, "attr", (UB *)h, sizeof(h)) > 0 ) f->attr = hex4(h) & 0xFFFFU;
+	}
+}
+
+/*
+ * The faces an object's settings name, every one, in arrays of their own
+ * (free them): the defaults of its metadata (tessronos.font.faces), what
+ * its resource DT_FONT_RES says over them, member by member -- a member
+ * the resource leaves out or gives empty keeps the metadata's. How many.
+ */
 LOCAL INT faces_all( CONST TS_UUID *u, FSET **p_fs, INT **p_idx )
 {
-	INT	n = faces_said(u, NULL, NULL, 0);
+	UB		*raw = NULL;
+	T_JSON		root, list;
+	ID		key;
+	SZ		asz = 0;
+	INT		n = 0, cap = 0, len;
 
-	*p_fs = (FSET *)calloc((size_t)( ( n > 0 ) ? n : 1 ), sizeof(FSET));
-	*p_idx = (INT *)calloc((size_t)( ( n > 0 ) ? n : 1 ), sizeof(INT));
+	*p_fs = NULL;
+	*p_idx = NULL;
+	key = ob_opn_obj(u, OB_OP_R);
+	if ( key > 0 ) {
+		if ( ob_get_atv(key, (CONST UB *)DT_FONT_META, NULL, 0, &asz) >= E_OK && asz > 0
+		  && ( raw = (UB *)malloc((size_t)asz + 1) ) != NULL ) {
+			if ( ob_get_atv(key, (CONST UB *)DT_FONT_META, raw, asz, &asz) >= E_OK
+			  && js_parse(raw, (INT)asz, &list) >= E_OK ) {
+				faces_over(&list, p_fs, p_idx, &n, &cap);
+			}
+			free(raw);
+			raw = NULL;
+		}
+		len = res_all(key, DT_FONT_RES, &raw);
+		if ( len > 0 && js_parse(raw, len, &root) >= E_OK && js_get(&root, "faces", &list) >= E_OK ) {
+			faces_over(&list, p_fs, p_idx, &n, &cap);
+		}
+		free(raw);
+		ob_cls_obj(key);
+	}
+	if ( *p_fs == NULL ) *p_fs = (FSET *)calloc(1, sizeof(FSET));
+	if ( *p_idx == NULL ) *p_idx = (INT *)calloc(1, sizeof(INT));
 	if ( *p_fs == NULL || *p_idx == NULL ) {
 		free(*p_fs);
 		free(*p_idx);
@@ -3910,7 +4786,26 @@ LOCAL INT faces_all( CONST TS_UUID *u, FSET **p_fs, INT **p_idx )
 		*p_idx = NULL;
 		return 0;
 	}
-	return ( n > 0 ) ? faces_said(u, *p_fs, *p_idx, n) : 0;
+	return n;
+}
+
+/*
+ * What the object's settings say of its faces, every one of them, into
+ * fs and idx of room for max (max 0: only how many). How many there are.
+ */
+LOCAL INT faces_said( CONST TS_UUID *u, FSET *fs, INT *idx, INT max )
+{
+	FSET	*all;
+	INT	*ix, n, k;
+
+	n = faces_all(u, &all, &ix);
+	for ( k = 0; k < n && k < max; k++ ) {
+		fs[k] = all[k];
+		idx[k] = ix[k];
+	}
+	free(all);
+	free(ix);
+	return n;
 }
 
 /* Whether an object has settings of its own (a face saved, 書体を保存する) */
@@ -3933,7 +4828,13 @@ LOCAL void js_put_str( char *b, INT max, CONST char *s )
 	b[k] = 0;
 }
 
-/* One face's settings as DT_RQ_FONT_REG and DT_RQ_FONT_SET take them */
+/*
+ * One face's settings as DT_RQ_FONT_REG and DT_RQ_FONT_SET take them:
+ * three names of FNAME_MAX, each escaped twice as long at most, and the
+ * words around them
+ */
+#define FSET_JSON_MAX	( 3 * 2 * FNAME_MAX + 128 )
+
 LOCAL void fset_json( CONST FSET *f, char *b, INT max )
 {
 	char	t[64];
@@ -4041,7 +4942,7 @@ LOCAL void fill_fonts( void )
 		char	s[48];
 
 		snprintf(s, sizeof(s), "sysenv: fonts %d\n", nfrow);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	}
 	free(ids);
 	free(nm);
@@ -4075,7 +4976,7 @@ LOCAL void font_use( void )
 	fill_fonts();
 	ui_set_value(&ui, P_FONTS, keep);
 	font_chosen();
-	tm_putstring((CONST UB *)s);		/* told once the list shows it */
+	DLOG(APP, (CONST UB *)s);		/* told once the list shows it */
 	if ( er == E_RONLY ) {
 		tell("システムが使う書体は、使用しないにできません。");
 	} else if ( er < E_OK ) {
@@ -4106,7 +5007,7 @@ LOCAL void font_save( void )
 	if ( k < 0 ) return;
 	er = desk_req(DT_RQ_FONT_SAVE, &frow[k].obj, frow[k].index, 0, NULL, &an);
 	snprintf(s, sizeof(s), "sysenv: font save %d\n", (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er < E_OK && er != E_ABORT ) {
 		tell("書体を保存できませんでした。");
 	}
@@ -4137,7 +5038,7 @@ LOCAL void font_delete( void )
 	er = desk_req(DT_RQ_FONT_DEL, &frow[k].obj, 0, 0, NULL, &an);
 	snprintf(s, sizeof(s), "sysenv: font delete %s (%d)\n", frow[k].s.name, (INT)er);
 	fill_fonts();
-	tm_putstring((CONST UB *)s);		/* told once the list shows it */
+	DLOG(APP, (CONST UB *)s);		/* told once the list shows it */
 	if ( er == E_RONLY ) {
 		tell("システムが使う書体は削除できません。");
 	} else if ( er == E_OACV ) {
@@ -4475,13 +5376,13 @@ LOCAL void sample_show( BOOL on )
 {
 	static char	xml[4096];
 	T_DTANS		an;
-	char		face[DT_TEXT_MAX], name[96], s[96];
+	char		*face, name[96], s[96];
 	INT		i, j;
 	ER		er;
 
 	if ( !on ) {
 		doc_close(&fsw.sample, &fsw.sample_obj);
-		tm_putstring((CONST UB *)"sysenv: sample off\n");
+		DLOG(APP, (CONST UB *)"sysenv: sample off\n");
 		return;
 	}
 	if ( fsw.sample ) return;
@@ -4492,7 +5393,12 @@ LOCAL void sample_show( BOOL on )
 		return;
 	}
 	fsw.tried[fsw.cur] = TRUE;
-	snprintf(face, sizeof(face), "%s", DESK_TEXT);
+	face = strdup(DESK_TEXT);		/* whole: the requests after this one answer into the same place */
+	if ( face == NULL ) {
+		tell("書体の見本を表示できません。");
+		ui_set_value(&fsw.w, FS_SAMPLE, 0);
+		return;
+	}
 	snprintf(name, sizeof(name), "見本：%s", fsw.f[fsw.cur].name);
 	snprintf(xml, sizeof(xml), "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"");
 	xml_put(xml, sizeof(xml), name);
@@ -4512,11 +5418,13 @@ LOCAL void sample_show( BOOL on )
 	  || desk_req(DT_RQ_OPEN, &fsw.sample_obj, -1, 0, NULL, &an) < E_OK ) {
 		tell("書体の見本を表示できません。");
 		ui_set_value(&fsw.w, FS_SAMPLE, 0);
+		free(face);
 		return;
 	}
 	fsw.sample = TRUE;
 	snprintf(s, sizeof(s), "sysenv: sample on %s\n", face);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
+	free(face);
 }
 
 /* 注釈: what the face's file says of itself, in a window of the text editor */
@@ -4540,7 +5448,7 @@ LOCAL void note_show( BOOL on )
 
 	if ( !on ) {
 		doc_close(&fsw.note, &fsw.note_obj);
-		tm_putstring((CONST UB *)"sysenv: note off\n");
+		DLOG(APP, (CONST UB *)"sysenv: note off\n");
 		return;
 	}
 	if ( fsw.note ) return;
@@ -4576,7 +5484,7 @@ LOCAL void note_show( BOOL on )
 		char	s[64];
 
 		snprintf(s, sizeof(s), "sysenv: note on %d\n", lines);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 	}
 }
 
@@ -4667,7 +5575,7 @@ LOCAL BOOL fset_open( CONST TS_UUID *u, INT cur, BOOL reg )
 	fs_show();
 	snprintf(s, sizeof(s), "sysenv: fontset open %s faces %d %s range %u\n", fsw.f[fsw.cur].name,
 		 fsw.nface, reg ? "register" : "registered", (UINT)fsw.count[fsw.cur]);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	return TRUE;
 }
 
@@ -4685,7 +5593,7 @@ LOCAL void fset_close( void )
 	ui_close(&fsw.w);
 	fsw.open = FALSE;
 	ask_win = NULL;
-	tm_putstring((CONST UB *)"sysenv: fontset closed\n");
+	DLOG(APP, (CONST UB *)"sysenv: fontset closed\n");
 }
 
 /* Whether a face of the box is of the same family and look as f (the 更新 a registration may be) */
@@ -4705,7 +5613,7 @@ LOCAL ER fs_register( BOOL update )
 {
 	T_DTANS	an;
 	TS_UUID	nu;
-	char	j[DT_CARRY_TEXT];
+	char	j[FSET_JSON_MAX];
 	INT	k;
 	ER	er;
 
@@ -4723,7 +5631,7 @@ LOCAL ER fs_register( BOOL update )
 LOCAL ER fs_update( void )
 {
 	T_DTANS	an;
-	char	j[DT_CARRY_TEXT];
+	char	j[FSET_JSON_MAX];
 	INT	k;
 	ER	er = E_OK;
 
@@ -4790,7 +5698,7 @@ LOCAL void fs_end( void )
 		fset_close();
 		fill_fonts();
 	}
-	tm_putstring((CONST UB *)s);		/* told once the list shows it */
+	DLOG(APP, (CONST UB *)s);		/* told once the list shows it */
 	if ( er == E_OACV ) {
 		tell("書体を登録する権限がありません。");
 	} else if ( er < E_OK && er != E_ABORT ) {
@@ -4853,7 +5761,7 @@ LOCAL void fs_family( void )
 	}
 	fam_show(&q, FD_BLIST, f->base);
 	fd_base_off(&q);
-	tm_putstring((CONST UB *)"sysenv: family panel\n");
+	DLOG(APP, (CONST UB *)"sysenv: family panel\n");
 	while ( !done ) {
 		if ( ui_wait(&fsw.w, &m, TMO_FEVR) < E_OK ) break;
 		ev = ui_dlg_take(&q, &m, &num);
@@ -4892,7 +5800,7 @@ LOCAL void fs_family( void )
 
 			snprintf(s, sizeof(s), "sysenv: family %s %04X base %s\n", f->family, f->cls & 0xFFFFU,
 				 ( f->base[0] != 0 ) ? f->base : "-");
-			tm_putstring((CONST UB *)s);
+			DLOG(APP, (CONST UB *)s);
 		}
 	}
 	ui_dlg_close(&q);
@@ -4959,7 +5867,7 @@ LOCAL void fs_event( CONST T_OBNTM *m )
 				fsw.cur = k;
 				fs_show();
 				snprintf(s, sizeof(s), "sysenv: fontset face %d %s\n", k + 1, fsw.f[k].name);
-				tm_putstring((CONST UB *)s);
+				DLOG(APP, (CONST UB *)s);
 			}
 			break;
 		case FS_SAMPLE:
@@ -4991,7 +5899,7 @@ LOCAL void fs_event( CONST T_OBNTM *m )
 				fsw.f[fsw.cur].cls = fsw.fam_cls[k];
 				snprintf(s, sizeof(s), "sysenv: fontset family %s %04X\n", fsw.f[fsw.cur].family,
 					 fsw.f[fsw.cur].cls & 0xFFFFU);
-				tm_putstring((CONST UB *)s);
+				DLOG(APP, (CONST UB *)s);
 			}
 			break;
 		default:
@@ -5057,7 +5965,7 @@ LOCAL void font_drop( CONST T_OBDROP *d )
 			continue;
 		}
 		if ( !has_settings(u) ) {
-			tm_putstring((CONST UB *)"sysenv: font drop file\n");
+			DLOG(APP, (CONST UB *)"sysenv: font drop file\n");
 			if ( fsw.open ) {
 				tell("フォント設定のウインドウを閉じてから操作してください。");
 				return;
@@ -5072,7 +5980,7 @@ LOCAL void font_drop( CONST T_OBDROP *d )
 			(void)faces_said(u, said, idx, 1);
 			fset_of(&si, said, &f);
 		}
-		tm_putstring((CONST UB *)"sysenv: font drop saved\n");
+		DLOG(APP, (CONST UB *)"sysenv: font drop saved\n");
 		snprintf(l1, sizeof(l1), "〈%s〉を登録します。", f.name);
 		snprintf(l2, sizeof(l2), same_there(&f) ? "同じファミリと属性の書体があるときは、更新できます。"
 						      : "登録すると、すぐに使えます。");
@@ -5084,7 +5992,7 @@ LOCAL void font_drop( CONST T_OBDROP *d )
 		snprintf(s, sizeof(s), "sysenv: font register %s %s (%d)\n", f.name,
 			 ( a == B_FONT_UPD ) ? "update" : "new", (INT)er);
 		fill_fonts();
-		tm_putstring((CONST UB *)s);	/* told once the list shows it */
+		DLOG(APP, (CONST UB *)s);	/* told once the list shows it */
 		if ( er == E_OACV ) {
 			tell("書体を登録する権限がありません。");
 		} else if ( er < E_OK && er != E_ABORT ) {
@@ -5134,6 +6042,7 @@ typedef struct {
 LOCAL CONST PAGE pages[] = {
 	{ "devices",	S_DEVS,		-1, "機器情報",			FALSE },
 	{ "power",	S_POWER,	-1, "電源管理",			TRUE },
+	{ "users",	S_USERS,	-1, "ユーザ管理",		FALSE },
 	{ "wallpaper",	S_WALL,		-1, "背景",			TRUE },
 	{ "colour",	S_SCHEME,	-1, "配色",			TRUE },
 	{ "window",	S_LOOK,		-1, "ウィンドウ",		TRUE },
@@ -5148,6 +6057,7 @@ LOCAL CONST PAGE pages[] = {
 	{ "sound",	S_D_SOUND,	6,  "サウンド",			TRUE },
 	{ "cpu",	S_D_CPU,	7,  "プロセッサ",		FALSE },
 	{ "bluetooth",	S_D_BT,		8,  "Bluetooth",		FALSE },
+	{ "browser",	S_D_BROWSER,	9,  "ブラウザ",		FALSE },
 };
 #define NPAGE	( (INT)( sizeof(pages) / sizeof(pages[0]) ) )
 
@@ -5212,9 +6122,10 @@ LOCAL void page_show( CONST PAGE *pg, CONST TS_UUID *dev )
 	} else {
 		ui_show_sheet(&ui, pg->sheet);
 		if ( pg->sheet == S_POWER ) power_sheet();
+		if ( pg->sheet == S_USERS ) users_fill();
 	}
 	snprintf(s, sizeof(s), "sysenv: page \"%s\"\n", pg->name);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 LOCAL BOOL is_copy( CONST TS_UUID *u, char *page, INT max );
@@ -5235,7 +6146,7 @@ LOCAL void opened_on( CONST TS_UUID *target, CONST char *data, BOOL up )
 
 	/* a note for the log: long data shown in part */
 	snprintf(s, sizeof(s), "sysenv: opened with data \"%.100s\"\n", ( data != NULL ) ? data : "");
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( !no_uuid(target) && ( ui_uuid(SYSDEF_PROG_SYSENV, &me) < E_OK || memcmp(&me, target, sizeof(me)) != 0 )
 	  && is_copy(target, page, (INT)sizeof(page)) ) {
 		copy_obj = *target;
@@ -5617,7 +6528,7 @@ LOCAL void copy_make( void )
 	er = desk_req(DT_RQ_LINK_PUT, &u, 0, 0, NULL, &an);
 	desk_name = NULL;
 	snprintf(s, sizeof(s), "sysenv: copy of \"%s\" made, %d lines (%d)\n", pg->name, cv_now.n, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /*
@@ -5651,7 +6562,7 @@ LOCAL void page_link( void )
 	dq_tv_asker(&ask, &dt, &desk_q, &ui.win, NULL);
 	er = tv_page_put(&ask, &p);
 	snprintf(s, sizeof(s), "sysenv: link of page \"%s\" put (%d)\n", pg->name, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( er < E_OK ) tell("このページの仮身を置けませんでした。");
 }
 
@@ -5666,14 +6577,14 @@ LOCAL void page_carry( CONST T_OBNTM *m, INT tag )
 
 	if ( pg == NULL || pg->dev >= 0 ) {
 		snprintf(s, sizeof(s), "sysenv: tag %d pulled out, not a page\n", tag);
-		tm_putstring((CONST UB *)s);
+		DLOG(APP, (CONST UB *)s);
 		return;
 	}
 	page_of(pg, &p);
 	dq_tv_asker(&ask, &dt, &desk_q, &ui.win, NULL);
 	er = tv_page_pull(&ask, &ui, m, &p);
 	snprintf(s, sizeof(s), "sysenv: link of page \"%s\" carried (%d)\n", pg->name, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* Whether u is a 写し, and of which page */
@@ -5924,13 +6835,9 @@ LOCAL void cv_set( CONST PAGE *pg )
 
 			ts_uuid_text(&cv_copy.wall, us);
 			snprintf(line, sizeof(line), "%s %d", us, cf_word(v, 1, m, sizeof(m)) ? cf_num(m, 2) : 2);
-			er = sys_write(OB_SYS_WALL, line);
-			if ( er >= E_OK ) {
-				(void)dev_link_put(CF_ROLE_WALL, &cv_copy.wall, "壁紙：");
-				er = dev_put("WALLPAPER", line);
-			} else {
+			/* kept by the system in this person's look, as the page keeps it */
+			if ( sys_write(OB_SYS_WALL, line) < E_OK ) {
 				tell("背景画面データは不正またはサポート範囲外です。");
-				er = E_OK;
 			}
 		}
 		fill_walls();
@@ -5948,7 +6855,7 @@ LOCAL void cv_set( CONST PAGE *pg )
 			er = dev_link_put(CF_ROLE_FACE, &cv_copy.wall, "システムの書体：");
 			ts_uuid_text(&cv_copy.wall, us);
 			snprintf(m, sizeof(m), "sysenv: system face %s (%d)\n", us, (INT)er);
-			tm_putstring((CONST UB *)m);
+			DLOG(APP, (CONST UB *)m);
 			if ( er >= E_OK ) tell("システムの書体は、次の起動から使われます。");
 		}
 		break;
@@ -6062,7 +6969,7 @@ LOCAL void copy_open( CONST TS_UUID *u )
 	}
 	snprintf(s, sizeof(s), "sysenv: copy of \"%s\" opened, %d lines, %d differ, %d left out\n",
 		 pg->name, cv_copy.n, differ, cv_dropped);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	if ( cv_dropped > 0 ) tell(cv_drop_said);
 	if ( cv_copy.n == 0 ) {
 		tell("この写しには、このページで設定できる値がありません。");
@@ -6087,7 +6994,7 @@ LOCAL void copy_open( CONST TS_UUID *u )
 		cv_show(pg, FALSE);
 	}
 	snprintf(s, sizeof(s), "sysenv: copy of \"%s\" %s\n", pg->name, yes ? "set" : "put back");
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 }
 
 /* ---------------------------------------------------------------- the menu */
@@ -6162,6 +7069,12 @@ LOCAL void changed( INT id )
 		return;
 	}
 	switch ( id ) {
+	case P_USERS:
+		users_buttons();
+		break;
+	case P_U_ADMIN:
+		users_do(id);	/* the list read again sets the switch back when it was refused */
+		break;
 	case P_WALLS:
 	case P_WALL_MODE:
 		wall_set();
@@ -6177,6 +7090,9 @@ LOCAL void changed( INT id )
 		break;
 	case P_WD_ON:
 		ui_off(&ui, P_WD_SEC, ui_value(&ui, P_WD_ON) == 0);
+		break;
+	case P_BR_AUTO:
+		ui_off(&ui, P_BR_NUM, ui_value(&ui, P_BR_AUTO) != 0);
 		break;
 	case P_SND_OUTS:
 		sound_set();
@@ -6213,6 +7129,11 @@ LOCAL void changed( INT id )
 LOCAL void pressed( INT id )
 {
 	switch ( id ) {
+	case P_U_ADD:
+	case P_U_DEL:
+	case P_U_LOGOUT:
+		users_do(id);
+		break;
 	case P_SHOW:
 	{
 		INT	k = ui_value(&ui, P_DEVS) - 1;
@@ -6222,7 +7143,7 @@ LOCAL void pressed( INT id )
 
 			open_page(dev_pages[k]);
 			snprintf(s, sizeof(s), "sysenv: page %d\n", (INT)( k + 1 ));	/* its row in the list, from 1 */
-			tm_putstring((CONST UB *)s);
+			DLOG(APP, (CONST UB *)s);
 		}
 		break;
 	}
@@ -6241,7 +7162,7 @@ LOCAL void pressed( INT id )
 
 		memset(&nil, 0, sizeof(nil));
 		(void)desk_req(DT_RQ_SCREEN, &nil, 0, 0, "IDENT", &an);
-		tm_putstring((CONST UB *)"sysenv: screens identified\n");
+		DLOG(APP, (CONST UB *)"sysenv: screens identified\n");
 		break;
 	}
 	case P_KBD_SET:
@@ -6258,6 +7179,9 @@ LOCAL void pressed( INT id )
 		break;
 	case P_IRQ_SET:
 		irq_set();
+		break;
+	case P_BR_SET:
+		browser_set();
 		break;
 	case P_USB_AGAIN:
 		fill_usb();
@@ -6353,6 +7277,7 @@ LOCAL TMO wait_for( void )
 	if ( sh == S_POWER && perf_at < at ) at = perf_at;
 	if ( sh == S_D_NET && net_at < at ) at = net_at;
 	if ( sh == S_D_BT && bt_seek && bt_at < at ) at = bt_at;
+	if ( sh == S_USERS && u_again != 0 && u_again < at ) at = u_again;
 	return ( at == ~(UD)0 ) ? TMO_FEVR : ui_left(at);
 }
 
@@ -6371,6 +7296,83 @@ LOCAL void due( void )
 		bt_at = now + BT_MS;
 		fill_bt();				/* the findings so far; the last time, all of them */
 	}
+	if ( u_again != 0 && now >= u_again ) {
+		u_again = 0;
+		if ( ui_sheet(&ui) == S_USERS ) users_fill();
+	}
+}
+
+/*
+ * Started with "selftest" instead of an object (the kernel's test, group
+ * applim): the rows of 〈ネットワークアダプタ〉 made from a record of
+ * the test's own with more adapters than any machine has now and a name
+ * longer than a line of the settings, without a window. 0 when every row
+ * is there whole.
+ */
+#define ST_ADP		40		/* the adapters of the record */
+#define ST_NAME		300		/* bytes of the name of the last one */
+
+LOCAL INT st_fail = 0;
+
+LOCAL void st_check( BOOL ok, CONST char *what )
+{
+	char	s[160];
+
+	if ( ok ) return;
+	st_fail++;
+	snprintf(s, sizeof(s), "sysenv: selftest failed: %s\n", what);
+	DLOG(APP, (CONST UB *)s);
+}
+
+LOCAL INT selftest( void )
+{
+	char	*t, *name, want[24], s[96];
+	size_t	room = (size_t)ST_ADP * 96 + ST_NAME + 256;
+	INT	i, n, cur = 0, at = 0;
+
+	t = (char *)malloc(room);
+	name = (char *)malloc(ST_NAME + 1);
+	if ( t == NULL || name == NULL ) {
+		DLOG(APP, (CONST UB *)"sysenv: selftest: no memory\n");
+		return 1;
+	}
+	for ( i = 0; i < ST_NAME; i++ ) name[i] = (char)( 'a' + i % 26 );
+	name[ST_NAME] = 0;
+	at += snprintf(t + at, room - at, "SELECT c%d\nUSING c%d\n", ST_ADP - 2, ST_ADP - 1);
+	for ( i = 0; i < ST_ADP; i++ ) {
+		at += snprintf(t + at, room - at, "ADAPTER c%d wired %s 1000 02:00:00:00:00:%02x %s%d\n", i,
+			       ( i % 2 == 0 ) ? "up" : "down", i, ( i == ST_ADP - 1 ) ? name : "card ", i);
+	}
+	n = adp_rows((CONST UB *)t, at, &cur);
+	snprintf(s, sizeof(s), "sysenv: selftest adapters: %d rows, row %d set now\n", n, cur);
+	DLOG(APP, (CONST UB *)s);
+	st_check(n == ST_ADP + 1, "a row for every adapter and 自動");
+	st_check(cur == ST_ADP - 1 + 1, "the row of the adapter set now (SELECT)");
+	for ( i = 0; n == ST_ADP + 1 && i < ST_ADP; i++ ) {
+		snprintf(want, sizeof(want), "c%d", i);
+		if ( strcmp(adp_id[i + 1], want) != 0 ) {
+			st_check(FALSE, "the adapters in the record's order");
+			break;
+		}
+	}
+	if ( n == ST_ADP + 1 ) {
+		CONST char	*l = adp_line[ST_ADP];
+
+		st_check(strcmp(adp_id[0], "auto") == 0, "自動 first");
+		st_check(strstr(l, name) != NULL, "the long name whole");
+		st_check(strncmp(l, "＊", strlen("＊")) == 0, "the adapter in use marked");
+		st_check(strstr(adp_line[1], "1000Mb/s") != NULL, "the speed of a link that is up");
+		st_check(strstr(l, "02:00:00:00:00:27") != NULL, "the address after the long name");
+	}
+	/* no record: 自動 and the row that says there is nothing */
+	n = adp_rows(NULL, 0, &cur);
+	st_check(n == 2 && adp_id[1][0] == 0, "no adapters");
+	adp_rows_free();
+	free(t);
+	free(name);
+	snprintf(s, sizeof(s), "sysenv: selftest %s (%d failed)\n", ( st_fail == 0 ) ? "ok" : "failed", st_fail);
+	DLOG(APP, (CONST UB *)s);
+	return ( st_fail == 0 ) ? 0 : 1;
 }
 
 int main( void )
@@ -6379,6 +7381,14 @@ int main( void )
 	INT	id, ev;
 	ID	ksnd;
 
+	{
+		char	a[8];
+
+		if ( ts_get_arg(NULL, 0) == (SZ)sizeof(a) && ts_get_arg(a, sizeof(a)) == (SZ)sizeof(a)
+		  && memcmp(a, "selftest", sizeof(a)) == 0 ) {
+			return selftest();
+		}
+	}
 	ui_icon(SYSDEF_PROG_SYSENV);
 	/*
 	 * the window stands for the program object: opened again, from a
@@ -6392,7 +7402,7 @@ int main( void )
 	 */
 	ui_attr(WM_ATTR_RBAR | UI_ATTR_HIDDEN | UI_ATTR_TAGPULL);	/* filled hidden, and shown once (ui_reveal); its tags pulled out */
 	if ( ui_open(&ui, SYSDEF_BOX_SYSENV, PN_MAIN, wm_new_x(160), wm_new_y(80)) < E_OK ) {
-		tm_putstring((CONST UB *)"sysenv: no window\n");
+		DLOG(APP, (CONST UB *)"sysenv: no window\n");
 		return 1;
 	}
 	ui_names(&ui, P_DEVS, dev_names, NDEV);
@@ -6425,7 +7435,7 @@ int main( void )
 	}
 	listen();
 	ui_reveal(&ui);
-	tm_putstring((CONST UB *)"sysenv: ready\n");
+	DLOG(APP, (CONST UB *)"sysenv: ready\n");
 	if ( copy_due ) {
 		copy_due = FALSE;
 		copy_open(&copy_obj);
@@ -6472,6 +7482,7 @@ int main( void )
 				break;
 			case UI_EV_SHEET:
 				if ( id == S_POWER ) power_sheet();
+				if ( id == S_USERS ) users_fill();
 				break;
 			case UI_EV_TAGPULL:
 				page_carry(&m, id);
@@ -6494,6 +7505,6 @@ int main( void )
 	fset_close();
 	if ( snd_key > 0 ) ob_cls_obj(snd_key);
 	ui_close(&ui);
-	tm_putstring((CONST UB *)"sysenv: closed\n");
+	DLOG(APP, (CONST UB *)"sysenv: closed\n");
 	return 0;
 }

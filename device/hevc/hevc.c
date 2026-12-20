@@ -62,6 +62,7 @@
 #include "obj/obj.h"
 #include <ts/ob.h>
 #include <ts/hevc.h>
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- the machine */
 
@@ -195,6 +196,20 @@ LOCAL void mem_put( MEM *m )
 	knl_memset(m, 0, sizeof(*m));
 }
 
+/* At least 'size': made anew when smaller, the old kept when the new is not had */
+LOCAL ER mem_grow( MEM *m, UD size )
+{
+	MEM	n;
+	ER	er;
+
+	if ( m->pf != NULL && m->size >= size ) return E_OK;
+	er = mem_get(&n, size);
+	if ( er < E_OK ) return er;
+	mem_put(m);
+	*m = n;
+	return E_OK;
+}
+
 /* An address and a length as the decoder takes them: in units of 64 bytes */
 #define A64(pa)		( (UW)( (pa) >> 6 ) )
 #define L64(n)		( (UW)( ( (n) + 63 ) >> 6 ) )
@@ -206,19 +221,38 @@ typedef struct {
 	MEM	mv;			/* its motion vectors, for a later picture's collocated ones */
 } SLOT;
 
-LOCAL struct {
-	BOOL		present;
-	ID		mtx;		/* one job at a time */
-	ID		flg;		/* bit 0: pass 1 ended, bit 1: pass 2 ended */
+/*
+ * The slots of one key: each key opened on the object configures and
+ * uses slots of its own, so that programs decoding at the same time (the
+ * browser, MPEG Player) do not take each other's pictures. The decoder
+ * keeps nothing between jobs, so their jobs may come in any order. The
+ * slots go when the key is closed.
+ */
+typedef struct {
+	UD		tag;		/* the key's (its word pos), 0 a set not used */
 	T_HEVCCONF	conf;
 	SLOT		slot[HEVC_MAX_SLOTS];
 	UW		ystride, cstride;	/* bytes between columns */
 	UW		colw;			/* samples a column is wide: 128 for 8 bits, 96 for 10 */
 	UW		mvstride;
+} SLOTSET;
+
+#define HV_SETS		4		/* keys with slots at once */
+#define HV_KTAG		( ~(UD)0 )	/* the kernel's own (knl_hevc_*) */
+
+LOCAL struct {
+	BOOL		present;
+	ID		mtx;		/* one job at a time */
+	ID		flg;		/* bit 0: pass 1 ended, bit 1: pass 2 ended */
+	SLOTSET		set[HV_SETS];
+	SLOTSET		none;		/* a key without slots: nothing configured */
+	SLOTSET		*s;		/* the set of the key being served */
+	UINT		late;		/* passes given up on, the decoder maybe still in them (flg's bits) */
+	UD		tags;		/* the last tag given to a key */
 	MEM		cmd, bits, pu, coeff;
 	T_HEVCINFO	info;
 	TS_UUID		uuid;
-} hv;
+} hv = { .s = &hv.none };
 
 /* ---------------------------------------------------------------- the interrupt */
 
@@ -234,12 +268,56 @@ LOCAL void hevc_inthdr( UINT intno )
 	EndOfInt(intno);
 }
 
-/* Waits for a pass to end: E_OK, or E_TMOUT */
+/*
+ * Waits for a pass to end: E_OK, or E_TMOUT. A wait released from
+ * outside (E_RLWAI: the caller's process being ended) is waited again
+ * for what is left of the time, as the decoder still reads and writes
+ * the buffers of the pass.
+ */
 LOCAL ER pass_wait( UINT bit )
+{
+	SYSTIM	t0, t;
+	UINT	got;
+	TMO	left = PASS_TMO;
+	ER	er;
+
+	tk_get_otm(&t0);
+	for ( ;; ) {
+		er = tk_wai_flg(hv.flg, bit, TWF_ORW | TWF_BITCLR, &got, left);
+		if ( er != E_RLWAI ) break;
+		tk_get_otm(&t);
+		left = PASS_TMO - (TMO)( t.lo - t0.lo );
+		if ( left <= 0 ) {
+			er = E_TMOUT;
+			break;
+		}
+	}
+	if ( er < E_OK ) {
+		/* the decoder may still end it: its interrupt is not taken for the next pass's (pass_free) */
+		hv.late |= bit;
+	}
+	return er;
+}
+
+/*
+ * Whether a pass of the kind 'bit' may be started: a pass of that kind
+ * given up on (hv.late) is waited for first, so that its interrupt, if
+ * it ever comes, is not taken as the end of the new one. E_IO while the
+ * decoder is still in it. Then the bit is cleared for the new pass.
+ */
+LOCAL ER pass_free( UINT bit )
 {
 	UINT	got;
 
-	return tk_wai_flg(hv.flg, bit, TWF_ORW | TWF_BITCLR, &got, PASS_TMO);
+	if ( ( hv.late & bit ) != 0 ) {
+		if ( tk_wai_flg(hv.flg, bit, TWF_ORW | TWF_BITCLR, &got, PASS_TMO) < E_OK ) {
+			DLOG(SYS, (UB *)"hevc: the decoder is still in a pass given up on (%u): not started\n", bit);
+			return E_IO;
+		}
+		hv.late &= ~bit;
+	}
+	(void)tk_clr_flg(hv.flg, ~bit);
+	return E_OK;
 }
 
 /* ---------------------------------------------------------------- the firmware */
@@ -776,7 +854,11 @@ LOCAL ER pass1( CONST PIC *p, UW ncmd )
 		UW	pus = (UW)( ( hv.pu.size / p->ch ) & ~63ULL );
 		UW	cos = (UW)( ( hv.coeff.size / p->ch ) & ~63ULL );
 
-		(void)tk_clr_flg(hv.flg, ~1U);
+		er = pass_free(1);
+		if ( er < E_OK ) {
+			hv.info.last_error = 0x40000;
+			return er;
+		}
 		out_w(REG(R_PUWBASE), A64(hv.pu.pa));
 		out_w(REG(R_PUWSTRIDE), L64(pus));
 		out_w(REG(R_COEFFWBASE), A64(hv.coeff.pa));
@@ -817,7 +899,7 @@ LOCAL ER pass1( CONST PIC *p, UW ncmd )
 LOCAL ER pass2( CONST PIC *p )
 {
 	CONST T_HEVCJOB	*j = p->job;
-	CONST SLOT	*out = &hv.slot[j->out_slot];
+	CONST SLOT	*out = &hv.s->slot[j->out_slot];
 	UW		pus = (UW)( ( hv.pu.size / p->ch ) & ~63ULL );
 	UW		cos = (UW)( ( hv.coeff.size / p->ch ) & ~63ULL );
 	BOOL		use_mv = ( j->sps.flags & HEVC_SPS_TEMPORAL_MVP ) != 0;
@@ -825,31 +907,34 @@ LOCAL ER pass2( CONST PIC *p )
 					    || ref_nal(p->sl->nal_unit_type) );
 	UW		i;
 
-	(void)tk_clr_flg(hv.flg, ~2U);
+	if ( pass_free(2) < E_OK ) {
+		hv.info.last_error = 0x40000;
+		return E_IO;
+	}
 	out_w(REG(R_PURBASE), A64(hv.pu.pa));
 	out_w(REG(R_PURSTRIDE), L64(pus));
 	out_w(REG(R_COEFFRBASE), A64(hv.coeff.pa));
 	out_w(REG(R_COEFFRSTRIDE), L64(cos));
 	out_w(REG(R_OUTYBASE), A64(out->luma.pa));
 	out_w(REG(R_OUTCBASE), A64(out->chroma.pa));
-	out_w(REG(R_OUTYSTRIDE), L64(hv.ystride));
-	out_w(REG(R_OUTCSTRIDE), L64(hv.cstride));
+	out_w(REG(R_OUTYSTRIDE), L64(hv.s->ystride));
+	out_w(REG(R_OUTCSTRIDE), L64(hv.s->cstride));
 	for ( i = 0; i < HEVC_MAX_DPB; i++ ) {
-		CONST SLOT *r = ( i < j->ndpb ) ? &hv.slot[j->dpb[i].slot] : out;
+		CONST SLOT *r = ( i < j->ndpb ) ? &hv.s->slot[j->dpb[i].slot] : out;
 
 		out_w(REG(R_REFS + 16 * i), A64(r->luma.pa));
-		out_w(REG(R_REFS + 16 * i + 4), L64(hv.ystride));
+		out_w(REG(R_REFS + 16 * i + 4), L64(hv.s->ystride));
 		out_w(REG(R_REFS + 16 * i + 8), A64(r->chroma.pa));
-		out_w(REG(R_REFS + 16 * i + 12), L64(hv.cstride));
+		out_w(REG(R_REFS + 16 * i + 12), L64(hv.s->cstride));
 	}
 	out_w(REG(R_CONFIG2), config2(p, mk_mv));
 	out_w(REG(R_FRAMESIZE), ( (UW)j->sps.height << 16 ) | j->sps.width);
 	out_w(REG(R_CURRPOC), (UW)p->sl->poc);
-	out_w(REG(R_COLSTRIDE), L64(hv.mvstride));
-	out_w(REG(R_MVSTRIDE), L64(hv.mvstride));
+	out_w(REG(R_COLSTRIDE), L64(hv.s->mvstride));
+	out_w(REG(R_MVSTRIDE), L64(hv.s->mvstride));
 	out_w(REG(R_MVBASE), mk_mv ? A64(out->mv.pa) : 0);
 	out_w(REG(R_COLBASE), ( use_mv && p->col_dpb >= 0 && (UW)p->col_dpb < j->ndpb )
-			      ? A64(hv.slot[j->dpb[p->col_dpb].slot].mv.pa) : 0);
+			      ? A64(hv.s->slot[j->dpb[p->col_dpb].slot].mv.pa) : 0);
 	DeviceBarrier();
 	out_w(REG(R_NUMROWS), p->ch);
 	if ( pass_wait(2) < E_OK ) {
@@ -870,15 +955,15 @@ LOCAL ER job_check( CONST T_HEVCJOB *j, SZ size )
 	if ( j->nslice == 0 || j->nslice > HEVC_MAX_SLICES || j->ndpb > HEVC_MAX_DPB ) return E_PAR;
 	head = (SZ)sizeof(*j) + (SZ)j->nslice * (SZ)sizeof(T_HEVCSLICE);
 	if ( size < head || size - head > (SZ)hv.bits.size ) return E_PAR;
-	if ( hv.conf.nslots == 0 || j->out_slot >= hv.conf.nslots ) return E_PAR;
-	if ( j->sps.width != hv.conf.width || j->sps.height != hv.conf.height ) return E_PAR;
-	if ( j->sps.chroma_format_idc != 1 || j->sps.bit_depth_luma != hv.conf.bitdepth
-	     || j->sps.bit_depth_chroma != hv.conf.bitdepth ) return E_PAR;
+	if ( hv.s->conf.nslots == 0 || j->out_slot >= hv.s->conf.nslots ) return E_PAR;
+	if ( j->sps.width != hv.s->conf.width || j->sps.height != hv.s->conf.height ) return E_PAR;
+	if ( j->sps.chroma_format_idc != 1 || j->sps.bit_depth_luma != hv.s->conf.bitdepth
+	     || j->sps.bit_depth_chroma != hv.s->conf.bitdepth ) return E_PAR;
 	if ( ( j->pps.flags & HEVC_PPS_TILES ) && ( j->pps.flags & HEVC_PPS_ENTROPY_SYNC ) ) return E_PAR;
 	if ( (UW)j->sps.log2_min_cb + j->sps.log2_diff_max_min_cb < 4
 	     || (UW)j->sps.log2_min_cb + j->sps.log2_diff_max_min_cb > 6 ) return E_PAR;
 	for ( i = 0; i < j->ndpb; i++ ) {
-		if ( j->dpb[i].slot >= hv.conf.nslots ) return E_PAR;
+		if ( j->dpb[i].slot >= hv.s->conf.nslots ) return E_PAR;
 	}
 	for ( i = 0; i < j->nslice; i++ ) {
 		if ( sl[i].data_offset + (SZ)sl[i].data_size > size - head ) return E_PAR;
@@ -962,7 +1047,7 @@ LOCAL ER decode( CONST T_HEVCJOB *j, SZ size )
 	if ( er >= E_OK ) er = pass2(p);
 	tk_get_otm_u(&t1, NULL);
 	if ( er >= E_OK ) {
-		CONST SLOT *o = &hv.slot[j->out_slot];
+		CONST SLOT *o = &hv.s->slot[j->out_slot];
 
 		cache_flush(o->luma.va, o->luma.size);
 		cache_flush(o->chroma.va, o->chroma.size);
@@ -984,11 +1069,11 @@ LOCAL void slots_free( void )
 	UW	i;
 
 	for ( i = 0; i < HEVC_MAX_SLOTS; i++ ) {
-		mem_put(&hv.slot[i].luma);
-		mem_put(&hv.slot[i].chroma);
-		mem_put(&hv.slot[i].mv);
+		mem_put(&hv.s->slot[i].luma);
+		mem_put(&hv.s->slot[i].chroma);
+		mem_put(&hv.s->slot[i].mv);
 	}
-	knl_memset(&hv.conf, 0, sizeof(hv.conf));
+	knl_memset(&hv.s->conf, 0, sizeof(hv.s->conf));
 }
 
 LOCAL ER conf_set( CONST T_HEVCCONF *c )
@@ -999,31 +1084,32 @@ LOCAL ER conf_set( CONST T_HEVCCONF *c )
 	if ( c->width < 32 || c->height < 32 || c->width > HEVC_MAX_WIDTH || c->height > HEVC_MAX_HEIGHT
 	     || ( c->bitdepth != 8 && c->bitdepth != 10 ) || c->nslots == 0 || c->nslots > HEVC_MAX_SLOTS ) return E_PAR;
 	slots_free();
-	hv.colw = ( c->bitdepth == 10 ) ? 96 : 128;
-	cols = ( c->width + hv.colw - 1 ) / hv.colw;
+	hv.s->colw = ( c->bitdepth == 10 ) ? 96 : 128;
+	cols = ( c->width + hv.s->colw - 1 ) / hv.s->colw;
 	h8 = ( c->height + 7 ) & ~7U;
-	hv.ystride = h8 * 128;
-	hv.cstride = hv.ystride / 2;
-	hv.mvstride = ( c->width + 63 ) & ~63U;
+	hv.s->ystride = h8 * 128;
+	hv.s->cstride = hv.s->ystride / 2;
+	hv.s->mvstride = ( c->width + 63 ) & ~63U;
 	for ( i = 0; i < c->nslots && er >= E_OK; i++ ) {
-		er = mem_get(&hv.slot[i].luma, (UD)cols * hv.ystride);
-		if ( er >= E_OK ) er = mem_get(&hv.slot[i].chroma, (UD)cols * hv.cstride);
-		if ( er >= E_OK ) er = mem_get(&hv.slot[i].mv, (UD)hv.mvstride * ( ( ( c->height + 63 ) & ~63U ) >> 4 ));
+		er = mem_get(&hv.s->slot[i].luma, (UD)cols * hv.s->ystride);
+		if ( er >= E_OK ) er = mem_get(&hv.s->slot[i].chroma, (UD)cols * hv.s->cstride);
+		if ( er >= E_OK ) er = mem_get(&hv.s->slot[i].mv, (UD)hv.s->mvstride * ( ( ( c->height + 63 ) & ~63U ) >> 4 ));
 	}
 	if ( er < E_OK ) {
 		slots_free();
 		return er;
 	}
-	/* the pass 1 memories as the picture's size asks first; larger when pass 1 says */
-	mem_put(&hv.pu);
-	mem_put(&hv.coeff);
-	er = mem_get(&hv.pu, (UD)c->width * c->height / 4);
-	if ( er >= E_OK ) er = mem_get(&hv.coeff, (UD)c->width * c->height);
+	/*
+	 * the pass 1 memories as the picture's size asks first; larger when pass 1
+	 * says. Every set uses them, so they are only made larger
+	 */
+	er = mem_grow(&hv.pu, (UD)c->width * c->height / 4);
+	if ( er >= E_OK ) er = mem_grow(&hv.coeff, (UD)c->width * c->height);
 	if ( er < E_OK ) {
 		slots_free();
 		return er;
 	}
-	hv.conf = *c;
+	hv.s->conf = *c;
 	return E_OK;
 }
 
@@ -1034,7 +1120,7 @@ LOCAL ER conf_set( CONST T_HEVCCONF *c )
  */
 LOCAL SZ picture10( CONST SLOT *s, UD off, UB *d, SZ size )
 {
-	UW	w = hv.conf.width, h = hv.conf.height;
+	UW	w = hv.s->conf.width, h = hv.s->conf.height;
 	UD	ysamp = (UD)w * h, all = ( ysamp + ysamp / 2 ) * 2, at;
 	UH	run[96];
 	SZ	n = 0;
@@ -1047,13 +1133,13 @@ LOCAL SZ picture10( CONST SLOT *s, UD off, UB *d, SZ size )
 		if ( k < ysamp ) {
 			y = (UW)( k / w );
 			x = (UW)( k % w );
-			col = (CONST UW *)( s->luma.va + (UD)( x / 96 ) * hv.ystride + (UD)y * 128 );
+			col = (CONST UW *)( s->luma.va + (UD)( x / 96 ) * hv.s->ystride + (UD)y * 128 );
 		} else {
 			UD c = k - ysamp;
 
 			y = (UW)( c / w );
 			x = (UW)( c % w );
-			col = (CONST UW *)( s->chroma.va + (UD)( x / 96 ) * hv.cstride + (UD)y * 128 );
+			col = (CONST UW *)( s->chroma.va + (UD)( x / 96 ) * hv.s->cstride + (UD)y * 128 );
 		}
 		p = x % 96;
 		cnt = 96 - p;
@@ -1078,16 +1164,16 @@ LOCAL SZ picture10( CONST SLOT *s, UD off, UB *d, SZ size )
 /* A slot's picture in rows, NV12 or P010, from byte 'off' of it */
 LOCAL ER picture( UW slot, D off, void *buf, SZ size, SZ *p_asize )
 {
-	UW	w = hv.conf.width, h = hv.conf.height;
+	UW	w = hv.s->conf.width, h = hv.s->conf.height;
 	UD	ysize = (UD)w * h, all = ysize + ysize / 2, at;
 	UB	*d = (UB *)buf;
 	CONST SLOT *s;
 	SZ	n = 0;
 
-	if ( slot >= hv.conf.nslots ) return E_PAR;
-	s = &hv.slot[slot];
+	if ( slot >= hv.s->conf.nslots ) return E_PAR;
+	s = &hv.s->slot[slot];
 	if ( off < 0 ) return E_PAR;
-	if ( hv.conf.bitdepth == 10 ) {
+	if ( hv.s->conf.bitdepth == 10 ) {
 		n = picture10(s, (UD)off, d, size);
 		if ( p_asize != NULL ) *p_asize = n;
 		return E_OK;
@@ -1099,13 +1185,13 @@ LOCAL ER picture( UW slot, D off, void *buf, SZ size, SZ *p_asize )
 		if ( at < ysize ) {
 			y = (UW)( at / w );
 			x = (UW)( at % w );
-			src = s->luma.va + (UD)( x / 128 ) * hv.ystride + (UD)y * 128 + ( x % 128 );
+			src = s->luma.va + (UD)( x / 128 ) * hv.s->ystride + (UD)y * 128 + ( x % 128 );
 		} else {
 			UD c = at - ysize;
 
 			y = (UW)( c / w );
 			x = (UW)( c % w );
-			src = s->chroma.va + (UD)( x / 128 ) * hv.cstride + (UD)y * 128 + ( x % 128 );
+			src = s->chroma.va + (UD)( x / 128 ) * hv.s->cstride + (UD)y * 128 + ( x % 128 );
 		}
 		/* to the end of the column, of the row, of what is asked */
 		run = 128 - ( x % 128 );
@@ -1117,6 +1203,57 @@ LOCAL ER picture( UW slot, D off, void *buf, SZ size, SZ *p_asize )
 	}
 	if ( p_asize != NULL ) *p_asize = n;
 	return E_OK;
+}
+
+/* ---------------------------------------------------------------- the keys' sets */
+
+/* The set of the key with 'tag'; with 'make', a free one taken for it (NULL: none free) */
+LOCAL SLOTSET *set_of( UD tag, BOOL make )
+{
+	SLOTSET	*f = NULL;
+	INT	i;
+
+	for ( i = 0; i < HV_SETS; i++ ) {
+		if ( hv.set[i].tag == tag ) return &hv.set[i];
+		if ( f == NULL && hv.set[i].tag == 0 ) f = &hv.set[i];
+	}
+	if ( !make || f == NULL ) return NULL;
+	knl_memset(f, 0, sizeof(*f));
+	f->tag = tag;
+	return f;
+}
+
+/* The set the key's records use now: its own, or the empty one */
+LOCAL void set_use( UD tag )
+{
+	SLOTSET	*t = set_of(tag, FALSE);
+
+	hv.s = ( t != NULL ) ? t : &hv.none;
+}
+
+/* The key's slots let go */
+LOCAL void set_drop( UD tag )
+{
+	SLOTSET	*t = set_of(tag, FALSE);
+
+	if ( t == NULL ) return;
+	hv.s = t;
+	slots_free();
+	t->tag = 0;
+	hv.s = &hv.none;
+}
+
+/* A configuration of the key's: its own set, taken when it has none */
+LOCAL ER set_conf( UD tag, CONST T_HEVCCONF *c )
+{
+	SLOTSET	*t = set_of(tag, TRUE);
+
+	if ( t == NULL ) {
+		hv.s = &hv.none;
+		return E_LIMIT;			/* as many keys have slots as there may be */
+	}
+	hv.s = t;
+	return conf_set(c);
 }
 
 /* ---------------------------------------------------------------- the object */
@@ -1143,17 +1280,17 @@ LOCAL ER ob_rea( void *ctx, UD *pos, INT recno, D off, void *buf, SZ size, SZ *p
 	ER	er;
 
 	(void)ctx;
-	(void)pos;
 	tk_loc_mtx(hv.mtx, TMO_FEVR);
+	set_use(*pos);
 	switch ( recno ) {
 	case HEVC_REC_PICTURE:
 		er = picture((UW)( (UD)off >> 32 ), (D)( (UD)off & 0xFFFFFFFFULL ), buf, size, p_asize);
 		break;
 	case HEVC_REC_CONF:
-		er = ( size >= (SZ)sizeof(hv.conf) ) ? E_OK : E_PAR;
+		er = ( size >= (SZ)sizeof(hv.s->conf) ) ? E_OK : E_PAR;
 		if ( er >= E_OK ) {
-			knl_memcpy(buf, &hv.conf, sizeof(hv.conf));
-			if ( p_asize != NULL ) *p_asize = sizeof(hv.conf);
+			knl_memcpy(buf, &hv.s->conf, sizeof(hv.s->conf));
+			if ( p_asize != NULL ) *p_asize = sizeof(hv.s->conf);
 		}
 		break;
 	case HEVC_REC_INFO:
@@ -1176,15 +1313,15 @@ LOCAL ER ob_wri( void *ctx, UD *pos, INT recno, D off, CONST void *buf, SZ size,
 	ER	er;
 
 	(void)ctx;
-	(void)pos;
 	if ( off != 0 ) return E_PAR;
 	tk_loc_mtx(hv.mtx, TMO_FEVR);
+	set_use(*pos);
 	switch ( recno ) {
 	case HEVC_REC_JOB:
 		er = ( size <= HEVC_JOB_MAX ) ? decode((CONST T_HEVCJOB *)buf, size) : E_PAR;
 		break;
 	case HEVC_REC_CONF:
-		er = ( size >= (SZ)sizeof(T_HEVCCONF) ) ? conf_set((CONST T_HEVCCONF *)buf) : E_PAR;
+		er = ( size >= (SZ)sizeof(T_HEVCCONF) ) ? set_conf(*pos, (CONST T_HEVCCONF *)buf) : E_PAR;
 		break;
 	default:
 		er = E_NOEXS;
@@ -1199,16 +1336,34 @@ LOCAL UD ob_size( void *ctx, INT recno )
 {
 	(void)ctx;
 	switch ( recno ) {
-	case HEVC_REC_PICTURE:	return (UD)hv.conf.width * hv.conf.height * 3 / 2 * ( hv.conf.bitdepth == 10 ? 2 : 1 );
+	case HEVC_REC_PICTURE:	return (UD)hv.s->conf.width * hv.s->conf.height * 3 / 2 * ( hv.s->conf.bitdepth == 10 ? 2 : 1 );
 	case HEVC_REC_CONF:	return sizeof(T_HEVCCONF);
 	case HEVC_REC_INFO:	return sizeof(T_HEVCINFO);
 	default:		return 0;
 	}
 }
 
+/* A key opened: a tag of its own, for its slots */
+LOCAL void ob_opened( void *ctx, UD *pos )
+{
+	(void)ctx;
+	tk_loc_mtx(hv.mtx, TMO_FEVR);
+	*pos = ++hv.tags;
+	tk_unl_mtx(hv.mtx);
+}
+
+/* A key closed: its slots freed */
+LOCAL void ob_closed( void *ctx, UD *pos )
+{
+	(void)ctx;
+	tk_loc_mtx(hv.mtx, TMO_FEVR);
+	set_drop(*pos);
+	tk_unl_mtx(hv.mtx);
+}
+
 LOCAL CONST T_OBDVOPS hevc_ops = {
 	OB_S_VIDEODEC, "hevc", HEVC_NREC, 0666, 0, 0,
-	ob_text, ob_attr, ob_rea, ob_wri, ob_size, NULL
+	ob_text, ob_attr, ob_rea, ob_wri, ob_size, ob_opened, ob_closed
 };
 
 /* ---------------------------------------------------------------- start */
@@ -1236,7 +1391,7 @@ EXPORT ER knl_hevc_init( void )
 	mmu = in_w(IOMMU_CTRL);
 	if ( ( mmu & MMU_ENABLE ) && !( mmu & MMU_BYPASS ) ) out_w(IOMMU_CTRL, mmu | MMU_BYPASS);
 	hv.info.version = in_w(REG(R_VERSION));
-	tm_printf((UB *)"hevc: version %08x, clock %u Hz, iommu2 %08x -> %08x\n",
+	DLOG(SYS, (UB *)"hevc: version %08x, clock %u Hz, iommu2 %08x -> %08x\n",
 		  hv.info.version, hv.info.clock_hz, mmu, in_w(IOMMU_CTRL));
 
 	if ( ( er = mem_get(&hv.cmd, PAGE_SIZE << CMD_ORDER) ) < E_OK ) return er;
@@ -1252,7 +1407,7 @@ EXPORT ER knl_hevc_init( void )
 	hv.present = TRUE;
 	hv.info.present = 1;
 	er = knl_obdev_add((CONST UB *)HEVC_OBJ_NAME, NULL, &hevc_ops, NULL, &hv.uuid);
-	if ( er < E_OK ) tm_printf((UB *)"hevc: the object is not made (%d)\n", er);
+	if ( er < E_OK ) DLOG(SYS, (UB *)"hevc: the object is not made (%d)\n", er);
 	return E_OK;
 }
 
@@ -1264,7 +1419,7 @@ EXPORT ER knl_hevc_conf( CONST T_HEVCCONF *c )
 
 	if ( !hv.present ) return E_NOEXS;
 	tk_loc_mtx(hv.mtx, TMO_FEVR);
-	er = conf_set(c);
+	er = set_conf(HV_KTAG, c);
 	tk_unl_mtx(hv.mtx);
 	return er;
 }
@@ -1275,6 +1430,7 @@ EXPORT ER knl_hevc_decode( CONST void *job, SZ size )
 
 	if ( !hv.present ) return E_NOEXS;
 	tk_loc_mtx(hv.mtx, TMO_FEVR);
+	set_use(HV_KTAG);
 	er = decode((CONST T_HEVCJOB *)job, size);
 	tk_unl_mtx(hv.mtx);
 	return er;
@@ -1286,6 +1442,7 @@ EXPORT ER knl_hevc_picture( UW slot, D off, void *buf, SZ size, SZ *p_asize )
 
 	if ( !hv.present ) return E_NOEXS;
 	tk_loc_mtx(hv.mtx, TMO_FEVR);
+	set_use(HV_KTAG);
 	er = picture(slot, off, buf, size, p_asize);
 	tk_unl_mtx(hv.mtx);
 	return er;

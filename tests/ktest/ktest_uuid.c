@@ -13,6 +13,7 @@
  */
 
 #include "ktest.h"
+#include "tstdlib.h"
 #include <ts/uuid.h>
 #include <ts/dt.h>
 
@@ -34,6 +35,53 @@ LOCAL void test_random( void )
 	KT_ASSERT(same < 8);			/* two draws are not the same */
 	KT_ASSERT_EQ(ones, 0xff);		/* every bit was seen set */
 	KT_ASSERT_EQ(zeros, 0xff);		/* and clear */
+}
+
+IMPORT void knl_rng_chacha_block( CONST UB *key, UW counter, CONST UB *nonce, UB *out );
+
+/*
+ * The generator is ChaCha20: its block function gives RFC 8439 2.3.2's
+ * test vector. Its output over 64 KB has as many ones as zeros, within
+ * 0.5% (seven times the deviation of a fair coin's), and every byte
+ * value about as often (a chi-square of 255 degrees of freedom under
+ * 400, which a fair source fails about once in a hundred million).
+ */
+LOCAL void test_random_csprng( void )
+{
+	static CONST UB	want[16] = { 0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15,
+				     0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4 };
+	static CONST UB	want_end[4] = { 0xa2, 0x50, 0x3c, 0x4e };
+	static CONST UB	nonce[12] = { 0, 0, 0, 0x09, 0, 0, 0, 0x4a, 0, 0, 0, 0 };
+	UB		key[32], out[64];
+	UB		*b;
+	UW		count[256];
+	UD		ones = 0, chi = 0;
+	INT		i, k, n = 65536;
+
+	for ( i = 0; i < 32; i++ ) key[i] = (UB)i;
+	knl_rng_chacha_block(key, 1, nonce, out);
+	for ( i = 0; i < 16; i++ ) KT_ASSERT_EQ(out[i], want[i]);
+	for ( i = 0; i < 4; i++ ) KT_ASSERT_EQ(out[60 + i], want_end[i]);
+
+	b = (UB *)Kmalloc((SZ)n);
+	KT_ASSERT(b != NULL);
+	if ( b == NULL ) return;
+	knl_memset(count, 0, sizeof(count));
+	KT_ASSERT_ER(ts_get_random(b, n), E_OK);
+	for ( i = 0; i < n; i++ ) {
+		count[b[i]]++;
+		for ( k = 0; k < 8; k++ ) ones += ( b[i] >> k ) & 1;
+	}
+	for ( i = 0; i < 256; i++ ) {
+		D	d = (D)count[i] * 256 - n;
+
+		chi += (UD)( d * d );
+	}
+	chi /= (UD)n * 256;			/* sum of (count - n/256)^2 / (n/256) */
+	tm_printf((UB *)"  64 KB: %d ones of %d bits, chi-square %d\n", (INT)ones, n * 8, (INT)chi);
+	KT_ASSERT(ones > (UD)n * 4 - (UD)n * 8 / 200 && ones < (UD)n * 4 + (UD)n * 8 / 200);
+	KT_ASSERT(chi < 400);
+	Kfree(b);
 }
 
 /* version 7 layout, and the order of two UUIDs follows the order of creation */
@@ -186,6 +234,7 @@ LOCAL void test_calendar( void )
 EXPORT void ktest_uuid( void )
 {
 	KT_RUN(test_random);
+	KT_RUN(test_random_csprng);
 	KT_RUN(test_uuid_v7);
 	KT_RUN(test_uuid_time);
 	KT_RUN(test_calendar);

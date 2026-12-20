@@ -1,0 +1,7 @@
+<tad version="1.0" encoding="UTF-8" filename="コード編集">
+<document>
+<p>コード編集</p>
+<p>ソースコードのファイルを編集するアプリ。左に作業の場所の実身の仮身をツリーの形に並べ、右にタブで開いたファイルを表示する。下に端末の従属ウインドウを持ち、シェルを動かす。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="01a0d8c4-5650-7a01-8b12-3c4d5e6f5650_0.xtad" vobjid="01a0d8c4-5651-7b12-8c23-4d5e6f705651" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
+</document>
+</tad>

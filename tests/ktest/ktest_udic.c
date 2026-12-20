@@ -28,9 +28,12 @@
  */
 
 #include "ktest.h"
+#include "tstdlib.h"
 #include <ts/udic.h>
 #include <ts/om.h>
 #include <ts/kconv.h>
+#include <ts/fs.h>
+#include <ts/proc.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
@@ -241,6 +244,9 @@ LOCAL void test_import( void )
 
 /* ---------------------------------------------------------------- the object */
 
+/* the dictionary the converter reads now: the one in USERS of the person at the machine */
+IMPORT ER kc_words_dict( TS_UUID *u );
+
 LOCAL UB	*kept = NULL;		/* what the object held before the tests */
 LOCAL INT	kept_len = -1;
 
@@ -251,7 +257,7 @@ LOCAL INT obj_read( UB *buf, INT max )
 	SZ	asz = 0;
 	ER	er;
 
-	if ( ts_str_to_uuid(SYSDEF_DICT_USER, &u) < E_OK ) return E_SYS;
+	if ( kc_words_dict(&u) < E_OK ) return E_SYS;
 	k = ob_opn_obj(&u, OB_OP_R);
 	if ( k <= 0 ) return (INT)k;
 	er = ob_rea_rec(k, 1, 0, buf, max, &asz);
@@ -269,7 +275,7 @@ LOCAL INT obj_keep( void )
 	SZ	size = 0;
 	INT	cnt = 0, i;
 
-	if ( ts_str_to_uuid(SYSDEF_DICT_USER, &u) < E_OK ) return E_SYS;
+	if ( kc_words_dict(&u) < E_OK ) return E_SYS;
 	k = ob_opn_obj(&u, OB_OP_R);
 	if ( k <= 0 ) return (INT)k;
 	if ( ob_lst_rec(k, r, 8, &cnt) >= E_OK ) {
@@ -289,7 +295,7 @@ LOCAL ER obj_write( CONST UB *buf, INT len )
 	SZ	asz = 0;
 	ER	er;
 
-	if ( ts_str_to_uuid(SYSDEF_DICT_USER, &u) < E_OK ) return E_SYS;
+	if ( kc_words_dict(&u) < E_OK ) return E_SYS;
 	k = ob_opn_obj(&u, OB_OP_R | OB_OP_WRITE);
 	if ( k <= 0 ) return (ER)k;
 	er = ob_wri_rec(k, 1, 0, buf, len, &asz);
@@ -468,25 +474,154 @@ LOCAL void test_convert( void )
 	Kfree(out);
 }
 
-/* what the object held, put back */
 /*
- * A person logged in has words of their own, starting with those there
- * were, and their object is theirs alone; those of 利用者 stay and come
- * back when they log out.
+ * The romaji converter without a fixed table: twenty sessions at once,
+ * more than the eight once kept; twelve words of one reading, more than
+ * the seven once offered, shown nine to a page; and 400 kana typed in a
+ * row, longer than the composition holds, committed as it fills, none
+ * of them lost.
  */
-IMPORT ER kc_words_dict( TS_UUID *u );
+/*
+ * The sessions a process opens through the gateway: 24 at once, more
+ * than the 16 once kept for all the processes (tests/uprog/svcprog.c,
+ * SP_KCMANY), each taking a letter and closed again
+ */
+#define SVCPROG		"/boot/SVCPROG.ELF"
+#define SP_KCMANY	51		/* as tests/uprog/svcprog.c */
 
+LOCAL void test_kc_svc_many( void )
+{
+	T_FSTAT	st;
+	T_CPRC	cprc;
+	T_PSTS	psts;
+	UW	arg[8];
+	ID	pid;
+
+	if ( fs_stat(SVCPROG, &st) < E_OK ) KT_SKIP("no " SVCPROG);
+	KT_ASSERT_ER(kc_start(), E_OK);
+	knl_memset(arg, 0, sizeof(arg));
+	arg[0] = SP_KCMANY;
+	arg[1] = 24;
+	cprc.pri    = KT_PRI_HIGH;
+	cprc.prcatr = 0;
+	cprc.stksz  = 0;
+	cprc.arg    = arg;
+	cprc.argsz  = sizeof(arg);
+	pid = ts_cre_prc(SVCPROG, &cprc);
+	KT_ASSERT(pid > 0);
+	if ( pid <= 0 ) return;
+	psts.exitcd = -1;
+	KT_ASSERT_ER(ts_wai_prc(pid, &psts, 60000), E_OK);
+	KT_ASSERT_EQ(psts.exitcd, 0);
+}
+
+LOCAL void test_rk_many( void )
+{
+	T_KCOUT	*out = (T_KCOUT *)Kmalloc(sizeof(T_KCOUT));
+	UB	*words = (UB *)Kmalloc(1024), list[512];
+	INT	kids[20], k, n = 0, r, kid, count = 0, first = 0, total = 0, done = 0;
+
+	KT_ASSERT(out != NULL && words != NULL);
+	if ( out == NULL || words == NULL ) {
+		if ( out != NULL ) Kfree(out);
+		if ( words != NULL ) Kfree(words);
+		return;
+	}
+	if ( kc_kanji() ) {
+		Kfree(out);
+		Kfree(words);
+		KT_SKIP("mozc converts: the romaji converter is not used");
+	}
+	if ( kept == NULL ) {
+		kept_len = obj_keep();
+	}
+	for ( k = 0; k < 20; k++ ) {
+		kids[k] = kc_open();
+		KT_ASSERT(kids[k] > 0);
+	}
+	for ( k = 0; k < 20; k++ ) {
+		if ( kids[k] > 0 ) kc_close(kids[k]);
+	}
+
+	for ( k = 0; k < 12; k++ ) {
+		CONST char *h = "かずかず\t数々";
+		INT	j;
+
+		for ( j = 0; h[j] != 0; j++ ) words[n++] = (UB)h[j];
+		words[n++] = (UB)( 'A' + k );
+		for ( h = "\t名詞\n", j = 0; h[j] != 0; j++ ) words[n++] = (UB)h[j];
+	}
+	words[n] = 0;
+	KT_ASSERT_ER(obj_words((CONST char *)words), E_OK);
+	KT_ASSERT_ER(kc_words_reload(), E_OK);
+	kid = kc_open();
+	KT_ASSERT(kid > 0);
+	if ( kid > 0 ) {
+		(void)type(kid, "kazukazu", out);
+		(void)kc_key(kid, TSMOZC_K_SPACE, 0, out);
+		r = kc_key(kid, TSMOZC_K_SPACE, 0, out);
+		KT_ASSERT(r >= 0 && ( r & TSMOZC_LIST ) != 0);
+		(void)kc_list(kid, list, sizeof(list), &count, &first, &total);
+		KT_ASSERT_EQ(total, 14);			/* the twelve, and the kana in hiragana and katakana */
+		KT_ASSERT_EQ(count, 9);
+		KT_ASSERT_EQ(first, 1);
+		r = kc_key(kid, TSMOZC_K_PG_D, 0, out);
+		KT_ASSERT(r >= 0 && ( r & TSMOZC_LIST ) != 0);
+		(void)kc_list(kid, list, sizeof(list), &count, &first, &total);
+		KT_ASSERT_EQ(first, 10);
+		KT_ASSERT_EQ(count, 5);
+		r = kc_choose(kid, 12, out);
+		KT_ASSERT(r >= 0 && ( r & TSMOZC_OUT ) != 0);
+		KT_ASSERT(str_is(out->text, "数々L"));
+		(void)kc_key(kid, TSMOZC_K_CAN, 0, out);
+
+		/* 400 あ: every one committed, as the composition fills or at the end */
+		for ( k = 0; k < 400; k++ ) {
+			r = kc_key(kid, 'a', 0, out);
+			if ( r >= 0 && ( r & TSMOZC_OUT ) != 0 ) done += out->cl[out->n_out];
+		}
+		r = kc_key(kid, TSMOZC_K_NL, 0, out);
+		if ( r >= 0 && ( r & TSMOZC_OUT ) != 0 ) done += out->cl[out->n_out];
+		KT_ASSERT_EQ(done, 400 * 3);
+		kc_close(kid);
+	}
+	KT_ASSERT_ER(obj_words("てすろん\t手須論\t固有名詞\n"), E_OK);
+	KT_ASSERT_ER(kc_words_reload(), E_OK);
+	Kfree(out);
+	Kfree(words);
+}
+
+/* Record 1 of u, into buf; its length, or below 0 */
+LOCAL INT dict_read( CONST TS_UUID *u, UB *buf, INT max )
+{
+	SZ	asz = 0;
+	ID	k;
+	ER	er;
+
+	k = ob_opn_obj(u, OB_OP_R);
+	if ( k <= 0 ) return (INT)k;
+	er = ob_rea_rec(k, 1, 0, buf, max, &asz);
+	ob_cls_obj(k);
+	if ( er == E_NOEXS ) return 0;
+	return ( er < E_OK ) ? (INT)er : (INT)asz;
+}
+
+/*
+ * A person logged in has words of their own, in their own object in
+ * USERS: copied from 標準's (no words) the first time, and theirs alone;
+ * those of the person before (the test person) stay as they were and come back when they log out.
+ */
 LOCAL void test_person( void )
 {
 	static T_OBCRD	crd;
 	static CONST char	mine[] = "こじん\t個人語\t名詞\n";
-	TS_UUID		shared, u, box;
+	TS_UUID		shared, u, box, person, root, *lk;
 	UB		pbuf[OB_PRT_SIZE(16, 4)];
 	T_OBPRT		*prt = (T_OBPRT *)pbuf;
 	UB		*t = (UB *)Kmalloc(TEXT_MAX);
 	SZ		asz = 0;
 	ID		k;
-	INT		n, i;
+	INT		n, i, cnt = 0;
 
 	KT_ASSERT(t != NULL);
 	if ( t == NULL ) return;
@@ -494,35 +629,35 @@ LOCAL void test_person( void )
 		kept_len = obj_keep();
 	}
 	KT_ASSERT_ER(kc_start(), E_OK);
-	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_DICT_USER, &shared), E_OK);
-	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_DICT_BOX, &box), E_OK);
 	KT_ASSERT_ER(obj_words("きょうつう\t共通語\t名詞\n"), E_OK);
 	KT_ASSERT_ER(kc_words_reload(), E_OK);
-	KT_ASSERT_ER(kc_words_dict(&u), E_OK);
+	KT_ASSERT_ER(kc_words_dict(&shared), E_OK);
+	/* the test person logged in (kt_login): their own, in USERS */
+	KT_ASSERT_ER(knl_usres_find(kt_person(), USRES_K_USERDIC, OB_USR_FIND, &u), E_OK);
 	KT_ASSERT(u.d.hi == shared.d.hi && u.d.lo == shared.d.lo);
 
 	crd.user.d.hi = 0x0123456789abcdefULL;
 	crd.user.d.lo = 0x1032547698badcfeULL;
 	crd.ngrp = 1;
 	crd.grp[0] = ob_group_users;
-	KT_ASSERT_ER(knl_ob_session(&crd), E_OK);
+	KT_ASSERT_ER(kt_session(&crd), E_OK);
 	KT_ASSERT_ER(kc_words_dict(&u), E_OK);
 	KT_ASSERT(!( u.d.hi == shared.d.hi && u.d.lo == shared.d.lo ));
 	KT_ASSERT_ER(ob_get_prt(&u, prt, sizeof(pbuf), &asz), E_OK);
 	KT_ASSERT(prt->owner.d.hi == crd.user.d.hi && prt->owner.d.lo == crd.user.d.lo);
-	KT_ASSERT_EQ(prt->mode & 0777, 0600);
+	KT_ASSERT_EQ(prt->mode & 0077, 0);
 
-	/* the words there were are in it, and writing it leaves the shared one alone */
+	/* 標準's has no words, and writing it leaves the test person's alone */
 	k = ob_opn_obj(&u, OB_OP_R | OB_OP_WRITE);
 	KT_ASSERT(k > 0);
 	if ( k > 0 ) {
 		asz = 0;
-		KT_ASSERT_ER(ob_rea_rec(k, 1, 0, t, TEXT_MAX, &asz), E_OK);
-		KT_ASSERT(same(t, (INT)asz, "きょうつう\t共通語\t名詞\n"));
+		(void)ob_rea_rec(k, 1, 0, t, TEXT_MAX, &asz);
+		KT_ASSERT(!same(t, (INT)asz, "きょうつう\t共通語\t名詞\n"));
 		KT_ASSERT_ER(ob_rpl_rec(k, 1, mine, (SZ)s_len(mine)), E_OK);
 		ob_cls_obj(k);
 	}
-	n = obj_read(t, TEXT_MAX);
+	n = dict_read(&shared, t, TEXT_MAX);
 	KT_ASSERT(same(t, n, "きょうつう\t共通語\t名詞\n"));
 
 	/* the same dictionary found again, not another made */
@@ -535,15 +670,27 @@ LOCAL void test_person( void )
 	/* the watcher follows who is at the machine, by itself */
 	for ( i = 0; i < 30; i++ ) tk_dly_tsk(100);
 
-	KT_ASSERT_ER(knl_ob_session(NULL), E_OK);
+	KT_ASSERT_ER(kt_session(NULL), E_OK);
 	KT_ASSERT_ER(kc_words_dict(&box), E_OK);
 	KT_ASSERT(box.d.hi == shared.d.hi && box.d.lo == shared.d.lo);
 	for ( i = 0; i < 5; i++ ) tk_dly_tsk(100);
 
-	/* taken away again, as the test found it */
-	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_DICT_BOX, &box), E_OK);
-	KT_ASSERT_ER(om_obj_link_del(&box, &u), E_OK);
-	(void)ob_del_obj(&u);
+	/* the test's person taken away again (their own object first), then what it linked to */
+	if ( knl_usres_find(&crd.user, NULL, OB_USR_FIND, &person) >= E_OK ) {
+		lk = NULL;
+		n = 0;
+		if ( ob_lst_lnk(&person, NULL, NULL, 0, &cnt) >= E_OK && cnt > 0
+		  && ( lk = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)cnt) ) != NULL
+		  && ob_lst_lnk(&person, NULL, lk, cnt, &n) < E_OK ) {
+			n = 0;
+		}
+		if ( ob_fnd_sys(SYSROLE_USRES, SYSDEF_USRES, &root) >= E_OK ) {
+			KT_ASSERT_ER(om_obj_link_del(&root, &person), E_OK);
+		}
+		(void)ob_del_obj(&person);
+		for ( i = 0; i < n && i < cnt; i++ ) (void)ob_del_obj(&lk[i]);
+		if ( lk != NULL ) Kfree(lk);
+	}
 	Kfree(t);
 }
 
@@ -642,6 +789,8 @@ EXPORT void ktest_udic( void )
 	KT_RUN(test_import);
 	KT_RUN(test_store);
 	KT_RUN(test_convert);
+	KT_RUN(test_rk_many);
+	KT_RUN(test_kc_svc_many);
 	KT_RUN(test_person);
 	KT_RUN(test_restore);
 }

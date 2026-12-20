@@ -161,6 +161,10 @@ EXPORT void knl_obpoll_tell( OBPLIST *l )
 	for ( w = l->first; w != NULL; w = w->next ) {
 		OBPITEM	*it = (OBPITEM *)w;
 
+		if ( w->tell != NULL ) {
+			(*w->tell)(w);		/* not a set's: whoever waits is woken */
+			continue;
+		}
 		if ( ( it->events & ~PL_PRIVATE ) == 0 ) continue;	/* for once, and given */
 		rdy_mark(it);
 	}
@@ -177,6 +181,10 @@ EXPORT void knl_obpoll_gone( OBPLIST *l, BOOL tell )
 		OBPITEM	*it = (OBPITEM *)w;
 
 		unlink_w(w);
+		if ( w->tell != NULL ) {
+			(*w->tell)(w);		/* the object went: whoever waits looks and sees it */
+			continue;
+		}
 		it->gone = TRUE;
 		if ( tell ) {
 			rdy_mark(it);		/* told as an error and a hang-up */
@@ -185,6 +193,19 @@ EXPORT void knl_obpoll_gone( OBPLIST *l, BOOL tell )
 			it->events &= PL_PRIVATE;
 		}
 	}
+	PL_UNLOCK();
+}
+
+/*
+ * A watcher with tell taken off its list, if it is on one. tell is only
+ * called under the lock of the lists, so once this is back no call of it
+ * is under way on any processor and none comes.
+ */
+EXPORT void knl_obpoll_unlink( OBPWAIT *w )
+{
+	if ( pl_mtx <= 0 ) return;
+	PL_LOCK();
+	unlink_w(w);
 	PL_UNLOCK();
 }
 

@@ -9,7 +9,7 @@
 
 /*
  *	v3d_compose.c
- *	Compositing the windows on the V3D (docs/tessronos/13-gpu.md 13.10).
+ *	Compositing the windows on the V3D (docs/design/13-gpu.md 13.10).
  *
  *	The window manager builds the screen in its back buffer: the ground,
  *	then the windows from the back forward, each in the stages of
@@ -103,6 +103,7 @@
 #include "mesa/v3d_packet_v71_pack.h"
 #include "mesa/v3d_cp_shaders.h"
 #include "v3d_cp_split.h"
+#include <ts/dlog.h>
 
 /* One render target of 32 bits a pixel: 64 x 64 tiles */
 #define TILE			64
@@ -252,7 +253,8 @@ LOCAL struct {
 	UD		part;		/* parts of the screen built */
 	T_SPLOCK	wrap_lock;
 
-	UW		cov_at[CP_ROUND_MAX + 1];	/* each radius's corner in the lists, this part */
+	UW		*cov_at;	/* each radius's corner in the lists, this part; room for ncov radii */
+	INT		ncov;
 
 	CJOB		job[NJOB];
 	INT		njob;
@@ -1176,8 +1178,24 @@ LOCAL UW cov_of( INT rad )
 	CONST UB	*t;
 	UB		*p;
 
-	if ( rad <= 0 || rad > CP_ROUND_MAX ) {
+	if ( rad <= 0 ) {
 		return cg.cmd_gpu;
+	}
+	if ( rad >= cg.ncov ) {
+		/* room for each radius up to this one: the table of where each is grows as radii come */
+		INT	nc = ( rad + 1 > 2 * cg.ncov ) ? rad + 1 : 2 * cg.ncov;
+		UW	*na = (UW *)Kmalloc((SZ)nc * sizeof(UW));
+
+		if ( na == NULL ) {
+			return cg.cmd_gpu;	/* square corners this part */
+		}
+		knl_memset(na, 0, (SZ)nc * sizeof(UW));
+		if ( cg.cov_at != NULL ) {
+			knl_memcpy(na, cg.cov_at, (SZ)cg.ncov * sizeof(UW));
+			Kfree(cg.cov_at);
+		}
+		cg.cov_at = na;
+		cg.ncov = nc;
 	}
 	if ( cg.cov_at[rad] != 0 ) {
 		return cg.cov_at[rad];
@@ -1247,7 +1265,7 @@ LOCAL BOOL lay_rect( PART *pt, INT fs, INT l, INT t, INT r, INT b, UW *par, CONS
 	return TRUE;
 }
 
-/* Where level k (1 .. CP_BLUR_DEPTH) of a spread is kept: in T1 (v3d_cp_split.h cp_lv_row) */
+/* Where level k (1 up to the plan's depth) of a spread is kept: in T1 (v3d_cp_split.h cp_lv_row) */
 LOCAL UW lv_at( CONST PART *pt, INT k )
 {
 	return pt->t1 + (UW)cp_lv_row(pt->d->rows, k) * pt->d->pitch;
@@ -1439,7 +1457,7 @@ LOCAL BOOL lay_window( PART *pt, CONST T_CPWIN *w, UW src )
 
 	/* 2. what shows through, spread: what is behind has to be in memory first */
 	npc = cp_pieces(d, w, pc);
-	brad = ( w->blur > CP_BLUR_MAX ) ? CP_BLUR_MAX : w->blur;
+	brad = w->blur;
 	if ( brad > 0 ) {
 		for ( i = 0; i < npc; i++ ) {
 			if ( pc[i].a < 255 ) spread = TRUE;
@@ -1653,7 +1671,7 @@ LOCAL BOOL spread_alloc( UD want )
 		if ( cg.t1 != NULL ) knl_gpu_bo_put(cg.t1);
 		cg.t1 = NULL;
 		cg.t_bytes = 0;
-		tm_printf((UB *)"v3d compose: no memory to spread what shows through (%d); laid on the processor\n", er);
+		DLOG(GPU, (UB *)"v3d compose: no memory to spread what shows through (%d); laid on the processor\n", er);
 		return FALSE;
 	}
 	cg.t_bytes = want;
@@ -1724,7 +1742,7 @@ LOCAL void part_begin( CONST T_CPDST *d, CONST UW *ground, UINT gpitch )
 	cg.ngj = 0;
 	cg.njbo = 0;
 	cg.cur = NULL;
-	knl_memset(cg.cov_at, 0, sizeof(cg.cov_at));
+	if ( cg.cov_at != NULL ) knl_memset(cg.cov_at, 0, (SZ)cg.ncov * sizeof(UW));
 	cg.p_back = d->back;
 	cg.p_pitch = d->pitch;
 	cg.p_ground = ground;
@@ -1877,7 +1895,7 @@ LOCAL INT lay_now( CONST T_CPDST *d, CONST UW *ground, UINT gpitch, UINT gen,
 LOCAL void turn_off( CONST char *why, ER er )
 {
 	if ( !cg.failed ) {
-		tm_printf((UB *)"v3d compose: %s (%d); compositing on the processor from now on\n", why, (INT)er);
+		DLOG(GPU, (UB *)"v3d compose: %s (%d); compositing on the processor from now on\n", why, (INT)er);
 	}
 	cg.failed = TRUE;
 }
@@ -2068,7 +2086,7 @@ LOCAL void ph_add( PHASE *s, CONST PHASE *p )
 LOCAL void ph_print( CONST char *what, CONST PHASE *p, UD n )
 {
 	if ( n == 0 ) n = 1;
-	tm_printf((UB *)"v3d compose: phases %s: build %ld, caches %ld (rows read %ld), hand over %ld, "
+	DLOG(GPU, (UB *)"v3d compose: phases %s: build %ld, caches %ld (rows read %ld), hand over %ld, "
 		  "ground by the processor %ld, to start %ld, GPU %ld (ready-bin %ld, bin %ld, ready-render %ld, "
 		  "render %ld, clean %ld), wake %ld, after %ld us; %ld jobs, %ld tiles (%ld from windows, "
 		  "%ld left out), %ld draws, %ld Kpx drawn, %ld copied, %ld left out under copies, "
@@ -2124,12 +2142,12 @@ LOCAL BOOL cg_wants( CONST T_DPRECT *box, UINT fx )
 
 LOCAL void stats_print( UD now )
 {
-	tm_printf((UB *)"v3d compose: in %ld s: %ld parts on the GPU (%ld jobs, %ld Mpx, %ld us), "
+	DLOG(GPU, (UB *)"v3d compose: in %ld s: %ld parts on the GPU (%ld jobs, %ld Mpx, %ld us), "
 		  "%ld on the processor (%ld Mpx, %ld us); fell back %ld, partly %ld%s\n",
 		  ( now - cg.st_t0 ) / 1000, cg.st_gpu, cg.st_jobs, cg.st_gpu_px / 1000000, cg.st_gpu_us,
 		  cg.st_cpu, cg.st_cpu_px / 1000000, cg.st_cpu_us, cg.st_fallback, cg.st_partial,
 		  cg.failed ? ", turned off" : "");
-	tm_printf((UB *)"v3d compose: whole screen: GPU %ld times, %ld us each; processor %ld times, %ld us each\n",
+	DLOG(GPU, (UB *)"v3d compose: whole screen: GPU %ld times, %ld us each; processor %ld times, %ld us each\n",
 		  cg.st_full_gpu_n, ( cg.st_full_gpu_n != 0 ) ? cg.st_full_gpu_us / cg.st_full_gpu_n : 0,
 		  cg.st_full_cpu_n, ( cg.st_full_cpu_n != 0 ) ? cg.st_full_cpu_us / cg.st_full_cpu_n : 0);
 	if ( cg.st_ph_n != 0 ) {
@@ -2204,7 +2222,7 @@ EXPORT ER v3d_compose_init( void )
 	}
 	if ( knl_gpu_ref(&gi) < E_OK || gi.kind != GPU_KIND_V3D || gi.ver != CP_V3D_VER
 	  || gi.rev < CP_V3D_REV_MIN ) {
-		tm_printf((UB *)"v3d compose: the shaders are for V3D %d.%d revision %d or later; "
+		DLOG(GPU, (UB *)"v3d compose: the shaders are for V3D %d.%d revision %d or later; "
 			  "compositing stays on the processor\n", CP_V3D_VER / 10, CP_V3D_VER % 10, CP_V3D_REV_MIN);
 		return E_NOSPT;
 	}
@@ -2215,7 +2233,7 @@ EXPORT ER v3d_compose_init( void )
 	for ( k = 0; k < 2; k++ ) {
 		for ( i = 0; i < cp_unif_len[k]; i++ ) {
 			if ( cp_unif[k][i][0] != CP_U_CONST ) {
-				tm_printf((UB *)"v3d compose: shader %d takes a parameter\n", k);
+				DLOG(GPU, (UB *)"v3d compose: shader %d takes a parameter\n", k);
 				return E_SYS;
 			}
 		}
@@ -2247,7 +2265,7 @@ EXPORT ER v3d_compose_init( void )
 		off = ( off + cp_unif_len[k] * 4 + 63 ) & ~63UL;
 	}
 	if ( off + 4096 > CODE_BYTES ) {
-		tm_printf((UB *)"v3d compose: the code does not fit\n");
+		DLOG(GPU, (UB *)"v3d compose: the code does not fit\n");
 		return E_SYS;
 	}
 
@@ -2294,14 +2312,14 @@ EXPORT ER v3d_compose_init( void )
 	cg.thr_plain = cg.thr_fx = (UD)-1;
 	cg.ready = TRUE;
 	cp_gpu_set(&cg_ops);
-	tm_printf((UB *)"v3d compose: ready: code %ld bytes at GPU %08x, lists %d KB at GPU %08x, "
+	DLOG(GPU, (UB *)"v3d compose: ready: code %ld bytes at GPU %08x, lists %d KB at GPU %08x, "
 		  "tile memory %ld KB, spread %ld KB twice, %s records\n", off, cg.prog[0], CMD_BYTES / 1024,
 		  cg.cmd_gpu, ( cg.ta_bytes + cg.ts_bytes ) / 1024, cg.t_bytes / 1024,
 		  cg.draw_index ? "draw index" : "plain");
 	return E_OK;
 
 nomem:
-	tm_printf((UB *)"v3d compose: no memory to set up (%d); compositing stays on the processor\n", er);
+	DLOG(GPU, (UB *)"v3d compose: no memory to set up (%d); compositing stays on the processor\n", er);
 	return E_NOMEM;
 }
 
@@ -2575,19 +2593,19 @@ LOCAL BOOL ck_compare( CONST char *name, CONST T_DPRECT *box, INT n, INT want, I
 		if ( (INT)( i / CK_W ) < y0 ) y0 = (INT)( i / CK_W );
 		if ( (INT)( i / CK_W ) > y1 ) y1 = (INT)( i / CK_W );
 		if ( shown < 3 ) {
-			tm_printf((UB *)"v3d compose: check %s: at (%d,%d) GPU %08x, processor %08x\n",
+			DLOG(GPU, (UB *)"v3d compose: check %s: at (%d,%d) GPU %08x, processor %08x\n",
 				  name, (INT)( i % CK_W ), (INT)( i / CK_W ), b, a);
 			shown++;
 		}
 	}
 	same = ( r == want && maxd <= 1 );
-	tm_printf((UB *)"v3d compose: check %s, %d windows in %dx%d at (%d,%d): %s; %ld of %ld pixels differ, "
+	DLOG(GPU, (UB *)"v3d compose: check %s, %d windows in %dx%d at (%d,%d): %s; %ld of %ld pixels differ, "
 		  "by %d at most, top bytes %ld; GPU %d window(s) in %ld job(s) %ld us, processor %ld us\n",
 		  name, n, box->right - box->left, box->bottom - box->top, box->left, box->top,
 		  same ? ( ndiff == 0 ? "same" : "same within 1" ) : "DIFFERENT",
 		  ndiff, np, (INT)maxd, ntop, r, jobs, gpu_us, cpu_us);
 	if ( ndiff != 0 ) {
-		tm_printf((UB *)"v3d compose: check %s: they lie within (%d,%d)-(%d,%d); of them %ld were left "
+		DLOG(GPU, (UB *)"v3d compose: check %s: they lie within (%d,%d)-(%d,%d); of them %ld were left "
 			  "as they were before, %ld show the ground\n", name, x0, y0, x1, y1, nold, nground);
 	}
 	ck.nscene++;
@@ -2699,7 +2717,7 @@ LOCAL BOOL ck_one( CONST char *name, INT fs )
 				if ( y > y1 ) y1 = y;
 			}
 		}
-		tm_printf((UB *)"v3d compose: check %s: the colour is in %ld pixels within (%d,%d)-(%d,%d), "
+		DLOG(GPU, (UB *)"v3d compose: check %s: the colour is in %ld pixels within (%d,%d)-(%d,%d), "
 			  "meant for (%d,%d)-(%d,%d)\n", name, n, x0, y0, x1, y1,
 			  r.left, r.top, r.right - 1, r.bottom - 1);
 	}
@@ -2763,12 +2781,12 @@ LOCAL UD ck_threshold( CONST char *what, CONST T_CPWIN *w, INT n )
 		thr = a[0] + ( gpu[0] - cpu[0] ) * ( a[2] - a[0] ) / ( ( cpu[2] - gpu[2] ) + ( gpu[0] - cpu[0] ) );
 	}
 	if ( thr == (UD)-1 ) {
-		tm_printf((UB *)"v3d compose: time %s: 64x64 GPU %ld us / processor %ld us, 256x256 %ld / %ld us, "
+		DLOG(GPU, (UB *)"v3d compose: time %s: 64x64 GPU %ld us / processor %ld us, 256x256 %ld / %ld us, "
 			  "%dx%d %ld / %ld us (%ld / %ld ns a pixel); the processor for every size\n",
 			  what, gpu[0], cpu[0], gpu[1], cpu[1], CK_W, CK_H, gpu[2], cpu[2],
 			  gpu[2] * 1000 / a[2], cpu[2] * 1000 / a[2]);
 	} else {
-		tm_printf((UB *)"v3d compose: time %s: 64x64 GPU %ld us / processor %ld us, 256x256 %ld / %ld us, "
+		DLOG(GPU, (UB *)"v3d compose: time %s: 64x64 GPU %ld us / processor %ld us, 256x256 %ld / %ld us, "
 			  "%dx%d %ld / %ld us (%ld / %ld ns a pixel); the GPU from %ld pixels\n",
 			  what, gpu[0], cpu[0], gpu[1], cpu[1], CK_W, CK_H, gpu[2], cpu[2],
 			  gpu[2] * 1000 / a[2], cpu[2] * 1000 / a[2], thr);
@@ -2865,21 +2883,21 @@ EXPORT BOOL v3d_compose_check( void )
 	char		fn[96];
 
 	if ( !cg.ready ) {
-		tm_printf((UB *)"v3d compose: check skipped: not set up\n");
+		DLOG(GPU, (UB *)"v3d compose: check skipped: not set up\n");
 		return FALSE;
 	}
 	if ( !ck_alloc() ) {
-		tm_printf((UB *)"v3d compose: check skipped: no memory for the scenes\n");
+		DLOG(GPU, (UB *)"v3d compose: check skipped: no memory for the scenes\n");
 		return FALSE;
 	}
 	for ( k = 0; k < (INT)( sizeof(ck_feats) / sizeof(ck_feats[0]) ) && !ok; k++ ) {
 		cg.feat = ck_feats[k];
 		cg.failed = FALSE;
 		feat_name(cg.feat, fn);
-		tm_printf((UB *)"v3d compose: check start, with%s\n", fn);
+		DLOG(GPU, (UB *)"v3d compose: check start, with%s\n", fn);
 		ok = ck_scenes(w) && !cg.failed;
 		if ( !ok ) {
-			tm_printf((UB *)"v3d compose: check with%s: %d of %d scenes the same\n", fn, ck.npass, ck.nscene);
+			DLOG(GPU, (UB *)"v3d compose: check with%s: %d of %d scenes the same\n", fn, ck.npass, ck.nscene);
 		}
 	}
 	if ( ok ) {
@@ -2894,10 +2912,10 @@ EXPORT BOOL v3d_compose_check( void )
 	if ( ok && !cg.failed ) {
 		cg.passed = TRUE;
 		if ( cg.thr_plain == (UD)-1 && cg.thr_fx == (UD)-1 ) {
-			tm_printf((UB *)"v3d compose: check passed (%d/%d) with%s; the processor is quicker at every "
+			DLOG(GPU, (UB *)"v3d compose: check passed (%d/%d) with%s; the processor is quicker at every "
 				  "size, so it keeps compositing\n", ck.npass, ck.nscene, fn);
 		} else {
-			tm_printf((UB *)"v3d compose: check passed (%d/%d) with%s: to the GPU, parts of %ld pixels and "
+			DLOG(GPU, (UB *)"v3d compose: check passed (%d/%d) with%s: to the GPU, parts of %ld pixels and "
 				  "more without a look, %ld with one (0: never); a spread on the %s\n",
 				  ck.npass, ck.nscene, fn,
 				  ( cg.thr_plain == (UD)-1 ) ? (UD)0 : cg.thr_plain,
@@ -2905,7 +2923,7 @@ EXPORT BOOL v3d_compose_check( void )
 				  cg.blur_ok ? "GPU" : "processor");
 		}
 	} else {
-		tm_printf((UB *)"v3d compose: check FAILED (%d/%d scenes the same, even with plain jobs%s); "
+		DLOG(GPU, (UB *)"v3d compose: check FAILED (%d/%d scenes the same, even with plain jobs%s); "
 			  "compositing stays on the processor\n", ck.npass, ck.nscene, cg.failed ? ", a job failed" : "");
 	}
 	return ok;
@@ -2943,7 +2961,7 @@ EXPORT void v3d_compose_start( void )
 	ctsk.stksz = CHECK_STKSZ;
 	tskid = tk_cre_tsk(&ctsk);
 	if ( tskid <= 0 || tk_sta_tsk(tskid, 0) < E_OK ) {
-		tm_printf((UB *)"v3d compose: the check could not start (%d)\n", (INT)tskid);
+		DLOG(GPU, (UB *)"v3d compose: the check could not start (%d)\n", (INT)tskid);
 	}
 }
 
@@ -2982,7 +3000,7 @@ EXPORT BOOL v3d_csd_check( void )
 		bo[i] = knl_gpu_bo_create(PAGE_SIZE, 0, &er);
 	}
 	if ( er < E_OK ) {
-		tm_printf((UB *)"v3d: compute dispatch: no BO for the check (%d)\n", er);
+		DLOG(GPU, (UB *)"v3d: compute dispatch: no BO for the check (%d)\n", er);
 		goto out;
 	}
 	buf = bo_gpu(bo[2]);
@@ -3012,7 +3030,7 @@ EXPORT BOOL v3d_csd_check( void )
 	fence = knl_gpu_submit(&job, bo, 3);
 	er = ( fence > 0 ) ? knl_gpu_wait(fence, 1000 * 1000) : (ER)fence;
 	if ( er < E_OK ) {
-		tm_printf((UB *)"v3d: compute dispatch: the check's job failed (%d)\n", er);
+		DLOG(GPU, (UB *)"v3d: compute dispatch: the check's job failed (%d)\n", er);
 		goto out;
 	}
 	res = (UW *)PA2VA(knl_gpu_bo_page(bo[2], 0));
@@ -3020,13 +3038,13 @@ EXPORT BOOL v3d_csd_check( void )
 	for ( i = 0; i < CSD_WORDS; i++ ) {
 		if ( res[i] != 3 * i + 1 ) {
 			if ( bad < 4 ) {
-				tm_printf((UB *)"v3d: compute dispatch: word %u is %08x, not %08x\n", i, res[i], 3 * i + 1);
+				DLOG(GPU, (UB *)"v3d: compute dispatch: word %u is %08x, not %08x\n", i, res[i], 3 * i + 1);
 			}
 			bad++;
 		}
 	}
 	ok = ( bad == 0 );
-	tm_printf((UB *)"v3d: compute dispatch: %u of %u words right in %lu us; %s\n",
+	DLOG(GPU, (UB *)"v3d: compute dispatch: %u of %u words right in %lu us; %s\n",
 		  CSD_WORDS - bad, CSD_WORDS, ticks_us(ticks() - t0),
 		  ok ? "offered (OpenGL ES 3.1)" : "not offered");
 out:

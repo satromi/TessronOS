@@ -9,7 +9,7 @@
 
 /*
  *	ktest_pan.c
- *	The border between the processes and the kernel (docs/tessronos/
+ *	The border between the processes and the kernel (docs/design/
  *	04-kernel.md 4.6.1, 05-process.md, A-svc.md, 権限の表):
  *	- PAN is on where the processor has it, set on every processor and
  *	  by every exception taken to EL1;

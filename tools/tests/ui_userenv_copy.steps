@@ -1,4 +1,4 @@
-# ユーザ環境設定's pages, their links and their 写し (docs/tessronos 11.6), for tools/ui_run.py as
+# ユーザ環境設定's pages, their links and their 写し (docs/design 11.6), for tools/ui_run.py as
 # ui_sysenv_page.steps. Opened with the data of a page, the window shows that sheet; run again with
 # another, the same window turns to it. 写しを作る of 〈表示属性〉 makes a copy of the sheet's look's
 # lines; opened, it shows them and asks, and 設定 sets them. The window is at 180,90, its menu

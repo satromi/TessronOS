@@ -184,7 +184,7 @@ static BOOL h_ask_name( T_DDED *e, CONST char *prompt, CONST UB *start, UB *out,
 }
 
 static BOOL h_fields_form( T_DDED *e, CONST char *title, INT n, CONST char *CONST *labels,
-			   CONST char *CONST *hints, UB (*vals)[DE_FIELD_MAX] )
+			   CONST char *CONST *hints, UB **vals )
 {
 	(void)e; (void)title; (void)n; (void)labels; (void)hints; (void)vals;
 	return FALSE;

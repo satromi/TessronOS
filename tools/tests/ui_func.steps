@@ -1,0 +1,403 @@
+# 〈機能〉 (docs/design/10-display.md 10.11.4, 11-desktop.md 11.34.4), for tools/ui_run.py:
+# the example 文字種の変換 chosen on a document of 基本文章編集 running as a process. With
+# nothing selected 全角英数を半角に is grey (the desktop's line for it starts with *). Its first
+# paragraph is then selected from its second letter to its end; 〈機能〉 -> 全角英数を半角に starts
+# fnconv with a T_DTFUNC, which takes the call, asks for the paragraph replaced through the
+# queue of requests and ends the call: the selected letters are half-width (the content says
+# so), the first letter is not, and the other paragraph is as it was. 編集 -> 取消 takes the
+# change back (Ctrl+Z is トレーから移動 there). 文字数を数える tells the characters in a
+# panel over the window. A figure of 基本図形編集 has 文字数を数える alone. A sheet of 基本表計算
+# takes requests too (10.11.3), so 全角英数を半角に is not grey there once a cell is selected:
+# it makes the cell's letters half-width, and 文字数を数える works. システム環境設定 shows no
+# content, so its menu has no 〈機能〉; its バージョン's 詳細情報 of 文字種の変換 says 機能：.
+# The work of a change this small ends within 0.5 s, so no panel of how far it has come shows.
+#
+# The menu comes up where the pointer is pressed, the item chosen last on the pointer's row
+# (its top kept on the screen): pressed at 300,200 over the document the first time, its
+# 機能 is at 310,400 and the submenu right of it, its items 20 apart from y 400.
+# 基本文章編集 opens at 100,100 to 700,500, its first line at y 141, a letter 14 wide from 111.
+# 基本表計算 opens at 100,100 (the grid's A1 at 200,163) with its panel above.
+# Keys: Enter 28, Esc 29.
+waitwin 原紙箱
+click 1000 48
+wait 300
+mkbig doc 1
+xml <tad version="1.0" encoding="UTF-8"><document>
+xml <p>ＡＢＣ１２３ｘｙｚ</p>
+xml <p>ＦＵＬＬ</p>
+xml </document></tad>
+xmlbig
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 2
+wait 800
+# nothing selected: grey
+click 400 300
+wait 200
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 *全角英数を半角に
+expectsince desktop: func item 1 文字数を数える
+expectsince desktop: func item 3 機能の設定...
+move 310 400
+wait 300
+move 420 400
+wait 600
+shot fn_menu_grey
+key 29
+wait 300
+key 29
+wait 300
+# the first paragraph from after its first letter (Ａ) to its end
+logmark
+drag 126 141 260 141
+expectsince document: drew
+wait 300
+shot fn_selected
+# 〈機能〉 -> 全角英数を半角に
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 全角英数を半角に
+wait 400
+move 310 400
+wait 300
+move 420 400
+wait 600
+shot fn_menu
+click 420 400
+expectsincein 20 fnconv: call 1 zen2han taken (0)
+expectsincein 20 fnconv: zen2han: 8 changed (0)
+expectsincein 20 fnconv: call 1 ended (0)
+expectsince document: request 3 of
+wait 800
+shot fn_half
+# 編集 -> 取消: the menu comes up with 機能, chosen last, under the pointer (its top kept on
+# the screen): 編集 at 310,91, its 取消 the third row of its submenu
+logmark
+click 300 200 1
+expectsince document: menu
+wait 400
+move 310 91
+wait 300
+move 420 91
+wait 400
+move 420 131
+wait 300
+shot fn_menu_undo
+click 420 131
+expectsince document: undone
+wait 800
+shot fn_undone
+# 文字数を数える: 13 letters, told in a panel over the window. 編集, chosen last, comes
+# under the pointer: 機能 at 310,320
+logmark
+click 300 200 1
+expectsince document: menu
+wait 400
+move 310 320
+wait 300
+move 420 320
+wait 300
+move 420 340
+wait 300
+shot fn_menu_count
+click 420 340
+expectsincein 20 fnconv: count: 13
+wait 1000
+shot fn_count_doc
+key 28
+expectsincein 20 fnconv: call 2 ended (0)
+wait 300
+key 08 01
+expect document: closed
+# a figure of 基本図形編集: 文字数を数える alone (全角英数を半角に is not for figures)
+mkbig fig 3 4
+logmark
+pfig big
+expectsincein 60 figure: opened 画用紙
+wait 500
+key 04 01
+wait 300
+logmark
+click 300 400 1
+expectsince figure: menu
+expectsince desktop: func item 0 文字数を数える
+expectsince desktop: func menu 3
+wait 600
+shot fn_menu_fig
+key 29
+wait 300
+key 29
+wait 300
+key 08 01
+expect figure: closed
+# a sheet: 全角英数を半角に not grey with a cell selected; 文字数を数える there
+mkbig calc 1 1
+xml <tad version="1.0" filename="機能の表" encoding="UTF-8">
+xml <document>
+xml <p>
+xml <calcPos cell="A1"/>ＡＢＣ１</p>
+xml </document>
+xml </tad>
+xmlbig
+logmark
+open big
+waitwin 基本表計算 60
+expectsince calc: ready
+wait 1500
+# the menu pressed on A1 (which selects it): 機能 at 210,363, its items from 320,363; the
+# next time 機能 comes on the pointer's row, kept on the screen at 210,211
+logmark
+click 200 163 1
+expectsince desktop: func item 0 全角英数を半角に
+expectsince desktop: func item 1 文字数を数える
+wait 400
+move 210 363
+wait 300
+move 320 363
+wait 600
+shot fn_menu_calc
+click 320 363
+expectsincein 20 fnconv: call 1 zen2han taken (0)
+expectsincein 20 calc: set A1 shows ABC1
+expectsincein 20 fnconv: zen2han: 4 changed (0)
+expectsincein 20 fnconv: call 1 ended (0)
+wait 800
+shot fn_half_calc
+logmark
+click 200 163 1
+expectsince desktop: func item 1 文字数を数える
+wait 400
+move 210 211
+wait 300
+move 320 211
+wait 300
+move 320 231
+wait 300
+shot fn_menu_count_calc
+click 320 231
+expectsincein 20 fnconv: count: 4
+wait 1000
+shot fn_count
+key 28
+expectsincein 20 fnconv: call 2 ended (0)
+# What a call works on is what is selected (func-target): T a text holding ＡＢ (big1), D a
+# text whose paragraph is Ｘ, a link to T 150 wide and Ｙ (big), opened with 基本文章編集. Ｘ
+# stands at 111 to 125, the link at 125 to 275, Ｙ at 275 to 289 of the line at y 141.
+# Nothing selected: 文字数を数える counts the whole, Ｘ, Ｙ and the six letters of T's name
+# (基本文章編集), 8. Ｘ to Ｙ selected (the link among them): the letters, counted 8 and made
+# half-width, the link left as it was (saved, the record has X<link). The link alone picked
+# by a click on it: T, which no window shows; 全角英数を半角に is not grey (T is written
+# through the key the desktop gives, not through D's queue) and asks first, 「1個の実身を
+# 変更します」: 取消 (Esc) does nothing, 実行 (Enter) changes T's record 0 (<p>AB</p>).
+# 文字数を数える of it lists T in panel 2. 基本文章編集 is the same process as above, whose menu
+# comes up with 機能, chosen last, on the pointer's row, kept on the screen at 310,211, its items
+# from 420,211.
+mkbig doc 1
+xml <tad version="1.0" encoding="UTF-8"><document>
+xml <p>ＡＢ</p>
+xml </document></tad>
+xmlbig
+mkbig doc 1
+xml <tad version="1.0" encoding="UTF-8"><document>
+xml <p>Ｘ<link id="eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee_0.xtad" vobjid="01a10000-0000-7000-8000-0000000000f1" width="150" heightpx="19" chsz="14"/>Ｙ</p>
+xml </document></tad>
+xmlbig
+logmark
+pdoc big
+expectsincein 60 document: opened 基本文章編集 paragraphs 1
+wait 800
+click 400 300
+wait 200
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 *全角英数を半角に
+wait 400
+shot fn_menu_whole
+move 310 211
+wait 300
+move 420 211
+wait 300
+move 420 231
+wait 300
+click 420 231
+expectsincein 20 on whole, 0 objects
+expectsincein 20 fnconv: count: 8
+wait 800
+shot fn_count_whole
+key 28
+expectsincein 20 ended (0)
+wait 300
+logmark
+drag 111 141 289 141
+expectsince document: drew
+wait 300
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 全角英数を半角に
+wait 400
+move 310 211
+wait 300
+move 420 211
+wait 300
+move 420 231
+wait 300
+click 420 231
+expectsincein 20 on range, 0 objects
+expectsincein 20 fnconv: count: 8
+wait 800
+key 28
+expectsincein 20 ended (0)
+wait 300
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 全角英数を半角に
+wait 400
+move 310 211
+wait 300
+move 420 211
+wait 600
+click 420 211
+expectsincein 20 on range, 0 objects
+expectsincein 20 fnconv: zen2han: 2 changed (0)
+expectsincein 20 ended (0)
+expectsince document: request 3 of
+wait 800
+shot fn_half_link
+# the link alone
+logmark
+click 200 141
+wait 400
+shot fn_link_picked
+logmark
+click 300 200 1
+expectsince document: menu
+expectsince desktop: func item 0 全角英数を半角に
+expectsince desktop: func item 1 文字数を数える
+wait 400
+move 310 211
+wait 300
+move 420 211
+wait 600
+shot fn_menu_link
+click 420 211
+expectsincein 20 desktop: func ask 1
+wait 600
+shot fn_ask
+key 29
+expectsincein 20 desktop: func asked no
+wait 500
+absent desktop: func asked yes
+logmark
+click 300 200 1
+expectsince document: menu
+wait 400
+move 310 211
+wait 300
+move 420 211
+wait 600
+click 420 211
+expectsincein 20 desktop: func ask 1
+wait 400
+key 28
+expectsincein 20 desktop: func asked yes
+expectsincein 20 desktop: func objects 1 of call
+expectsince (1 unseen)
+expectsincein 20 desktop: func keys 1 to
+expectsincein 20 on objects, 1 objects
+expectsincein 20 fnconv: zen2han: 2 changed (0)
+expectsincein 20 ended (0)
+logmark
+sum show big1
+expectsince <p>AB</p>
+logmark
+click 300 200 1
+expectsince document: menu
+wait 400
+move 310 211
+wait 300
+move 420 211
+wait 300
+move 420 231
+wait 300
+click 420 231
+expectsincein 20 on objects, 1 objects
+expectsincein 20 fnconv: count 基本文章編集: 2
+expectsincein 20 fnconv: count: 2
+wait 1000
+shot fn_count_objs
+key 28
+expectsincein 20 ended (0)
+wait 300
+logmark
+key 16 01
+expectsince document: saved
+sum show big
+expectsince X<link
+key 08 01
+expect document: closed
+# 仮身一覧 with a link to D (made before it): the link selected (Ctrl+A) is D, a text, so the
+# menu of the figure has 全角英数を半角に and 文字数を数える for it. Its link is drawn from 148
+# down at x 200.
+mkbig fig 1 0
+xml <tad version="1.0" encoding="UTF-8"><figure>
+xml <link id="eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee_0.xtad" vobjid="01a10000-0000-7000-8000-0000000000f2"
+xml vobjleft="20" vobjtop="20" vobjright="180" vobjbottom="45" height="25" chsz="14" frcol="#000000"
+xml chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true"/>
+xml </figure></tad>
+xmlbig
+apps big virtual-object-list
+logmark
+pcab big
+expectsincein 60 cabinet: opened 画用紙 shapes 1 links 1
+wait 800
+key 04 01
+wait 300
+logmark
+click 200 158 1
+expectsince desktop: func item 0 全角英数を半角に
+expectsince desktop: func item 1 文字数を数える
+wait 600
+shot fn_menu_cab
+key 29
+wait 300
+key 29
+wait 300
+key 08 01
+expect cabinet: closed
+# システム環境設定 shows no content: its menu has no 〈機能〉. Its sheet バージョン lists the
+# programs, and 詳細情報 of 文字種の変換 has a line 機能： (panel 27 or 28)
+logmark
+open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
+expectsince sysenv: ready
+wait 800
+win システム環境設定
+logmark
+click 400 300 1
+expectsince desktop: func menu 0
+wait 400
+shot fn_menu_sysenv
+key 29
+wait 300
+key 29
+wait 300
+click 345 125
+wait 1500
+# the list's foot: 文字種の変換 at 240,468; 詳細情報 at 697,553
+move 450 420
+wheel -40
+wait 500
+shot fs_version
+click 240 468
+wait 300
+click 697 553
+wait 1000
+shot fs_detail
+key 28
+wait 300
+absent !OACV!

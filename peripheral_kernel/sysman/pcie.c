@@ -34,6 +34,7 @@
 #include <ts/pcie.h>
 #include "sysdepend.h"
 #include "cpu_msi.h"
+#include <ts/dlog.h>
 
 #if defined(PCIE_ECAM_PA) || defined(PCIE_CFG_BOARD)
 
@@ -61,16 +62,22 @@ LOCAL UB	bus_next = 0;		/* the next bus number to give a bridge */
  * numbering. The number a function gets here has the segment above the
  * eight bits of its bus, so that everything that takes a bus number goes
  * on working; segment 0 is the machine's own, reached as it always was.
+ * The bus number is 16 bits (T_PCIDEV.bus), so there are segments 1 to
+ * PCI_SEG_LAST. The table of them doubles when it is full, the one before
+ * left in place, so that domain_of reads it without a lock.
  */
-#define PCI_MAX_DOMAIN	4
-LOCAL T_PCIDOMAIN	*pci_domain[PCI_MAX_DOMAIN];
-LOCAL INT		pci_ndomain = 0;
+#define PCI_SEG_LAST	( 0xffffU >> 8 )
+LOCAL T_PCIDOMAIN	**volatile pci_domain = NULL;
+LOCAL volatile INT	pci_ndomain = 0;
+LOCAL INT		pci_domain_cap = 0;
 
 LOCAL T_PCIDOMAIN *domain_of( UINT bus )
 {
-	UINT	k = PCI_BUS_SEG(bus);
+	UINT		k = PCI_BUS_SEG(bus);
+	INT		n = pci_ndomain;
+	T_PCIDOMAIN	**t = pci_domain;
 
-	return ( k >= 1 && k <= (UINT)pci_ndomain ) ? pci_domain[k - 1] : NULL;
+	return ( k >= 1 && k <= (UINT)n && t != NULL ) ? t[k - 1] : NULL;
 }
 #endif
 
@@ -481,7 +488,7 @@ LOCAL void upstream( CONST T_PCIDEV *dev )
 			if ( want != cmd ) {
 				ts_pcie_cfg_write(b->bus, b->dev, b->fn, PCI_COMMAND, want, 2);
 			}
-			tm_printf((UB *)"pcie: bridge %02x:%02x.%x above %02x:%02x.%x: command %04x%s%04x\n",
+			DLOG(SYS, (UB *)"pcie: bridge %02x:%02x.%x above %02x:%02x.%x: command %04x%s%04x\n",
 				  b->bus, b->dev, b->fn, dev->bus, dev->dev, dev->fn, (UINT)cmd,
 				  ( want != cmd ) ? " -> " : ", kept as ",
 				  (UINT)ts_pcie_cfg_read(b->bus, b->dev, b->fn, PCI_COMMAND, 2));
@@ -937,7 +944,7 @@ LOCAL void br_open( CONST T_PCIDEV *b, UD base, UD limit )
 		return;
 	}
 	if ( ( ts_pcie_cfg_read(b->bus, b->dev, b->fn, BR_PREF_BASE, 2) & 0xf ) != 1 ) {
-		tm_printf((UB *)"pcie: bridge %x:%02x.%x has no 64 bit window for %lx\n", b->bus, b->dev, b->fn, base);
+		DLOG(SYS, (UB *)"pcie: bridge %x:%02x.%x has no 64 bit window for %lx\n", b->bus, b->dev, b->fn, base);
 	}
 	ts_pcie_cfg_write(b->bus, b->dev, b->fn, BR_PREF_BASE_HI, (UW)( base >> 32 ), 4);
 	ts_pcie_cfg_write(b->bus, b->dev, b->fn, BR_PREF_LIMIT_HI, (UW)( limit >> 32 ), 4);
@@ -976,7 +983,7 @@ LOCAL void seg_walk( CONST T_PCIDOMAIN *g, UINT seg, UINT bus, UINT *p_next )
 				pci_ndev++;		/* d is not used past here: the walk below may move the table */
 				br_close(full, dev, fn);
 				if ( *p_next > g->bus_last ) {
-					tm_printf((UB *)"pcie: no bus number left for the bridge %x:%02x.%x\n", full, dev, fn);
+					DLOG(SYS, (UB *)"pcie: no bus number left for the bridge %x:%02x.%x\n", full, dev, fn);
 				} else {
 					sub = (*p_next)++;
 					ts_pcie_cfg_write(full, dev, fn, PCI_PRIMARY_BUS, bus, 1);
@@ -1055,7 +1062,7 @@ LOCAL void seg_place( UINT full, UD *p_next, UD end )
 		off = PCI_BAR0 + (UINT)bb * 4;
 		a = ( *p_next + best - 1 ) & ~( best - 1 );
 		if ( a + best > end || ( d->bar_is_64[bb] == 0 && ( ( a + best - 1 ) >> 32 ) != 0 ) ) {
-			tm_printf((UB *)"pcie: %x:%02x.%x window %d of %ld KB has no room\n",
+			DLOG(SYS, (UB *)"pcie: %x:%02x.%x window %d of %ld KB has no room\n",
 				  d->bus, d->dev, d->fn, bb, (D)( best >> 10 ));
 			d->bar_size[bb] = 0;
 			continue;
@@ -1093,10 +1100,24 @@ EXPORT INT knl_pcie_domain_add( T_PCIDOMAIN *g )
 	UINT		seg, top, next, sec;
 	UD		need, base, f;
 
-	if ( pci_ndomain >= PCI_MAX_DOMAIN ) {
-		return E_LIMIT;
+	if ( pci_ndomain >= (INT)PCI_SEG_LAST ) {
+		return E_LIMIT;			/* no number left for a segment */
 	}
-	pci_domain[pci_ndomain++] = g;
+	if ( pci_ndomain >= pci_domain_cap ) {
+		INT		cap = ( pci_domain_cap > 0 ) ? pci_domain_cap * 2 : 4;
+		T_PCIDOMAIN	**t = (T_PCIDOMAIN **)Kcalloc((SZ)cap, sizeof(T_PCIDOMAIN *));
+
+		if ( t == NULL ) {
+			return E_NOMEM;
+		}
+		for ( i = 0; i < pci_ndomain; i++ ) t[i] = pci_domain[i];
+		__sync_synchronize();
+		pci_domain = t;
+		pci_domain_cap = cap;
+	}
+	pci_domain[pci_ndomain] = g;
+	__sync_synchronize();		/* the segment before the count that shows it */
+	pci_ndomain++;
 	seg = (UINT)pci_ndomain;
 	top = PCI_BUS_IN(seg, g->bus_first);
 	next = g->bus_first + 1;
@@ -1114,7 +1135,7 @@ EXPORT INT knl_pcie_domain_add( T_PCIDOMAIN *g )
 			if ( f + need <= g->range_end[k] ) break;
 		}
 		if ( k >= g->nrange ) {
-			tm_printf((UB *)"pcie: no range of the segment has %ld KB for what is behind %x:%02x.%x\n",
+			DLOG(SYS, (UB *)"pcie: no range of the segment has %ld KB for what is behind %x:%02x.%x\n",
 				  (D)( need >> 10 ), b.bus, b.dev, b.fn);
 			continue;
 		}
@@ -1131,7 +1152,7 @@ EXPORT INT knl_pcie_domain_add( T_PCIDOMAIN *g )
 	for ( i = first; i < pci_ndev; i++ ) {
 		T_PCIDEV	*d = &pci_dev[i];
 
-		tm_printf((UB *)"TessronOS: pci %x:%d.%d %04x:%04x class %02x.%02x.%02x, first window %lx\n",
+		DLOG(SYS, (UB *)"TessronOS: pci %x:%d.%d %04x:%04x class %02x.%02x.%02x, first window %lx\n",
 			  d->bus, d->dev, d->fn, d->vendor, d->device,
 			  d->class_code, d->subclass, d->prog_if, d->bar[0]);
 	}
@@ -1193,7 +1214,7 @@ EXPORT void knl_pcie_fake_amd( void )
 		else if ( ( c >> 8 ) == 0x0600 ) id = 0x1480;	/* the host bridge */
 		else if ( ( c >> 8 ) == 0x0300 ) id = 0;	/* the screen keeps its identity: GOP */
 		if ( id != 0 ) {
-			tm_printf((UB *)"pcifake: %02x:%02x.%x %04x:%04x is 1022:%04x from here\n", d->bus, d->dev, d->fn,
+			DLOG(SYS, (UB *)"pcifake: %02x:%02x.%x %04x:%04x is 1022:%04x from here\n", d->bus, d->dev, d->fn,
 				  d->vendor, d->device, id);
 			d->vendor = 0x1022;
 			d->device = id;
@@ -1374,7 +1395,7 @@ LOCAL void msi_early( UINT intno )
 	UW	apic = knl_msi_apic(intno);
 	UINT	s;
 
-	tm_printf((UB *)"pcie: interrupt %d raised before its handler is defined, on the APIC ID %d (msiearly)\n",
+	DLOG(SYS, (UB *)"pcie: interrupt %d raised before its handler is defined, on the APIC ID %d (msiearly)\n",
 		  intno, apic);
 	s = disint();			/* the two halves of the command register written together */
 	knl_apic_send(apic, intno, APIC_DM_FIXED);
@@ -1425,11 +1446,11 @@ EXPORT INT ts_pcie_irq_alloc( CONST T_PCIDEV *dev, UINT *p_intno, BOOL line )
 	}
 	irq_note(dev, kind, intno);
 	if ( kind == PCI_IRQ_MSIX ) {
-		tm_printf((UB *)"pcie: %02x:%02x.%d %04x:%04x: interrupt by MSI-X (%d)\n",
+		DLOG(SYS, (UB *)"pcie: %02x:%02x.%d %04x:%04x: interrupt by MSI-X (%d)\n",
 			  dev->bus, dev->dev, dev->fn, dev->vendor, dev->device, intno);
 	} else {
 		/* why the earlier ones were not had: E_NOSPT the function has no such capability */
-		tm_printf((UB *)"pcie: %02x:%02x.%d %04x:%04x: interrupt by %s (%d); MSI-X %d, MSI %d%s%s\n",
+		DLOG(SYS, (UB *)"pcie: %02x:%02x.%d %04x:%04x: interrupt by %s (%d); MSI-X %d, MSI %d%s%s\n",
 			  dev->bus, dev->dev, dev->fn, dev->vendor, dev->device, ts_pcie_irq_name(kind), intno,
 			  (INT)ex, ( kind == PCI_IRQ_MSI ) ? E_OK : (INT)em, ( how[0] != '\0' ) ? ", line: " : "", how);
 	}
@@ -1471,12 +1492,12 @@ EXPORT INT knl_pcie_scan( UD mmio_base, UD mmio_size )
 	for ( i = 0; i < pci_ndev; i++ ) {
 		T_PCIDEV	*d = &pci_dev[i];
 
-		tm_printf((UB *)"TessronOS: pci %d:%d.%d %04x:%04x class %02x.%02x.%02x\n",
+		DLOG(SYS, (UB *)"TessronOS: pci %d:%d.%d %04x:%04x class %02x.%02x.%02x\n",
 			  d->bus, d->dev, d->fn, d->vendor, d->device,
 			  d->class_code, d->subclass, d->prog_if);
 	}
 	if ( pci_left > 0 ) {
-		tm_printf((UB *)"TessronOS: pci: no memory for %d more functions: they are left out\n", pci_left);
+		DLOG(SYS, (UB *)"TessronOS: pci: no memory for %d more functions: they are left out\n", pci_left);
 	}
 
 	return pci_ndev;

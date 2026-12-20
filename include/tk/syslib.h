@@ -89,43 +89,6 @@ IMPORT void WaitNsec( UW nsec );	/* nano second wait */
 
 /* ------------------------------------------------------------------------ */
 /*
- * Fast Lock
- */
-typedef struct {
-	INT		cnt;
-	ID		id;
-	CONST UB	*name;
-} FastLock;
-
-IMPORT ER CreateLock( FastLock *lock, CONST UB *name );
-IMPORT void DeleteLock( FastLock *lock );
-IMPORT void Lock( FastLock *lock );
-IMPORT void Unlock( FastLock *lock );
-
-
-/* ------------------------------------------------------------------------ */
-/*
- * Multi Lock
- *	Can use the maximum of 16 or 32 independent locks with a single FastMLock.
- *	Divided by the lock number (no). Can specify 0-15 or 0-31 for 'no.'
- *	(Slightly less efficient than FastLock)
- */
-typedef struct {
-	UINT		flg;
-	INT		wai;
-	ID		id;
-	CONST UB	*name;
-} FastMLock;
-
-IMPORT ER CreateMLock( FastMLock *lock, CONST UB *name );
-IMPORT ER DeleteMLock( FastMLock *lock );
-IMPORT ER MLockTmo( FastMLock *lock, INT no, TMO tmout );
-IMPORT ER MLock( FastMLock *lock, INT no );
-IMPORT ER MUnlock( FastMLock *lock, INT no );
-
-
-/* ------------------------------------------------------------------------ */
-/*
  * Memory allocation
  */
 #if TK_SUPPORT_MEMLIB

@@ -1,20 +1,23 @@
-# 大きな表 (docs/private/fixed-buffer-audit.md 10), for tools/ui_run.py:
+# 大きな表, for tools/ui_run.py:
 # a sheet of 100000 rows and 10 columns (a million cells, the last column
 # of each row a formula of the first two), made as a copy of the 基本表計算
 # template (mkbig) and opened; a SUM of the whole first column typed in K1
 # and its value checked, a cell of the first column changed so that the
 # SUM and the row's formula are worked out again, the sheet saved
 # (Ctrl+S), closed, opened again and found the same as it was saved.
-# The times are printed ("time ..." and "under ...").
+# The times are printed ("time ..." and "under ..."). The window opens
+# before the sheet is read (design 11.13): the time of opening is until
+# the program says it is ready. While the SUM is worked out (by a task of
+# its own, design 11.13), the wheel scrolls the window.
 # The template's window is at 100,100, its first cell at 200,163.
 # Keys: → 4F, ← 50, ↑ 52, Enter 28, S 16, E 08 with Ctrl (01).
 mkbig calc 100000 10
 mark
 open big
 waitwin 基本表計算 1200
+expectin 180 calc: ready 基本表計算 cells 1000000
 sync 600
 under open 60000
-expect calc: ready 基本表計算 cells 1000000
 shot big_calc_open
 click 200 163
 key 4F
@@ -31,7 +34,11 @@ sync 600
 hostmark
 text =SUM(A1:A100000)
 key 28
+move 400 400
+wheel -3
 expectin 600 calc: set K1 shows 49999500000
+expect calc: scrolled while working out
+wheel 3
 hosttime sum 60000
 shot big_calc_sum
 key 52
@@ -61,8 +68,10 @@ keep saved
 key 08 01
 sync 600
 mark
+logmark
 open big
 waitwin 基本表計算 1200
+expectsincein 180 calc: ready 基本表計算 cells 1000001
 sync 600
 under reopen 60000
 shot big_calc_reopen

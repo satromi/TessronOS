@@ -10,7 +10,7 @@
 /*
  *	df_main.c
  *	ディスク修復: a native volume checked, and repaired, an accessory
- *	running as a process (ts/tsfsck.h, docs/tessronos/11-desktop.md
+ *	running as a process (ts/tsfsck.h, docs/design/11-desktop.md
  *	11.25)
  *
  *	The window is a panel of the data box (SYSDEF_BOX_DISKFIX). The
@@ -60,6 +60,8 @@
 #include "../dtask.h"
 #include <ts/tsfsck.h>
 #include <ts/uiprn.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define FX_W		600		/* the window's panel */
 #define FX_H		476
@@ -147,7 +149,7 @@ static void note( CONST char *s )
 	char	b[240];
 
 	snprintf(b, sizeof(b), "dfix: %s\n", s);
-	tm_putstring((CONST UB *)b);
+	DLOG(APP, (CONST UB *)b);
 }
 
 /* ---------------------------------------------------------------- words */
@@ -223,6 +225,7 @@ static CONST char *kind_name( INT k )
 	case TSFSCK_K_HIDDEN:	return "隠れ屑実身";
 	case TSFSCK_K_RELINK:	return "仮身表の作り直し";
 	case TSFSCK_K_XREF:	return "ほかのボリュームからの参照";
+	case TSFSCK_K_FIELD:	return "実身ブロックの欄";
 	default:		return "";
 	}
 }
@@ -332,7 +335,11 @@ static INT ev_text( CONST T_TSFSCKEV *e, char *b, INT max )
 			return put(b, n, max, "個を解放しました");
 		case TSFSCK_K_SUPER:
 			return put(b, n, max, ( e->b == 1 ) ? "ボリュームの異常の記録を消しました"
+					     : ( e->b == 3 ) ? "スーパーブロックの予約の欄を0にしました"
 							   : "スーパーブロックの写しを書き直しました");
+		case TSFSCK_K_FIELD:
+			return put(b, n, max, ( e->b == TSFSCK_H_TIME ) ? "実身ブロックの日時を範囲に収めました"
+							   : "実身ブロックの予約の欄を0にしました");
 		case TSFSCK_K_GROUP:	return put(b, n, max, "割当て群のヘッダを書き直しました");
 		case TSFSCK_K_FREECNT:	return put(b, n, max, "空きブロック数を数え直しました");
 		case TSFSCK_K_XREF:
@@ -350,6 +357,11 @@ static INT ev_text( CONST T_TSFSCKEV *e, char *b, INT max )
 			return put(b, n, max, ")");
 		}
 		if ( e->b == 2 ) return put(b, n, max, "スーパーブロックが指す実身がボリュームにありません");
+		if ( e->b == 3 ) {
+			n = put(b, n, max, "スーパーブロックの予約の欄のうち");
+			n = put_num(b, n, max, e->a);
+			return put(b, n, max, "個が0ではありません");
+		}
 		n = put(b, n, max, "スーパーブロックの写しが壊れています(");
 		n = put_blk(b, n, max, e->blk);
 		return put(b, n, max, ")");
@@ -422,6 +434,12 @@ static INT ev_text( CONST T_TSFSCKEV *e, char *b, INT max )
 		return put(b, n, max, ")");
 	case TSFSCK_K_RELINK:
 		return put(b, n, max, "の仮身表の作り直しが残っています");
+	case TSFSCK_K_FIELD:
+		switch ( e->b ) {
+		case TSFSCK_H_TIME:	return put(b, n, max, "の日時が範囲の外です");
+		case TSFSCK_H_ZERO:	return put(b, n, max, "の実身ブロックの予約の欄が0ではありません");
+		default:		return put(b, n, max, "はこのバージョンのOSが知らない機能を使っています");
+		}
 	case TSFSCK_K_XREF:
 		switch ( e->b ) {
 		case TSFSCK_X_TARGET:

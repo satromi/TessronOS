@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# tools/x64/wifi/fw.sh — the firmware of the Wi-Fi cards the x64 kernel drives (docs/tessronos/
+# tools/x64/wifi/fw.sh — the firmware of the Wi-Fi cards the x64 kernel drives (docs/design/
 # 09-network.md 9.6, 9.6.9): Intel's microcode for the Dual Band Wireless-AC 8265 (8086:24FD), the
 # version OpenBSD's iwm(4) asks for (iwlwifi-8265-36.ucode, API 36), for the Wi-Fi 6 AX200
 # (8086:2723, the Surface Go 2's), the version OpenBSD's iwx(4) asks for (iwlwifi-cc-a0-77.ucode,

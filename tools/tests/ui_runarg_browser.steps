@@ -1,0 +1,18 @@
+# runarg (dtuitest.c): the browser started by the desktop with a start-up argument of text, its
+# first line the address and the lines after it the browser's own, as a test on a board starts it
+# over testagent (docs/design 12.4). For tools/ui_run.py with the kernel of make
+# TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 BROWSER=1 BROWSER_BLINK=1 and the test disk of a KTEST=1
+# build with the same BROWSER and BROWSER_BLINK. The browser of a KTEST=1 build puts its lines on
+# the console (BRLOG=1 by default, docs/design 14.1.1); an ordinary build's puts none.
+ready
+logmark
+runarg 01a0d8c4-5b20-7a10-9b31-6c2e8f4d1a57 about:blank\ngpuproc=on
+want ok started
+# gpuproc=on reached it: it starts its GPU process (without GL=1 the process has no GPU to give)
+expectsincein 90 browser: the GPU process
+expectsincein 90 browser: loaded about:blank
+waitwin about:blank 30
+shot runarg_browser
+# no second runarg: the browser's window shows its page, not its program object, so a second
+# one is not "ok shown" but another browser started
+absent !OACV!

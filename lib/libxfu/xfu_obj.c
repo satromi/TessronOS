@@ -508,7 +508,8 @@ EXPORT void xfu_undo( XFU *x )
 /* ---------------------------------------------------------------- programs */
 
 LOCAL CONST char * CONST app_id[XFU_NAPP] = {
-	"basic-text-editor", "basic-figure-editor", "virtual-object-list", "archive-manager"
+	"basic-text-editor", "basic-figure-editor", "virtual-object-list", "archive-manager",
+	"tessronos-codeedit"
 };
 
 EXPORT CONST char *xfu_app_id( INT app )

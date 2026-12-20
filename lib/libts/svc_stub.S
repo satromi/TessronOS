@@ -46,6 +46,7 @@
 	SVCSTUB	ts_ext_prc,	TSN_TS_EXT_PRC
 	SVCSTUB	ts_get_pid,	TSN_TS_GET_PID
 	SVCSTUB	ts_get_mono,	TSN_TS_GET_MONO
+	SVCSTUB	ts_get_real,	TSN_TS_GET_REAL
 	SVCSTUB	ts_ref_cpu,	TSN_TS_REF_CPU
 	SVCSTUB	ts_def_flt,	TSN_TS_DEF_FLT
 	SVCSTUB	ts_flt_ret,	TSN_TS_FLT_RET
@@ -174,6 +175,13 @@
 	SVCSTUB	ob_chk_boot_result,	TSN_OB_CHK_BOOT
 	SVCSTUB	ob_cnv_vol,	TSN_OB_CNV_VOL
 	SVCSTUB	ob_cnv_boot_result,	TSN_OB_CNV_BOOT
+	SVCSTUB	ob_seal,	TSN_OB_SEAL
+	SVCSTUB	ob_unseal,	TSN_OB_UNSEAL
+	SVCSTUB	ob_seal_reset,	TSN_OB_SEAL_RESET
+	SVCSTUB	ts_xf_refresh,	TSN_OB_XF_REFRESH
+	SVCSTUB	ts_xf_create,	TSN_OB_XF_CREATE
+	SVCSTUB	ob_fnd_usr,	TSN_OB_FND_USR
+	SVCSTUB	ob_put_usr,	TSN_OB_PUT_USR
 	SVCSTUB	ob_chk_label,	TSN_OB_CHK_LABEL
 	SVCSTUB	ob_wip_vol,	TSN_OB_WIP_VOL
 	SVCSTUB	ob_get_atv,	TSN_OB_GET_ATV
@@ -183,6 +191,10 @@
 	SVCSTUB	ob_fnd_nam,	TSN_OB_FND_NAM
 	SVCSTUB	ob_fnd_lnk,	TSN_OB_FND_LNK
 	SVCSTUB	ob_lst_lnk,	TSN_OB_LST_LNK
+	SVCSTUB	ob_sch_lnk,	TSN_OB_SCH_LNK
+	SVCSTUB	ob_syn_etc,	TSN_OB_SYN_ETC
+	SVCSTUB	ob_ref_tim,	TSN_OB_REF_TIM
+	SVCSTUB	ob_set_tim,	TSN_OB_SET_TIM
 	SVCSTUB	ob_get_crd,	TSN_OB_GET_CRD
 	SVCSTUB	ob_login,	TSN_OB_LOGIN
 	SVCSTUB	ob_set_pwd,	TSN_OB_SET_PWD
@@ -227,6 +239,8 @@
 	SVCSTUB	fs_utime,	TSN_FS_UTIME
 	SVCSTUB	fs_opn_vol,	TSN_FS_OPN_VOL
 	SVCSTUB	fs_openat,	TSN_FS_OPENAT
+	SVCSTUB	fs_open_mode,	TSN_FS_OPEN_MODE
+	SVCSTUB	fs_openat_mode,	TSN_FS_OPENAT_MODE
 	SVCSTUB	fs_statat,	TSN_FS_STATAT
 	SVCSTUB	fs_mkdirat,	TSN_FS_MKDIRAT
 	SVCSTUB	fs_rmdirat,	TSN_FS_RMDIRAT
@@ -235,6 +249,18 @@
 	SVCSTUB	fs_renameat,	TSN_FS_RENAMEAT
 	SVCSTUB	fs_fstatvfs,	TSN_FS_FSTATVFS
 	SVCSTUB	fs_fsync,	TSN_FS_FSYNC
+	SVCSTUB	fs_ref_dev,	TSN_FS_REF_DEV
+	SVCSTUB	fs_fsearch,	TSN_FS_FSEARCH
+	SVCSTUB	fs_pread,	TSN_FS_PREAD
+	SVCSTUB	fs_pwrite,	TSN_FS_PWRITE
+	SVCSTUB	fs_readv,	TSN_FS_READV
+	SVCSTUB	fs_writev,	TSN_FS_WRITEV
+	SVCSTUB	fs_statx,	TSN_FS_STATX
+	SVCSTUB	fs_fstatx,	TSN_FS_FSTATX
+	SVCSTUB	fs_utimens,	TSN_FS_UTIMENS
+	SVCSTUB	fs_futimens,	TSN_FS_FUTIMENS
+	SVCSTUB	fs_lock,	TSN_FS_LOCK
+	SVCSTUB	fs_mkfifo,	TSN_FS_MKFIFO
 
 	/* sockets and the interface (class 5) */
 	SVCSTUB	so_socket,	TSN_SO_SOCKET
@@ -320,6 +346,8 @@
 	SVCSTUB	wm_key_put,	TSN_WM_KEY_PUT
 	SVCSTUB	km_get,		TSN_KM_GET
 	SVCSTUB	km_set,		TSN_KM_SET
+	SVCSTUB	km_getv,	TSN_KM_GETV
+	SVCSTUB	km_setv,	TSN_KM_SETV
 	SVCSTUB	km_label,	TSN_KM_LABEL
 	SVCSTUB	wm_screen,	TSN_WM_SCREEN
 	SVCSTUB	wm_hit_slop,	TSN_WM_HIT_SLOP
@@ -345,6 +373,9 @@
 	SVCSTUB	tr_mov_dat,	TSN_TR_MOV_DAT
 	SVCSTUB	tr_del_dat,	TSN_TR_DEL_DAT
 	SVCSTUB	tr_clr_tra,	TSN_TR_CLR_TRA
+	SVCSTUB	tr_get_stsv,	TSN_TR_GET_STSV
+	SVCSTUB	wm_panel_clone,	TSN_WM_PANEL_CLONE
+	SVCSTUB	wm_idle_hold,	TSN_WM_IDLE_HOLD
 
 	/* the GPU (class 10, include/ts/gpuapp.h) */
 	SVCSTUB	gp_opn_gpu,	TSN_GP_OPN_GPU

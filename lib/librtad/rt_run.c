@@ -194,20 +194,46 @@ LOCAL INT w16( INT v )
 	return (INT)(H)(UH)( v & 0xFFFF );
 }
 
+/*
+ * Each word of the code puts one value on the stack at most, so a stack
+ * as deep as the code is long is enough: a short one on the task's own
+ * stack, a longer one asked of the host for the while.
+ */
+#define EX_STACK	64
+
+LOCAL INT expr_run( RT *rt, CONST UH *code, INT n, INT *st );
+
 EXPORT INT rt_expr_eval( RT *rt, CONST UH *code, INT n )
 {
-	INT	st[RT_EX_MAX], sp = 0, i, a, b;
+	INT	local[EX_STACK], *st = local, v;
+
+	if ( n > EX_STACK ) {
+		if ( rt == NULL ) return 0;
+		st = (INT *)rt->host.alloc(rt->host.arg, sizeof(INT) * (SZ)n);
+		if ( st == NULL ) {
+			say(rt, "realtime: no memory to work out an expression; taken as 0", NULL);
+			return 0;
+		}
+	}
+	v = expr_run(rt, code, n, st);
+	if ( st != local ) rt->host.free(rt->host.arg, st);
+	return v;
+}
+
+LOCAL INT expr_run( RT *rt, CONST UH *code, INT n, INT *st )
+{
+	INT	sp = 0, i, a, b;
 
 	for ( i = 0; i < n; i++ ) {
 		UINT	c = code[i];
 
 		if ( c == RT_EX_CONST ) {
 			if ( i + 1 >= n ) break;
-			if ( sp < RT_EX_MAX ) st[sp++] = w16((INT)code[++i]);
+			st[sp++] = w16((INT)code[++i]);
 			continue;
 		}
 		if ( c < 0x8000 ) {
-			if ( sp < RT_EX_MAX ) st[sp++] = w16(rt_var(rt, (INT)c));
+			st[sp++] = w16(rt_var(rt, (INT)c));
 			continue;
 		}
 		/* the unary operators take one, the stack ones work on it */
@@ -223,7 +249,7 @@ EXPORT INT rt_expr_eval( RT *rt, CONST UH *code, INT n )
 			case 0x8043: st[sp - 1] = ( a >= 0 ) ? 1 : 0; break;
 			case 0x8044: st[sp - 1] = ( a == 0 ) ? 1 : 0; break;
 			case 0x8045: st[sp - 1] = ( a != 0 ) ? 1 : 0; break;
-			case 0x8050: if ( sp < RT_EX_MAX ) st[sp++] = a; break;
+			case 0x8050: st[sp++] = a; break;
 			default: break;
 			}
 			continue;
@@ -2339,12 +2365,9 @@ LOCAL void exec( RT *rt, INT i, RTN *n )
 		s.kind = RT_SND_MIDI;
 		s.stream = th->stream;
 		s.nd = n->nd;
-		for ( k = 0; k < n->ncode && k < RT_MIDI_MAX; k++ ) {
-			s.msg[k][0] = (UB)n->code[k * 3];
-			s.msg[k][1] = (UB)n->code[k * 3 + 1];
-			s.msg[k][2] = (UB)n->code[k * 3 + 2];
-		}
-		s.nmsg = k;
+		/* every message of the element, three bytes each, where the program keeps them */
+		s.msg = (CONST UB *)n->code;
+		s.nmsg = ( n->code != NULL ) ? n->ncode : 0;
 		sound_out(rt, &s, th->t, i);
 		return;
 	}

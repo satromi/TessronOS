@@ -92,7 +92,7 @@ IMPORT void WriteBarrier( void );
 
 /*
  * Barriers and cache maintenance for drivers and the common parts of
- * the kernel (docs/tessronos/04-kernel.md 4.8). Ordinary memory of a PC
+ * the kernel (docs/design/04-kernel.md 4.8). Ordinary memory of a PC
  * is coherent with every bus master, and stores reach memory in program
  * order, so most of these only keep the compiler from moving accesses
  * across them.

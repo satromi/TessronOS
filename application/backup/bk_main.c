@@ -55,6 +55,8 @@
 #include <ts/hid.h>
 #include <ts/ui.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* The panels of the data box, and their parts */
 #define PN_MAIN		1
@@ -180,7 +182,7 @@ LOCAL void say( const char *s )
 	status[sizeof(status) - 1] = 0;
 	(void)wm_msg_put(s);
 	snprintf(line, sizeof(line), "backup: %s\n", s);
-	tm_putstring((const UB *)line);
+	DLOG(APP, (const UB *)line);
 	dirty = TRUE;
 }
 
@@ -329,7 +331,7 @@ LOCAL void marks_said( void )
 	char	s[80];
 
 	snprintf(s, sizeof(s), "backup: picked %d left out %d\n", npick, nexcl);
-	tm_putstring((const UB *)s);
+	DLOG(APP, (const UB *)s);
 }
 
 /* The one chosen marked to be saved, or no longer */
@@ -617,7 +619,7 @@ LOCAL BOOL ask_medium( const char *name )
 	snprintf(l[1], sizeof(l[1]), "書く巻：%s", name);
 	lines[0] = l[0];
 	lines[1] = l[1];
-	tm_putstring((const UB *)"backup: asked for the next medium\n");
+	DLOG(APP, (const UB *)"backup: asked for the next medium\n");
 	return (BOOL)( ui_ask(&ui, PN_MEDIUM, lines, 2) == PT_GO_ON );
 }
 
@@ -646,7 +648,7 @@ LOCAL ER dest_open( void *ctx, INT volno, const char *name, BK_OUT *p_out, void 
 		char	s[80];
 
 		snprintf(s, sizeof(s), "backup: volume %d capacity %llu\n", volno, (unsigned long long)*p_cap);
-		tm_putstring((const UB *)s);
+		DLOG(APP, (const UB *)s);
 	}
 	if ( d->m->kind == BK_MED_OBJECT && *p_cap < VOL_MIN ) {
 		/* the store the objects go on is full: no volume is begun there */
@@ -736,7 +738,7 @@ LOCAL ER save( const BKROOT *roots, INT nroot, const TS_UUID *ex, INT nex, BKMED
 		grouped(job.src, b);
 		snprintf(s, sizeof(s), "backup: saved %d objects in %d volumes, total %llu, first %s, roots %d\n",
 			 job.nobj, job.nvol, (unsigned long long)job.total, d.names[0], job.nroot);
-		tm_putstring((const UB *)s);
+		DLOG(APP, (const UB *)s);
 		snprintf(s, sizeof(s), "%d 個の実身を %d 巻に保存しました（%s）", job.nobj, job.nvol, d.names[0]);
 		strncpy(job.err, s, sizeof(job.err) - 1);
 	} else if ( d.nmade > 0 ) {
@@ -843,7 +845,7 @@ LOCAL ER restore_volume( const TS_UUID *cab )
 		bk_uuid_str(&job.root, id);
 		snprintf(s, sizeof(s), "backup: restored %d objects from %d volumes, %d links, %d lost, %d converted, root %s,"
 			 " roots %d back %d\n", job.nmade, job.nvol, job.nlinked, job.nlost, job.nconv, id, job.nrroot, nback);
-		tm_putstring((const UB *)s);
+		DLOG(APP, (const UB *)s);
 	}
 	return er;
 }
@@ -861,7 +863,7 @@ LOCAL INT batch( const T_BKARG *a )
 		INT		n = 0, i;
 
 		if ( rs == NULL ) {
-			tm_putstring((const UB *)"backup: failed no memory\n");
+			DLOG(APP, (const UB *)"backup: failed no memory\n");
 			return 1;
 		}
 		memset(&m, 0, sizeof(m));
@@ -891,6 +893,8 @@ LOCAL INT batch( const T_BKARG *a )
 		er = bk_rest_begin(&job);
 		memset(&vol, 0, sizeof(vol));
 		strncpy(vol.path, (const char *)a->path, sizeof(vol.path) - 1);
+		/* no file: the volume is the object into names (a set of one volume) */
+		if ( vol.path[0] == 0 ) vol.obj = a->into;
 		strncpy(dir, vol.path, sizeof(dir) - 1);
 		dir[sizeof(dir) - 1] = 0;
 		sl = strrchr(dir, '/');
@@ -898,6 +902,12 @@ LOCAL INT batch( const T_BKARG *a )
 		while ( er >= E_OK ) {
 			er = restore_volume(&cab);
 			if ( er < E_OK || !job.more ) break;
+			if ( a->path[0] == 0 ) {
+				/* a volume object has no next one beside it */
+				snprintf(job.err, sizeof(job.err), "「%s」がありません", expect);
+				er = E_NOEXS;
+				break;
+			}
 			/* the next volume: beside the first, by its name */
 			{
 				char	file[FS_NAME_MAX * 2];
@@ -911,7 +921,7 @@ LOCAL INT batch( const T_BKARG *a )
 	}
 	if ( er < E_OK ) {
 		snprintf(s, sizeof(s), "backup: failed %d %s\n", (INT)er, job.err);
-		tm_putstring((const UB *)s);
+		DLOG(APP, (const UB *)s);
 		return 1;
 	}
 	return 0;
@@ -1040,7 +1050,7 @@ LOCAL void cycle_media( INT *which, BOOL restore )
 	dirty = TRUE;
 	if ( shown ) ui_set_value(&ui, restore ? PT_SRC : PT_DEST, *which + 1);
 	snprintf(s, sizeof(s), "backup: %s %s\n", restore ? "from" : "to", media[*which].label);
-	tm_putstring((const UB *)s);
+	DLOG(APP, (const UB *)s);
 }
 
 /* The place the sheet shown works with: where to save, or where the volumes are */
@@ -1147,18 +1157,18 @@ LOCAL void part( INT ev, INT num )
 	} else if ( num == PT_DEST && v >= 0 && v < nmedia && v != dest ) {
 		bk_media_close(&media[dest]);
 		dest = v;
-		tm_putstring((const UB *)"backup: to ");
-		tm_putstring((const UB *)media[dest].label);
-		tm_putstring((const UB *)"\\n");
+		DLOG(APP, (const UB *)"backup: to ");
+		DLOG(APP, (const UB *)media[dest].label);
+		DLOG(APP, (const UB *)"\\n");
 	} else if ( num == PT_SRC && v >= 0 && v < nmedia && v != srcm ) {
 		bk_media_close(&media[srcm]);
 		srcm = v;
 		if ( state == S_PEEKED ) state = S_IDLE;
 		list_volumes();
 		dirty = listed = TRUE;
-		tm_putstring((const UB *)"backup: from ");
-		tm_putstring((const UB *)media[srcm].label);
-		tm_putstring((const UB *)"\\n");
+		DLOG(APP, (const UB *)"backup: from ");
+		DLOG(APP, (const UB *)media[srcm].label);
+		DLOG(APP, (const UB *)"\\n");
 	}
 }
 
@@ -1231,7 +1241,7 @@ LOCAL void drop_answer( const T_OBDROP *d, UINT answer, const char *msg )
 	strncpy((char *)a.msg, msg, sizeof(a.msg) - 1);
 	(void)ob_wri_rec(ui.kw, OB_WR_DROP, 0, &a, sizeof(a), &asz);
 	snprintf(s, sizeof(s), "backup: drop %s\n", ( answer == OB_DR_ACCEPT ) ? "taken" : "refused");
-	tm_putstring((const UB *)s);
+	DLOG(APP, (const UB *)s);
 }
 
 /*
@@ -1288,7 +1298,7 @@ LOCAL void drop_in( void )
 	sel = 0;
 	dirty = listed = TRUE;
 	snprintf(s, sizeof(s), "backup: dropped %d picked %d left out %d\n", n, npick, nexcl);
-	tm_putstring((const UB *)s);
+	DLOG(APP, (const UB *)s);
 	say("置かれた実身を〈保存〉で保存します（〈選ぶ〉で選び直し、〈除く〉で除く）");
 	free(d);
 }
@@ -1325,6 +1335,7 @@ LOCAL void event( const T_OBNTM *m )
 LOCAL ER open_window( void )
 {
 	ui_icon(SYSDEF_PROG_BACKUP);
+	ui_attr(UI_ATTR_HIDDEN);	/* made hidden, its lists and parts set, and shown once (ui_reveal) */
 	if ( ui_open(&ui, SYSDEF_BOX_BACKUP, PN_MAIN, wm_new_x(160), wm_new_y(120)) < E_OK ) return E_OBJ;
 	shown = TRUE;
 	places_named(PT_DEST, dest);
@@ -1351,12 +1362,12 @@ int main( void )
 		T_BKARG	*w;
 
 		if ( a.nroot < 0 || a.nexcl < 0 || n != (SZ)BK_ARG_SIZE(a.nroot, a.nexcl) ) {
-			tm_putstring((const UB *)"backup: failed the argument is not whole\n");
+			DLOG(APP, (const UB *)"backup: failed the argument is not whole\n");
 			return 1;
 		}
 		w = (T_BKARG *)malloc((size_t)n);
 		if ( w == NULL || ts_get_arg(w, n) != n ) {
-			tm_putstring((const UB *)"backup: failed no memory\n");
+			DLOG(APP, (const UB *)"backup: failed no memory\n");
 			return 1;
 		}
 		i = batch(w);
@@ -1372,7 +1383,7 @@ int main( void )
 		(void)bk_first_cabinet(&first);
 		nplace = 0;
 		if ( !place_push(&first) || nmedia < 2 ) {
-			tm_putstring((const UB *)"backup: no memory\n");
+			DLOG(APP, (const UB *)"backup: no memory\n");
 			return 3;
 		}
 	}
@@ -1397,19 +1408,20 @@ int main( void )
 	}
 	if ( tab == T_SAVE ) srcm = dest;	/* volumes are looked for where they are written */
 	if ( open_window() < E_OK ) {
-		tm_putstring((const UB *)"backup: no window\n");
+		DLOG(APP, (const UB *)"backup: no window\n");
 		close_window();
 		return 3;
 	}
 	list_again();
 	say(( tab == T_SAVE ) ? "保存する実身を選んで〈保存〉を押してください" : "復帰する巻を選んで〈復帰〉を押してください");
 	draw();
+	ui_reveal(&ui);
 	{
 		char	s[80];
 
 		/* said once the list is in its part (draw): a press on a line from now on finds it there */
 		snprintf(s, sizeof(s), "backup: ready, %d listed\n", nitem);
-		tm_putstring((const UB *)s);
+		DLOG(APP, (const UB *)s);
 	}
 
 	/* the window's channel waited on: the first notice of a round for as long as it takes, the rest as they are */

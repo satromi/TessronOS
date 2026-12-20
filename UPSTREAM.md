@@ -71,7 +71,7 @@ SSHとSFTP(`make SSH=1`)のライブラリである。バージョン1.11.1、BS
 
 ## NetBSD のネットワークスタック(取り込んでいない。`tools/netbsd/build.sh`が取得してビルドする)
 
-TCP/IPスタック(docs/tessronos/09-network.md)は、NetBSDのカーネルのネットワーク部分を、rumpカーネルの部品としてTessronOSのカーネルの中で動かす。ソースはリポジトリに含めず、`tools/netbsd/build.sh`がNetBSDの配布物を取得し、スタックに必要なディレクトリだけをWSLのホームに展開して、TessronOSのツールチェーンでコンパイルする。ChromiumやMozcと同じく、リポジトリの外に置く。展開するのは約27MBで、スクリプトが検査値を確かめて取得し直せるので、リポジトリに入れる利点がない。
+TCP/IPスタック(docs/design/09-network.md)は、NetBSDのカーネルのネットワーク部分を、rumpカーネルの部品としてTessronOSのカーネルの中で動かす。ソースはリポジトリに含めず、`tools/netbsd/build.sh`がNetBSDの配布物を取得し、スタックに必要なディレクトリだけをWSLのホームに展開して、TessronOSのツールチェーンでコンパイルする。ChromiumやMozcと同じく、リポジトリの外に置く。展開するのは約27MBで、スクリプトが検査値を確かめて取得し直せるので、リポジトリに入れる利点がない。
 
 | 項目 | 値 |
 | --- | --- |
@@ -177,7 +177,7 @@ C ライブラリの不足分は `peripheral_kernel/libc/` にある(`qsort`・`
 
 ## OpenSSL(取り込んでいない。`tools/wpa/proc.sh`が取得してビルドする)
 
-Wi-Fiの鍵の交換をプロセスで動かす形(`WPA_MODE=proc`、docs/tessronos/09-network.md 9.6.11)の暗号は、OpenSSLのlibcryptoである。wpa_supplicantの本流の`src/crypto/crypto_openssl.c`(BSD 3条項、NetBSD 11.0の`src.tgz`の中のもの)をパッチなしで使う。
+Wi-Fiの鍵の交換をプロセスで動かす形(`WPA_MODE=proc`、docs/design/09-network.md 9.6.11)の暗号は、OpenSSLのlibcryptoである。wpa_supplicantの本流の`src/crypto/crypto_openssl.c`(BSD 3条項、NetBSD 11.0の`src.tgz`の中のもの)をパッチなしで使う。
 
 | 項目 | 内容 |
 | --- | --- |
@@ -190,7 +190,7 @@ Wi-Fiの鍵の交換をプロセスで動かす形(`WPA_MODE=proc`、docs/tessro
 
 ## wpa_supplicant と crypto_mbedtls.c(取り込んでいない。`tools/wpa/build.sh`が取得してビルドする)
 
-Wi-FiのWPA2とWPA3の鍵の交換(docs/tessronos/09-network.md 9.6.2、9.6.10)は、wpa_supplicantの状態機械とSAEを、Mbed TLSの暗号でカーネルの中で動かす。ソースはリポジトリに含めず、`tools/wpa/build.sh`が取得してWSLのホームに置き、TessronOSのツールチェーンでコンパイルして`~/tessronos-wpa-x64/wpasupp.o`(`ARCH=aarch64`は`~/tessronos-wpa-arm/wpasupp.o`)にする。
+Wi-FiのWPA2とWPA3の鍵の交換(docs/design/09-network.md 9.6.2、9.6.10)は、wpa_supplicantの状態機械とSAEを、Mbed TLSの暗号でカーネルの中で動かす。ソースはリポジトリに含めず、`tools/wpa/build.sh`が取得してWSLのホームに置き、TessronOSのツールチェーンでコンパイルして`~/tessronos-wpa-x64/wpasupp.o`(`ARCH=aarch64`は`~/tessronos-wpa-arm/wpasupp.o`)にする。
 
 | 項目 | 内容 |
 | --- | --- |
@@ -206,21 +206,20 @@ Wi-FiのWPA2とWPA3の鍵の交換(docs/tessronos/09-network.md 9.6.2、9.6.10)�
 
 ## Chromium(取り込んでいない。別のリポジトリ`tessron-chromium`のスクリプトが読む)
 
-ブラウザ(docs/tessronos/14-browser.md)は、Chromiumのソースをリポジトリに入れず、WSLのホームのチェックアウトを`tessron-chromium`の`tools/browser`がTessronOSのツールチェーンでコンパイルし直して作る。ブラウザの移植層とスクリプトは、TessronOSとは別のリポジトリ`tessron-chromium`にあり、`make BROWSER=1`のときに取り込む。
+ブラウザ(docs/design/14-browser.md)は、Chromiumのソースをリポジトリに入れず、WSLのホームのチェックアウトを`tessron-chromium`の`tools/browser`がTessronOSのツールチェーンでコンパイルし直して作る。ブラウザの移植層とスクリプトは、TessronOSとは別のリポジトリ`tessron-chromium`にあり、`make BROWSER=1`のときに取り込む。
 
 | 項目 | 内容 |
 | --- | --- |
-| バージョン | 153.0.8010.36(V8 15.3) |
+| バージョン | 158.0.8127.99(V8 15.8) |
 | 置き場 | `~/cr6/src`(DEPSで固定した依存を含む)、ビルドの記述は`out/tessronos` |
 | ライセンス | BSD 3条項ほか(`THIRD_PARTY_NOTICES.md`) |
-| 変更 | ソースは書き換えない。`tessron-chromium/tools/browser/patches`のパッチを、コンパイルするときに写しに当てる |
+| 変更 | `tessron-chromium/tools/browser/patches`のパッチを、コンパイルするときに写しに当てる。チェックアウトの直下から読むヘッダ(`base/`、`mojo/`、`third_party/blink/`など)は写しに差し替えられないので、gccでコンパイルするための修正をチェックアウトそのものに当てる。その差分は`tessron-chromium/tools/browser/checkout/src.diff`(33ファイル)で、`checkout.sh`が、チェックアウトが`checkout/src.base`のコミットであることを確かめてから当て、`build/config/gclient_args.gni`に`checkout_libpng = true`を足す |
 
 | パッチ | 内容 |
 | --- | --- |
 | `abseil-cctz-libc.patch` | abseilの時刻帯を、TessronOSのCライブラリで扱う |
 | `angle_es3_samples.patch` | ANGLEのOpenGL ESのバックエンドが、システムのドライバ自身がOpenGL ES 3以上を出しているときは、必須の形式の4サンプルがないことでOpenGL ES 2.0に制限しない(マルチサンプリングを持たないsoftpipeの上のWebGL 2、第14章14.6.1) |
 | `angle_framebuffer_wgpu.patch` | ANGLEのWebGPUの裏の`FramebufferWgpu.cpp`が読むlibc++の内部の頭書き(`<__config>`)を除く(WebGL on WebGPU、第14章14.6.5.1) |
-| `angle_intermnode.patch` | ANGLEのシェーダ変換器の、検査付きの数を配列の大きさにする所を、gccが受け付ける形にする |
 | `cookie_jar.patch` | `document.cookie`を、ブラウザのCookieの入れ物に向ける |
 | `dom_websocket.patch` | `WebSocket`のチャネルを、プロセスの中のネットワークスタックで動くもの(`port/blink/websocket_tessronos.cc`)にする |
 | `html_canvas_painter.patch` | canvasのレイヤーを合成に回さず、ページの描画の記録に描く |
@@ -236,18 +235,19 @@ Wi-FiのWPA2とWPA3の鍵の交換(docs/tessronos/09-network.md 9.6.2、9.6.10)�
 | `web_printing_manager.patch` | ChromeOSだけで使うWeb Printingの口を、このブラウザでも使う(第14章14.4.14) |
 | `wasm_interpreter.patch`、`wasm_interpreter_h.patch` | WebAssemblyのインタプリタ(DrumBrake)の命令の処理から次の処理への呼出しを、gccでも必ず分岐にする(命令ごとにスタックを使わない)。gccが受け付けないクラスの中での明示的特殊化を、`if constexpr`で型を選ぶテンプレートにする。DrumBrakeはJITを入れてから作っていない(`v8_enable_drumbrake = false`、第14章14.3)が、作り直すときのために残す |
 
-音声の合成と認識(第14章14.4.15)のOpen JTalk 1.11、hts_engine API 1.10、Flite 2.2、whisper.cpp 1.7.6は、`tessron-chromium/tools/browser/speech.sh`が取得して`~/speech/src`に展開し、コンパイルする。ソースは変更しない。MeCabの辞書を開く所(`mmap.h`)とhts_engine APIの音声を開く所(`HTS_misc.c`)だけ、ビルドの場所に写したものを書き換え、ブラウザが持つバイト列から読ませる。MeCabの設定を読む所(`param.cpp`)の、使わないファイルのストリームを作る1行も写しから除く。
+音声合成(6.5.9)のOpen JTalk 1.11、hts_engine API 1.10、Flite 2.2は、`tools/tts/build.sh`が取得して`~/speech/src`に展開し、コンパイルする。ソースは変更しない。MeCabの辞書を開く所(`mmap.h`)とhts_engine APIの音声を開く所(`HTS_misc.c`)だけ、ビルドの場所に写したものを書き換え(`tools/tts/patch.py`)、ライブラリが実身から読んだバイト列から読ませる。MeCabの設定を読む所(`param.cpp`)の、使わないファイルのストリームを作る1行も写しから除く。音声の認識(第14章14.4.15)のwhisper.cpp 1.7.6は、`tessron-chromium/tools/browser/speech.sh`が取得して同じ所に展開し、変更せずにコンパイルする。
 
 FFmpeg 4.4.6は、`~/ffbt/ffmpeg-4.4.6`のソースを`tessron-chromium/tools/browser/ffmpeg.sh`がビルドする(ソースは変更しない)。
 
 ## Mesa(生成したヘッダを2つ取り込む。ほかは`tools/mesa/`が取得して使う)
 
-GPUのユーザ空間(docs/tessronos/13-gpu.md 13.6)のOpenGL ESはMesaである。Mesaのソースはリポジトリに入れない。`make GL=1`のとき`tools/mesa/build.sh`が、`~/mesa/mesa-26.2.3`に取得したリリース(SHA-256を検査する)からファイルをハードリンクした写しを`~/tsmesa/src`に作り、`tools/mesa/patches`のパッチを当て(パッチが当たるファイルだけは写しを別のファイルにしてから書き換えるので、取得したソースは変わらない)、`tools/mesa/src`のファイルをMesaの`src`の同じ場所に足す。そのうえでホストのmesonを本番のオプションで実行し、生成物をninjaで作り、`compile_commands.json`のコマンドを`tools/mesa/translate.py`がTessronOSのプロセス用に書き換えてコンパイルし、移植層(`lib/libgl`)とともに`~/tsmesa/libtsgl.a`にする。
+GPUのユーザ空間(docs/design/13-gpu.md 13.6)のOpenGL ESはMesaである。Mesaのソースはリポジトリに入れない。`make GL=1`のとき`tools/mesa/build.sh`が、`~/mesa/mesa-26.2.3`に取得したリリース(SHA-256を検査する)からファイルをハードリンクした写しを`~/tsmesa/src`に作り、`tools/mesa/patches`のパッチを当て(パッチが当たるファイルだけは写しを別のファイルにしてから書き換えるので、取得したソースは変わらない)、`tools/mesa/src`のファイルをMesaの`src`の同じ場所に足す。そのうえでホストのmesonを本番のオプションで実行し、生成物をninjaで作り、`compile_commands.json`のコマンドを`tools/mesa/translate.py`がTessronOSのプロセス用に書き換えてコンパイルし、移植層(`lib/libgl`)とともに`~/tsmesa/libtsgl.a`にする。
 
 | パッチ | 対象 | 内容 |
 | --- | --- | --- |
 | `util-tessronos.patch` | `src/util/detect_os.h`、`os_misc.c`、`u_thread.c` | `DETECT_OS_TESSRONOS`(POSIXの一つとする)、メモリの大きさを`sysconf`で得るときのヘッダ、スレッドのCPU時間を持たないこと |
 | `hud-signal.patch` | `src/gallium/auxiliary/hud/hud_context.c` | シグナルを持たないので、HUDの表示を切り替えるシグナルの処理を入れない |
+| `softpipe-robustness.patch` | `src/gallium/drivers/softpipe/sp_screen.c`、`sp_context.c`、`src/gallium/auxiliary/translate/translate_generic.c` | softpipeに範囲外のアクセスの安全な扱い(`robust_buffer_access_behavior`)とリセットの状態の問い合わせ(`device_reset_status_query`、いつもリセットなし)を立て、`GL_KHR_robustness`と`EGL_EXT_create_context_robustness`を出す。インデックスのない描画の頂点の読込みも最大のインデックスに切り詰める(13-gpu.md 13.6.2) |
 | `egl-tessronos.patch` | `src/egl/main/egldisplay.h`、`egldisplay.c`、`eglapi.c`、`src/egl/drivers/dri2/egl_dri2.c`、`egl_dri2.h`、`src/egl/meson.build` | EGLのプラットフォーム`tessronos`(`EGL_PLATFORM_TESSRONOS`、既定のプラットフォーム、初期化と後始末の振り分け、ソースの追加) |
 
 足すファイルは`tools/mesa/src/egl/drivers/dri2/platform_tessronos.c`(EGLのプラットフォーム)だけで、TessronOSのファイルである。libdrmなどMesaがLinuxで使うライブラリのヘッダの代わりは`tools/mesa/shim`にあり、その実体はTessronOSの`lib/libgl`(DRMシム`gl_drm.c`、OSの層`gl_os.c`、ウインドウとGPUの問い合わせ`gl_win.c`)である。Mesaのバージョンを上げるときは、`MESA_VER`と`MESA_SHA256`を変え、パッチが当たることを確かめ(`patch`が失敗すればビルドが止まる)、`tools/mesa/build.sh all`でビルドし直し、`ktest`の`gl`の群を走らせる。
@@ -326,3 +326,25 @@ LE Audioのイヤホンへの音のLC3の符号化に使う(`device/bt/bt_lea.c`
 | 取り込まなかったもの | `include/lc3_cpp.h`、`src/meson.build`、`src/makefile.mk`、`tools`、`test`、`python`、`wasm`、`zephyr`、`fuzz`、`conformance`、`tables` |
 
 上流のファイルは変更しない。浮動小数点で計算するので、`build_make/makefile`の`LC3_OBJS`でこれらのファイルだけ`-mgeneral-regs-only`、`-ffreestanding`、`-fno-builtin`を外して翻訳し、`TA_FPU`で作った符号化のタスクだけから呼ぶ。x64で命令にならない`fmaxf`、`fminf`、`roundf`は`device/bt/lc3_fmath.c`が持つ。
+
+## yescrypt(`lib/yescrypt/`)
+
+利用者のパスワードのハッシュに使う(`peripheral_kernel/obj/obpwh.c`、設計書8.7.6)。カーネルのSHA-256、HMAC-SHA256、PBKDF2(`obhash.c`)も、ここの`sha256.c`を呼ぶ。
+
+| 項目 | 内容 |
+| --- | --- |
+| バージョン | 1.1.0の後のmain |
+| 取得元 | `https://github.com/openwall/yescrypt.git`のコミット`86ea42c29d616b1376307b50f40dc56d57d909fe`(2026-10-12) |
+| 取得日 | 2026-12-06 |
+| ライセンス | BSD 2条項(各ファイルの先頭。`yescrypt-common.c`は条件のない許諾)。リポジトリにLICENSEのファイルはない |
+| 取り込んだもの | `yescrypt-opt.c`、`yescrypt-common.c`、`yescrypt.h`、`sha256.c`、`sha256.h`、`insecure_memzero.c`、`insecure_memzero.h`、`sysendian.h`、`README`、`TESTS-OK`(KTESTの既知の出力の出どころ) |
+| 取り込まなかったもの | `yescrypt-ref.c`(遅い参照の版)、`yescrypt-platform.c`(下の置き換え)、`initrom.c`、`userom.c`(ROM)、`phc.c`、`tests.c`、`Makefile`、`build.ps1`、`PARAMETERS`、`PERFORMANCE`、`COMPARISON`、`CHANGES`、`PHC-TEST-OK-SHA256`、`.github` |
+
+上流のファイルへの改変は次の2つだけである。
+
+| ファイル | 改変 | 理由 |
+| --- | --- | --- |
+| `sha256.c` | `#include <assert.h>`を`__STDC_HOSTED__`のときだけにし、カーネル(`-ffreestanding`)では`ts_port.h`を読む | カーネルのCライブラリに`assert.h`がない |
+| `yescrypt-opt.c` | `#include <errno.h>`を同じようにし、カーネルでは`ts_port.h`を読む | カーネルのCライブラリに`errno.h`がない。`errno`はファイルごとの変数にする |
+
+`yescrypt-platform.c`(`yescrypt-opt.c`がインクルードする、メモリの確保と解放)は、TessronOSのものに置き換えた。`mmap`や`malloc`の代わりにカーネルのページ(`knl_vmap`)を確保し、返す前に0で消す。`ts_port.h`もTessronOSのもので、`errno`と`assert`を持つ。カーネルはSIMDのレジスタを使わないので、`__SSE2__`が定義されず、`yescrypt-opt.c`のSIMDを使わない経路で計算する(コンパイルのときにその旨の`#warning`が出る)。上流を更新するときは、上の2つのファイルの改変を当て直し、`tests/ktest/ktest_cred.c`の`test_yescrypt`の値を新しい`TESTS-OK`と比べる。

@@ -759,7 +759,7 @@ LOCAL void vol_key( UINT code )
 	}
 }
 
-LOCAL void vol_set( UINT l, UINT r, UINT mute )
+LOCAL void vol_set_keep( UINT l, UINT r, UINT mute, BOOL keep )
 {
 	SDMixSet	s;
 
@@ -768,7 +768,12 @@ LOCAL void vol_set( UINT l, UINT r, UINT mute )
 	s.lv = l;
 	s.rv = r;
 	s.mute = mute;
-	KT_ASSERT_ER(knl_snd_mix_set(&s, FALSE), E_OK);
+	KT_ASSERT_ER(knl_snd_mix_set(&s, keep), E_OK);
+}
+
+LOCAL void vol_set( UINT l, UINT r, UINT mute )
+{
+	vol_set_keep(l, r, mute, FALSE);
 }
 
 LOCAL void vol_is( UINT v )
@@ -856,7 +861,12 @@ LOCAL void test_volume_keys( void )
 	KT_ASSERT(knl_strcmp(t, "kt") == 0);
 	KT_ASSERT_ER(wm_msg_put(NULL), E_OK);
 
-	vol_set(was.lv, was.rv, was.mute);
+	/*
+	 * put back and kept: the keys' volume went into the machine's settings
+	 * (SOUND_VOL) a second after the last key, and would be taken again
+	 * from them at their next reading, in a later test
+	 */
+	vol_set_keep(was.lv, was.rv, was.mute, TRUE);
 }
 
 /* the frame is drawn by the manager, from the numbered look table */
@@ -1314,6 +1324,67 @@ LOCAL void test_look_settings( void )
 	KT_ASSERT_EQ(wm_self_check(), 0);
 	wm_close(wid2);
 	KT_ASSERT_ER(wm_set(WM_SET_SHADOW, 0), E_OK);
+	KT_ASSERT_ER(wm_set(WM_SET_ROUND, 0), E_OK);
+}
+
+/*
+ * A large round corner bends the frame's lines but leaves the work area
+ * as the program drew it: a button near the corner keeps its colour
+ * inside the frame's curve, and only the part of the work area the
+ * curve passes over is the frame's.
+ */
+LOCAL void test_corner_work( void )
+{
+	T_DPRECT	o, r;
+	T_WMWIN		w;
+	INT		wid2, gid, ww, wh, x, y;
+	UW		desk, button = 0x00CC3311U, ground = 0x00336699U;
+
+	if ( !have_wm ) KT_SKIP("no windows");
+
+	KT_ASSERT_ER(wm_set_scheme(WM_SCHEME_LIGHT), E_OK);
+	desk = wm_look(WM_LOOK_DESK);
+	rect(&o, 300, 100, 620, 340);
+	wid2 = wm_open(&o, WM_ATTR_FRAME | WM_ATTR_TITLE, "kado");
+	KT_ASSERT(wid2 > 0);
+	if ( wid2 <= 0 ) return;
+	KT_ASSERT_ER(wm_focus(wid2), E_OK);
+	KT_ASSERT_ER(wm_ref(wid2, &w), E_OK);
+	gid = wm_gid(wid2);
+	KT_ASSERT(gid >= 1);
+	ww = w.work.right - w.work.left;
+	wh = w.work.bottom - w.work.top;
+
+	/* the ground, and a button in each lower corner of the work area */
+	rect(&r, 0, 0, ww, wh);
+	KT_ASSERT_ER(dp_fill_rect(gid, &r, ground), E_OK);
+	rect(&r, ww - 24, wh - 24, ww - 2, wh - 2);
+	KT_ASSERT_ER(dp_fill_rect(gid, &r, button), E_OK);
+	rect(&r, 2, wh - 24, 24, wh - 2);
+	KT_ASSERT_ER(dp_fill_rect(gid, &r, button), E_OK);
+
+	KT_ASSERT_ER(wm_set(WM_SET_ROUND, 32), E_OK);
+	KT_ASSERT_ER(wm_composite(), E_OK);
+	(void)kt_shot("/boot/CORNER.PPM");
+
+	/* inside the frame's curve the buttons are as drawn, near the corner too */
+	x = w.work.right - 1 - 10;
+	y = w.work.bottom - 1 - 10;
+	KT_ASSERT_EQ((INT)at(x, y), (INT)button);
+	x = w.work.left + 10;
+	KT_ASSERT_EQ((INT)at(x, y), (INT)button);
+	/* along the edges, past the corner, the work area is as drawn */
+	KT_ASSERT_EQ((INT)at(w.work.left + 100, w.work.bottom - 1), (INT)ground);
+	KT_ASSERT_EQ((INT)at(w.work.right - 1, w.work.top + 60), (INT)ground);
+
+	/* the very corner of the work area is under the frame's curve */
+	KT_ASSERT((INT)at(w.work.right - 1, w.work.bottom - 1) != (INT)button);
+	KT_ASSERT((INT)at(w.work.left, w.work.bottom - 1) != (INT)button);
+	/* and the window's own corner is the desk */
+	KT_ASSERT_EQ((INT)at(o.right - 1, o.bottom - 1), (INT)desk);
+
+	KT_ASSERT_EQ(wm_self_check(), 0);
+	wm_close(wid2);
 	KT_ASSERT_ER(wm_set(WM_SET_ROUND, 0), E_OK);
 }
 
@@ -1964,6 +2035,51 @@ LOCAL CONST INT *sp_chan( INT n, INT depth, CONST INT *w )
 	return cur;
 }
 
+/*
+ * The plans of the spread past the 16 dots of the table (compose.c
+ * sp_plan_of), and the corners of radii past 32: for every distance to
+ * 400 dots the weights are of 64 with the middle no lighter than its
+ * neighbours, the depth and the reach do not go back as the distance
+ * grows, and the reach is no less than the distance; a cover of a radius
+ * of 100 is made, full at the middle of the corner and none at its tip
+ */
+LOCAL void test_look_far( void )
+{
+	T_DPRECT	box, r;
+	T_CPSPREAD	*p = (T_CPSPREAD *)Kmalloc(sizeof(T_CPSPREAD));
+	CONST UB	*cov;
+	INT		rad, last_d = 0, last_reach = 0, bad = 0;
+
+	KT_ASSERT(p != NULL);
+	if ( p == NULL ) return;
+	box.left = box.top = 0;  box.right = 4000;  box.bottom = 3000;
+	r.left = 1000;  r.top = 1000;  r.right = 1200;  r.bottom = 1100;
+	for ( rad = 1; rad <= 400; rad++ ) {
+		INT	reach = cp_spread_reach(rad);
+
+		if ( !cp_spread_plan(&box, &r, rad, p) ) { bad++; continue; }
+		if ( p->w[0] + p->w[1] + p->w[2] + p->w[3] + p->w[4] != 64 ) bad++;
+		if ( p->w[2] < p->w[1] || p->w[1] < p->w[0] || p->w[0] != p->w[4] || p->w[1] != p->w[3] ) bad++;
+		if ( p->depth < last_d || p->depth >= CP_SPREAD_LEVELS ) bad++;
+		if ( reach < last_reach || reach < rad ) bad++;
+		last_d = p->depth;
+		last_reach = reach;
+	}
+	tm_printf((UB *)"  spread of 400 dots: depth %d, reach %d\n", last_d, last_reach);
+	KT_ASSERT_EQ(bad, 0);
+	KT_ASSERT(last_d > 3);				/* deeper than the table's deepest */
+	Kfree(p);
+
+	cov = cp_corner_cov(100);
+	KT_ASSERT(cov != NULL);
+	if ( cov != NULL ) {
+		KT_ASSERT_EQ(cov[99 * 100 + 99], 255);	/* the pixel nearest the middle */
+		KT_ASSERT_EQ(cov[0], 0);		/* the tip of the corner */
+	}
+	r.left = 0;  r.top = 0;  r.right = 500;  r.bottom = 400;
+	KT_ASSERT_EQ(cp_round_of(&r, 96), 96);		/* no longer cut to 32 */
+}
+
 LOCAL void test_look_blur( void )
 {
 	static CONST INT	w6[5] = { 0, 13, 38, 13, 0 };	/* 6 dots: halved twice, smoothed so */
@@ -2344,11 +2460,16 @@ LOCAL void test_act_waiting( void )
 	KT_ASSERT(!ts_hid_press_waiting());
 	KT_ASSERT(wm_act_good(t));
 
-	/* a key that is not a modifier, come and not read: the ticket ends at once */
+	/*
+	 * A key that is not a modifier: the ticket ends at once, whether the
+	 * input's task has read it yet (the count goes on) or not (it waits
+	 * in the input layer, ts_hid_press_waiting). That task reads it as
+	 * it comes (design 10.11.2), so which of the two is seen here is
+	 * not fixed.
+	 */
 	act_in(HID_EV_KEY_DOWN, 0x04);
-	KT_ASSERT(ts_hid_press_waiting());
 	KT_ASSERT(!wm_act_good(t));
-	KT_ASSERT_EQ(wm_act_ticket(), t);		/* not read: the count is as it was */
+	KT_ASSERT(ts_hid_press_waiting() || wm_act_ticket() != t);
 
 	/* read: the count goes on, and the old ticket stays ended */
 	while ( wm_read_event(&ev, 30) >= E_OK ) ;
@@ -2816,7 +2937,7 @@ LOCAL void sv_win( T_CPWIN *w, INT k )
 	w->bar_str = ( sv_rand() & 1 ) ? (UINT)sv_in(1, 255) : 0;
 	w->tint = sv_rand() & 0x00FFFFFFU;
 	w->tint_str = ( sv_rand() % 3 == 0 ) ? (UINT)sv_in(1, 255) : 0;
-	w->blur = ( sv_rand() & 1 ) ? sv_in(1, CP_BLUR_MAX) : 0;
+	w->blur = ( sv_rand() & 1 ) ? sv_in(1, 40) : 0;	/* past the 16 of the table too */
 	w->shd_dx = sv_in(-8, 8);
 	w->shd_dy = sv_in(-8, 8);
 	w->shd_size = sv_in(0, 10);
@@ -3391,7 +3512,7 @@ LOCAL void test_shadow_same( void )
 		w.outer.right = w.outer.left + ww;
 		w.outer.bottom = w.outer.top + hh;
 		w.shown = w.outer;
-		seed = seed * 1103515245U + 12345U;  w.round = (INT)( ( seed >> 8 ) % ( CP_ROUND_MAX + 1 ) );
+		seed = seed * 1103515245U + 12345U;  w.round = (INT)( ( seed >> 8 ) % 97 );	/* past 32 too, as a scale of 300% makes it */
 		seed = seed * 1103515245U + 12345U;  w.shd_size = (INT)( ( seed >> 8 ) % 33 );
 		seed = seed * 1103515245U + 12345U;  w.shd_dx = (INT)( ( seed >> 8 ) % 65 ) - 32;
 		seed = seed * 1103515245U + 12345U;  w.shd_dy = (INT)( ( seed >> 8 ) % 65 ) - 32;
@@ -5323,6 +5444,96 @@ LOCAL void test_layers( void )
 	KT_ASSERT_EQ(wm_self_check(), 0);
 }
 
+/*
+ * The login gate: while it is on, an ordinary window is not built onto
+ * the screen nor hit by the pointer nor given the keys, and a window of
+ * the login screens is; a pop-up the kernel opens meanwhile is one of
+ * theirs. Taken off, the ordinary window is back as it was, without
+ * being drawn again.
+ */
+LOCAL void test_login_gate( void )
+{
+	T_DPRECT	o, r;
+	T_WMWIN		w;
+	INT		plain, login, pop, pop2;
+
+	if ( !have_wm ) KT_SKIP("no windows");
+
+	rect(&o, 120, 120, 320, 280);
+	plain = wm_open(&o, 0, "gate plain");
+	rect(&o, 400, 120, 600, 280);
+	login = wm_open(&o, WM_ATTR_LOGIN, "gate login");
+	KT_ASSERT(plain >= 1 && login >= 1);
+	if ( plain < 1 || login < 1 ) return;
+	rect(&r, 0, 0, 200, 160);
+	KT_ASSERT_ER(dp_fill_rect(wm_gid(plain), &r, 0x00123456), E_OK);
+	KT_ASSERT_ER(dp_fill_rect(wm_gid(login), &r, 0x00654321), E_OK);
+	KT_ASSERT_ER(wm_composite(), E_OK);
+	KT_ASSERT_EQ(at(200, 200), 0x123456);
+	KT_ASSERT_EQ(at(500, 200), 0x654321);
+	KT_ASSERT_ER(wm_ref(login, &w), E_OK);
+	KT_ASSERT(( w.attr & WM_ATTR_LOGIN ) != 0);	/* a kernel task may give it */
+
+	/* a pop-up opened before the gate is not one of the login screens' */
+	rect(&o, 140, 300, 200, 340);
+	pop = wm_open(&o, WM_ATTR_POPUP, NULL);
+	KT_ASSERT(pop >= 1);
+	if ( pop >= 1 ) {
+		KT_ASSERT_ER(wm_ref(pop, &w), E_OK);
+		KT_ASSERT(( w.attr & WM_ATTR_LOGIN ) == 0);
+	}
+
+	wm_login_gate(TRUE, 0);
+	KT_ASSERT(wm_login_gated());
+	KT_ASSERT_EQ(wm_login_helper(), 0);
+	KT_ASSERT(at(200, 200) != 0x123456);		/* not built: the ground shows */
+	KT_ASSERT_EQ(at(500, 200), 0x654321);
+	KT_ASSERT(wm_at(200, 200) != plain);
+	KT_ASSERT_EQ(wm_at(500, 200), login);
+	KT_ASSERT_ER(wm_focus(plain), E_OBJ);
+	KT_ASSERT(wm_focused() != plain);
+	KT_ASSERT_ER(wm_ref(plain, &w), E_OK);
+	KT_ASSERT_EQ(w.visible, 1);			/* to its program it is as it was */
+
+	/* drawn into meanwhile, it is not shown */
+	KT_ASSERT_ER(dp_fill_rect(wm_gid(plain), &r, 0x00224466), E_OK);
+	wm_update();
+	KT_ASSERT(at(200, 200) != 0x224466);
+
+	/* a pop-up the kernel opens now belongs to the login screens */
+	rect(&o, 420, 300, 480, 340);
+	pop2 = wm_open(&o, WM_ATTR_POPUP, NULL);
+	KT_ASSERT(pop2 >= 1);
+	if ( pop2 >= 1 ) {
+		KT_ASSERT_ER(wm_ref(pop2, &w), E_OK);
+		KT_ASSERT(( w.attr & WM_ATTR_LOGIN ) != 0);
+		rect(&r, 0, 0, 60, 40);
+		KT_ASSERT_ER(dp_fill_rect(wm_gid(pop2), &r, 0x00335577), E_OK);
+		KT_ASSERT_ER(wm_composite(), E_OK);
+		KT_ASSERT_EQ(at(450, 320), 0x335577);
+	}
+
+	/* the helper changed with the gate kept on */
+	wm_login_gate(TRUE, 0x7FFFFFF0);
+	KT_ASSERT(wm_login_gated());
+	KT_ASSERT_EQ(wm_login_helper(), 0x7FFFFFF0);
+	KT_ASSERT(at(200, 200) != 0x224466);
+
+	/* taken off: back as it was, what was drawn meanwhile with it */
+	wm_login_gate(FALSE, 0);
+	KT_ASSERT(!wm_login_gated());
+	KT_ASSERT_EQ(wm_login_helper(), 0);
+	KT_ASSERT_EQ(at(200, 200), 0x224466);
+	KT_ASSERT_EQ(wm_at(200, 200), plain);
+	KT_ASSERT_ER(wm_focus(plain), E_OK);
+
+	if ( pop2 >= 1 ) KT_ASSERT_ER(wm_close(pop2), E_OK);
+	if ( pop >= 1 ) KT_ASSERT_ER(wm_close(pop), E_OK);
+	KT_ASSERT_ER(wm_close(login), E_OK);
+	KT_ASSERT_ER(wm_close(plain), E_OK);
+	KT_ASSERT_EQ(wm_self_check(), 0);
+}
+
 EXPORT void ktest_wm( void )
 {
 	KT_RUN(test_open);
@@ -5332,6 +5543,7 @@ EXPORT void ktest_wm( void )
 	KT_RUN(test_order);
 	KT_RUN(test_float);
 	KT_RUN(test_layers);
+	KT_RUN(test_login_gate);
 	KT_RUN(test_subs_away);
 	KT_RUN(test_skip);
 	KT_RUN(test_damage);
@@ -5347,6 +5559,7 @@ EXPORT void ktest_wm( void )
 	KT_RUN(test_scheme);
 	KT_RUN(test_seethrough);
 	KT_RUN(test_look_settings);
+	KT_RUN(test_corner_work);
 	KT_RUN(test_look_tone);
 	KT_RUN(test_look_numbers);
 	KT_RUN(test_wall);
@@ -5355,6 +5568,7 @@ EXPORT void ktest_wm( void )
 	KT_RUN(test_look_round);
 	KT_RUN(test_look_shadow);
 	KT_RUN(test_look_blur);
+	KT_RUN(test_look_far);
 	KT_RUN(test_look_motion);
 	KT_RUN(test_look_cost);
 	KT_RUN(test_look_kept);

@@ -23,6 +23,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -433,7 +434,7 @@ EXPORT ER knl_acpi_init( UD rsdp_pa )
 	}
 	knl_acpi.present = TRUE;
 
-	tm_printf((UB *)"TessronOS x64: ACPI %s: %d tables, %d CPU entries, %d IOAPICs, %d overrides, "
+	DLOG(KNL, (UB *)"TessronOS x64: ACPI %s: %d tables, %d CPU entries, %d IOAPICs, %d overrides, "
 		  "MCFG %d, HPET %lx, PM timer %x, S5 %d/%d\n",
 		  knl_acpi.oem, ntables, cpu_room, ioapic_room, iso_room,
 		  mcfg_room, knl_acpi.hpet_addr, knl_acpi.pm_tmr,
@@ -465,10 +466,10 @@ EXPORT ER knl_acpi_take( void )
 	if ( madt != NULL ) read_madt(madt, TRUE);
 	if ( mcfg != NULL ) read_mcfg(mcfg, TRUE);
 	if ( knl_acpi.ncpu_over > 0 || ( madt != NULL && ( knl_acpi.cpu == NULL || knl_acpi.ioapic == NULL ) ) ) {
-		tm_printf((UB *)"TessronOS x64: ACPI: no memory to keep the MADT's lists\n");
+		DLOG(KNL, (UB *)"TessronOS x64: ACPI: no memory to keep the MADT's lists\n");
 		er = E_NOMEM;
 	}
-	tm_printf((UB *)"TessronOS x64: ACPI: %d CPUs, %d IOAPICs, %d overrides, MCFG %d\n",
+	DLOG(KNL, (UB *)"TessronOS x64: ACPI: %d CPUs, %d IOAPICs, %d overrides, MCFG %d\n",
 		  knl_acpi.ncpu, knl_acpi.nioapic, knl_acpi.niso, knl_acpi.nmcfg);
 	return er;
 }

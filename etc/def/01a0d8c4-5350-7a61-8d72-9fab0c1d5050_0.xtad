@@ -2,5 +2,6 @@
 <document>
 <p>文字検索</p>
 <p>入力したい文字を、文字集合のコード一覧、漢字のよみ・画数・部品、記号の名称・部品から探し、直前にキーが向かっていたウインドウに入力する小物。文字の文字種、区点番号、TRONコード、Shift JIS、EUC、Unicode、部首、画数、よみ、同定字、関連字を表示する。辞書は文字検索の辞書の実身。プロセスとして動く。実行形式はレコード1</p>
+<p>操作説明：<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="01a0d8c4-5350-7bcc-a5d5-2b50cba0c5d4" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

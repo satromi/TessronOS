@@ -11,7 +11,7 @@
  *	cle_probe.c
  *	Packs a few V3D 7.1 control list packets with the packing code that
  *	tools/mesa/probe.sh generates from Mesa's packet description, and
- *	unpacks one of them again (docs/tessronos/13-gpu.md 13.6.4).
+ *	unpacks one of them again (docs/design/13-gpu.md 13.6.4).
  *
  *	The same source is built for the host, where it runs and prints the
  *	bytes, and for a TessronOS process, where building and linking it is

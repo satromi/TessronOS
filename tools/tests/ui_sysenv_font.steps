@@ -5,9 +5,9 @@
 # 使用しない at 480,517; 詳細情報 at 700,516. フォント設定 is at 200,110: 見本表示 at
 # 396,265, 注釈表示 at 548,265, 太字 at 366,367, ファミリの詳細 at 706,432; its
 # title at 500,116 brings it forward over the documents it opens. A menu opens
-# with the item chosen last under the pointer. On this disk the administrator
-# has no password: the first request that needs one asks for one to be chosen
-# (typed twice, Tab between), the later ones for it.
+# with the item chosen last under the pointer. A request that needs the
+# administrator asks for the password of the person logged in (ktest-login, as
+# ui_run made them), who is of the administrators' group.
 open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
 expect sysenv: ready
 expect sysenv: fonts 3
@@ -109,23 +109,20 @@ wait 800
 shot sf_del
 click 803 440
 wait 1000
-text ktest-admin
-key 2b
-text ktest-admin
-wait 300
+text ktest-login
 key 28
 expect desktop: font deleted (0)
 expect sysenv: font delete Noto Serif JP (0)
 wait 500
 shot sf_deleted
 # the copy saved dropped on the list: 登録
-drag 80 196 400 300
+drag 80 153 400 300
 expect sysenv: font drop saved
 wait 800
 shot sf_reg
 click 803 440
 wait 1000
-text ktest-admin
+text ktest-login
 key 28
 expect desktop: font registered "NotoSerifJP-Regular"
 expect sysenv: font register Noto Serif JP new (0)
@@ -197,7 +194,7 @@ wait 800
 shot sf_regend
 click 837 440
 wait 1000
-text ktest-admin
+text ktest-login
 key 28
 expect sysenv: fontset end register Test Serif (0)
 expect sysenv: fonts 4

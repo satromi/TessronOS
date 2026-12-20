@@ -29,7 +29,7 @@
 #include <string.h>
 
 static ID	snd = -1;		/* the device */
-static ID	lk = -1;		/* the voices, one task at a time */
+static ID	lk = -1;		/* the voices, one task at a time (a mutex, TA_INHERIT) */
 static ID	tid = -1;
 static volatile BOOL	stop = FALSE;
 static BOOL	running = FALSE;
@@ -38,34 +38,57 @@ static D	t0 = 0;			/* ns: when frame 0 is heard */
 static D	heard = 0;		/* frames heard, as last asked */
 static D	idle_since = 0;
 
-static VOICE	voice[MAX_VOICE];
+/*
+ * The voices: as many as are sounding, each made once and kept for the
+ * next (a voice is found by where it is, so the table of them may move
+ * but a voice does not). nvoice of them, room for cvoice.
+ */
+static VOICE	**voice = NULL;
+static INT	nvoice = 0, cvoice = 0;
 
-/* MIDI messages waiting for their frame */
+/* MIDI messages waiting for their frame, as many as come */
 typedef struct {
 	D	at;
 	INT	stream;
 	UB	msg[3];
 } EVQ;
-static EVQ	evq[MAX_EVQ];
-static INT	nevq = 0;
+static EVQ	*evq = NULL;
+static INT	nevq = 0, cevq = 0;
 
-/* What each stream plays on, and its sixteen channels */
-static struct {
+/* What each stream plays on, and its sixteen channels: as many streams as the program has */
+typedef struct {
 	BOOL	used;
 	INT	number;
 	INSTR	ins;
 	INT	chan;			/* its notes' channel, 1 .. 16 */
 	CHAN	ch[16];
-} st[MAX_STREAM];
+} STREAM;
+static STREAM	**st = NULL;
+static INT	nst = 0, cst = 0;
 
-/* Something heard to be told */
+/* Something heard to be told, as many as are waiting */
 typedef struct {
 	D	at;			/* the frame */
 	UINT	op;
 	INT	inst, gen;
 } TELL;
-static TELL	tell[64];
-static INT	ntell = 0;
+static TELL	*tell = NULL;
+static INT	ntell = 0, ctell = 0;
+
+/* Room for one more of n entries of esz bytes in *pp (cap of them), doubled when full */
+static BOOL room( void **pp, INT *cap, INT n, size_t esz )
+{
+	void	*q;
+	INT	c;
+
+	if ( n < *cap ) return TRUE;
+	c = ( *cap > 0 ) ? *cap * 2 : 16;
+	q = realloc(*pp, esz * (size_t)c);
+	if ( q == NULL ) return FALSE;
+	*pp = q;
+	*cap = c;
+	return TRUE;
+}
 
 static D now_ns( void )
 {
@@ -77,12 +100,12 @@ static D now_ns( void )
 
 EXPORT void mix_lock( void )
 {
-	if ( lk > 0 ) (void)tk_wai_sem(lk, 1, TMO_FEVR);
+	if ( lk > 0 ) (void)tk_loc_mtx(lk, TMO_FEVR);
 }
 
 EXPORT void mix_unlock( void )
 {
-	if ( lk > 0 ) (void)tk_sig_sem(lk, 1);
+	if ( lk > 0 ) (void)tk_unl_mtx(lk);
 }
 
 /* ---------------------------------------------------------------- the device */
@@ -209,28 +232,37 @@ EXPORT D mix_sample_at( D ns )
 
 /* ---------------------------------------------------------------- voices */
 
+static VOICE *voice_fresh( VOICE *v )
+{
+	memset(v, 0, sizeof(*v));
+	v->used = TRUE;
+	v->end_at = -1;
+	v->off_at = -1;
+	return v;
+}
+
+/* A voice for a sound: one not sounding, else one more; the oldest note only when there is no memory */
 static VOICE *voice_new( void )
 {
 	INT	i, oldest = -1;
+	VOICE	*v;
 
-	for ( i = 0; i < MAX_VOICE; i++ ) {
-		if ( !voice[i].used ) {
-			memset(&voice[i], 0, sizeof(voice[i]));
-			voice[i].used = TRUE;
-			voice[i].end_at = -1;
-			voice[i].off_at = -1;
-			return &voice[i];
-		}
-		if ( voice[i].kind == V_NOTE && ( oldest < 0 || voice[i].age > voice[oldest].age ) ) oldest = i;
+	for ( i = 0; i < nvoice; i++ ) {
+		if ( !voice[i]->used ) return voice_fresh(voice[i]);
+		if ( voice[i]->kind == V_NOTE && ( oldest < 0 || voice[i]->age > voice[oldest]->age ) ) oldest = i;
 	}
-	if ( oldest < 0 ) return NULL;
-	/* the oldest note gives way */
-	if ( voice[oldest].ks != NULL ) free(voice[oldest].ks);
-	memset(&voice[oldest], 0, sizeof(voice[oldest]));
-	voice[oldest].used = TRUE;
-	voice[oldest].end_at = -1;
-	voice[oldest].off_at = -1;
-	return &voice[oldest];
+	if ( room((void **)&voice, &cvoice, nvoice, sizeof(VOICE *)) && ( v = (VOICE *)malloc(sizeof(VOICE)) ) != NULL ) {
+		voice[nvoice++] = v;
+		return voice_fresh(v);
+	}
+	if ( oldest < 0 ) {
+		rtm_log("no memory for a voice: the sound is not played");
+		return NULL;
+	}
+	/* no memory for one more: the oldest note gives way */
+	rtm_log("no memory for a voice: the oldest note stops");
+	if ( voice[oldest]->ks != NULL ) free(voice[oldest]->ks);
+	return voice_fresh(voice[oldest]);
 }
 
 static void voice_free( VOICE *v )
@@ -252,8 +284,8 @@ EXPORT void mix_play( MEDIA *m, INT inst, INT gen, D at, CONST RTM_CMD *c )
 
 	mix_lock();
 	/* one voice for each medium */
-	for ( i = 0; i < MAX_VOICE; i++ ) {
-		if ( voice[i].used && voice[i].kind == V_FILE && voice[i].inst == inst ) voice_free(&voice[i]);
+	for ( i = 0; i < nvoice; i++ ) {
+		if ( voice[i]->used && voice[i]->kind == V_FILE && voice[i]->inst == inst ) voice_free(voice[i]);
 	}
 	v = voice_new();
 	if ( v != NULL ) {
@@ -292,8 +324,8 @@ EXPORT void mix_file_ctl( INT inst, UINT op, D val )
 	INT	i;
 
 	mix_lock();
-	for ( i = 0; i < MAX_VOICE; i++ ) {
-		VOICE	*v = &voice[i];
+	for ( i = 0; i < nvoice; i++ ) {
+		VOICE	*v = voice[i];
 
 		if ( !v->used || v->kind != V_FILE || v->inst != inst ) continue;
 		switch ( op ) {
@@ -312,27 +344,33 @@ EXPORT void mix_file_ctl( INT inst, UINT op, D val )
 	mix_unlock();
 }
 
+/* The stream of a number, made when it is new: -1 when there is not the memory for it */
 static INT stream_of( INT number )
 {
-	INT	i, free_at = -1;
+	INT	i;
+	STREAM	*t;
 
-	for ( i = 0; i < MAX_STREAM; i++ ) {
-		if ( st[i].used && st[i].number == number ) return i;
-		if ( !st[i].used && free_at < 0 ) free_at = i;
+	for ( i = 0; i < nst; i++ ) {
+		if ( st[i]->number == number ) return i;
 	}
-	if ( free_at < 0 ) return 0;
+	if ( !room((void **)&st, &cst, nst, sizeof(STREAM *)) || ( t = (STREAM *)malloc(sizeof(STREAM)) ) == NULL ) {
+		rtm_log("no memory for a stream: its sounds are not played");
+		return -1;
+	}
 	/* a stream nobody described: the piano on channel 1 */
-	st[free_at].used = TRUE;
-	st[free_at].number = number;
-	st[free_at].chan = 1;
-	syn_instr(&st[free_at].ins, IN_PIANO);
+	memset(t, 0, sizeof(*t));
+	t->used = TRUE;
+	t->number = number;
+	t->chan = 1;
+	syn_instr(&t->ins, IN_PIANO);
 	for ( i = 0; i < 16; i++ ) {
-		syn_instr(&st[free_at].ch[i].ins, ( i == 9 ) ? IN_DRUMS : IN_PIANO);
-		st[free_at].ch[i].volume = 1.0f;
-		st[free_at].ch[i].expr = 1.0f;
-		st[free_at].ch[i].bend = 1.0f;
+		syn_instr(&t->ch[i].ins, ( i == 9 ) ? IN_DRUMS : IN_PIANO);
+		t->ch[i].volume = 1.0f;
+		t->ch[i].expr = 1.0f;
+		t->ch[i].bend = 1.0f;
 	}
-	return free_at;
+	st[nst] = t;
+	return nst++;
 }
 
 EXPORT void mix_stream( INT number, CONST UB *device, CONST UB *params )
@@ -342,22 +380,26 @@ EXPORT void mix_stream( INT number, CONST UB *device, CONST UB *params )
 
 	mix_lock();
 	s = stream_of(number);
+	if ( s < 0 ) {
+		mix_unlock();
+		return;
+	}
 	(void)syn_device(&ins, device, params, &chan);
 	if ( chan < 1 || chan > 16 ) chan = 1;
-	st[s].ins = ins;
-	st[s].chan = chan;
+	st[s]->ins = ins;
+	st[s]->chan = chan;
 	for ( i = 0; i < 16; i++ ) {
-		st[s].ch[i].ins = ( i == 9 ) ? st[s].ch[i].ins : ins;
-		st[s].ch[i].fixed = TRUE;
+		st[s]->ch[i].ins = ( i == 9 ) ? st[s]->ch[i].ins : ins;
+		st[s]->ch[i].fixed = TRUE;
 	}
-	if ( chan == 10 ) syn_instr(&st[s].ch[9].ins, IN_DRUMS);
+	if ( chan == 10 ) syn_instr(&st[s]->ch[9].ins, IN_DRUMS);
 	mix_unlock();
 }
 
 static void note_on( INT s, INT ch, INT key, INT vel, D at, D off )
 {
 	VOICE	*v = voice_new();
-	CHAN	*c = &st[s].ch[ch];
+	CHAN	*c = &st[s]->ch[ch];
 
 	if ( v == NULL ) return;
 	v->kind = V_NOTE;
@@ -380,7 +422,11 @@ EXPORT void mix_note( INT stream, INT chan, INT key, INT vel, D dur_us, D at )
 
 	mix_lock();
 	s = stream_of(stream);
-	ch = ( chan >= 1 && chan <= 16 ) ? chan - 1 : st[s].chan - 1;
+	if ( s < 0 ) {
+		mix_unlock();
+		return;
+	}
+	ch = ( chan >= 1 && chan <= 16 ) ? chan - 1 : st[s]->chan - 1;
 	from = mix_sample_at(at);
 	note_on(s, ch, key, vel, from, from + dur_us * FS / 1000000);
 	idle_since = 0;
@@ -391,11 +437,13 @@ EXPORT void mix_note( INT stream, INT chan, INT key, INT vel, D dur_us, D at )
 EXPORT void mix_midi( INT stream, CONST UB msg[3], D at )
 {
 	mix_lock();
-	if ( nevq < MAX_EVQ ) {
+	if ( room((void **)&evq, &cevq, nevq, sizeof(EVQ)) ) {
 		evq[nevq].at = mix_sample_at(at);
 		evq[nevq].stream = stream;
 		memcpy(evq[nevq].msg, msg, 3);
 		nevq++;
+	} else {
+		rtm_log("no memory for a MIDI message: it is not played");
 	}
 	idle_since = 0;
 	mix_unlock();
@@ -406,7 +454,10 @@ EXPORT void mix_midi( INT stream, CONST UB msg[3], D at )
 static void midi_do( INT s, CONST UB *m, D at )
 {
 	INT	ch = m[0] & 0x0F, i;
-	CHAN	*c = &st[s].ch[ch];
+	CHAN	*c;
+
+	if ( s < 0 ) return;
+	c = &st[s]->ch[ch];
 
 	switch ( m[0] & 0xF0 ) {
 	case 0x90:
@@ -417,8 +468,8 @@ static void midi_do( INT s, CONST UB *m, D at )
 		/* velocity 0: let go */
 		/* fall through */
 	case 0x80:
-		for ( i = 0; i < MAX_VOICE; i++ ) {
-			VOICE	*v = &voice[i];
+		for ( i = 0; i < nvoice; i++ ) {
+			VOICE	*v = voice[i];
 
 			if ( v->used && v->kind == V_NOTE && v->chan == ch && v->key == ( m[1] & 0x7F )
 			  && v->off_at < 0 && !c->sustain ) {
@@ -434,8 +485,8 @@ static void midi_do( INT s, CONST UB *m, D at )
 		case 64:	c->sustain = (BOOL)( m[2] >= 64 ); break;
 		case 120:
 		case 123:
-			for ( i = 0; i < MAX_VOICE; i++ ) {
-				if ( voice[i].used && voice[i].kind == V_NOTE && voice[i].chan == ch ) voice[i].off_at = at;
+			for ( i = 0; i < nvoice; i++ ) {
+				if ( voice[i]->used && voice[i]->kind == V_NOTE && voice[i]->chan == ch ) voice[i]->off_at = at;
 			}
 			break;
 		default:	break;
@@ -450,8 +501,8 @@ static void midi_do( INT s, CONST UB *m, D at )
 
 		/* two semitones either way */
 		c->bend = 1.0f + b / 8192.0f * 0.12246f;
-		for ( i = 0; i < MAX_VOICE; i++ ) {
-			if ( voice[i].used && voice[i].kind == V_NOTE && voice[i].chan == ch ) voice[i].bend = c->bend;
+		for ( i = 0; i < nvoice; i++ ) {
+			if ( voice[i]->used && voice[i]->kind == V_NOTE && voice[i]->chan == ch ) voice[i]->bend = c->bend;
 		}
 		break;
 	}
@@ -488,8 +539,8 @@ EXPORT void mix_silence( void )
 	INT	i;
 
 	mix_lock();
-	for ( i = 0; i < MAX_VOICE; i++ ) {
-		if ( voice[i].used ) voice_free(&voice[i]);
+	for ( i = 0; i < nvoice; i++ ) {
+		if ( voice[i]->used ) voice_free(voice[i]);
 	}
 	nevq = 0;
 	ntell = 0;
@@ -503,12 +554,14 @@ static H	out[BLOCK * 2];
 
 static void tell_later( D at, UINT op, INT inst, INT gen )
 {
-	if ( ntell < 64 ) {
+	if ( room((void **)&tell, &ctell, ntell, sizeof(TELL)) ) {
 		tell[ntell].at = at;
 		tell[ntell].op = op;
 		tell[ntell].inst = inst;
 		tell[ntell].gen = gen;
 		ntell++;
+	} else {
+		rtm_log("no memory to tell what was heard");
 	}
 }
 
@@ -571,8 +624,8 @@ static void mix_block( D s0 )
 			i++;
 		}
 	}
-	for ( k = 0; k < MAX_VOICE; k++ ) {
-		VOICE	*v = &voice[k];
+	for ( k = 0; k < nvoice; k++ ) {
+		VOICE	*v = voice[k];
 		INT	from;
 
 		if ( !v->used || v->start >= s0 + BLOCK ) continue;
@@ -604,8 +657,8 @@ static BOOL busy( void )
 	INT	i;
 
 	if ( nevq > 0 || ntell > 0 ) return TRUE;
-	for ( i = 0; i < MAX_VOICE; i++ ) {
-		if ( voice[i].used ) return TRUE;
+	for ( i = 0; i < nvoice; i++ ) {
+		if ( voice[i]->used ) return TRUE;
 	}
 	return FALSE;
 }
@@ -624,8 +677,8 @@ static void tell_heard( void )
 			i++;
 		}
 	}
-	for ( i = 0; i < MAX_VOICE; i++ ) {
-		VOICE	*v = &voice[i];
+	for ( i = 0; i < nvoice; i++ ) {
+		VOICE	*v = voice[i];
 
 		if ( v->used && v->kind == V_FILE && !v->paused && h - v->told_at >= FS / 4 ) {
 			D	lag = written - h;
@@ -697,15 +750,13 @@ static void mix_task( INT stacd, void *exinf )
 
 EXPORT ER mix_start( PRI pri )
 {
-	T_CSEM	cs;
+	T_CMTX	cs;
 	T_CTSK	ct;
 	ER	er;
 
 	memset(&cs, 0, sizeof(cs));
-	cs.sematr = TA_TFIFO;
-	cs.isemcnt = 1;
-	cs.maxsem = 1;
-	lk = tk_cre_sem(&cs);
+	cs.mtxatr = TA_INHERIT;
+	lk = tk_cre_mtx(&cs);
 	if ( lk < E_OK ) return lk;
 	(void)dev_open();
 	memset(&ct, 0, sizeof(ct));

@@ -29,6 +29,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../libpthread/pth_cpu.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define PAGE	4096UL
 
@@ -75,7 +77,7 @@ void __ts_start( void )
 
 	if ( ts_map_mem(&map, (SZ)( PAGE + stk + tls ), 0, TS_MEM_NONE) < E_OK
 	  || ts_ctl_mem((char *)map + PAGE, (SZ)( stk + tls ), TS_MEM_RW) < E_OK ) {
-		tm_putstring((CONST UB *)"libcxxrt: no memory for the main thread's stack\n");
+		DLOG(APP, (CONST UB *)"libcxxrt: no memory for the main thread's stack\n");
 		ts_ext_prc(-1);
 	}
 	lo = (char *)map + PAGE;

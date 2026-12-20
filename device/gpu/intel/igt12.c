@@ -11,7 +11,7 @@
  *	igt12.c (x64 PC)
  *	The state of Intel's graphics of the 11th generation and later, as
  *	the firmware left it, told on the console in lines that start
- *	"igt12:" (docs/tessronos/13-gpu.md 13.11.16). No such machine was at
+ *	"igt12:" (docs/design/13-gpu.md 13.11.16). No such machine was at
  *	hand when this was written, so these lines are what the next step is
  *	to be decided on. Of those whose register places were not confirmed,
  *	among them the whole 11th generation, only what the PCI configuration
@@ -44,6 +44,7 @@
 #include <tm/tmonitor.h>
 #include <ts/pcie.h>
 #include "igt12.h"
+#include <ts/dlog.h>
 
 IMPORT void	knl_bootlog_soon( void );	/* bootlog.c */
 
@@ -134,7 +135,7 @@ LOCAL INT bits( UW v )
 
 LOCAL void say_uc( CONST T_IGTGEN *g )
 {
-	tm_printf((UB *)"igt12: GuC, i915's default: %s\n",
+	DLOG(GPU, (UB *)"igt12: GuC, i915's default: %s\n",
 		  g->uc == IGT_UC_NONE ? "not used; execlists from the host" :
 		  g->uc == IGT_UC_HUC ? "only to authenticate the HuC; execlists from the host" :
 		  "submission through it; execlists from the host are what is to be tried, not confirmed here");
@@ -144,28 +145,28 @@ LOCAL void say_state( CONST T_IGT12STATE *s )
 {
 	INT	p;
 
-	tm_printf((UB *)"igt12: GT: slices %02x, DSS %08x (%d), EU disabled %02x; GGC %08x, stolen memory %08x%08x\n",
+	DLOG(GPU, (UB *)"igt12: GT: slices %02x, DSS %08x (%d), EU disabled %02x; GGC %08x, stolen memory %08x%08x\n",
 		  s->slice_en, s->dss_en, bits(s->dss_en), s->eu_dis, s->ggc, s->dsm_hi, s->dsm_lo);
-	tm_printf((UB *)"igt12: forcewake acknowledges: render %08x, GT %08x, media %08x\n", s->ack_render, s->ack_gt,
+	DLOG(GPU, (UB *)"igt12: forcewake acknowledges: render %08x, GT %08x, media %08x\n", s->ack_render, s->ack_gt,
 		  s->ack_media);
-	tm_printf((UB *)"igt12: engines: render and copy; video decode %02x and enhancement %01x are fused off of 8 and 4\n",
+	DLOG(GPU, (UB *)"igt12: engines: render and copy; video decode %02x and enhancement %01x are fused off of 8 and 4\n",
 		  s->media_dis & 0xff, ( s->media_dis >> 16 ) & 0xf);
 	if ( s->rcs_read ) {
-		tm_printf((UB *)"igt12: render: mode %08x, execlist status %08x %08x\n", s->rcs_mode, s->rcs_st_hi,
+		DLOG(GPU, (UB *)"igt12: render: mode %08x, execlist status %08x %08x\n", s->rcs_mode, s->rcs_st_hi,
 			  s->rcs_st_lo);
 	} else {
-		tm_printf((UB *)"igt12: render: asleep, not read\n");
+		DLOG(GPU, (UB *)"igt12: render: asleep, not read\n");
 	}
 	if ( s->gt_read ) {
-		tm_printf((UB *)"igt12: copy: mode %08x, execlist status %08x %08x\n", s->bcs_mode, s->bcs_st_hi,
+		DLOG(GPU, (UB *)"igt12: copy: mode %08x, execlist status %08x %08x\n", s->bcs_mode, s->bcs_st_hi,
 			  s->bcs_st_lo);
-		tm_printf((UB *)"igt12: GuC: status %08x, WOPCM offset %08x\n", s->guc_status, s->guc_wopcm);
+		DLOG(GPU, (UB *)"igt12: GuC: status %08x, WOPCM offset %08x\n", s->guc_status, s->guc_wopcm);
 	} else {
-		tm_printf((UB *)"igt12: copy and GuC: asleep, not read\n");
+		DLOG(GPU, (UB *)"igt12: copy and GuC: asleep, not read\n");
 	}
-	tm_printf((UB *)"igt12: display power wells: firmware's %08x, driver's %08x\n", s->pwr_bios, s->pwr_driver);
+	DLOG(GPU, (UB *)"igt12: display power wells: firmware's %08x, driver's %08x\n", s->pwr_bios, s->pwr_driver);
 	for ( p = 0; p < IGT12_NPIPE; p++ ) {
-		tm_printf((UB *)"igt12: pipe %c: transcoder %08x (%s), DDI %08x, plane 1 %08x at %08x\n", 'A' + p,
+		DLOG(GPU, (UB *)"igt12: pipe %c: transcoder %08x (%s), DDI %08x, plane 1 %08x at %08x\n", 'A' + p,
 			  s->pipe[p].conf, ( s->pipe[p].conf & 0x40000000U ) ? "on" : "off", s->pipe[p].ddi,
 			  s->pipe[p].plane_ctl, s->pipe[p].plane_surf);
 	}
@@ -185,14 +186,14 @@ LOCAL void look_task( INT stacd, void *exinf )
 	tk_dly_tsk(30000);
 	knl_bootlog_soon();
 	tk_dly_tsk(4000);
-	tm_printf((UB *)"igt12: - reading the registers, nothing written\n");
+	DLOG(GPU, (UB *)"igt12: - reading the registers, nothing written\n");
 	igt12_read((UBINT)DEV_BASE(d.bar[0]), &s);
 	if ( s.dead ) {
-		tm_printf((UB *)"igt12: the device reads all ones: nothing more read\n");
+		DLOG(GPU, (UB *)"igt12: the device reads all ones: nothing more read\n");
 	} else {
 		say_state(&s);
 	}
-	tm_printf((UB *)"igt12: done; the screen stays the GOP's\n");
+	DLOG(GPU, (UB *)"igt12: done; the screen stays the GOP's\n");
 	knl_bootlog_soon();
 	tk_ext_tsk();
 }
@@ -214,25 +215,25 @@ EXPORT void knl_igt12_look( void )
 	}
 	if ( g == NULL ) return;
 	cmd = ts_pcie_cfg_read(d.bus, d.dev, d.fn, PCI_COMMAND, 2);
-	tm_printf((UB *)"igt12: %04x:%04x rev %02x at %02x:%02x.%d: %s, graphics %d.%d, %s; command %04x\n", d.vendor,
+	DLOG(GPU, (UB *)"igt12: %04x:%04x rev %02x at %02x:%02x.%d: %s, graphics %d.%d, %s; command %04x\n", d.vendor,
 		  d.device, ts_pcie_cfg_read(d.bus, d.dev, d.fn, 0x08, 1), d.bus, d.dev, d.fn, g->name,
 		  g->verx10 / 10, g->verx10 % 10, g->discrete ? "discrete" : "integrated", cmd);
-	tm_printf((UB *)"igt12: BAR0 %lx, %ld bytes; BAR2 %lx, %ld bytes\n", (UD)d.bar[0], (D)d.bar_size[0], (UD)d.bar[2],
+	DLOG(GPU, (UB *)"igt12: BAR0 %lx, %ld bytes; BAR2 %lx, %ld bytes\n", (UD)d.bar[0], (D)d.bar_size[0], (UD)d.bar[2],
 		  (D)d.bar_size[2]);
 	say_uc(g);
 #ifdef IGT12
-	tm_printf((UB *)"igt12: built with IGT12=1: only the formats of the execlists; the engines are not started\n");
+	DLOG(GPU, (UB *)"igt12: built with IGT12=1: only the formats of the execlists; the engines are not started\n");
 #endif
 	if ( g->read == IGT_READ_NO ) {
-		tm_printf((UB *)"igt12: its registers are not read: their places are not confirmed for it\n");
+		DLOG(GPU, (UB *)"igt12: its registers are not read: their places are not confirmed for it\n");
 		return;
 	}
 	if ( d.bar[0] == 0 || d.bar_size[0] < 16UL * 1024 * 1024 || ( cmd & CMD_MEMORY ) == 0 ) {
-		tm_printf((UB *)"igt12: its registers cannot be reached as they are: not read\n");
+		DLOG(GPU, (UB *)"igt12: its registers cannot be reached as they are: not read\n");
 		return;
 	}
 	if ( g->read == IGT_READ_SAME ) {
-		tm_printf((UB *)"igt12: registers read at Tiger Lake's places (the same graphics version)\n");
+		DLOG(GPU, (UB *)"igt12: registers read at Tiger Lake's places (the same graphics version)\n");
 	}
 	ct.exinf = &d;
 	ct.tskatr = TA_HLNG | TA_RNG0;
@@ -241,7 +242,7 @@ EXPORT void knl_igt12_look( void )
 	ct.stksz = 8192;
 	tid = tk_cre_tsk(&ct);
 	if ( tid <= 0 || tk_sta_tsk(tid, 0) < E_OK ) {
-		tm_printf((UB *)"igt12: no task to read the registers: not read\n");
+		DLOG(GPU, (UB *)"igt12: no task to read the registers: not read\n");
 	}
 }
 

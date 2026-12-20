@@ -11,7 +11,7 @@
  *	igt.h
  *	The render and copy engines of Intel's integrated graphics of the
  *	9th generation: what the files of the driver share
- *	(docs/tessronos/13-gpu.md 13.11).
+ *	(docs/design/13-gpu.md 13.11).
  *
  *	igt.c		the device, forcewake, power, workarounds, engines,
  *			submission, interrupts, reset, the common layer's backend

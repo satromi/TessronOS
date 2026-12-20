@@ -1,0 +1,29 @@
+# The first window of the person at the machine (docs/design 8.7.7, 8.7.8, 11.2), for
+# tools/ui_run.py (make DESKTOP=1 UITEST=1): ui_run makes the first user (ktest, password
+# ktest-login) on the screen the machine starts with (or logs in as them on a disk a KTEST run
+# made them on), who took over what was 利用者's: the cabinet of the first window is their own
+# (firstobj "user"). Logged out, the
+# screen of the login is drawn in the machine's look and the first window closes with the
+# session; logged in again, the person's look is laid and their cabinet opens again.
+firstobj
+want ok user up
+shot usres_first_user
+logmark
+session logout
+want ok
+expectsincein 60 logged out (
+expectsincein 60 look: the machine's, scheme
+expectsincein 60 TessronOS desktop: login screen up (login)
+wait 500
+shot usres_first_login
+logmark
+login ktest ktest-login
+want ok
+expectsincein 60 TessronOS desktop: logged in
+expectsincein 60 look: the person's, scheme
+expectsincein 60 TessronOS desktop: the first window is up
+wait 500
+firstobj
+want ok user up
+absent ended by force
+absent !OACV!

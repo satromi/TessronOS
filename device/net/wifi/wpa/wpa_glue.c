@@ -531,6 +531,8 @@ int knl_wpa_start2(const unsigned char *own, const unsigned char *bssid,
 /* ---------------------------------------------------------------- SAE */
 
 #define SAE_RESENDS	5
+/* the longest anti-clogging token taken: room left in a Commit of group 21 (scalar, element, container) */
+#define SAE_TOKEN_MAX	(WPAG_SAE_MAX - 2 - 66 - 132 - 3 - 8)
 
 static struct sae_data	sae;
 static int		sae_groups[] = { 19, 20, 21, 0 };
@@ -667,21 +669,39 @@ int knl_wpa_sae_start(const unsigned char *own, const unsigned char *bssid, int 
 	return sae_commit(out, out_len, NULL, out_status) == WPAG_SAE_SEND ? 0 : -1;
 }
 
-/* The token of an anti-clogging request: after the group, in its container element under H2E */
-static void take_token(const u8 *body, int len)
+/*
+ * The token of an anti-clogging request (IEEE 802.11-2020 12.4.7.6): the
+ * group of our Commit, then the token, inside its container element under
+ * H2E. A request whose group is not ours or whose container is malformed is
+ * dropped (-1), leaving the token kept so far as it is; a token too long for
+ * our Commit to carry is dropped too.
+ */
+static int take_token(const u8 *body, int len)
 {
-	const u8 *p = body + 2, *end = body + len;
+	const u8 *p, *end;
+	int group, tlen;
 
-	wpabuf_free(sae_token);
-	sae_token = NULL;
-	if (len <= 2)
-		return;
-	if (sae_h2e && end - p >= 3 && p[0] == WLAN_EID_EXTENSION && p[2] == WLAN_EID_EXT_ANTI_CLOGGING_TOKEN
-	    && p + 2 + p[1] <= end) {
-		sae_token = wpabuf_alloc_copy(p + 3, p[1] - 1);
-		return;
+	if (body == NULL || len < 2)
+		return -1;
+	group = WPA_GET_LE16(body);
+	/* the group of the Commit pending: a token for another group is not an answer to it */
+	if (sae_groups[sae_gi] == 0 || group != sae_groups[sae_gi])
+		return -1;
+	p = body + 2;
+	end = body + len;
+	tlen = (int)(end - p);
+	if (sae_h2e) {
+		if (tlen < 3 || p[0] != WLAN_EID_EXTENSION || p[1] < 1 || p[1] > tlen - 2
+		    || p[2] != WLAN_EID_EXT_ANTI_CLOGGING_TOKEN)
+			return -1;
+		tlen = p[1] - 1;
+		p += 3;
 	}
-	sae_token = wpabuf_alloc_copy(p, end - p);
+	if (tlen > SAE_TOKEN_MAX)
+		return -1;
+	wpabuf_free(sae_token);
+	sae_token = wpabuf_alloc_copy(p, tlen);
+	return sae_token != NULL ? 0 : -1;
 }
 
 int knl_wpa_sae_rx(int seq, int status, const unsigned char *body, int len,
@@ -695,11 +715,18 @@ int knl_wpa_sae_rx(int seq, int status, const unsigned char *body, int len,
 		if (status == WLAN_STATUS_ANTI_CLOGGING_TOKEN_REQ) {
 			if (sae.state != SAE_COMMITTED)
 				return WPAG_SAE_WAIT;
+			if (take_token(body, len) < 0) {
+				wpa_printf(MSG_INFO, "SAE: a malformed anti-clogging request dropped");
+				return WPAG_SAE_WAIT;
+			}
 			wpa_printf(MSG_INFO, "SAE: the access point asks for its anti-clogging token");
-			take_token(body, len);
 			return sae_commit(out, out_len, out_seq, out_status);
 		}
 		if (status == WLAN_STATUS_FINITE_CYCLIC_GROUP_NOT_SUPPORTED) {
+			/* only a refusal of the group of our pending Commit moves to the next one */
+			if (sae.state != SAE_COMMITTED || sae_groups[sae_gi] == 0
+			    || (len >= 2 && WPA_GET_LE16(body) != sae_groups[sae_gi]))
+				return WPAG_SAE_WAIT;
 			wpa_printf(MSG_INFO, "SAE: the access point does not take group %d", sae_groups[sae_gi]);
 			sae_gi++;
 			wpabuf_free(sae_token);

@@ -1501,7 +1501,7 @@ LOCAL UW *px_open( INT *p_gid )
 		return NULL;
 	}
 	all.left = 0;  all.top = 0;  all.right = PX_W;  all.bottom = PX_H;
-	dp_set_target(gid, px, PX_W * 4, 0, 0);
+	dp_set_target(gid, px, PX_W * 4, PX_H, 0, 0);
 	dp_set_origin(gid, 0, 0);
 	dp_set_frame(gid, &all);
 	dp_set_visible(gid, &all);

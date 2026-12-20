@@ -47,6 +47,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "camx.h"
 
 #define R_STREAM		0x0100
@@ -198,7 +199,7 @@ EXPORT ER knl_ov5693_probe( T_OV5693 *s )
 {
 	INT	id = rd(s, R_CHIP_ID, 2), sub = rd(s, R_SUB_ID, 1);
 
-	tm_printf((UB *)"ov5693: on %s at %02x: chip ID %04x (an OV5693 says %04x), sub ID %02x\n",
+	DLOG(CAM, (UB *)"ov5693: on %s at %02x: chip ID %04x (an OV5693 says %04x), sub ID %02x\n",
 		  s->bus->name, s->addr, id < 0 ? 0xffff : id, OV5693_CHIP_ID, sub < 0 ? 0xff : sub);
 	if ( id < 0 ) return E_IO;
 	s->chip = (UW)id;
@@ -274,7 +275,7 @@ EXPORT ER knl_ov5693_setup( T_OV5693 *s )
 	(void)wr16(s, R_MWB_BLUE, 0x400);
 	er = knl_ov5693_exposure(s, s->vts / 4, GAIN_1X);
 	(void)wr8(s, R_TEST_PATTERN, s->bars ? TEST_BARS : 0);
-	if ( bad > 0 ) tm_printf((UB *)"ov5693: %d of the set-up's writes not answered\n", bad);
+	if ( bad > 0 ) DLOG(CAM, (UB *)"ov5693: %d of the set-up's writes not answered\n", bad);
 	return ( bad > 0 ) ? E_IO : er;
 }
 
@@ -285,7 +286,7 @@ EXPORT ER knl_ov5693_stream( T_OV5693 *s, BOOL on )
 
 EXPORT void knl_ov5693_say( T_OV5693 *s, CONST char *when )
 {
-	tm_printf((UB *)"ov5693: %s: stream %x, PLL %02x %02x / MIPI %02x %02x, window %d,%d-%d,%d out %dx%d, "
+	DLOG(CAM, (UB *)"ov5693: %s: stream %x, PLL %02x %02x / MIPI %02x %02x, window %d,%d-%d,%d out %dx%d, "
 		  "HTS %d VTS %d, inc %02x %02x, format %02x %02x, exposure %06x gain %04x, AEC %02x, test %02x\n",
 		  when, rd(s, R_STREAM, 1), rd(s, 0x3098, 1), rd(s, 0x3099, 1), rd(s, 0x30b3, 1), rd(s, 0x30b4, 1),
 		  rd(s, R_X_START, 2), rd(s, R_Y_START, 2), rd(s, R_X_END, 2), rd(s, R_Y_END, 2),

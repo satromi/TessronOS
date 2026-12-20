@@ -10,7 +10,7 @@
 /*
  *	igt_mfx.c
  *	The batch of one H.264 picture for the video engine (MFX) of the 9th
- *	generation (docs/tessronos/13-gpu.md 13.12): the engine in VLD mode
+ *	generation (docs/design/13-gpu.md 13.12): the engine in VLD mode
  *	with the short format, where it parses each slice's header itself
  *	and builds the reference lists from the decoded picture buffer it is
  *	given. The order of the commands and what goes into them:

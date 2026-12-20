@@ -10,7 +10,7 @@
 /*
  *	tsfsck.c
  *	The check and repair of a native volume (ts/tsfsck.h,
- *	docs/tessronos/07-filesystem.md 7.5)
+ *	docs/design/07-filesystem.md 7.5)
  *
  *	One look at the volume is a pass: the block layer's own blocks, the
  *	three trees walked from their roots, every object the index or the
@@ -53,6 +53,7 @@
 #include <ts/vobjsz.h>
 #include "tstdlib.h"
 #include "tsfsfmt.h"
+#include <ts/dlog.h>
 
 #define CK_DEPTH	32		/* levels a tree may have */
 #define CK_TREES	3
@@ -97,6 +98,8 @@ typedef struct {
 	BOOL	hidden;
 	BOOL	damaged;		/* its block reads but does not pass its check: what reads of it is saved */
 	BOOL	spare;			/* version 5: its spare place is not empty */
+	BOOL	sparse;			/* version 6: its records' run trees may have holes (TSFSO_I_SPARSE) */
+	UB	field;			/* version 6: what of its head is wrong (TSFSCK_H_* as bits) */
 } CKOBJ;
 
 typedef struct {
@@ -140,8 +143,11 @@ typedef struct {
 	BOOL		xt2;		/* the volume says it has trees of two levels */
 	T_TSFSLIM	lim;		/* the limits of the volume's version (ts_blk_lim) */
 	BOOL		v5;		/* a volume of version 5: the forms of 7.3 may be on it */
+	BOOL		v6;		/* a volume of version 6: object blocks may be of version 6 */
 	BOOL		spare_left;	/* the repair put spare places on the orphan tree to be emptied */
 } CK;
+
+LOCAL void head6_check( CK *c, CKOBJ *o, CONST UB *buf );
 
 /* ---------------------------------------------------------------- bytes */
 
@@ -621,10 +627,14 @@ LOCAL void check_heads( CK *c, UB *buf )
 		o->pins = (INT)rd32(buf + OB_PINS);
 		if ( over(c->lim.max_rec, rd32(buf + OB_NPLACE)) || over(c->lim.max_res, rd32(buf + OB_NRES))
 		  || over(c->lim.max_link, rd32(buf + OB_NLINK)) || ( rd64(buf + OB_INLMAP) >> INL_UNITS ) != 0
-		  || ( o->flags & ~(UW)( KNOWN_FLAGS | ( c->v5 ? TSFSO_F_SPARE : 0 ) ) ) != 0 ) {
+		  || ( o->flags & ~(UW)( KNOWN_FLAGS | ( c->v5 ? TSFSO_F_SPARE : 0 )
+					   | ( c->v6 ? TSFSO_F_FMT6 : 0 ) ) ) != 0 ) {
 			found(c, TSFSCK_K_HEAD, &o->u, NULL, o->blk, 0, TSFSCK_W_FORM, 1);
 			c->broken = TRUE;
 			continue;
+		}
+		if ( c->v6 ) {
+			head6_check(c, o, buf);
 		}
 		o->read = TRUE;
 		if ( o->pins > 0 ) {
@@ -639,6 +649,73 @@ LOCAL void check_heads( CK *c, UB *buf )
 		}
 		if ( c->tree_bad[TSFSBT_ORPHAN] ) {
 			o->on_orphan = (BOOL)( ( o->flags & ( TSFSO_F_ORPHAN | TSFSO_F_RELINK | TSFSO_F_SPARE ) ) != 0 );
+		}
+	}
+}
+
+/*
+ * The fields of version 6 of an object block (tsfsfmt.h). With
+ * TSFSO_F_FMT6: the fields of version 5's times are 0; each time's
+ * nanoseconds are below 10^9, its seconds within 0001 to 9999 and its 4
+ * bytes kept 0; owner, group and mode are 0 while OB_VALID says nothing
+ * (no bit of it is known yet); no feature of its own is one this code
+ * does not know (TSFSO_I_SPARSE is: its holes are accepted below); the
+ * fields kept are 0. Without TSFSO_F_FMT6 everything from OB_TIMES on is
+ * 0. What is wrong is told once for the object as TSFSCK_K_FIELD.
+ */
+#define CK_KNOWN_OBJ_INCOMPAT	TSFSO_I_SPARSE
+#define CK_KNOWN_OBJ_ROCOMPAT	0U
+#define CK_KNOWN_VALID		0U
+
+LOCAL BOOL all_zero( CONST UB *p, INT n )
+{
+	INT	i;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( p[i] != 0 ) return FALSE;
+	}
+	return TRUE;
+}
+
+LOCAL void head6_check( CK *c, CKOBJ *o, CONST UB *buf )
+{
+	CONST UB *t;
+	D	sec;
+	INT	i;
+
+	o->field = 0;
+	o->sparse = FALSE;
+	if ( ( o->flags & TSFSO_F_FMT6 ) == 0 ) {
+		if ( !all_zero(buf + OB_V6_FROM, TSFSO_HEAD_SIZE - OB_V6_FROM) ) {
+			o->field |= 1 << TSFSCK_H_ZERO;
+		}
+	} else {
+		if ( !all_zero(buf + OB_MADE, OB_META - OB_MADE) ) {
+			o->field |= 1 << TSFSCK_H_ZERO;
+		}
+		for ( i = 0; i < 4; i++ ) {
+			t = buf + OB_TIMES + i * OB_T_SIZE;
+			sec = (D)rd64(t + OB_T_SEC);
+			if ( rd32(t + OB_T_NSEC) >= 1000000000U || rd32(t + OB_T_RESV) != 0
+			  || sec < OB_T_MIN_SEC || sec > OB_T_MAX_SEC ) {
+				o->field |= 1 << TSFSCK_H_TIME;
+			}
+		}
+		if ( ( rd32(buf + OB_VALID) & ~CK_KNOWN_VALID ) != 0
+		  || ( ( rd32(buf + OB_VALID) & OB_V_PROT ) == 0
+		    && !all_zero(buf + OB_OWNER, OB_VALID - OB_OWNER) )
+		  || !all_zero(buf + OB_CSUM, TSFSO_HEAD_SIZE - OB_CSUM) ) {
+			o->field |= 1 << TSFSCK_H_ZERO;
+		}
+		if ( ( rd32(buf + OB_INCOMPAT) & ~CK_KNOWN_OBJ_INCOMPAT ) != 0
+		  || ( rd32(buf + OB_ROCOMPAT) & ~CK_KNOWN_OBJ_ROCOMPAT ) != 0 ) {
+			o->field |= 1 << TSFSCK_H_FEATURE;
+		}
+		o->sparse = (BOOL)( ( rd32(buf + OB_INCOMPAT) & TSFSO_I_SPARSE ) != 0 );
+	}
+	for ( i = 0; i < 3; i++ ) {
+		if ( ( o->field & ( 1 << i ) ) != 0 ) {
+			found(c, TSFSCK_K_FIELD, &o->u, NULL, o->blk, 0, i, 1);
 		}
 	}
 }
@@ -724,6 +801,7 @@ LOCAL BOOL treen_node( CK *c, CKOBJ *o, UD blk, INT want, INT kind, BOOL first,
 	UD	l, p, cnt, i, at;
 	INT	n, lvl, k;
 	BOOL	ok = TRUE;
+	BOOL	holes = (BOOL)( o->sparse && kind == TSFSCK_K_DATA );	/* TSFSO_I_SPARSE, a record's bytes */
 
 	if ( first && !claim(c, blk, kind, &o->u) ) {
 		return FALSE;
@@ -752,7 +830,10 @@ LOCAL BOOL treen_node( CK *c, CKOBJ *o, UD blk, INT want, INT kind, BOOL first,
 		l = rd64(b + XL_ENT + k * XL_ESZ);
 		p = rd64(b + XL_ENT + k * XL_ESZ + 8);
 		cnt = rd64(b + XL_ENT + k * XL_ESZ + 16);
-		if ( l != *p_have || cnt == 0 || cnt > c->sb.total_blocks ) {
+		if ( holes && lvl == 0 ) {
+			cnt &= ~TSFSO_RUN_UNWRITTEN;	/* taken, read as zeros */
+		}
+		if ( ( holes ? ( l < *p_have ) : ( l != *p_have ) ) || cnt == 0 || cnt > c->sb.total_blocks ) {
 			if ( first ) found(c, kind, &o->u, NULL, ( lvl == 0 ) ? p : blk, 0, TSFSCK_W_ORDER, 1);
 			c->broken = TRUE;
 			ok = FALSE;
@@ -770,6 +851,7 @@ LOCAL BOOL treen_node( CK *c, CKOBJ *o, UD blk, INT want, INT kind, BOOL first,
 			( *p_runs )++;
 			continue;
 		}
+		*p_have = l;			/* a hole before the child, when holes may be */
 		at = *p_have;
 		ok = treen_node(c, o, p, lvl - 1, kind, first, p_have, p_runs, s);
 		if ( ok && *p_have != at + cnt ) {
@@ -1417,7 +1499,7 @@ LOCAL void data_place( CK *c, CKOBJ *o, CONST UB *pl, UB *blk )
 		have = l + cnt;
 	}
 	need = BLKS_FOR(len, TSFSBLK_BLOCK_SIZE);
-	if ( have < need ) {
+	if ( have < need && !( o->sparse && pl[PL_FORM] == F_TREEN ) ) {	/* a hole at the end */
 		found(c, TSFSCK_K_DATA, &o->u, NULL, o->blk, (D)len, TSFSCK_W_SIZE, 1);
 		c->broken = TRUE;
 	}
@@ -1928,7 +2010,7 @@ LOCAL void sift( CK *c, UB *buf, UB *blk )
 	/* what else is wrong is found again by the pass; one that never settles is not put right */
 	c->broken = (BOOL)!settled;
 	if ( c->nstale > 0 ) {
-		tm_printf((UB *)"tsfsck: %d old copies of objects left out\n", c->nstale);
+		DLOG(FS, (UB *)"tsfsck: %d old copies of objects left out\n", c->nstale);
 	}
 }
 
@@ -2160,6 +2242,7 @@ LOCAL ER check_super( CK *c )
 		c->lim.max_link = TSFSO_MAX_LINK;
 	}
 	c->v5 = (BOOL)( ( c->sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 );
+	c->v6 = (BOOL)( ( c->sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0 );
 	c->ag_first = c->sb.journal_start + c->sb.journal_blocks;
 	c->claim = (UB *)Kmalloc((SZ)( c->sb.total_blocks / 8 + 1 ));
 	c->ag = (T_TSFSAGREF *)Kmalloc(sizeof(T_TSFSAGREF) * (SZ)c->sb.ag_count);
@@ -2190,6 +2273,9 @@ LOCAL ER check_super( CK *c )
 	}
 	if ( c->insp.count_bad > 0 ) {
 		found(c, TSFSCK_K_FREECNT, NULL, NULL, 0, (D)c->insp.count_bad, (D)c->insp.count_first, 1);
+	}
+	if ( c->insp.rsv_bad > 0 ) {
+		found(c, TSFSCK_K_SUPER, NULL, NULL, 0, (D)c->insp.rsv_bad, 3, 1);
 	}
 	/* an error the volume recorded: cleared once a repair leaves nothing */
 	if ( c->insp.error && !c->verify ) {
@@ -2418,6 +2504,35 @@ LOCAL void fix_trees( CK *c )
 }
 
 /* A link table made again from the records: links to what is not there become external */
+LOCAL void fix_links( CK *c );
+
+/*
+ * The fields of version 6 an object block has wrong: times brought into
+ * their range, the fields kept 0 made 0 (ts_obj_fix_head). A feature of
+ * its own not known is left as it is.
+ */
+LOCAL void fix_fields( CK *c )
+{
+	INT	i, k;
+
+	for ( i = 0; i < c->nobj; i++ ) {
+		CKOBJ	*o = &c->obj[i];
+
+		if ( !o->read || o->orphan || ( o->field & ~( 1 << TSFSCK_H_FEATURE ) ) == 0
+		  || ( o->field & ( 1 << TSFSCK_H_FEATURE ) ) != 0 ) {
+			continue;
+		}
+		if ( ts_obj_fix_head(c->vol, &o->u) >= E_OK ) {
+			for ( k = 0; k < 2; k++ ) {
+				if ( ( o->field & ( 1 << k ) ) != 0 ) {
+					mended(c, TSFSCK_K_FIELD, &o->u, o->blk, 0, k, 1);
+				}
+			}
+			o->field = 0;
+		}
+	}
+}
+
 LOCAL void fix_links( CK *c )
 {
 	INT	i, k;
@@ -2748,7 +2863,7 @@ LOCAL void fix_space( CK *c )
 	UD	m = 0;
 
 	fix_map(c, TSFSCK_K_LEAK);
-	if ( c->insp.sb_bad == 0 && c->insp.head_bad == 0 && c->insp.count_bad == 0 ) {
+	if ( c->insp.sb_bad == 0 && c->insp.head_bad == 0 && c->insp.count_bad == 0 && c->insp.rsv_bad == 0 ) {
 		/* the counts may have moved with the runs: looked at again below */
 		(void)ts_blk_inspect(c->vol, &c->insp);
 		if ( c->insp.count_bad == 0 ) {
@@ -2759,6 +2874,7 @@ LOCAL void fix_space( CK *c )
 		if ( c->insp.sb_bad > 0 ) mended(c, TSFSCK_K_SUPER, NULL, c->insp.sb_first, (D)c->insp.sb_bad, 0, 1);
 		if ( c->insp.head_bad > 0 ) mended(c, TSFSCK_K_GROUP, NULL, c->insp.head_first, (D)c->insp.head_bad, 0, 1);
 		if ( c->insp.count_bad > 0 ) mended(c, TSFSCK_K_FREECNT, NULL, 0, (D)c->insp.count_bad, 0, 1);
+		if ( c->insp.rsv_bad > 0 ) mended(c, TSFSCK_K_SUPER, NULL, 0, (D)c->insp.rsv_bad, 3, 1);
 	}
 }
 
@@ -2915,6 +3031,7 @@ EXPORT ER ts_obj_check( ID bvol, UINT mode, T_TSFSCK *res, FP_TSFSCK fn, void *c
 	fix_map(c, TSFSCK_K_LOST);
 	fix_trees(c);
 	if ( quiet_pass(c, scratch) >= E_OK && !c->broken ) {
+		fix_fields(c);
 		fix_links(c);
 	}
 	if ( quiet_pass(c, scratch) >= E_OK && !c->broken ) {
@@ -2989,12 +3106,12 @@ LOCAL UD ms_now( void )
 }
 
 /*
- * The conversion of a version 4 volume (docs/tessronos 7.3). Opening it
- * with ts_obj_mount did steps 1 and 2 already as far as the block layer
- * goes: a grow cut short finished, the log replayed, the orphans
- * finished. Here the features are looked at (1), the whole volume is
- * checked without a repair (3), and only a volume found clean is made
- * of version 5 by the block layer (4 to 6). A check that finds anything
+ * The conversion of a volume of version 4 or 5 to 6 (docs/design 7.3).
+ * Opening it with ts_obj_mount did steps 1 and 2 already as far as the
+ * block layer goes: a grow cut short finished, the log replayed, the
+ * orphans finished. Here the features are looked at (1), the whole
+ * volume is checked without a repair (3), and only a volume found clean
+ * is made of version 6 by the block layer (4 to 6). A check that finds anything
  * -- an error recorded, orphans or a link table to make again that the
  * opening did not finish -- leaves the volume as it was, not a block
  * written.
@@ -3015,8 +3132,9 @@ EXPORT ER ts_cnv_vol( ID bvol, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn, void *ct
 		res->er = er;
 		return er;
 	}
-	if ( ( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 || ( sb.incompat & ~TSFSBLK_INCOMPAT_XT2 ) != 0
-	  || sb.version != TSFSBLK_VERSION ) {
+	if ( ( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0
+	  || ( sb.incompat & ~( TSFSBLK_INCOMPAT_XT2 | TSFSBLK_INCOMPAT_FMT5 ) ) != 0
+	  || ( sb.version != TSFSBLK_VERSION && sb.version != TSFSBLK_VERSION5 ) ) {
 		res->state = TSFSCNV_S_NOTV4;
 		return E_OK;
 	}
@@ -3040,8 +3158,8 @@ EXPORT ER ts_cnv_vol( ID bvol, UINT mode, T_TSFSCNV *res, FP_TSFSCK fn, void *ct
 	if ( er >= E_OK ) {
 		res->state = TSFSCNV_S_DONE;
 	} else {
-		/* a failure after the superblock was written (step 5) leaves a volume of version 5 */
-		res->state = ( ts_ref_vol_blk(bvol, &sb) >= E_OK && ( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 )
+		/* a failure after the superblock was written (step 5) leaves a volume of version 6 */
+		res->state = ( ts_ref_vol_blk(bvol, &sb) >= E_OK && ( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0 )
 			   ? TSFSCNV_S_DONE : TSFSCNV_S_FAILED;
 	}
 	res->total_ms = ms_now() - t0;

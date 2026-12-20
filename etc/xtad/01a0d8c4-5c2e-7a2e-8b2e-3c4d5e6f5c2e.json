@@ -1,0 +1,54 @@
+{
+  "name": "時報",
+  "relationship": [],
+  "linktype": false,
+  "makeDate": "2026-12-06T00:00:00Z",
+  "updateDate": "2026-12-06T00:00:00Z",
+  "accessDate": "2026-12-06T00:00:00Z",
+  "periodDate": null,
+  "refCount": 1,
+  "recordCount": 1,
+  "editable": true,
+  "deletable": true,
+  "readable": true,
+  "maker": "TessronOS",
+  "window": {
+    "pos": {
+      "x": 120,
+      "y": 80
+    },
+    "width": 640,
+    "height": 480,
+    "minWidth": 200,
+    "minHeight": 120,
+    "resizable": true,
+    "scrollable": true,
+    "maximize": false,
+    "maximizable": true,
+    "minimizable": true,
+    "closable": true,
+    "alwaysOnTop": false,
+    "skipTaskbar": false,
+    "frame": true,
+    "transparent": false,
+    "backgroundColor": "#ffffff"
+  },
+  "applist": {
+    "tacl": {
+      "name": "TACL",
+      "defaultOpen": true
+    },
+    "basic-text-editor": {
+      "name": "基本文章編集",
+      "defaultOpen": false
+    }
+  },
+  "tessronos": {
+    "tacl": {
+      "needs": [
+        "stay",
+        "device"
+      ]
+    }
+  }
+}

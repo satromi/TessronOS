@@ -1,0 +1,42 @@
+# A TACL script working an application by what the window manager names its
+# parts and menu items by (design 10.11.5), for tools/ui_run.py (make
+# DESKTOP=1 UITEST=1 CMD_TACL=1): a text (big1) and a script declaring read
+# and operate (big). The script opens the text with 基本文章編集, chooses its
+# menu's item by the code print (not by where it is in the menu or its words),
+# finds the window of 基本印刷's panel 印刷設定 by the panel's definition (the
+# data box SYSDEF_BOX_BPRINT, panel 1) rather than its title, and pushes 〈印刷〉
+# by its number in the panel (13). The leave the script declares is asked as
+# it is opened (the panel answered with Enter, 〈許可〉), then the leave to work
+# another program's window (the desktop's panel, 〈許可〉 clicked). Each xml line
+# is kept under the 256 bytes a line of the desktop's test port holds.
+wait 1000
+mkbig doc 1
+mktacl read,operate
+xml <tad version="1.0" encoding="UTF-8"><document>
+xml <p>import { open } from "btron:desk";</p><p>import { find } from "btron:win";</p>
+xml <p>import { sleep } from "btron:time";</p>
+xml <p>const B = { box: "01a0d8c4-53a1-7b12-8c23-4d5e6f7a8b91", panel: 1 };</p>
+xml <p>const w = await open(<link id="eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee_0.xtad"/>);</p>
+xml <p>await w.menu("print");</p><p>let d = null;</p>
+xml <p>for (let i = 0; i !== 300 &amp;&amp; d === null; i++) {</p>
+xml <p>d = await find({ panel: B }); if (d === null) await sleep(100); }</p>
+xml <p>await d.panel(B).part(13).push();</p><p>export default "printed by ids";</p>
+xml </document></tad>
+xmlbig
+logmark
+open big
+expectsincein 120 tacl: leave: asked of
+wait 2500
+key 28
+expectsincein 60 tacl: leave: allowed
+wait 3000
+shot ids_peek
+# 〈許可〉 of the desktop's panel, at the middle of the screen
+click 855 439
+expectsincein 60 desktop: watching other programs' windows for process
+expectsincein 120 bprint: panel 印刷設定
+expectsincein 120 bprint: printed (0)
+expectsincein 120 tacl: result "printed by ids"
+wait 1000
+shot ids_done
+absent !OACV!

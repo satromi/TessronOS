@@ -17,7 +17,7 @@
  *
  *	- scan: a scan asked through wlan0 finds the access point, its
  *	  SSID and WPA2.
- *	- join: the network saved with its passphrase (利用者's, joined by
+ *	- join: the network saved with its passphrase (the test person's, joined by
  *	  itself) is joined; the 4-way handshake ends on both sides.
  *	- dhcp: the stack gets its address from the access point's DHCP,
  *	  with the router and the name server; no data frame was dropped
@@ -136,7 +136,7 @@ LOCAL BOOL holds( CONST UB *t, INT len, CONST char *s )
 	return FALSE;
 }
 
-/* wlan0's record 1 as 利用者 reads it holds s */
+/* wlan0's record 1 as the test person reads it holds s */
 LOCAL BOOL rec1_holds( CONST char *s )
 {
 	UB	*t = NULL;
@@ -557,7 +557,7 @@ LOCAL void test_again( void )
 
 /*
  * Another network joined, and back. The access point is made another
- * network: another SSID (saved as 利用者's, with the same passphrase)
+ * network: another SSID (saved as the test person's, with the same passphrase)
  * and the addresses 192.168.78.0/24, whose server, not authoritative,
  * leaves a REQUEST for an address of another network unanswered. Its
  * address must come within T_SWITCH_MS of the join, from a DISCOVER
@@ -1067,8 +1067,9 @@ EXPORT void ktest_wifisim( void )
 		kt_skip("wifisim", "no memory");
 		return;
 	}
-	*me = knl_ob_crd_person;
-	(void)knl_ob_session(NULL);		/* nobody logged in: 利用者's networks are joined */
+	*me = knl_ob_crd_users;
+	me->user = *kt_person();
+	(void)kt_session(NULL);			/* the test person logged in: their networks are joined */
 	hex_of(WIFISIM_SSID, ssid_hex);
 	(void)adapter_set("wifi");
 	(void)so_dhcp_start();			/* the address from DHCP, asked again at each join */

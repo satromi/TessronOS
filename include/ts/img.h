@@ -37,6 +37,7 @@ extern "C" {
  * run past the end of the buffer is refused rather than cut.
  */
 IMPORT INT ts_inflate( CONST UB *in, SZ in_len, UB *out, SZ out_len );
+IMPORT INT ts_inflate_at( CONST UB *in, SZ in_len, UB *out, SZ out_len, SZ *p_used );
 IMPORT INT ts_zlib_inflate( CONST UB *in, SZ in_len, UB *out, SZ out_len );
 
 /*

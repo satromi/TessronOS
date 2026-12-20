@@ -1,0 +1,12 @@
+<tad version="1.0" encoding="UTF-8" filename="コンソールの編集">
+<document>
+<p>コンソールの編集</p>
+<p>コンソールのメニューの〈編集〉。トレーの履歴、ポインタで選んだ文字列のトレーへの複写、トレーの文字列の貼り込み。メニューの定義。</p>
+</document>
+<menu>
+<item code="tray">トレー<link id="01a0d889-460c-7eda-8b47-5745d175681c_0.xtad" vobjid="01a0d8c3-2002-7e0b-9b8a-2c9d4e6f7a8d"/></item>
+<line/>
+<item code="copy" key="C">トレーへ複写</item>
+<item code="paste" key="V">トレーから複写</item>
+</menu>
+</tad>

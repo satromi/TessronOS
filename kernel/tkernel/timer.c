@@ -267,7 +267,11 @@ EXPORT void knl_timer_handler( void )
 			 * Out of the queue, its links on itself so that taking it
 			 * out again does no harm. The callback is called with the
 			 * timer's lock let go: it takes the locks of what it acts
-			 * on, and checks that the event was not overtaken.
+			 * on, and checks that the event was not overtaken. Where
+			 * the critical section is the big lock's, the callback is
+			 * called holding it; the callbacks of the cyclic and the
+			 * alarm handlers let it go while the handler runs, so the
+			 * queue is read afresh after each callback.
 			 */
 			QueRemove(&event->queue);
 			QueInit(&event->queue);

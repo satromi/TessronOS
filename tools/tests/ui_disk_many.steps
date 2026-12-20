@@ -1,0 +1,42 @@
+# ディスク操作の接続 with more partitions than the 64 rows the program held
+# before (design 11.26, 8.12), for tools/ui_run.py --vols DIR, DIR made by
+# tools/tests/mkmanyparts.py: volm.img (48MB, GPT of 73 partitions, 72 FAT12
+# of 512KB and a TSFS "VOLM" of 8MB as the seventy-third) plugged into the hub
+# as uda. 接続 offers a row for every partition not attached; the row chosen
+# at first is the first TSFS one, VOLM's, after the seventy-two FAT rows.
+# Enter attaches it: uda72 "VOLM". With the 64 rows of before, VOLM's row was
+# not read, the first row was chosen and a FAT partition was offered to be
+# attached ("実身のディスクではありません"). The first window is made larger;
+# ディスク操作 is at 440,500 the first time the menu opens at 400,300; its
+# submenu has 接続 at 530,481.
+hmp drive_add 0 if=none,id=uvm,file=$VOLS/volm.img,format=raw
+hmp device_add usb-storage,drive=uvm,id=uvmd,bus=xhci.0
+wait 4000
+click 250 60
+wait 300
+drag 346 222 620 420
+wait 500
+click 400 300 1
+wait 300
+move 430 500
+wait 150
+move 440 500
+wait 300
+move 510 500
+wait 150
+move 530 501
+wait 300
+click 530 501
+expect disk: connect offers
+# every row read: 73 and the machine's own partitions not attached (64 before)
+expect diskop: connect offers 7
+expect diskop: up connect
+wait 1000
+shot many_connect
+key 28
+expect disk: uda72 is the person's medium
+expect disk: attached uda72 "VOLM"
+expect diskop: attach answered 0
+wait 800
+absent diskop: rows: no memory
+absent !OACV!

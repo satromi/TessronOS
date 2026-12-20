@@ -1,0 +1,82 @@
+# コード編集 (design 11.36.5): the selection of the terminal's text, the tray and the addresses on
+# the screen (lterm/lt_clip.c, as in the console), for tools/ui_run.py with the kernel of make
+# TARGET=_QEMU_VIRT_ DESKTOP=1 UITEST=1 and the test disk of a KTEST=1 CMDS=1 build. A long
+# address echoed in the terminal's shell wraps over two rows; dragged over and copied with Ctrl+C
+# it comes to the tray as one line, and clicked it goes to the browser. Ctrl+V types the tray's
+# text to the shell, and OSC 52 puts its text in the tray. The menu's 〈編集〉 and 〈開く〉 do the same. The terminal's rows are 18 dots high,
+# the first at y 523, its letters 7 dots wide from x 75 (109 to a row).
+openapp 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 {"tessronos-codeedit":{}}
+expect codeedit: shell tsh started
+waitwin コード編集テスト - コード編集
+win コード編集テスト - コード編集
+wait 500
+click 450 600
+wait 200
+# 半角
+key 35
+logmark
+text echo https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789
+key 28
+wait 1000
+drag 76 577 850 595
+wait 300
+shot codeedit_clip_sel
+key 06 01
+expectsince lterm: tray put [https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789] (1)
+absent codeedit: shell exit
+# the address clicked: to the browser as one
+logmark
+click 300 595
+expectsince lterm: browser asked for https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789 (
+wait 500
+click 450 690
+wait 200
+# Ctrl+V: the tray's text typed to the shell
+logmark
+key 19 01
+expectsince lterm: paste 211 bytes
+key 28
+wait 500
+# OSC 52: the program's text put in the tray (base64 of hello-osc52)
+logmark
+text printf '
+key 87
+text 033]52;c;aGVsbG8tb3NjNTI=
+key 87
+text 007'
+key 28
+expectsince lterm: osc52 11 bytes
+expectsince lterm: tray put [hello-osc52] (1)
+wait 300
+# the menu at the terminal: 〈編集〉〈トレーへ複写〉 copies a part of a row (the items for the file
+# only are grey), and 〈開く〉 over the address the shell wrote opens it
+drag 76 577 358 577
+wait 300
+logmark
+click 450 650 1
+wait 600
+move 460 635
+wait 200
+move 460 625
+wait 300
+move 520 625
+wait 300
+move 600 625
+wait 300
+shot codeedit_clip_menu
+click 600 625
+expectsince lterm: tray put [5e/response-type-code/redirect-uri-https-] (1)
+wait 500
+logmark
+click 200 631 1
+wait 600
+move 210 715
+wait 200
+move 210 725
+wait 300
+click 210 725
+expectsince lterm: browser asked for https://example.com/oauth/authorize/code-true/client-id-9d1c250a-e61b-44d9-88ed-5944d1962f5e/response-type-code/redirect-uri-https-example-org-oauth-code-callback/scope-user-profile-and-more-long-text-0123456789 (
+wait 300
+shot codeedit_clip_end
+absent codeedit: shell exit
+absent !OACV!

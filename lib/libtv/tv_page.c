@@ -32,6 +32,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* How many bytes of s fit in room bytes, cut before a letter that does not fit whole */
 static INT utf8_fit( CONST char *s, INT room )
@@ -95,13 +97,14 @@ static INT put_s( char *b, INT n, INT max, CONST char *s )
 	return n;
 }
 
-#define PAGE_META_MAX	1024
-#define PAGE_DOC_MAX	1024
+/* Room for the metadata and the document: the words they hold as long as they are, each a letter at most 6 bytes in them */
+#define PAGE_META_FIXED	512
+#define PAGE_DOC_FIXED	256
 
 EXPORT ER tv_page_make( CONST T_TVPAGE *p, CONST TS_UUID *near, TS_UUID *made )
 {
 	char	name[TV_PAGE_NAME_MAX], *meta, *doc, s[TV_PAGE_NAME_MAX + 64];
-	INT	n, d, recno = -1;
+	INT	n, d, recno = -1, meta_max, doc_max;
 	SZ	asz = 0;
 	T_OBCRE	c;
 	ID	k;
@@ -109,38 +112,37 @@ EXPORT ER tv_page_make( CONST T_TVPAGE *p, CONST TS_UUID *near, TS_UUID *made )
 
 	if ( p == NULL || p->key == NULL || p->prog == NULL || p->page == NULL || p->label == NULL ) return E_PAR;
 	(void)tv_page_name(p, name, (INT)sizeof(name));
-	meta = (char *)malloc(PAGE_META_MAX + PAGE_DOC_MAX);
+	meta_max = PAGE_META_FIXED + 2 * ( (INT)strlen(name) + 2 * (INT)strlen(p->key) + (INT)strlen(p->prog)
+					   + 2 * (INT)strlen(p->page) );
+	doc_max = PAGE_DOC_FIXED + 6 * ( (INT)strlen(name) + (INT)strlen(p->prog) + (INT)strlen(p->label) );
+	meta = (char *)malloc((size_t)meta_max + (size_t)doc_max);
 	if ( meta == NULL ) return E_NOMEM;
-	doc = meta + PAGE_META_MAX;
+	doc = meta + meta_max;
 
 	/* the metadata: the name, and the program that opens it on the page (固有データ) */
-	n = put_s(meta, 0, PAGE_META_MAX, "{\"name\":\"");
-	n = put_js(meta, n, PAGE_META_MAX, name);
-	n = put_s(meta, n, PAGE_META_MAX, "\",\"relationship\":[],\"linktype\":false,\"refCount\":0,"
+	n = put_s(meta, 0, meta_max, "{\"name\":\"");
+	n = put_js(meta, n, meta_max, name);
+	n = put_s(meta, n, meta_max, "\",\"relationship\":[],\"linktype\":false,\"refCount\":0,"
 		  "\"editable\":true,\"deletable\":true,\"readable\":true,\"applist\":{\"");
-	n = put_js(meta, n, PAGE_META_MAX, p->key);
-	n = put_s(meta, n, PAGE_META_MAX, "\":{\"name\":\"");
-	n = put_js(meta, n, PAGE_META_MAX, p->prog);
-	n = put_s(meta, n, PAGE_META_MAX, "\",\"defaultOpen\":true,\"data\":\"");
-	n = put_js(meta, n, PAGE_META_MAX, p->page);
-	n = put_s(meta, n, PAGE_META_MAX, "\"}},\"tessronos\":{\"page\":{\"program\":\"");
-	n = put_js(meta, n, PAGE_META_MAX, p->key);
-	n = put_s(meta, n, PAGE_META_MAX, "\",\"page\":\"");
-	n = put_js(meta, n, PAGE_META_MAX, p->page);
-	n = put_s(meta, n, PAGE_META_MAX, "\"}}}");
-	if ( n >= PAGE_META_MAX - 1 ) {
-		free(meta);
-		return E_LIMIT;
-	}
+	n = put_js(meta, n, meta_max, p->key);
+	n = put_s(meta, n, meta_max, "\":{\"name\":\"");
+	n = put_js(meta, n, meta_max, p->prog);
+	n = put_s(meta, n, meta_max, "\",\"defaultOpen\":true,\"data\":\"");
+	n = put_js(meta, n, meta_max, p->page);
+	n = put_s(meta, n, meta_max, "\"}},\"tessronos\":{\"page\":{\"program\":\"");
+	n = put_js(meta, n, meta_max, p->key);
+	n = put_s(meta, n, meta_max, "\",\"page\":\"");
+	n = put_js(meta, n, meta_max, p->page);
+	n = put_s(meta, n, meta_max, "\"}}}");
 
 	/* record 0: what the object is, for whatever shows it as a document */
-	d = put_s(doc, 0, PAGE_DOC_MAX, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<document>\n<p>");
-	d = put_xml(doc, d, PAGE_DOC_MAX, name);
-	d = put_s(doc, d, PAGE_DOC_MAX, "</p>\n<p>開くと、");
-	d = put_xml(doc, d, PAGE_DOC_MAX, p->prog);
-	d = put_s(doc, d, PAGE_DOC_MAX, "の〈");
-	d = put_xml(doc, d, PAGE_DOC_MAX, p->label);
-	d = put_s(doc, d, PAGE_DOC_MAX, "〉のページを開きます。</p>\n</document>\n</tad>\n");
+	d = put_s(doc, 0, doc_max, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<document>\n<p>");
+	d = put_xml(doc, d, doc_max, name);
+	d = put_s(doc, d, doc_max, "</p>\n<p>開くと、");
+	d = put_xml(doc, d, doc_max, p->prog);
+	d = put_s(doc, d, doc_max, "の〈");
+	d = put_xml(doc, d, doc_max, p->label);
+	d = put_s(doc, d, doc_max, "〉のページを開きます。</p>\n</document>\n</tad>\n");
 
 	memset(&c, 0, sizeof(c));
 	c.type = OB_T_STORAGE;
@@ -157,7 +159,7 @@ EXPORT ER tv_page_make( CONST T_TVPAGE *p, CONST TS_UUID *near, TS_UUID *made )
 		if ( er < E_OK ) (void)ob_del_obj(made);
 	}
 	snprintf(s, sizeof(s), "tvpage: object \"%s\" of page \"%s\" made (%d)\n", name, p->page, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	free(meta);
 	return er;
 }
@@ -199,7 +201,7 @@ EXPORT ER tv_page_pull( CONST T_TVASK *a, UI *u, CONST T_OBNTM *m, CONST T_TVPAG
 	(void)tv_page_name(p, name, (INT)sizeof(name));
 	snprintf(s, sizeof(s), "tvpage: tag %d pulled out, page \"%s\", outline %dx%d\n",
 		 pl.tag, p->page, (INT)( pl.right - pl.left ), (INT)( pl.bottom - pl.top ));
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 
 	/*
 	 * the outline carried stands for the program's object: what the
@@ -245,6 +247,6 @@ EXPORT ER tv_page_pull( CONST T_TVASK *a, UI *u, CONST T_OBNTM *m, CONST T_TVPAG
 		if ( er < E_OK ) (void)ob_del_obj(&obj);	/* nothing links to it */
 	}
 	snprintf(s, sizeof(s), "tvpage: link of page \"%s\" carried, named \"%s\" (%d)\n", p->page, name, (INT)er);
-	tm_putstring((CONST UB *)s);
+	DLOG(APP, (CONST UB *)s);
 	return er;
 }

@@ -2,24 +2,30 @@
 # started by opening its program object, as a double press on its link
 # in the program box starts it, the disks and
 # ネットワーク(FTP) listed as blue 仮身; the FTP panel opened and put away;
-# vblka1 (/boot) opened in a window of its own.
-dclick 80 131
+# a USB disk opened in a window of its own: --vols DIR, DIR made by
+# tools/tests/mkvoldisk.py, vold.img (a FAT16 volume on the whole disk, uda)
+# plugged into the hub. (The system's own disk is not the person's as a
+# device: its partitions give the ordinary users their attributes only.)
+hmp drive_add 0 if=none,id=uvd,file=$VOLS/vold.img,format=raw
+hmp device_add usb-storage,drive=uvd,id=uvdd,bus=xhci.0
+wait 3000
+dclick 80 99
 wait 1500
 open 01a0d8c4-52b1-7c21-9a31-4f5e6d7c8b91
 expect xfconv: ready
 wait 500
 win ファイル変換
 shot xfc_media
-dclick 182 335
+dclick 182 367
 expect xfconv: asked for an FTP connection
 wait 500
 shot xfc_ftp
 key 29
 expect xfconv: ftp cancelled
-dclick 182 207
-expect xfconv: window vblka1
+dclick 182 144
+expect xfconv: window uda
 wait 500
-win vblka1
+win uda
 shot xfc_files
 # two files chosen (the click, then Shift+↓) and carried into the BTRON
 # window: the panel asks how, Enter makes them 実身 there, linked where let go
@@ -45,10 +51,10 @@ wait 800
 shot xfc_placed
 wait 600
 # the file list moved to the right, 仮身サンプル brought forward, and its
-# link TADjsについて let go on the list: the panel, and the file written there
+# link 操作説明 let go on the list: the panel, and the file written there
 drag 400 140 800 140
 wait 300
-win vblka1
+win uda
 click 60 241
 wait 300
 drag 400 413 900 450

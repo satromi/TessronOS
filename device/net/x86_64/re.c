@@ -31,6 +31,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "nicring.h"
 #include "lanpci.h"
 
@@ -319,7 +320,7 @@ LOCAL void chip_reset( void )
 		WaitUsec(10);
 		if ( ( RD1(R_COMMAND) & CMD_RESET ) == 0 ) break;
 	}
-	if ( i >= RESET_TIMEOUT ) tm_printf((UB *)"net: re: the reset did not end\n");
+	if ( i >= RESET_TIMEOUT ) DLOG(NET, (UB *)"net: re: the reset did not end\n");
 }
 
 LOCAL void re_hw_start( T_LAN *l )

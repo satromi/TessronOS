@@ -1,0 +1,53 @@
+# 基本表計算を開く間の応答と〈中止〉(design 10.11.2, 11.13), for tools/ui_run.py:
+# a sheet of 100000 rows and 10 columns (mkbig) is opened, and while the work
+# of opening reads it the window answers: its menu comes up (閉じる alone to be
+# chosen), the wheel scrolls the empty grid, the window is made larger and
+# drawn again, and the panel of the work shows how far it has come. Esc stops
+# the work and the window closes, the object as it was (sum). Opened again and
+# left to its end, it is the sheet it was, its cells all there.
+# The template's window is at 100,100 (work area 800 by 600, its outer corner
+# at 916,734).
+mkbig calc 100000 10
+sum
+keep orig
+logmark
+open big
+waitwin 基本表計算 60
+expectsince calc: opening
+wait 1500
+shot calc_open_panel
+logmark
+click 400 400 1
+expectsince calc: menu while opening
+wait 400
+shot calc_open_menu
+key 29
+wait 300
+move 400 400
+wheel -3
+expectsince calc: scrolled while opening
+drag 913 731 1013 781
+expectsince calc: drawn while opening
+wait 500
+shot calc_open_drawn
+lag 2000
+logmark
+key 29
+expectsince calc: open stopped
+expectsince calc: closed
+sum
+same orig
+mark
+logmark
+open big
+waitwin 基本表計算 60
+expectsincein 180 calc: ready 基本表計算 cells 1000000
+sync 600
+under open 120000
+expectsince calc: opened in
+wait 1000
+shot calc_open_done
+click 200 163
+key 08 01
+expectsince calc: closed
+absent !OACV!

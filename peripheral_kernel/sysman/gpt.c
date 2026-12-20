@@ -44,6 +44,7 @@
 #include <ts/gpt.h>
 #include <ts/uuid.h>
 #include <ts/ob.h>
+#include <ts/dlog.h>
 
 #define SECT		BLK_SECTOR_SIZE
 #define GPT_SIG		"EFI PART"
@@ -503,7 +504,7 @@ LOCAL ER rescan( GPT *g )
 	}
 	er = tk_swri_dev(g->dd, TDN_PARTSCAN, NULL, 0, &asz);
 	if ( er < E_OK ) {
-		tm_printf((UB *)"gpt: the partitions not read again (%d)\n", (INT)er);
+		DLOG(FS, (UB *)"gpt: the partitions not read again (%d)\n", (INT)er);
 		return er;
 	}
 	knl_obdev_changed();
@@ -627,7 +628,7 @@ EXPORT ER knl_gpt_grow( CONST char *part, UD last )
 		gpt_close(&g);
 		return E_PAR;
 	}
-	tm_printf((UB *)"gpt: %s grown from %d to %d sectors\n", part,
+	DLOG(FS, (UB *)"gpt: %s grown from %d to %d sectors\n", part,
 		  (INT)( le64(e + E_LAST) - le64(e + E_FIRST) + 1 ), (INT)( last - le64(e + E_FIRST) + 1 ));
 	put64(e + E_LAST, last);
 	er = gpt_write(&g);
@@ -732,7 +733,7 @@ EXPORT ER knl_gpt_add( CONST char *disk, UD first, UD last, CONST UB *type, CONS
 	put64(e + E_LAST, last);
 	set_name(e, name);
 	k = unit_of_entry(&g, at);
-	tm_printf((UB *)"gpt: %s%d made, %d sectors at %d\n", disk, k, (INT)( last - first + 1 ), (INT)first);
+	DLOG(FS, (UB *)"gpt: %s%d made, %d sectors at %d\n", disk, k, (INT)( last - first + 1 ), (INT)first);
 	er = gpt_write(&g);
 	if ( er >= E_OK ) er = rescan(&g);
 	gpt_close(&g);
@@ -779,7 +780,7 @@ EXPORT ER knl_gpt_retype( CONST char *part, CONST UB *type, CONST char *name, UB
 	knl_memcpy(e + E_UNIQ, u.b, 16);
 	put64(e + E_ATTR, 0);
 	set_name(e, name);
-	tm_printf((UB *)"gpt: %s made another, %d sectors at %d\n", part,
+	DLOG(FS, (UB *)"gpt: %s made another, %d sectors at %d\n", part,
 		  (INT)( le64(e + E_LAST) - le64(e + E_FIRST) + 1 ), (INT)le64(e + E_FIRST));
 	er = gpt_write(&g);
 	if ( er >= E_OK ) er = rescan(&g);

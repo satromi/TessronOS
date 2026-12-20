@@ -30,6 +30,7 @@
 #include <ts/time.h>
 #include "tstdlib.h"
 #include "obsd_hc.h"
+#include <ts/dlog.h>
 
 #ifdef X64
 IMPORT BOOL	knl_wifi_pci_find( T_PCIDEV *d );	/* wifi_user.c */
@@ -177,8 +178,18 @@ EXPORT void obsd_hc_random( void *buf, unsigned long len )
 
 IMPORT void	knl_net_stamp_line( CONST UB *line );	/* so_api.c */
 
-/* A line of the layer's (iwm0: ..., net80211's): with the time since the start, as the manager's */
+/*
+ * A line of the layer's (iwm0: ..., net80211's, the drivers'): with the
+ * time since the start, as the manager's. Every line of the layer is
+ * investigation output (DLOG, area wifi); only a panic's goes out in
+ * every build (obsd_hc_alert).
+ */
 EXPORT void obsd_hc_puts( const char *s )
+{
+	if ( DLOG_ON(WIFI) ) knl_net_stamp_line((CONST UB *)s);
+}
+
+EXPORT void obsd_hc_alert( const char *s )
 {
 	knl_net_stamp_line((CONST UB *)s);
 }

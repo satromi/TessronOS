@@ -165,6 +165,44 @@ EXPORT void knl_tctl_unlock( void )
 #endif /* KLK_FINE_OBJ */
 
 /*
+ * The mutex is given to the first task that waits for it, its wait
+ * ended, and with TA_CEILING the task is raised to the ceiling. The
+ * scheduler's lock is held from before the wait ends until the priority
+ * is set (design 4.3.3): a task made ready only under the lock is not
+ * taken by a processor while its priority is still below the ceiling.
+ * Called with the lock of the mutexes held.
+ */
+#if USE_KTEST
+/* Turns of a loop made between the end of the wait and the ceiling (the tests) */
+EXPORT volatile UW	knl_kt_handover_spin = 0;
+#endif
+
+LOCAL void mtx_hand_over( MTXCB *mtxcb )
+{
+	TCB	*tcb = (TCB*)mtxcb->wait_queue.next;
+
+	KLK_SCHED_DI();
+	knl_wait_release_ok(tcb);
+#if USE_KTEST
+	KT_SPIN(knl_kt_handover_spin)
+#endif
+
+	/* Change mutex get task */
+	mtxcb->mtxtsk = tcb;
+	mtxcb->mtxlist = tcb->mtxlist;
+	tcb->mtxlist = mtxcb;
+
+	if ( (mtxcb->mtxatr & TA_CEILING) == TA_CEILING ) {
+		if ( tcb->priority > mtxcb->ceilpri ) {
+			/* Raise the priority of the task that
+			   got lock to the highest priority limit */
+			knl_change_task_priority(tcb, mtxcb->ceilpri);
+		}
+	}
+	KLK_UNSCHED();
+}
+
+/*
  * Free mutex when task is terminated
  *	Free all mutexes which the task holds.
  *	Do not need to handle mutex list and priority of terminated task.
@@ -173,32 +211,14 @@ EXPORT void knl_tctl_unlock( void )
 EXPORT void knl_signal_all_mutex( TCB *tcb )
 {
 	MTXCB	*mtxcb, *next_mtxcb;
-	TCB	*next_tcb;
 
 	next_mtxcb = tcb->mtxlist;
 	while ( (mtxcb = next_mtxcb) != NULL ) {
 		next_mtxcb = mtxcb->mtxlist;
 
 		if ( mtx_waited(mtxcb) ) {
-			next_tcb = (TCB*)mtxcb->wait_queue.next;
-
-			/* Wake wait task */
-			knl_wait_release_ok(next_tcb);
-
-			/* Change mutex get task */
-			mtxcb->mtxtsk = next_tcb;
-			mtxcb->mtxlist = next_tcb->mtxlist;
-			next_tcb->mtxlist = mtxcb;
-
-			if ( (mtxcb->mtxatr & TA_CEILING) == TA_CEILING ) {
-				if ( next_tcb->priority > mtxcb->ceilpri ) {
-					/* Raise the priority for the task
-					   that got lock to the highest
-					   priority limit */
-					knl_change_task_priority(next_tcb,
-							mtxcb->ceilpri);
-				}
-			}
+			/* Wake wait task, which gets the mutex */
+			mtx_hand_over(mtxcb);
 		} else {
 			/* No wait task */
 			mtxcb->mtxtsk = NULL;
@@ -552,7 +572,6 @@ SYSCALL ER tk_loc_mtx( ID mtxid, TMO tmout )
 SYSCALL ER tk_unl_mtx( ID mtxid )
 {
 	MTXCB	*mtxcb;	
-	TCB	*tcb;
 	ER	ercd = E_OK;
 
 	CHECK_MTXID(mtxid);
@@ -580,23 +599,8 @@ SYSCALL ER tk_unl_mtx( ID mtxid )
 	knl_release_mutex(knl_ctxtsk, mtxcb);
 
 	if ( mtx_waited(mtxcb) ) {
-		tcb = (TCB*)mtxcb->wait_queue.next;
-
-		/* Release wait */
-		knl_wait_release_ok(tcb);
-
-		/* Change mutex get task */
-		mtxcb->mtxtsk = tcb;
-		mtxcb->mtxlist = tcb->mtxlist;
-		tcb->mtxlist = mtxcb;
-
-		if ( (mtxcb->mtxatr & TA_CEILING) == TA_CEILING ) {
-			if ( tcb->priority > mtxcb->ceilpri ) {
-				/* Raise the priority of the task that
-				   got lock to the highest priority limit */
-				knl_change_task_priority(tcb, mtxcb->ceilpri);
-			}
-		}
+		/* Release wait: the first task waiting gets the mutex */
+		mtx_hand_over(mtxcb);
 	} else {
 		/* No wait task */
 		mtxcb->mtxtsk = NULL;
@@ -746,7 +750,8 @@ SYSCALL INT td_mtx_que( ID mtxid, ID list[], INT nent )
 
 	mtxcb = get_mtxcb(mtxid);
 
-	BEGIN_DISABLE_INTERRUPT;
+	BEGIN_CRITICAL_SECTION;
+	KLK_TCTL();
 	if ( mtxcb->mtxid == 0 ) {
 		ercd = E_NOEXS;
 	} else {
@@ -758,7 +763,8 @@ SYSCALL INT td_mtx_que( ID mtxid, ID list[], INT nent )
 		}
 		ercd = n;
 	}
-	END_DISABLE_INTERRUPT;
+	KLK_UNTCTL();
+	END_CRITICAL_SECTION;
 
 	return ercd;
 }

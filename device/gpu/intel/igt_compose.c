@@ -9,7 +9,7 @@
 
 /*
  *	igt_compose.c
- *	Compositing the windows on the GPU (docs/tessronos/13-gpu.md 13.11.7
+ *	Compositing the windows on the GPU (docs/design/13-gpu.md 13.11.7
  *	and 13.11.14), in the place of the processor's stages (compose.h
  *	T_CPGPU): on the render engine, every stage by compute shaders
  *	(igt_rcompose.c), or on the copy engine what it can do, whichever the
@@ -58,6 +58,7 @@
 #include "../../../outer_kernel/wm/compose.h"
 #include "igt.h"
 #include "igt_cp.h"
+#include <ts/dlog.h>
 
 #define NWRAP		96		/* memory entered in the GPU's space at once */
 #define ENG_NONE	0		/* the processor composites */
@@ -382,7 +383,7 @@ LOCAL INT cg_lay( CONST T_CPDST *d, CONST UW *ground, UINT gpitch, UINT gen, CON
 	r = lay_run(d, ground, gpitch, w, n);
 	if ( r == E_IO || r == E_TMOUT ) {
 		cg.failed = TRUE;
-		tm_printf((UB *)"igt compose: a job failed (%d): compositing goes back to the processor\n", r);
+		DLOG(GPU, (UB *)"igt compose: a job failed (%d): compositing goes back to the processor\n", r);
 	} else if ( r < E_OK ) {
 		cg.st_fallback++;
 	} else if ( r < n ) {
@@ -419,7 +420,7 @@ LOCAL void cg_note( BOOL gpu, CONST T_DPRECT *box, UD us )
 	if ( cg.st_t0 == 0 ) {
 		cg.st_t0 = now;
 	} else if ( now - cg.st_t0 >= STATS_MS ) {
-		tm_printf((UB *)"igt compose: in %ld s: %ld parts on the %s engine (%ld Kpx, %ld us), %ld on the "
+		DLOG(GPU, (UB *)"igt compose: in %ld s: %ld parts on the %s engine (%ld Kpx, %ld us), %ld on the "
 			  "processor (%ld Kpx, %ld us); fell back %ld, partly %ld\n", ( now - cg.st_t0 ) / 1000,
 			  cg.st_gpu, ( cg.engine == ENG_RCS ) ? "render" : "copy", cg.st_gpu_px / 1000, cg.st_gpu_us,
 			  cg.st_cpu, cg.st_cpu_px / 1000, cg.st_cpu_us, cg.st_fallback, cg.st_partial);
@@ -451,7 +452,7 @@ EXPORT ER igt_compose_init( void )
 	if ( cg.mtx <= 0 ) return E_LIMIT;
 	cg.batch = knl_gpu_bo_create(PAGE_SIZE, 0, &er);
 	if ( cg.batch == NULL ) {
-		tm_printf((UB *)"igt compose: no memory for the batch (%d)\n", er);
+		DLOG(GPU, (UB *)"igt compose: no memory for the batch (%d)\n", er);
 		return er;
 	}
 	(void)knl_gpu_bo_ref(cg.batch, &bi);
@@ -645,7 +646,7 @@ LOCAL BOOL ck_scene( CONST char *name, CONST T_DPRECT *box, CONST T_CPWIN *w, IN
 		ndiff++;
 		if ( g[i] == ck_junk_at(i) ) nold++;
 		if ( shown < 3 ) {
-			tm_printf((UB *)"igt compose: check %s: at (%d,%d) GPU %08x, processor %08x\n", name,
+			DLOG(GPU, (UB *)"igt compose: check %s: at (%d,%d) GPU %08x, processor %08x\n", name,
 				  (INT)( i % CK_W ), (INT)( i / CK_W ), g[i], c[i]);
 			shown++;
 		}
@@ -655,12 +656,12 @@ LOCAL BOOL ck_scene( CONST char *name, CONST T_DPRECT *box, CONST T_CPWIN *w, IN
 		INT	nrd, ngroup;
 
 		igt_rc_last(&nrd, &ngroup);
-		tm_printf((UB *)"igt compose: check %s, %d windows in %dx%d at (%d,%d): %s; %ld of %ld pixels differ "
+		DLOG(GPU, (UB *)"igt compose: check %s, %d windows in %dx%d at (%d,%d): %s; %ld of %ld pixels differ "
 			  "(%ld left as before); the render engine laid %d of %d in %d rectangles, %d groups, %ld us, "
 			  "processor %ld us\n", name, n, box->right - box->left, box->bottom - box->top, box->left,
 			  box->top, same ? "same" : "DIFFERENT", ndiff, np, nold, r, want, nrd, ngroup, gpu_us, cpu_us);
 	} else {
-		tm_printf((UB *)"igt compose: check %s, %d windows in %dx%d at (%d,%d): %s; %ld of %ld pixels differ "
+		DLOG(GPU, (UB *)"igt compose: check %s, %d windows in %dx%d at (%d,%d): %s; %ld of %ld pixels differ "
 			  "(%ld left as before); the copy engine laid %d of %d, %ld us, processor %ld us\n", name, n,
 			  box->right - box->left, box->bottom - box->top, box->left, box->top, same ? "same" : "DIFFERENT",
 			  ndiff, np, nold, r, want, gpu_us, cpu_us);
@@ -707,7 +708,7 @@ EXPORT BOOL igt_compose_check( void )
 
 	if ( !cg.ready ) return FALSE;
 	if ( !ck_alloc() ) {
-		tm_printf((UB *)"igt compose: no memory for the check\n");
+		DLOG(GPU, (UB *)"igt compose: no memory for the check\n");
 		return FALSE;
 	}
 	cg.engine = ENG_BCS;
@@ -716,12 +717,12 @@ EXPORT BOOL igt_compose_check( void )
 	if ( !ok ) {
 		/* the GPU may not see what the processor's caches hold: once more with them flushed */
 		cg.flush = TRUE;
-		tm_printf((UB *)"igt compose: once more, the processor's caches flushed around the jobs\n");
+		DLOG(GPU, (UB *)"igt compose: once more, the processor's caches flushed around the jobs\n");
 		ok = check_scenes();
 	}
 	if ( !ok ) cg.flush = FALSE;
 	if ( igt_setting("igtrc", 1) == 0 ) {
-		tm_printf((UB *)"igt compose: the render engine not tried (cmdline.txt igtrc=0)\n");
+		DLOG(GPU, (UB *)"igt compose: the render engine not tried (cmdline.txt igtrc=0)\n");
 	} else if ( igt_rc_init() >= E_OK ) {
 		cg.engine = ENG_RCS;
 		cg.failed = FALSE;
@@ -738,7 +739,7 @@ EXPORT BOOL igt_compose_check( void )
 		cg.engine = ENG_NONE;
 	}
 	cg.failed = FALSE;
-	tm_printf((UB *)"igt compose: the windows are composited by %s\n",
+	DLOG(GPU, (UB *)"igt compose: the windows are composited by %s\n",
 		  ( cg.engine == ENG_RCS ) ? "the render engine" : ( cg.engine == ENG_BCS ) ? "the copy engine"
 		  : "the processor");
 	if ( cg.engine != ENG_NONE ) cp_gpu_set(&cg_ops);
@@ -755,7 +756,7 @@ LOCAL BOOL check_scenes( void )
 	BOOL		ok = TRUE;
 
 	ck.nscene = ck.npass = 0;
-	tm_printf((UB *)"igt compose: check start\n");
+	DLOG(GPU, (UB *)"igt compose: check start\n");
 
 	ok &= ck_scene("ground", &all, w, 0);
 	ok &= ck_scene("ground in a part", &part, w, 0);
@@ -784,7 +785,7 @@ LOCAL BOOL check_scenes( void )
 	ok &= ck_scene("a look first", &all, w, 4);
 
 	if ( !ok ) {
-		tm_printf((UB *)"igt compose: check FAILED (%d/%d scenes the same)%s\n", ck.npass, ck.nscene,
+		DLOG(GPU, (UB *)"igt compose: check FAILED (%d/%d scenes the same)%s\n", ck.npass, ck.nscene,
 			  cg.flush ? ": compositing stays on the processor" : "");
 		return FALSE;
 	}
@@ -804,13 +805,13 @@ LOCAL BOOL check_scenes( void )
 	}
 	cg.passed = TRUE;
 	(void)igt_pm_now_text(now);
-	tm_printf((UB *)"igt compose: time: 64x64 copy engine %ld us / processor %ld us, %dx%d %ld / %ld us%s\n",
+	DLOG(GPU, (UB *)"igt compose: time: 64x64 copy engine %ld us / processor %ld us, %dx%d %ld / %ld us%s\n",
 		  g64, c64, CK_W, CK_H, gall, call, now);
-	tm_printf((UB *)"igt compose: check passed (%d/%d%s): %s\n", ck.npass, ck.nscene,
+	DLOG(GPU, (UB *)"igt compose: check passed (%d/%d%s): %s\n", ck.npass, ck.nscene,
 		  cg.flush ? ", the caches flushed" : "",
 		  ( cg.thr == (UD)-1 ) ? "the processor is quicker than the copy engine" : "the copy engine may be used");
 	if ( cg.thr != (UD)-1 ) {
-		tm_printf((UB *)"igt compose: parts of %ld pixels and more on the copy engine\n", cg.thr);
+		DLOG(GPU, (UB *)"igt compose: parts of %ld pixels and more on the copy engine\n", cg.thr);
 	}
 	return TRUE;
 }
@@ -879,9 +880,9 @@ LOCAL UD rk_threshold( CONST char *what, CONST T_CPWIN *w, INT n )
 		thr = a[0] + ( g[0] - c[0] ) * ( a[1] - a[0] ) / ( ( c[1] - g[1] ) + ( g[0] - c[0] ) );
 	}
 	(void)igt_pm_now_text(now);
-	tm_printf((UB *)"igt compose: time %s: 64x64 render engine %ld us / processor %ld us, %dx%d %ld / %ld us%s; %s",
+	DLOG(GPU, (UB *)"igt compose: time %s: 64x64 render engine %ld us / processor %ld us, %dx%d %ld / %ld us%s; %s",
 		  what, g[0], c[0], CK_W, CK_H, g[1], c[1], now, ( thr == (UD)-1 ) ? "the processor at every size\n" : "");
-	if ( thr != (UD)-1 ) tm_printf((UB *)"the render engine from %ld pixels\n", thr);
+	if ( thr != (UD)-1 ) DLOG(GPU, (UB *)"the render engine from %ld pixels\n", thr);
 	return thr;
 }
 
@@ -898,7 +899,7 @@ LOCAL BOOL check_render( void )
 	BOOL		ok = TRUE;
 
 	ck.nscene = ck.npass = 0;
-	tm_printf((UB *)"igt compose: check of the render engine start\n");
+	DLOG(GPU, (UB *)"igt compose: check of the render engine start\n");
 
 	ok &= ck_scene("r ground", &all, w, 0);
 	ok &= ck_scene("r ground in a part", &part, w, 0);
@@ -941,7 +942,7 @@ LOCAL BOOL check_render( void )
 	}
 	ok &= ck_scene("r many", &all, w, 16);
 	if ( !ok || cg.failed ) {
-		tm_printf((UB *)"igt compose: check of the render engine FAILED (%d/%d scenes the same)%s\n", ck.npass,
+		DLOG(GPU, (UB *)"igt compose: check of the render engine FAILED (%d/%d scenes the same)%s\n", ck.npass,
 			  ck.nscene, cg.failed ? ", a job failed" : "");
 		return FALSE;
 	}
@@ -952,7 +953,7 @@ LOCAL BOOL check_render( void )
 	ck_look(&w[0], 170, 12, 0, 150);
 	ck_look(&w[1], 170, 12, 6, 150);
 	cg.thr_fx = rk_threshold("with a look", w, 2);
-	tm_printf((UB *)"igt compose: check of the render engine passed (%d/%d%s)\n", ck.npass, ck.nscene,
+	DLOG(GPU, (UB *)"igt compose: check of the render engine passed (%d/%d%s)\n", ck.npass, ck.nscene,
 		  cg.flush ? ", the caches flushed" : "");
 	return TRUE;
 }

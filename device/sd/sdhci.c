@@ -10,7 +10,7 @@
 /*
  *	sdhci.c
  *	SD host controller of the Raspberry Pi 5 and the Compute Module 5
- *	(design 10.6, 4.2; docs/tessronos/03-platform.md 3.5).
+ *	(design 10.6, 4.2; docs/design/03-platform.md 3.5).
  *
  *	The registers follow the SD Host Controller specification; the
  *	block sits at 0x10_00ff_f000 with SPI 273. The bus is four bits
@@ -92,11 +92,12 @@
  *	CMD23 sent as a command of its own, the partition offsets and the
  *	ways back from a UHS-I switch that fails are tested against a card
  *	image (tests/ktest/ktest_sd.c). The 1.8V switch, the tuning and
- *	Auto-CMD23 exist on the board only (docs/tessronos/03-platform.md
+ *	Auto-CMD23 exist on the board only (docs/design/03-platform.md
  *	3.5.5).
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #if defined(RPI5) || defined(RPI4) || defined(QEMU_VIRT) || defined(X64)
 
@@ -105,6 +106,7 @@
 #include <tm/tmonitor.h>
 #include <ts/blk.h>
 #include <ts/board.h>
+#include <ts/sysnote.h>
 #if defined(RPI5)
 #include <ts/gpio.h>
 #else
@@ -369,6 +371,20 @@ LOCAL UBINT	sd_base = SDHCI_BASE;
 #define SD_XFER_MS(n)		( 1000 + (INT)(n) * 2 )	/* a whole transfer of n blocks */
 
 #define CMD_SEND_STATUS		CMD(13, CMD_RESP_48 | CMD_CRC_CHECK | CMD_INDEX_CHECK)
+#define CMD_ERASE_START		CMD(32, CMD_RESP_48 | CMD_CRC_CHECK | CMD_INDEX_CHECK)
+#define CMD_ERASE_END		CMD(33, CMD_RESP_48 | CMD_CRC_CHECK | CMD_INDEX_CHECK)
+/* ERASE: sent without the controller's busy wait, the end of the busy time looked for */
+#define CMD_ERASE		CMD(38, CMD_RESP_48 | CMD_CRC_CHECK | CMD_INDEX_CHECK)
+#define ACMD_SD_STATUS		CMD(13, CMD_RESP_48 | CMD_CRC_CHECK | CMD_INDEX_CHECK | CMD_DATA_PRESENT)
+#define SD_ERASE_ARG		0		/* ERASE: the blocks erased */
+#define SD_DISCARD_ARG		1		/* ERASE: the blocks discarded (SD 5.1) */
+#define CSD_CCC_ERASE		0x020		/* command class 5 (erase) */
+#define CSD_CCC_APP		0x100		/* command class 8 (application specific) */
+#define SD_SSR_LEN		64		/* the SD status (ACMD13) */
+#define SD_ERASE_MAX_MS		60000		/* the longest busy time when the controller gives none */
+#define SD_DISCARD_MS		250		/* the busy time of DISCARD (SD 5.1, 4.14) */
+#define CAP_TIMEOUT_CLK(c)	( (c) & 0x3f )	/* the timeout clock ... */
+#define CAP_TIMEOUT_MHZ		0x00000080	/* ... in MHz, else in kHz */
 #define R1_STATE(r)		( ( (r) >> 9 ) & 0xf )
 #define R1_STATE_TRAN		4
 #define R1_READY_FOR_DATA	0x00000100
@@ -555,6 +571,17 @@ typedef struct {
 	BOOL	sw_ok;			/* sw holds the switch status of mode 0 */
 	UB	sw[SD_STATUS_LEN];
 	BOOL	cmd23_card;		/* the card takes SET_BLOCK_COUNT */
+	UW	cid[4];			/* the identification register, as the CSD is kept */
+	UW	erase_size;		/* sectors of the erase unit the CSD gives */
+	BOOL	dsc;			/* blocks are discarded or erased by CMD38 */
+	UW	dsc_arg;		/* SD_ERASE_ARG or SD_DISCARD_ARG */
+	UW	au;			/* sectors of the allocation unit, 0 not said */
+	UW	erase_shift;		/* the allocation unit (or erase unit) as a power of two, 0 none */
+	UW	pref_erase;		/* sectors erased as one */
+	UW	erase_tmo;		/* ms an allocation unit takes to erase, 0 not said */
+	UW	erase_ofs;		/* ms more an erase takes */
+	UW	dsc_max;		/* sectors one request takes */
+	UW	dsc_gran;		/* sectors the card forgets as one */
 	INT	cmd23_force;		/* SD_CMD23_* set by a test, negative to decide */
 	UW	*desc;			/* the descriptor table, when there is one */
 	UD	desc_pa;
@@ -948,7 +975,7 @@ LOCAL void sd_recover( ER why )
 		}
 		sd_nap();
 	}
-	tm_printf((UB*)"TessronOS: sd a transfer failed (%d); card status %08x after %d ms\n",
+	DLOG(FS, (UB*)"TessronOS: sd a transfer failed (%d); card status %08x after %d ms\n",
 		  (INT)why, resp[0], i);
 }
 
@@ -1172,7 +1199,7 @@ LOCAL ER sd_dma_wait( UD nsect )
 			if ( (st & INT_ADMA_ERROR) != 0 ) {
 				UD	at = sd_in64(SDHCI_ADMA_ADDRESS);
 
-				tm_printf((UB*)"TessronOS: sd ADMA error %02x, descriptor at %08x%08x\n",
+				DLOG(FS, (UB*)"TessronOS: sd ADMA error %02x, descriptor at %08x%08x\n",
 					  (UW)sd_in8(SDHCI_ADMA_ERROR),
 					  (UW)(at >> 32), (UW)at);
 			}
@@ -1364,7 +1391,7 @@ LOCAL ER sd_xfer( UD start, void *buf, UD nsect, BOOL write )
 
 				retuned = TRUE;
 				if ( sd_execute_tuning() >= E_OK ) {
-					tm_printf((UB*)"TessronOS: sd tuned again after a transfer failed (interrupts %08x)\n", why);
+					DLOG(FS, (UB*)"TessronOS: sd tuned again after a transfer failed (interrupts %08x)\n", why);
 					continue;
 				}
 			}
@@ -1495,11 +1522,18 @@ LOCAL void sd_csd( CONST UW *resp, BOOL mmc )
 
 	sd.ccc = (resp[2] >> 20) & 0xfff;		/* bits 95:84 */
 
+	sd.erase_size = 1;
 	if ( !mmc && csd_ver == 1 ) {
 		/* version 2: (C_SIZE + 1) * 512KB */
 		UD c_size = ((UD)(resp[1] >> 16) | ((UD)(resp[2] & 0x3f) << 16));
 		sd.nsect = (c_size + 1) * 1024;
 	} else {
+		/* version 1: ERASE_BLK_EN (bit 46), else SECTOR_SIZE (45:39) blocks of WRITE_BL_LEN (25:22) */
+		UW wbl = ( resp[0] >> 22 ) & 0xf;
+
+		if ( ( ( resp[1] >> 14 ) & 1 ) == 0 && wbl >= 9 ) {
+			sd.erase_size = ( ( ( resp[1] >> 7 ) & 0x7f ) + 1 ) << ( wbl - 9 );
+		}
 		UD c_size = (((UD)(resp[2] & 0x3ff) << 2) | (resp[1] >> 30));
 		UD mult   = 1UL << (((resp[1] >> 15) & 7) + 2);
 		UD rdblk  = 1UL << ((resp[2] >> 16) & 0x0f);
@@ -1520,11 +1554,26 @@ LOCAL void sd_csd( CONST UW *resp, BOOL mmc )
 LOCAL void sd_wp_note( void )
 {
 	if ( sd.wp != 0 ) {
-		tm_printf((UB*)"TessronOS: sd the card is%s%s%s: nothing is written to it\n",
+		DLOG(FS, (UB*)"TessronOS: sd the card is%s%s%s: nothing is written to it\n",
 			  ( sd.wp & SD_WP_TMP ) ? " write protected (temporary)" : "",
 			  ( sd.wp & SD_WP_PERM ) ? " write protected (permanent)" : "",
 			  ( sd.wp & SD_WP_LOCKED ) ? " locked by a password" : "");
+		knl_sys_note(SN_WARN, "sd.wprotect", NULL, NULL, "SDカードに書き込めません",
+			     ( sd.wp & SD_WP_LOCKED )
+			     ? "SDカードがパスワードでロックされているため、書き込みません。\n"
+			       "ロックを解除したSDカードに入れ替えてください。"
+			     : "SDカードが書き込み禁止に設定されているため、書き込みません。\n"
+			       "ファイルの読み出しはできます。");
 	}
+}
+
+/* The person told that the card is not usable any more; from a task, with the card's lock maybe held */
+LOCAL void sd_note_dead( void )
+{
+	knl_sys_note(SN_ERROR, "sd.dead", NULL, NULL, "SDカードが使えなくなりました",
+		     "SDカードが応答しなくなったため、以後このカードには読み書きできません。\n"
+		     "保存していない変更は、保存できない恐れがあります。\n"
+		     "カードを入れ直すか、コンピュータを再起動してください。");
 }
 
 /*
@@ -1600,7 +1649,7 @@ LOCAL INT mmc_bus_width( void )
 		if ( er >= E_OK && i >= EXT_CSD_SIZE ) {
 			return width;
 		}
-		tm_printf((UB*)"TessronOS: sd eMMC %d data lines do not read back (%d at byte %d)\n",
+		DLOG(FS, (UB*)"TessronOS: sd eMMC %d data lines do not read back (%d at byte %d)\n",
 			  width, (INT)er, i);
 		(void)sd_cmd(CMD_MMC_SWITCH, MMC_SWITCH(EXT_CSD_BUS_WIDTH, 0), resp);
 		sd_out8(SDHCI_HOST_CONTROL, ctrl);
@@ -1822,7 +1871,7 @@ LOCAL INT sd_uhs_voltage( CONST char **why )
 		sd_delay_ms(1);
 		lv = STATE_DAT_LEVEL(in_w(SDHCI_PRESENT_STATE));
 		if ( lv != 0 ) {
-			tm_printf((UB*)"TessronOS: sd after CMD11 DAT[3:0] %x, not 0\n", lv);
+			DLOG(FS, (UB*)"TessronOS: sd after CMD11 DAT[3:0] %x, not 0\n", lv);
 			*why = "the data lines did not go low after CMD11";
 			sd_power_cycle();
 			return VS_AGAIN;
@@ -1836,7 +1885,7 @@ LOCAL INT sd_uhs_voltage( CONST char **why )
 	sd_delay_ms(1);
 	lv = STATE_DAT_LEVEL(in_w(SDHCI_PRESENT_STATE));
 	if ( ( sd_test & SD_TEST_NO_CMD11 ) == 0 && lv != 0xf ) {
-		tm_printf((UB*)"TessronOS: sd at 1.8V DAT[3:0] %x, not f\n", lv);
+		DLOG(FS, (UB*)"TessronOS: sd at 1.8V DAT[3:0] %x, not f\n", lv);
 		*why = "the data lines did not come back high at 1.8V";
 		sd_power_cycle();
 		return VS_AGAIN;
@@ -2000,6 +2049,7 @@ LOCAL ER sd_init_card( BOOL s18r, INT *p_vs, CONST char **p_why )
 	sd_step = 6;
 	er = sd_cmd(CMD_ALL_SEND_CID, 0, resp);
 	if ( er < E_OK ) return er;
+	knl_memcpy(sd.cid, resp, sizeof(sd.cid));
 
 	er = sd_cmd(CMD_SEND_REL_ADDR, 0, resp);
 	if ( er < E_OK ) return er;
@@ -2329,7 +2379,7 @@ LOCAL BOOL sd_high_speed( CONST char *info_why, CONST char **why )
 			(void)sd_short_read(CMD_SD_SWITCH, SD_SWITCH_DEFAULT, FALSE, st, SD_STATUS_LEN, &r1b);
 			(void)sd_tran_ready(&r1b);
 		}
-		tm_printf((UB*)"TessronOS: sd the High Speed mode not used (%d): R1 %08x, state %08x, interrupts %08x\n",
+		DLOG(FS, (UB*)"TessronOS: sd the High Speed mode not used (%d): R1 %08x, state %08x, interrupts %08x\n",
 			  (INT)er, r1, state, intst);
 	}
 	knl_free_pages(pf, 4);
@@ -2393,7 +2443,7 @@ LOCAL ER sd_execute_tuning( void )
 		sd.tuned = TRUE;
 		sd.tuned_at = sd_now_ms();
 	} else {
-		tm_printf((UB*)"TessronOS: sd the tuning failed (%d) after %d blocks, host control 2 %04x\n",
+		DLOG(FS, (UB*)"TessronOS: sd the tuning failed (%d) after %d blocks, host control 2 %04x\n",
 			  (INT)er, i + 1, sd_in16(SDHCI_HOST_CONTROL2));
 	}
 	return er;
@@ -2490,7 +2540,7 @@ LOCAL BOOL sd_uhs_card( UW host, CONST char *info_why, CONST char **why )
 				goto out;
 			}
 			if ( ( ( st[15] >> 4 ) & 0x0f ) != (UW)limit ) {
-				tm_printf((UB*)"TessronOS: sd the card did not take the current limit %d (%02x)\n",
+				DLOG(FS, (UB*)"TessronOS: sd the card did not take the current limit %d (%02x)\n",
 					  limit, st[15]);
 			}
 		}
@@ -2556,7 +2606,7 @@ LOCAL BOOL sd_uhs_card( UW host, CONST char *info_why, CONST char **why )
 
     out:
 	if ( !ok ) {
-		tm_printf((UB*)"TessronOS: sd %s not used (%d): R1 %08x, state %08x, interrupts %08x, host control 2 %04x\n",
+		DLOG(FS, (UB*)"TessronOS: sd %s not used (%d): R1 %08x, state %08x, interrupts %08x, host control 2 %04x\n",
 			  sd_speeds[speed].name, (INT)er, r1, in_w(SDHCI_PRESENT_STATE), sd_err_status,
 			  sd_in16(SDHCI_HOST_CONTROL2));
 		sd.speed = SD_SPEED_DEFAULT;
@@ -2600,6 +2650,284 @@ LOCAL BOOL sd_card_left_v18( void )
  * *p_uhs says why UHS-I is not used where the host offers it, *p_hs why
  * the High Speed mode is not.
  */
+/* ---------------------------------------------------------------- discard */
+
+/*
+ * Cards whose erase is not to be used at all (it corrupts the blocks
+ * near those erased), and cards that say they take DISCARD and do not:
+ * the manufacturer, the OEM and the product name of the CID, a name of
+ * NULL for any
+ */
+typedef struct {
+	UB		mid;
+	UH		oid;
+	CONST char	*pnm;
+} SD_CIDQ;
+
+LOCAL CONST SD_CIDQ sd_erase_broken[] = {
+	{ 0x41, 0x3432, "SD16G" }, { 0x41, 0x3432, "SD32G" }, { 0x41, 0x3432, "SD64G" },
+	{ 0x27, 0x5048, "SD64G" }, { 0x27, 0x5048, "SD128" }, { 0x27, 0x5048, "SD256" },
+	{ 0x27, 0x5048, "SD512" },
+};
+LOCAL CONST SD_CIDQ sd_discard_broken[] = {
+	{ 0x03, 0x5344, NULL },
+};
+
+LOCAL BOOL sd_cid_in( CONST SD_CIDQ *q, INT n )
+{
+	UB	mid = (UB)( sd.cid[3] >> 24 );
+	UH	oid = (UH)( sd.cid[3] >> 8 );
+	UB	pnm[5];
+	INT	i, k;
+
+	pnm[0] = (UB)sd.cid[3];
+	pnm[1] = (UB)( sd.cid[2] >> 24 );
+	pnm[2] = (UB)( sd.cid[2] >> 16 );
+	pnm[3] = (UB)( sd.cid[2] >> 8 );
+	pnm[4] = (UB)sd.cid[2];
+	for ( i = 0; i < n; i++ ) {
+		if ( q[i].mid != mid || q[i].oid != oid ) continue;
+		if ( q[i].pnm == NULL ) return TRUE;
+		for ( k = 0; k < 5 && (UB)q[i].pnm[k] == pnm[k]; k++ ) ;
+		if ( k == 5 ) return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * How long the card may stay busy after an ERASE of qty units (the
+ * allocation units, or the sectors when the card gives none): from the
+ * SD status's ERASE_TIMEOUT and ERASE_OFFSET, else 250ms a unit, and
+ * never less than a second. DISCARD takes 250ms whatever its length.
+ */
+LOCAL UW sd_erase_ms( UW arg, UW qty )
+{
+	UD	ms;
+
+	if ( arg == SD_DISCARD_ARG ) {
+		return SD_DISCARD_MS;
+	}
+	ms = ( sd.erase_tmo != 0 ) ? (UD)sd.erase_tmo * qty + sd.erase_ofs : 250ULL * qty;
+	if ( ms < 1000 ) ms = 1000;
+	return ( ms > 0xFFFFFFFFULL ) ? 0xFFFFFFFFU : (UW)ms;
+}
+
+/*
+ * The longest busy time the controller counts: 2^27 cycles of its
+ * timeout clock, which the capability register gives
+ */
+LOCAL UW sd_busy_max_ms( void )
+{
+	UW	cap = in_w(SDHCI_CAPABILITIES);
+	UW	khz = CAP_TIMEOUT_CLK(cap) * ( ( cap & CAP_TIMEOUT_MHZ ) ? 1000 : 1 );
+
+	return ( khz != 0 ) ? ( 1U << 27 ) / khz : SD_ERASE_MAX_MS;
+}
+
+/*
+ * The most sectors one erase covers: as many units as an erase of
+ * which fits in the controller's longest busy time, at least the
+ * preferred erase. The count is grown by powers of two, a unit less
+ * than found, as a run that is not aligned touches one unit more.
+ */
+LOCAL UW sd_dsc_max( void )
+{
+	UW	max_ms = sd_busy_max_ms();
+	UW	max_qty, min_qty, qty = 0, x, y, t, last = 0;
+
+	if ( sd.erase_shift != 0 ) {
+		max_qty = 0xFFFFFFFFU >> sd.erase_shift;
+		min_qty = sd.pref_erase >> sd.erase_shift;
+	} else {
+		max_qty = 0xFFFFFFFFU;
+		min_qty = sd.pref_erase;
+	}
+	do {
+		y = 0;
+		for ( x = 1; x != 0 && x <= max_qty && max_qty - x >= qty; x <<= 1 ) {
+			t = sd_erase_ms(SD_ERASE_ARG, qty + x);
+			if ( qty + x > min_qty && t > max_ms ) break;
+			if ( t < last ) break;
+			last = t;
+			y = x;
+		}
+		qty += y;
+	} while ( y != 0 );
+	if ( qty == 0 ) {
+		return 0;
+	}
+	if ( qty > 1 ) qty--;
+	return ( sd.erase_shift != 0 ) ? qty << sd.erase_shift : qty + 1;
+}
+
+/*
+ * Whether and how the card forgets blocks, after it is brought up. An
+ * SD card that has the erase command class erases any run of sectors
+ * (the erase unit of a high capacity card is one sector). The SD
+ * status (ACMD13) gives the allocation unit, which is erased as one and
+ * so is the unit of the preferred erase, the time an erase takes, and
+ * whether the card takes DISCARD (SD 5.1 and later, SD_SPECX set),
+ * which only marks the blocks unused and is used instead of ERASE when
+ * the card has it. Without an allocation unit the preferred erase is
+ * 512KB to 4MB by the card's size. An eMMC is not served.
+ */
+LOCAL CONST UW sd_au_sect[16] = {
+	0, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 49152, 65536, 131072
+};
+
+LOCAL void sd_erase_setup( void )
+{
+	UB	ssr[SD_SSR_LEN];
+	UW	r1 = 0, au, es, et, eo, specx = 0;
+	BOOL	dsc_bit = FALSE;
+	INT	n;
+
+	sd.dsc = FALSE;
+	sd.au = 0;
+	sd.erase_tmo = 0;
+	sd.erase_ofs = 0;
+	if ( sd.mmc || ( sd.ccc & CSD_CCC_ERASE ) == 0 || sd.erase_size == 0
+	  || sd_cid_in(sd_erase_broken, sizeof(sd_erase_broken) / sizeof(sd_erase_broken[0])) ) {
+		DLOG(FS, (UB *)"TessronOS: sd no discard (%s)\n", sd.mmc ? "an eMMC" : "the card's erase is not used");
+		return;
+	}
+	if ( ( sd.ccc & CSD_CCC_APP ) != 0
+	  && sd_short_read(ACMD_SD_STATUS, 0, TRUE, ssr, SD_SSR_LEN, &r1) >= E_OK ) {
+		au = ssr[10] >> 4;				/* AU_SIZE, bits 431:428 */
+		if ( au != 0 && ( au <= 9 || SCR_SPEC3(sd.scr) ) ) {
+			sd.au = sd_au_sect[au];
+			es = ( (UW)ssr[11] << 8 ) | ssr[12];	/* ERASE_SIZE, 423:408, in units */
+			et = ssr[13] >> 2;			/* ERASE_TIMEOUT, 407:402, in seconds */
+			eo = ssr[13] & 3;			/* ERASE_OFFSET, 401:400, in seconds */
+			if ( es != 0 && et != 0 ) {
+				sd.erase_tmo = ( et * 1000 ) / es;
+				sd.erase_ofs = eo * 1000;
+			}
+		}
+		dsc_bit = ( ( ssr[24] >> 1 ) & 1 ) != 0;	/* DISCARD_SUPPORT, bit 313 */
+	}
+	if ( SCR_SPEC3(sd.scr) ) {
+		specx = ( ( sd.scr[2] & 3 ) << 2 ) | ( sd.scr[3] >> 6 );	/* SD_SPECX, bits 41:38 */
+	}
+	sd.dsc_arg = ( specx != 0 && dsc_bit ) ? SD_DISCARD_ARG : SD_ERASE_ARG;
+	if ( sd_cid_in(sd_discard_broken, sizeof(sd_discard_broken) / sizeof(sd_discard_broken[0])) ) {
+		sd.dsc_arg = SD_ERASE_ARG;
+	}
+
+	/* the unit erased as one */
+	sd.erase_shift = 0;
+	if ( ( sd.erase_size & ( sd.erase_size - 1 ) ) == 0 ) {
+		for ( n = 0; ( sd.erase_size >> n ) > 1; n++ ) ;
+		sd.erase_shift = (UW)n;
+	}
+	if ( sd.au != 0 ) {
+		sd.pref_erase = sd.au;
+		for ( n = 0; ( ( sd.au >> n ) & 1 ) == 0; n++ ) ;
+		sd.erase_shift = (UW)n;
+	} else {
+		UD	mb = sd.nsect >> 11;
+
+		sd.pref_erase = ( mb < 128 ) ? 1024 : ( mb < 512 ) ? 2048 : ( mb < 1024 ) ? 4096 : 8192;
+		if ( sd.pref_erase < sd.erase_size ) {
+			sd.pref_erase = sd.erase_size;
+		} else if ( sd.pref_erase % sd.erase_size != 0 ) {
+			sd.pref_erase += sd.erase_size - sd.pref_erase % sd.erase_size;
+		}
+	}
+	sd.dsc_max = sd_dsc_max();
+	if ( sd.dsc_max == 0 ) {
+		return;
+	}
+	sd.dsc_gran = ( sd.pref_erase > sd.dsc_max ) ? 1 : sd.pref_erase;
+	sd.dsc = TRUE;
+	DLOG(FS, (UB *)"TessronOS: sd %s, %u sectors a request, %u sectors as one"
+		  " (AU %u sectors, %u ms an AU + %u ms)\n",
+		  ( sd.dsc_arg == SD_DISCARD_ARG ) ? "DISCARD" : "ERASE", sd.dsc_max, sd.dsc_gran,
+		  sd.au, sd.erase_tmo, sd.erase_ofs);
+}
+
+/*
+ * One ERASE of the sectors from..to (both inclusive): their first and
+ * last address (CMD32, CMD33), then CMD38, after which the card holds
+ * DAT0 low until it is done. The end is looked for in the card's status
+ * (CMD13: the transfer state, ready for data), which the card answers
+ * while busy, for as long as the erase may take.
+ */
+LOCAL ER sd_erase1( UD from, UD to )
+{
+	UW	resp[4], qty, ms, t0;
+	ER	er;
+
+	if ( sd.erase_shift != 0 ) {
+		qty = (UW)( ( to >> sd.erase_shift ) - ( from >> sd.erase_shift ) + 1 );
+	} else {
+		qty = (UW)( to - from + 1 );
+	}
+	ms = sd_erase_ms(sd.dsc_arg, qty);
+	if ( !sd.hc ) {
+		from <<= 9;
+		to <<= 9;
+	}
+	er = sd_wait_idle();
+	if ( er < E_OK ) return er;
+	resp[0] = 0;
+	er = sd_cmd(CMD_ERASE_START, (UW)from, resp);
+	if ( er >= E_OK && ( resp[0] & R1_ERRORS ) != 0 ) er = E_IO;
+	if ( er >= E_OK ) {
+		resp[0] = 0;
+		er = sd_cmd(CMD_ERASE_END, (UW)to, resp);
+		if ( er >= E_OK && ( resp[0] & R1_ERRORS ) != 0 ) er = E_IO;
+	}
+	if ( er >= E_OK ) {
+		resp[0] = 0;
+		er = sd_cmd(CMD_ERASE, sd.dsc_arg, resp);
+		if ( er >= E_OK && ( resp[0] & R1_ERRORS ) != 0 ) er = E_IO;
+	}
+	if ( er < E_OK ) {
+		DLOG(FS, (UB *)"TessronOS: sd erase of %ld..%ld failed (%d, card status %08x)\n",
+			  (D)from, (D)to, (INT)er, resp[0]);
+		sd_recover(er);
+		return E_IO;
+	}
+	t0 = sd_now_ms();
+	for ( ;; ) {
+		resp[0] = 0;
+		er = sd_cmd(CMD_SEND_STATUS, sd.rca, resp);
+		if ( er >= E_OK && ( resp[0] & R1_ERRORS ) != 0 ) {
+			return E_IO;
+		}
+		if ( er >= E_OK && R1_STATE(resp[0]) == R1_STATE_TRAN
+		  && ( resp[0] & R1_READY_FOR_DATA ) != 0 ) {
+			return E_OK;
+		}
+		if ( (UW)( sd_now_ms() - t0 ) > ms ) {
+			DLOG(FS, (UB *)"TessronOS: sd erase of %ld..%ld still busy after %u ms\n",
+				  (D)from, (D)to, ms);
+			return E_TMOUT;
+		}
+		sd_nap();
+	}
+}
+
+/*
+ * The sectors from 'sector' on, erased or discarded in pieces of at
+ * most dsc_max that end on the unit forgotten as one where they can
+ */
+LOCAL ER sd_discard( UD sector, UD nsect )
+{
+	ER	er = E_OK;
+
+	while ( nsect > 0 && er == E_OK ) {
+		UD	n = sd.dsc_max - sector % sd.dsc_gran;
+
+		if ( n > nsect ) n = nsect;
+		er = sd_erase1(sector, sector + n - 1);
+		sector += n;
+		nsect -= n;
+	}
+	return er;
+}
+
 LOCAL ER sd_bringup( BOOL allow_uhs, CONST char **p_uhs, CONST char **p_hs )
 {
 	UW	host = sd_uhs_caps();
@@ -2681,6 +3009,7 @@ LOCAL ER sd_bringup( BOOL allow_uhs, CONST char **p_uhs, CONST char **p_hs )
 	}
 	/* SET_BLOCK_COUNT, when the configuration register says the card takes it (SD only) */
 	sd.cmd23_card = ( !sd.mmc && ( SCR_CMD_SUPPORT(sd.scr) & SCR_CMD23 ) != 0 );
+	sd_erase_setup();
 	return E_OK;
 }
 
@@ -2693,13 +3022,13 @@ LOCAL void sd_speed_note( CONST char *uhs_why, CONST char *hs_why )
 		return;
 	}
 	if ( sd.speed >= SD_SPEED_SDR12 ) {
-		tm_printf((UB*)"sda: SD card, %s %d MHz%s\n", sd_speeds[sd.speed].name, mhz,
+		DLOG(FS, (UB*)"sda: SD card, %s %d MHz%s\n", sd_speeds[sd.speed].name, mhz,
 			  ( sd.tuned ) ? ", tuned" : "");
 	} else if ( sd.speed == SD_SPEED_HS ) {
-		tm_printf((UB*)"sda: SD card, High Speed %d MHz%s%s\n", mhz,
+		DLOG(FS, (UB*)"sda: SD card, High Speed %d MHz%s%s\n", mhz,
 			  ( uhs_why != NULL ) ? "; UHS-I not used: " : "", ( uhs_why != NULL ) ? uhs_why : "");
 	} else {
-		tm_printf((UB*)"sda: SD card, default speed %d MHz: %s%s%s\n", mhz,
+		DLOG(FS, (UB*)"sda: SD card, default speed %d MHz: %s%s%s\n", mhz,
 			  ( hs_why != NULL ) ? hs_why : "",
 			  ( uhs_why != NULL ) ? "; UHS-I not used: " : "", ( uhs_why != NULL ) ? uhs_why : "");
 	}
@@ -2714,11 +3043,12 @@ LOCAL ER sd_give_up_uhs( ER why )
 	CONST char	*uhs_why, *hs_why;
 	ER		er;
 
-	tm_printf((UB*)"TessronOS: sd %s fails (%d, interrupts %08x); back to 3.3V\n",
+	DLOG(FS, (UB*)"TessronOS: sd %s fails (%d, interrupts %08x); back to 3.3V\n",
 		  sd_speeds[sd.speed].name, (INT)why, sd_err_status);
 	er = sd_bringup(FALSE, &uhs_why, &hs_why);
 	if ( er < E_OK ) {
-		tm_printf((UB*)"TessronOS: sd the card did not come up again (%d at step %d)\n", (INT)er, sd_step);
+		DLOG(FS, (UB*)"TessronOS: sd the card did not come up again (%d at step %d)\n", (INT)er, sd_step);
+		sd_note_dead();
 		return er;
 	}
 	sd_speed_note("given up after a transfer failed", hs_why);
@@ -2774,7 +3104,7 @@ LOCAL void sd_dma_check( void )
 	if ( pf == NULL ) {
 		sd.dma_mode = SD_DMA_NONE;
 		sd.cmd23_card = FALSE;
-		tm_printf((UB*)"TessronOS: sd no memory to check %s and %s; using the data port and CMD12\n",
+		DLOG(FS, (UB*)"TessronOS: sd no memory to check %s and %s; using the data port and CMD12\n",
 			  sd_dma_name(), sd_cmd23_name(way));
 		return;
 	}
@@ -2786,7 +3116,7 @@ LOCAL void sd_dma_check( void )
 	for ( i = 0; i < SD_CHECK_SECT * BLK_SECTOR_SIZE && a[i] == b[i]; i++ ) ;
 
 	if ( ( er1 < E_OK || er2 < E_OK || i < SD_CHECK_SECT * BLK_SECTOR_SIZE ) && way != SD_CMD23_NONE ) {
-		tm_printf((UB*)"TessronOS: sd %s with %s reads differ from the data port "
+		DLOG(FS, (UB*)"TessronOS: sd %s with %s reads differ from the data port "
 			  "(%d, %d, at byte %d); CMD12 instead\n",
 			  sd_dma_name(), sd_cmd23_name(way), (INT)er1, (INT)er2, (INT)i);
 		sd.cmd23_card = FALSE;
@@ -2796,7 +3126,7 @@ LOCAL void sd_dma_check( void )
 		for ( i = 0; i < SD_CHECK_SECT * BLK_SECTOR_SIZE && a[i] == b[i]; i++ ) ;
 	}
 	if ( er1 < E_OK || er2 < E_OK || i < SD_CHECK_SECT * BLK_SECTOR_SIZE ) {
-		tm_printf((UB*)"TessronOS: sd %s reads differ from the data port "
+		DLOG(FS, (UB*)"TessronOS: sd %s reads differ from the data port "
 			  "(%d, %d, at byte %d); using the data port\n",
 			  sd_dma_name(), (INT)er1, (INT)er2, (INT)i);
 		sd.dma_mode = SD_DMA_NONE;
@@ -2854,6 +3184,26 @@ LOCAL ER sd_attr( INT unitno, T_DEVREQ *req )
 		req->asize = sizeof(UW);
 		return E_OK;
 	}
+	if ( req->start == TDN_DISKNAME && req->cmd == TDC_READ && req->size > 0 ) {
+		/* an SD card's product name (CID PNM, five letters); an eMMC says nothing */
+		UB	t[6];
+		INT	n = 0, i;
+
+		t[0] = (UB)sd.cid[3];
+		t[1] = (UB)( sd.cid[2] >> 24 );
+		t[2] = (UB)( sd.cid[2] >> 16 );
+		t[3] = (UB)( sd.cid[2] >> 8 );
+		t[4] = (UB)sd.cid[2];
+		for ( i = 0; i < 5; i++ ) {
+			if ( t[i] > 0x20 && t[i] < 0x7F ) t[n++] = t[i];
+		}
+		t[n] = 0;
+		if ( sd.mmc || n == 0 ) return E_NOEXS;
+		for ( i = 0; i <= n && i < (INT)req->size; i++ ) ( (UB *)req->buf )[i] = t[i];
+		( (UB *)req->buf )[i - 1] = 0;
+		req->asize = i;
+		return E_OK;
+	}
 	if ( req->start != TDN_DISKINFO || req->cmd != TDC_READ
 	  || req->size < (SZ)sizeof(DiskInfo) ) {
 		return E_PAR;
@@ -2871,6 +3221,63 @@ LOCAL ER sd_attr( INT unitno, T_DEVREQ *req )
 	req->asize = sizeof(DiskInfo);
 
 	return E_OK;
+}
+
+/*
+ * TDN_DISCARD: read, how much one request takes and the unit the card
+ * forgets as one; written, the sectors of the unit to discard or erase.
+ * A card that is not to be erased, or an eMMC, answers E_PAR to both.
+ */
+LOCAL ER sd_dscreq( INT unitno, T_DEVREQ *req, TMO tmout )
+{
+	UD	start, nsect;
+	ER	er;
+
+	if ( !sd.present ) {
+		return E_NOMDA;
+	}
+	if ( !sd.dsc ) {
+		return E_PAR;
+	}
+	if ( req->cmd == TDC_READ ) {
+		T_DEVDSCINFO	*di = (T_DEVDSCINFO *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSCINFO) ) {
+			return E_PAR;
+		}
+		di->maxblk = sd.dsc_max;
+		di->gran   = sd.dsc_gran;
+		di->resv   = 0;
+		req->asize = sizeof(T_DEVDSCINFO);
+		return E_OK;
+	}
+	{
+		CONST T_DEVDSC	*ds = (CONST T_DEVDSC *)req->buf;
+
+		if ( req->size < (SZ)sizeof(T_DEVDSC) || ds->start < 0 || ds->count <= 0 ) {
+			return E_PAR;
+		}
+		er = sd_unit_range(unitno, &start, &nsect);
+		if ( er < E_OK ) {
+			return er;
+		}
+		if ( (UD)ds->start >= nsect || (UD)ds->count > nsect - (UD)ds->start ) {
+			return E_PAR;
+		}
+		if ( sd.wp != 0 ) {
+			return E_RONLY;
+		}
+		er = tk_loc_mtx(sd.mtxid, tmout);
+		if ( er < E_OK ) {
+			return er;
+		}
+		er = sd.dsc ? sd_discard(start + (UD)ds->start, (UD)ds->count) : E_PAR;
+		tk_unl_mtx(sd.mtxid);
+		if ( er == E_OK ) {
+			req->asize = req->size;
+		}
+		return er;
+	}
 }
 
 LOCAL ER sd_define( void );
@@ -2898,6 +3305,10 @@ LOCAL ER sd_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 		INT	n = ( unitno != 0 ) ? E_PAR : knl_part_rescan(sd_readfn, &sd, sd.nsect, &sd.tbl);
 
 		req->error = ( n < E_OK ) ? n : sd_define();
+		return E_OK;
+	}
+	if ( req->start == TDN_DISCARD ) {
+		req->error = sd_dscreq(unitno, req, tmout);
 		return E_OK;
 	}
 	if ( req->start < 0 ) {
@@ -3016,7 +3427,7 @@ LOCAL void sd_slot_probe( void )
 		return;
 	}
 	if ( knl_dtb_prop(SDIO1_PATH, "no-1-8-v", &len) != NULL ) {
-		tm_printf((UB*)"TessronOS: sd the device tree says no-1-8-v: no UHS-I\n");
+		DLOG(FS, (UB*)"TessronOS: sd the device tree says no-1-8-v: no UHS-I\n");
 		return;
 	}
 	if ( knl_dtb_prop(SDIO1_PATH, "sd-uhs-sdr50", &len) != NULL )  sd_slot.caps |= HC_SDR50;
@@ -3122,7 +3533,7 @@ EXPORT void knl_sd_finish( void )
 	sd.v18 = FALSE;
 	sd.present = FALSE;
 	if ( er >= E_OK ) tk_unl_mtx(sd.mtxid);
-	tm_printf((UB*)"TessronOS: sd the card's power is off\n");
+	DLOG(FS, (UB*)"TessronOS: sd the card's power is off\n");
 #endif
 }
 
@@ -3145,7 +3556,7 @@ LOCAL BOOL sd_next_slot( void )
 
 			sd_base = ( bar < PCI_MAX_BAR ) ? ts_pcie_bar_base(&d, (INT)bar) : 0;
 			if ( sd_base != 0 ) {
-				tm_printf((UB *)"sd: %04x:%04x at %x:%02x.%x slot %d: version %04x, capabilities %08x %08x, state %08x\n",
+				DLOG(FS, (UB *)"sd: %04x:%04x at %x:%02x.%x slot %d: version %04x, capabilities %08x %08x, state %08x\n",
 					  d.vendor, d.device, d.bus, d.dev, d.fn, slot - 1, sd_in16(SDHCI_HOST_VERSION),
 					  in_w(SDHCI_CAPABILITIES), in_w(SDHCI_CAPABILITIES1), in_w(SDHCI_PRESENT_STATE));
 				return TRUE;
@@ -3188,11 +3599,12 @@ LOCAL void sd_pm_resume( void *arg, INT how )
 	er = sd_bringup(TRUE, &uhs_why, &hs_why);
 	if ( er < E_OK ) {
 		sd.present = FALSE;
-		tm_printf((UB *)"sd: not back from the sleep (%d at step %d); its requests fail from now on\n", er, sd_step);
+		DLOG(FS, (UB *)"sd: not back from the sleep (%d at step %d); its requests fail from now on\n", er, sd_step);
+		sd_note_dead();
 	} else {
 		sd_speed_note(uhs_why, hs_why);
 		sd_dma_select();
-		tm_printf((UB *)"sd: back from the sleep\n");
+		DLOG(FS, (UB *)"sd: back from the sleep\n");
 	}
 	tk_unl_mtx(sd.mtxid);
 }
@@ -3245,11 +3657,11 @@ EXPORT INT knl_sd_init( void )
 			  && v[0] == 'e' && v[1] == 'm' && v[2] == 'm' && v[3] == 'c' && v[4] == '\0' ) {
 				sd_base = DEV_BASE(EMMC1_PA);
 				sd_base_hz = 0;
-				tm_printf((UB*)"TessronOS: sd the EMMC controller at %08x instead (tessronos.sd=emmc)\n",
+				DLOG(FS, (UB*)"TessronOS: sd the EMMC controller at %08x instead (tessronos.sd=emmc)\n",
 					  (UW)EMMC1_PA);
 			}
 		}
-		tm_printf((UB*)"TessronOS: sd EMMC2 sees memory %08x%08x+%08x%08x at bus %08x%08x, clock %d Hz\n",
+		DLOG(FS, (UB*)"TessronOS: sd EMMC2 sees memory %08x%08x+%08x%08x at bus %08x%08x, clock %d Hz\n",
 			  (UW)( sd_dma_cpu >> 32 ), (UW)sd_dma_cpu, (UW)( sd_dma_size >> 32 ), (UW)sd_dma_size,
 			  (UW)( sd_dma_bus >> 32 ), (UW)sd_dma_bus, sd_base_hz);
 	}
@@ -3273,7 +3685,7 @@ EXPORT INT knl_sd_init( void )
 		UW	m50 = in_w(SDIO_CFG_MAX_50MHZ);
 
 		out_w(SDIO_CFG_MAX_50MHZ, ( m50 & ~(UW)MAX_50MHZ_ENABLE ) | MAX_50MHZ_OVERRIDE);
-		tm_printf((UB*)"TessronOS: sd UHS-I on the slot: bus speeds %x, level pin %d (1.8V %d), power pin %d, "
+		DLOG(FS, (UB*)"TessronOS: sd UHS-I on the slot: bus speeds %x, level pin %d (1.8V %d), power pin %d, "
 			  "caps %08x %08x, max current %08x, version %04x, 50MHz mode %08x -> %08x\n",
 			  sd_slot.caps, sd_slot.io_pin, sd_slot.io_1v8, sd_slot.vcc_pin,
 			  in_w(SDHCI_CAPABILITIES), in_w(SDHCI_CAPABILITIES1), in_w(SDHCI_MAX_CURRENT),
@@ -3284,7 +3696,7 @@ EXPORT INT knl_sd_init( void )
 #ifdef SD_ON_PCI
 	/* one card is served: the first slot, of all the machine's, that has one */
 	while ( er < E_OK ) {
-		tm_printf((UB*)"TessronOS: no SD card here (%d at step %d, state %08x)\n",
+		DLOG(FS, (UB*)"TessronOS: no SD card here (%d at step %d, state %08x)\n",
 			  er, sd_step, in_w(SDHCI_PRESENT_STATE));
 		if ( !sd_next_slot() ) {
 			return 0;
@@ -3293,13 +3705,13 @@ EXPORT INT knl_sd_init( void )
 	}
 #endif
 	if ( er < E_OK ) {
-		tm_printf((UB*)"TessronOS: no SD card (%d at step %d, state %08x, caps %08x)\n",
+		DLOG(FS, (UB*)"TessronOS: no SD card (%d at step %d, state %08x, caps %08x)\n",
 			  er, sd_step, in_w(SDHCI_PRESENT_STATE), in_w(SDHCI_CAPABILITIES));
 		return 0;
 	}
 	sd_speed_note(uhs_why, hs_why);
 	if ( sd.pv_used ) {
-		tm_printf((UB*)"TessronOS: sd the clock from the preset value %04x\n", sd.pv);
+		DLOG(FS, (UB*)"TessronOS: sd the clock from the preset value %04x\n", sd.pv);
 	}
 	sd_dma_select();
 	sd_bounce_alloc();
@@ -3317,13 +3729,13 @@ EXPORT INT knl_sd_init( void )
 	(void)ts_pm_register(&sd_pm);
 #endif
 
-	tm_printf((UB*)"TessronOS: sda %s %d sectors (%d MB)%s, %d data lines, %d partitions (%s), %s, %s, SCR %02x%02x%02x%02x\n",
+	DLOG(FS, (UB*)"TessronOS: sda %s %d sectors (%d MB)%s, %d data lines, %d partitions (%s), %s, %s, SCR %02x%02x%02x%02x\n",
 		sd.mmc ? "eMMC" : "SD card",
 		(UW)sd.nsect, (UW)(sd.nsect >> 11), sd.hc ? ", HC" : "", (INT)sd.width,
 		sd.tbl.n, sd.tbl.gpt ? "GPT" : "MBR", sd_dma_name(), sd_cmd23_name(sd_cmd23_way()),
 		sd.scr[0], sd.scr[1], sd.scr[2], sd.scr[3]);
 	for ( i = 0; i < sd.tbl.n; i++ ) {
-		tm_printf((UB*)"TessronOS:   sda%d %d+%d\n", i,
+		DLOG(FS, (UB*)"TessronOS:   sda%d %d+%d\n", i,
 			(UW)sd.tbl.part[i].start, (UW)sd.tbl.part[i].nsect);
 	}
 

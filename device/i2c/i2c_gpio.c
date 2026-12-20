@@ -44,6 +44,7 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include "i2cbus.h"
+#include <ts/dlog.h>
 
 #define BUS_CLEAR_CLOCKS	9
 
@@ -270,7 +271,7 @@ EXPORT T_I2CBUS *knl_i2cgpio_init( T_I2CGPIO *g, CONST T_I2CGPIO_PINS *p, CONST 
 	g->p.line(g->p.ctx, I2CGPIO_SCL, FALSE);
 	hold(g);
 	if ( !bus_clear(g) ) {
-		tm_printf((UB *)"i2c-gpio: %s: SDA %d, SCL %d with both let go: no pull-up, or a device holds them\n",
+		DLOG(SYS, (UB *)"i2c-gpio: %s: SDA %d, SCL %d with both let go: no pull-up, or a device holds them\n",
 			  name, g->p.sense(g->p.ctx, I2CGPIO_SDA), g->p.sense(g->p.ctx, I2CGPIO_SCL));
 		(void)tk_del_mtx(g->mtx);
 		g->mtx = 0;

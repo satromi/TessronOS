@@ -691,9 +691,14 @@ LOCAL void test_tpanel_turned( void )
 	KT_ASSERT_ER(ts_hid_setattr(&keep), E_OK);
 }
 
+/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
+IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
+
 EXPORT void ktest_tpanel( void )
 {
+	knl_wm_input_hold(TRUE);
 	KT_RUN(test_tpanel_bus);
 	KT_RUN(test_tpanel_touch);
 	KT_RUN(test_tpanel_turned);
+	knl_wm_input_hold(FALSE);
 }

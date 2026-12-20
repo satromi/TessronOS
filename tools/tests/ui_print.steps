@@ -1,5 +1,5 @@
 # 印刷 (design 11.22), for tools/ui_run.py: the text open at the start
-# (TADjsについて) printed. Ctrl+P (the menu letter of 書式's 印刷) has the
+# (操作説明) printed. Ctrl+P (the menu letter of 書式's 印刷) has the
 # desktop start 基本印刷, a process, which opens 印刷設定; 画面表示 shows
 # the sheets, goes to the next, is magnified and put away; 詳細設定 sets
 # the printing paper to A4 across; 印刷 writes the PDF file and puts its
@@ -35,7 +35,7 @@ wait 1500
 shot print_panel_a4
 # 印刷: the file written, its link on the desktop
 click 862 511
-expect print: 4 sheets
+expect print: 2 sheets
 expect bprint: printed (0)
 expect print: job 1 ended (0)
 wait 1500
@@ -50,28 +50,31 @@ wait 300
 key 08 01
 wait 1500
 apps 019a6c96-e262-7dfd-a3bc-1e85d495d60d basic-text-editor basic-print
-click 60 90
+# 操作説明 is the second link of the BTRON window (its links 27 apart from 8, the
+# work area from 27): at 60,72. The menu opens with 閉じる on the pointer's row,
+# the rows 20 apart: 小物 at 312, 実行 at 332, and its list 基本文章編集, 基本印刷
+click 60 72
 wait 300
-click 60 90 1
+click 60 72 1
 wait 800
-move 70 310
+move 70 312
 wait 150
-move 75 331
+move 75 333
 wait 600
-move 150 331
+move 150 333
 wait 150
-move 180 351
+move 180 353
 wait 300
 shot print_basic_menu
 logmark
-click 180 351
+click 180 353
 expectsince print: job 2 taken by process
 expectsince bprint: panel 印刷設定
 wait 1000
 shot print_basic_panel
 logmark
 key 28
-expectsince print: 4 sheets
+expectsince print: 2 sheets
 expectsince print: job 2 ended (0)
 wait 1500
 shot print_basic_done

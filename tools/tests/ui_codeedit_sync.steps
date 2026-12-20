@@ -1,0 +1,92 @@
+# コード編集の変更の通知 (design 11.36.7), for tools/ui_run.py: started on nothing, it works in
+# the root, and the terminal's shell writes /tmp/ce4.txt. tmp opened in the tree and ce4.txt
+# in a tag; a line added from the shell is read in at once (not edited here); edited here, the
+# next line added asks (panel 4), 〈編集中のものを残す〉 keeps it and saving asks nothing more;
+# edited again, 〈読み直す〉 reads the file in; removed from the shell, the tag says 「(削除)」
+# and saving makes the file again in tmp (panel 6, 〈作る〉).
+runarg 01a0d8c4-5620-7a01-8b12-3c4d5e6f5620 x
+expect codeedit: told on (0)
+expect codeedit: opened 01a0d8c4-5470-7a81-8c92-9fab0c1d5470
+expect codeedit: shell tsh started
+wait 1000
+click 450 600
+wait 300
+# the system starts in full-width input: 半角 first
+key 35
+text echo one > /tmp/ce4.txt
+key 28
+wait 2000
+text ls -l /tmp
+key 28
+wait 2000
+dclick 120 153
+expect codeedit: box opened
+wait 300
+dclick 120 177
+expect codeedit: file opened ce4.txt lines 2 bytes 4
+expect codeedit: also 1 (0)
+wait 300
+shot cesync_open
+# not edited here: read in at once
+click 450 600
+logmark
+text echo two >> /tmp/ce4.txt
+key 28
+expectsince codeedit: reloaded ce4.txt lines 3 bytes 8
+wait 300
+# edited here: asked, and what is edited kept; saving then asks nothing
+click 336 106
+text x
+wait 300
+click 450 600
+logmark
+text echo three >> /tmp/ce4.txt
+key 28
+wait 1500
+shot cesync_changed
+click 616 448
+expectsince codeedit: changed outside ce4.txt 104
+click 336 106
+logmark
+key 16 01
+expectsince codeedit: saved ce4.txt lines 3 bytes 9
+absent codeedit: asked over
+# edited again: 〈読み直す〉 reads in what the shell wrote
+text y
+wait 300
+click 450 600
+logmark
+text echo four >> /tmp/ce4.txt
+key 28
+wait 1500
+click 788 448
+expectsince codeedit: changed outside ce4.txt 105
+expectsince codeedit: reloaded ce4.txt lines 4 bytes 14
+# removed: 「(削除)」, and saving makes it again
+click 450 600
+logmark
+text rm /tmp/ce4.txt
+key 28
+expectsince codeedit: gone ce4.txt
+wait 300
+shot cesync_gone
+click 336 106
+text w
+logmark
+key 16 01
+wait 1500
+shot cesync_make
+click 800 448
+expectsince codeedit: asked gone ce4.txt 107
+expectsince codeedit: made anew ce4.txt (0)
+expectsince codeedit: saved ce4.txt lines 4 bytes 15
+click 450 600
+logmark
+text cat /tmp/ce4.txt
+key 28
+wait 2000
+text ls -l /tmp
+key 28
+wait 2000
+shot cesync_cat
+absent !OACV!

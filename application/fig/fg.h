@@ -129,6 +129,15 @@ extern CONST T_FGBOX	*fg_box;
 
 IMPORT void tell( CONST char *l1, CONST char *l2 );
 
+/*
+ * The content object of the window (g_shc, design 10.11.3): marked to
+ * be brought to the record whenever the model is made again, and
+ * brought there, one operation, once the notices that came together
+ * are acted on
+ */
+IMPORT void fg_shc_due( void );
+IMPORT void fg_shc_op( void );
+
 /* ---------------------------------------------------------------- links (fg_link.c) */
 
 /* What the figure gives the shared 仮身操作 (ts/tvvop.h), and a link of the record as they take it */

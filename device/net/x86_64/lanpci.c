@@ -29,6 +29,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "sysman/pfalloc.h"
 #include "nicring.h"
 #include "lanpci.h"
@@ -60,7 +61,7 @@ EXPORT void knl_lan_say( T_LAN *l )
 	BOOL	fdx = FALSE, up;
 
 	up = l->ops->link(l, &mbps, &fdx);
-	tm_printf((UB *)"net: %s %04x:%04x link %s %d %s, rev %08x, %02x:%02x:%02x:%02x:%02x:%02x, %s %d, irqs %u\n",
+	DLOG(NET, (UB *)"net: %s %04x:%04x link %s %d %s, rev %08x, %02x:%02x:%02x:%02x:%02x:%02x, %s %d, irqs %u\n",
 		  l->chip, l->pci.vendor, l->pci.device, up ? "up" : "down", mbps, up ? ( fdx ? "full" : "half" ) : "-",
 		  l->rev, l->mac[0], l->mac[1], l->mac[2], l->mac[3], l->mac[4], l->mac[5],
 		  ts_pcie_irq_name(l->irq_kind), l->intno, l->n_irq);
@@ -70,7 +71,7 @@ EXPORT void knl_lan_say( T_LAN *l )
 
 EXPORT void knl_lan_refuse( CONST char *chip, CONST T_PCIDEV *pci, UW rev, CONST char *why )
 {
-	tm_printf((UB *)"net: %s %04x:%04x link none: rev %08x %s\n", chip, pci->vendor, pci->device, rev, why);
+	DLOG(NET, (UB *)"net: %s %04x:%04x link none: rev %08x %s\n", chip, pci->vendor, pci->device, rev, why);
 }
 
 /* The link looked at: said on the console, and by the caller told when it changed */

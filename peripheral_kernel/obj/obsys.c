@@ -19,19 +19,27 @@
  *			    processors, the memory, how long it has run
  *	  2 OB_SYS_POWER    written "OFF" or "RESTART": the desktop saves and
  *			    closes its windows and the machine goes off or starts
- *			    again; read, what it can do
+ *			    again; written "ASK" (the power button): the desktop
+ *			    asks the person on the screen what to do -- ロック,
+ *			    ログアウト or OS終了, the going off on the screens of
+ *			    the login and the lock --, E_NOEXS when its task is
+ *			    not running; read, what it can do
  *	  3 OB_SYS_DISPLAY  the screen: the object 画面 named, and its record
  *			    1 -- its size, its pixels, what drives it, the
  *			    sizes it can be set to (obdisp.c)
  *	  4 OB_SYS_USB      a line for each device on the USB buses, made
  *			    from the objects of those devices (obusb.c)
  *	  5 OB_SYS_SCHEME   the colour scheme in use and those there are;
- *			    written a number, that one is used
+ *			    written a number, that one is used, and kept in
+ *			    the writer's look (usres.conf.look)
  *	  6 OB_SYS_WALL     the wallpaper, as the object its picture is;
- *			    written a UUID (and how it is laid), that one
+ *			    written a UUID (and how it is laid), that one,
+ *			    kept in the writer's look as the scheme is
  *	  7 OB_SYS_NET      the network: the stack's host name, the card's
  *			    interface's number, the card, its link, the address
- *			    the interface has, its IPv6 addresses with their
+ *			    the interface has (and any others an administrator
+ *			    added, whether it is up, the gateway of the default
+ *			    route the stack has now), its IPv6 addresses with their
  *			    lifetimes, router and name servers, and how many
  *			    sockets other programs hold open
  *	  8 OB_SYS_SOUND    what plays sound, and how: the output playing,
@@ -57,6 +65,12 @@
  *			    what the firmware says of the supply, and the
  *			    watchdog's seconds
  *
+ *	 10 OB_SYS_LOG      where the console's log ends (tm_log_read reads it)
+ *	 11 OB_SYS_NOTE     システムの知らせ: the notices of failures the kernel
+ *			    and the drivers gave (knl_sys_note, obnote.c), those
+ *			    for the reader's user and, once it is logged in, those
+ *			    for every person; the system's tasks read them all
+ *
  *	Reading is everyone's; writing is the administrators' and the
  *	ordinary users' (the object's protection, rw-rw-r-- with the
  *	administrators' group, and the ordinary users' group let write).
@@ -71,6 +85,7 @@
 #include <ts/usb.h>
 #include <ts/net.h>
 #include <ts/so.h>
+#include <ts/soinfo.h>
 #include <ts/snd.h>
 #include <ts/wm.h>
 #include <ts/xf.h>
@@ -456,6 +471,76 @@ LOCAL INT life_word( char *s, INT at, UINT life )
 	return at + cf_itoa((INT)life, s + at);
 }
 
+/* The stack's tables, there with the NetBSD stack only (so_info.c) */
+IMPORT INT	knl_so_links( T_SOLINK **p_list ) __attribute__((weak));
+IMPORT INT	knl_so_ifaddrs( T_SOIFADDR **p_list ) __attribute__((weak));
+IMPORT INT	knl_so_routes( INT family, T_SOROUTE **p_list ) __attribute__((weak));
+
+LOCAL UW ip4_of( CONST UB *b )
+{
+	return (UW)b[0] | ( (UW)b[1] << 8 ) | ( (UW)b[2] << 16 ) | ( (UW)b[3] << 24 );
+}
+
+/*
+ * The gateway of interface index's default IPv4 route as the stack's
+ * routing table has it now, 0 none: an administrator may have taken it
+ * away or put another (ip route, design 5.10.15) since DHCP or the
+ * settings gave theirs. *p_known FALSE: no table to ask
+ */
+LOCAL UW net_gw_now( INT index, BOOL *p_known )
+{
+	T_SOROUTE	*r = NULL;
+	INT		k, i;
+	UW		g = 0;
+
+	*p_known = FALSE;
+	if ( knl_so_routes == NULL || ( k = knl_so_routes(AF_INET, &r) ) < 0 ) return 0;
+	*p_known = TRUE;
+	for ( i = 0; i < k; i++ ) {
+		if ( r[i].plen == 0 && r[i].index == index && ( r[i].flags & SO_RT_GATEWAY ) != 0
+		  && ( r[i].flags & ( SO_RT_BLACKHOLE | SO_RT_REJECT ) ) == 0 ) {
+			g = ip4_of(r[i].gw);
+			break;
+		}
+	}
+	if ( r != NULL ) Kfree(r);
+	return g;
+}
+
+/*
+ * What an administrator changed of the card's interface beside the
+ * settings (ip, ifconfig, design 5.10.15): IFUP down when the interface
+ * is taken down, and ADDRESS_MORE, address/prefix length, for each IPv4
+ * address of it other than ADDRESS, the first
+ */
+LOCAL INT net4_more( UB *t, INT n, INT max, INT index, UW first )
+{
+	T_SOLINK	*l = NULL;
+	T_SOIFADDR	*a = NULL;
+	INT		k, i;
+	char		s[24];
+
+	if ( knl_so_links != NULL && ( k = knl_so_links(&l) ) >= 0 ) {
+		for ( i = 0; i < k; i++ ) {
+			if ( l[i].index == index ) n = put(t, n, max, "IFUP", ( l[i].flags & SO_LIF_UP ) ? "up" : "down");
+		}
+		if ( l != NULL ) Kfree(l);
+	}
+	if ( knl_so_ifaddrs != NULL && ( k = knl_so_ifaddrs(&a) ) >= 0 ) {
+		for ( i = 0; i < k; i++ ) {
+			if ( a[i].index != index || a[i].family != AF_INET || ip4_of(a[i].addr) == first ) continue;
+			cf_ipstr(ip4_of(a[i].addr), s);
+			n = knl_oj_put(t, n, max, "ADDRESS_MORE\t");
+			n = knl_oj_put(t, n, max, s);
+			n = knl_oj_put(t, n, max, "/");
+			n = knl_oj_put_num(t, n, max, (D)a[i].plen);
+			n = knl_oj_put(t, n, max, "\n");
+		}
+		if ( a != NULL ) Kfree(a);
+	}
+	return n;
+}
+
 /*
  * IPv6: how the settings have it, then a line for each address of the
  * card's interface -- the address and its prefix length, what kind it
@@ -565,9 +650,16 @@ LOCAL INT net_text( UB *t, INT max )
 		n = put_num(t, n, max, "RECEIVED", (D)st.recv);
 	}
 	if ( so_getifaddr((UW *)&a, (UW *)&m, (UW *)&g) >= E_OK ) {
+		INT	ix = so_ifnametoindex("neta0");
+		BOOL	known;
+		UW	now = net_gw_now(ix, &known);
+
+		/* what the stack has now, not what DHCP or the settings gave, as an administrator may change it */
+		if ( known ) g = now;
 		n = put_ip(t, n, max, "ADDRESS", a);
 		n = put_ip(t, n, max, "MASK", m);
 		n = put_ip(t, n, max, "GATEWAY", g);
+		n = net4_more(t, n, max, ix, a);
 		if ( so_getdns((UW *)&d) >= E_OK ) n = put_ip(t, n, max, "DNS", d);
 		n = put(t, n, max, "DHCP", so_dhcp_on() ? "on" : "off");
 	}
@@ -681,6 +773,7 @@ EXPORT INT knl_obsys_text( INT recno, UB *t, INT max )
 	case OB_SYS_SOUND:	return sound_text(t, max);
 	case OB_SYS_HW:		return hw_text(t, max);
 	case OB_SYS_LOG:	return put_num(t, 0, max, "END", (D)tm_log_at());
+	case OB_SYS_NOTE:	return knl_sysnote_text(t, max);
 	default:		return E_NOEXS;
 	}
 }
@@ -706,13 +799,22 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 	first_word(buf, size, 0, w, sizeof(w));
 	switch ( recno ) {
 	case OB_SYS_POWER:
-		/* the machine asleep, and what the power button and the lid do (kernel/sysdepend/x64/pm.c) */
+		/*
+		 * the machine asleep, and what the power button and the lid do
+		 * (kernel/sysdepend/x64/pm.c): from a session behind while
+		 * another person is logged in, an administrator's alone, as the
+		 * machine's going off is (knl_ses_power_may)
+		 */
 		if ( knl_strcmp(w, "SLEEP") == 0 ) {
+			er = knl_ses_power_may(ts_get_pid());
+			if ( er < E_OK ) return er;
 			return ( knl_pm_sleep != NULL ) ? knl_pm_sleep("the system object") : E_NOSPT;
 		}
 		if ( knl_strcmp(w, "POLICY") == 0 ) {
 			char	b[8], l[8];
 
+			er = knl_ses_power_may(ts_get_pid());
+			if ( er < E_OK ) return er;
 			if ( knl_pm_policy == NULL ) return E_NOSPT;
 			first_word(buf, size, 1, b, sizeof(b));
 			first_word(buf, size, 2, l, sizeof(l));
@@ -720,12 +822,23 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 			return E_OK;
 		}
 		if ( sys_power == NULL ) return E_NOSPT;
-		if ( knl_strcmp(w, "OFF") == 0 ) return (*(ER (*)(INT))sys_power)(0);
-		if ( knl_strcmp(w, "RESTART") == 0 ) return (*(ER (*)(INT))sys_power)(1);
+		{
+			ER	(*power)( INT how ) = (ER (*)(INT))(void (*)(void))sys_power;
+
+			if ( knl_strcmp(w, "OFF") == 0 ) return (*power)(0);
+			if ( knl_strcmp(w, "RESTART") == 0 ) return (*power)(1);
+			if ( knl_strcmp(w, "ASK") == 0 ) return (*power)(2);
+		}
 		return E_PAR;
 	case OB_SYS_SCHEME:
+		/* the writer's own (design 8.7.8): kept in their look, which they must be let write */
+		er = knl_look_may();
+		if ( er < E_OK ) return er;
 		er = wm_set_scheme((UINT)cf_num(w, -1));
-		if ( er >= E_OK ) knl_obsys_changed(OB_SYS_SCHEME);
+		if ( er >= E_OK ) {
+			knl_look_keep_scheme((UINT)cf_num(w, -1));
+			knl_obsys_changed(OB_SYS_SCHEME);
+		}
 		return er;
 	case OB_SYS_WALL:
 	{
@@ -734,6 +847,8 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 		INT	mode;
 
 		if ( ts_str_to_uuid(w, &u) < E_OK ) return E_PAR;
+		er = knl_look_may();
+		if ( er < E_OK ) return er;
 		first_word(buf, size, 1, m, sizeof(m));
 		mode = cf_num(m, sys_wall_mode);
 		er = wm_load_wall_obj(&u, xf_data_rec(&u), (UINT)mode);
@@ -741,6 +856,7 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 			sys_wall = u;
 			sys_walled = TRUE;
 			sys_wall_mode = mode;
+			knl_look_keep_wall(&u, mode);
 			knl_obsys_changed(OB_SYS_WALL);
 		}
 		return er;

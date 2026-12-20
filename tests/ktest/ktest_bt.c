@@ -248,6 +248,8 @@ LOCAL void acl_pieces( CONST UB *b, INT n )
 LOCAL INT	n_start, n_authreq, n_enc, n_lkneg, n_iocap, n_confirm, n_ctrl_set, n_ctrl_report;
 LOCAL INT	n_sdp_ask, n_sdp_disc;
 LOCAL BOOL	saw_conn;
+LOCAL INT	n_drop, n_neg;		/* disconnections asked, pairings refused */
+LOCAL INT	mock_key_size = 16;	/* what Read Encryption Key Size answers */
 
 /* The device's report descriptor, NULL for one that refuses its service records */
 LOCAL CONST UB	*dev_rd = NULL;
@@ -670,6 +672,19 @@ LOCAL void serve_cmd( UH op, CONST UB *p )
 		e[4] = 0;
 		ev(e, 5);
 		break;
+	case 0x1408: {				/* the encryption key's size */
+		UB	ks[3];
+
+		ks[0] = p[0];
+		ks[1] = p[1];
+		ks[2] = (UB)mock_key_size;
+		cmd_done(op, ks, 3);
+		break;
+	}
+	case 0x0434: case 0x042d: case 0x040e: case 0x042f:	/* a pairing refused: its address answered */
+		n_neg++;
+		cmd_done(op, p, 6);
+		break;
 	case 0x0413:
 		n_enc++;
 		cmd_status(op);
@@ -1090,6 +1105,113 @@ LOCAL void test_bt_report( void )
 }
 
 /* The report protocol: a keyboard with no ID, a bit for each key */
+/*
+ * The link's security: a device whose encryption key is shorter than
+ * 7 bytes (the KNOB attack) is dropped before any channel, nothing asked
+ * of it and no HID taken; a device nobody chose that asks to pair, or a
+ * PIN, a confirmation or a passkey, is refused; a link key given outside
+ * a pairing begun here is not kept; a descriptor whose report count is
+ * past Linux's HID_MAX_USAGES is not used.
+ */
+LOCAL void test_bt_secure( void )
+{
+	static CONST UB	evil[6] = { 0x99, 0x88, 0x77, 0x66, 0x55, 0x44 };
+	static CONST UB	rd_huge[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7,
+		0x75, 0x01, 0x97, 0xff, 0xff, 0xff, 0xff, 0x81, 0x02, 0xc0 };
+	static CONST UB	rd_long[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65,
+		0x75, 0xff, 0x96, 0x00, 0x30, 0x81, 0x01, 0x81, 0x01, 0x81, 0x01, 0x81, 0x01,
+		0x81, 0x01, 0x81, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xc0 };
+	T_HIDSTAT	s0, s1;
+	UB		e[32];
+	KBDLAY		l;
+	BTC		*c;
+	PEER		*p = NULL;
+	INT		i, neg0;
+
+	/* a report count of 2^32 - 1, and a report of more than 16384 bytes */
+	knl_btx_rd_layout(rd_huge, sizeof(rd_huge), &l);
+	KT_ASSERT(!l.has_kbd);
+	KT_ASSERT_EQ(l.bm_off, -1);
+	knl_btx_rd_layout(rd_long, sizeof(rd_long), &l);
+	KT_ASSERT(!l.has_kbd);
+	KT_ASSERT_EQ(l.bm_off, -1);
+
+	KT_ASSERT_ER(ts_hid_stat(&s0), E_OK);
+	qh = qt = 0;
+	dev_rd = NULL;
+	n_start = n_authreq = n_enc = n_lkneg = n_iocap = n_confirm = n_ctrl_set = n_ctrl_report = 0;
+	n_sdp_ask = n_sdp_disc = n_drop = n_neg = 0;
+	saw_conn = FALSE;
+	mock_key_size = 1;
+	KT_ASSERT_ER(knl_vhc_plug(1, &bt_dev), E_OK);
+	for ( i = 0; i < 100 && !knl_bt_ready(); i++ ) pump(50);
+	KT_ASSERT(knl_bt_ready());
+	if ( !knl_bt_ready() ) {
+		mock_key_size = 16;
+		(void)knl_vhc_unplug(1);
+		return;
+	}
+	KT_ASSERT_ER(knl_bt_pair(kb_addr), E_OK);
+	pump(1500);
+	KT_ASSERT_EQ(n_iocap, 1);
+	KT_ASSERT_EQ(n_enc, 1);
+	KT_ASSERT_EQ(n_drop, 1);			/* dropped for its key */
+	KT_ASSERT_EQ(n_sdp_ask, 0);			/* nothing asked of it */
+	KT_ASSERT_EQ(n_ctrl_set + n_ctrl_report, 0);
+	KT_ASSERT_ER(ts_hid_stat(&s1), E_OK);
+	KT_ASSERT_EQ(s1.keyboards, s0.keyboards);
+	mock_key_size = 16;
+	e[0] = 0x05;					/* and the link gone */
+	e[1] = 4;
+	e[2] = 0;
+	e[3] = 5;
+	e[4] = 0;
+	e[5] = 0x05;
+	ev(e, 6);
+	pump(100);
+
+	/* asked by a device nobody chose: to pair, to confirm, a PIN, a passkey */
+	neg0 = n_neg;
+	e[0] = 0x31;
+	e[1] = 6;
+	knl_memcpy(e + 2, evil, 6);
+	ev(e, 8);
+	e[0] = 0x33;
+	e[1] = 10;
+	knl_memset(e + 8, 0, 4);
+	ev(e, 12);
+	e[0] = 0x16;
+	e[1] = 6;
+	ev(e, 8);
+	e[0] = 0x34;
+	ev(e, 8);
+	pump(200);
+	KT_ASSERT_EQ(n_neg, neg0 + 4);
+	KT_ASSERT_EQ(n_iocap, 1);
+	KT_ASSERT_EQ(n_confirm, 1);
+
+	/* a link key outside a pairing begun here: the key kept stays */
+	c = knl_btx_ctl();
+	for ( i = 0; c != NULL && i < c->npeer; i++ ) {
+		if ( c->peer[i]->used && same_bytes(c->peer[i]->addr, kb_addr, 6) ) p = c->peer[i];
+	}
+	KT_ASSERT(p != NULL && p->have_key && p->key[0] == 0xab);
+	if ( c != NULL && p != NULL ) {
+		c->pair_on = FALSE;			/* the time for it over */
+		e[0] = 0x18;
+		e[1] = 23;
+		knl_memcpy(e + 2, kb_addr, 6);
+		knl_memset(e + 8, 0xcd, 16);
+		e[24] = 4;
+		ev(e, 25);
+		pump(100);
+		KT_ASSERT_EQ(p->key[0], 0xab);
+	}
+	bt_end(&s0);
+}
+
 LOCAL void test_bt_report_bits( void )
 {
 	UB		r[14];
@@ -1859,6 +1981,7 @@ LOCAL BOOL serve_le( UH op, CONST UB *p )
 		le_meta_conn(p + 6, p[5]);
 		return TRUE;
 	case 0x0406:		/* the link dropped: the test says when it is gone */
+		n_drop++;
 		cmd_status(op);
 		return TRUE;
 	case 0x200e: case 0x2013:
@@ -4240,6 +4363,26 @@ LOCAL BOOL hfp_output( UB *id )
 }
 
 /*
+ * The mixer's whole put back as it was before a test, and kept. What the
+ * earphones set (AVRCP's volume, +VGS) is the person's and goes into the
+ * machine's settings (SOUND_VOL) a second after the last change; a test
+ * running on past that second has the earphones' volume there, and the
+ * mixer set back without keeping would take it again from the settings
+ * at their next reading (wm_dev_conf_apply), in a later test.
+ */
+LOCAL void mix_back( CONST SDMix *m0 )
+{
+	SDMixSet	s;
+
+	knl_memset(&s, 0, sizeof(s));
+	s.what = SND_MIX_ALL;
+	s.lv = m0->lv;
+	s.rv = m0->rv;
+	s.mute = m0->mute;
+	(void)knl_snd_mix_set(&s, TRUE);
+}
+
+/*
  * The remote control: the earphones open it, the buttons are keys of the
  * consumer page, and the volume goes both ways with the mixer's whole.
  */
@@ -4315,10 +4458,7 @@ LOCAL void test_avrcp( void )
 		av_unpair();
 	}
 	avc_dev_first = FALSE;
-	s.lv = m0.lv;
-	s.rv = m0.rv;
-	s.mute = m0.mute;
-	(void)knl_snd_mix_set(&s, FALSE);
+	mix_back(&m0);
 	(void)ts_hid_setattr(&keep);
 }
 
@@ -4480,7 +4620,6 @@ LOCAL void test_hfp( void )
 	static CONST UB	ag[] = { 0x19, 0x11, 0x1f };
 	static CONST UB	chan[] = { 0x19, 0x00, 0x03, 0x08, 0x01 };
 	SDMix		m0;
-	SDMixSet	s;
 	INT		i;
 
 	/* the check sum against what 07.10 gives for SABM and UA on DLCI 0 */
@@ -4509,12 +4648,7 @@ LOCAL void test_hfp( void )
 		av_unpair();
 	}
 	rfc_dev_first = FALSE;
-	knl_memset(&s, 0, sizeof(s));
-	s.what = SND_MIX_ALL;
-	s.lv = m0.lv;
-	s.rv = m0.rv;
-	s.mute = m0.mute;
-	(void)knl_snd_mix_set(&s, FALSE);
+	mix_back(&m0);
 }
 
 /* The voice stopped, and the link taken down a while after */
@@ -4819,7 +4953,6 @@ LOCAL void test_hfp_hci( void )
 LOCAL void test_hfp_ag_first( void )
 {
 	SDMix		m0;
-	SDMixSet	s;
 	INT		i;
 
 	hfm_clear();
@@ -4833,12 +4966,7 @@ LOCAL void test_hfp_ag_first( void )
 		av_unpair();
 	}
 	hfm_ch = 0;
-	knl_memset(&s, 0, sizeof(s));
-	s.what = SND_MIX_ALL;
-	s.lv = m0.lv;
-	s.rv = m0.rv;
-	s.mute = m0.mute;
-	(void)knl_snd_mix_set(&s, FALSE);
+	mix_back(&m0);
 }
 
 /* ---------------------------------------------------------------- Intel's kinds */
@@ -5480,13 +5608,18 @@ LOCAL void test_bt_bad_len( void )
 }
 #endif
 
+/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
+IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
+
 EXPORT void ktest_bt( void )
 {
+	knl_wm_input_hold(TRUE);
 	tm_printf((UB *)"\n[bt] Bluetooth (design 6.8)\n");
 #if defined(_QEMU_VIRT_) || defined(X64)
 	KT_RUN(test_bt_pair);
 	KT_RUN(test_bt_report);
 	KT_RUN(test_bt_report_bits);
+	KT_RUN(test_bt_secure);
 	KT_RUN(test_bt_many_found);
 	KT_RUN(test_bt_cmd_long);
 	KT_RUN(test_bt_long_name);
@@ -5518,4 +5651,5 @@ EXPORT void ktest_bt( void )
 	KT_RUN(test_bt_fwload);
 	KT_RUN(test_bt_stuck);
 #endif
+	knl_wm_input_hold(FALSE);
 }

@@ -1,0 +1,45 @@
+# コード編集の1実身1ウインドウと〈新たな実身に保存〉 (design 10.4.11, 11.36.7), for
+# tools/ui_run.py: opened on the box コード編集テスト, main.c and crlf.txt in tags (crlf.txt
+# shown). main.c opened from the desktop brings the window forward and shows its tag, with no
+# second コード編集 (DT_HOW_AGAIN). 〈保存〉〈新たな実身に保存〉 on main.c: the desktop asks for
+# the name over the window, mainのコピー.c at first, and Enter takes it; the copy is a file
+# named so, its link after main.c's.
+openapp 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 {"tessronos-codeedit":{}}
+expect codeedit: opened 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630 rows 3
+expect codeedit: told on (0)
+expect codeedit: shell tsh started
+wait 500
+dclick 120 81
+expect codeedit: file opened main.c lines 10
+dclick 120 105
+expect codeedit: file opened crlf.txt lines 4
+expect codeedit: also 2 (0)
+wait 300
+logmark
+open 01a0d8c4-5631-7b12-8c23-4d5e6f705631
+expectsince codeedit: again main.c
+wait 300
+absent codeedit: opened 01a0d8c4-5631
+shot ceagain_again
+# 〈保存〉〈新たな実身に保存〉
+logmark
+click 600 250 1
+wait 600
+move 610 280
+wait 200
+move 610 290
+wait 300
+move 700 290
+wait 300
+move 710 310
+wait 300
+shot ceagain_menu
+click 710 310
+wait 1500
+shot ceagain_name
+key 28
+expectsince codeedit: command save.new
+expectsince codeedit: saved as new mainのコピー.c
+wait 500
+shot ceagain_saved
+absent !OACV!

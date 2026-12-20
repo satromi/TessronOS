@@ -68,14 +68,20 @@
 #include <ts/sysdef.h>
 #include <ts/conf.h>
 #include <ts/fquit.h>
+#include <ts/sbx.h>
 #include "desktop.h"
+#include "../tacl/tacl_ids.h"
+#include <ts/dlog.h>
 
 /*
  * The programs of the program box, as many as it links to. Each entry
  * is allocated once and kept: what dt_prog_find and the others hand out
  * points at it, and stays good when the box is read again (an entry is
  * then filled anew, never moved or freed). The table of pointers grows
- * by a copy; the one before is kept as well.
+ * by a copy; the one before is kept as well, as a reader may still be
+ * going through it. Past its last entry each table names the one before
+ * and how many entries that had, so that all of them are found again
+ * when the desktop lets go of what it holds (dt_prog_release).
  */
 LOCAL DTPROG	**prog = NULL;
 LOCAL INT	nprog = 0, prog_cap = 0;
@@ -90,7 +96,7 @@ LOCAL BOOL prog_room( void )
 		return TRUE;
 	}
 	cap = ( prog_cap > 0 ) ? prog_cap * 2 : 64;
-	t = (DTPROG **)Kcalloc((SZ)cap, sizeof(DTPROG *));
+	t = (DTPROG **)Kcalloc((SZ)cap + 2, sizeof(DTPROG *));
 	if ( t == NULL ) {
 		return FALSE;
 	}
@@ -103,9 +109,31 @@ LOCAL BOOL prog_room( void )
 		Kfree(t);
 		return FALSE;
 	}
+	t[i] = (DTPROG *)prog;			/* past the last entry: the table before */
+	t[i + 1] = (DTPROG *)(UBINT)prog_cap;	/* and how many entries it had */
 	prog = t;
 	prog_cap = i;
 	return TRUE;
+}
+
+/* Every entry and every table let go: the box is read again from nothing */
+LOCAL INT prog_free_all( void )
+{
+	DTPROG	**t, **before;
+	INT	i, n;
+
+	for ( i = 0; i < prog_cap; i++ ) {
+		dt_prog_clear(prog[i]);
+		Kfree(prog[i]);
+	}
+	for ( t = prog, n = prog_cap; t != NULL; t = before ) {
+		before = (DTPROG **)t[n];
+		n = (INT)(UBINT)t[n + 1];
+		Kfree(t);
+	}
+	prog = NULL;
+	nprog = prog_cap = 0;
+	return i;
 }
 
 LOCAL BOOL has_type( CONST UB *types, CONST UB *t );
@@ -152,7 +180,7 @@ LOCAL UB *js_val_dup( CONST T_JSON *v, CONST char *key )
 	}
 	s = (UB *)Kmalloc((size_t)v->len + 1);	/* unescaped it is never longer than written */
 	if ( s == NULL ) {
-		tm_printf((UB *)"dtprog: no memory for \"%s\" of %d bytes\n", key, (INT)v->len);
+		DLOG(APP, (UB *)"dtprog: no memory for \"%s\" of %d bytes\n", key, (INT)v->len);
 		return NULL;
 	}
 	if ( js_str(v, s, (INT)v->len + 1) < 0 ) {
@@ -201,6 +229,7 @@ LOCAL ER js_dup_opt( CONST T_JSON *obj, CONST char *key, UB **p_s )
  */
 LOCAL CONST char	*CONST carried[] = {
 	"force-quit",
+	"help-contents",
 };
 
 LOCAL BOOL is_carried( CONST UB *id )
@@ -230,7 +259,7 @@ LOCAL ER types_add( UB **p_t, INT *p_cap, UB *w )
 		while ( cap < k + len + 2 ) cap *= 2;
 		t = (UB *)Krealloc(*p_t, (size_t)cap);
 		if ( t == NULL ) {
-			tm_printf((UB *)"dtprog: no memory for the file types of %d bytes\n", k + len + 2);
+			DLOG(APP, (UB *)"dtprog: no memory for the file types of %d bytes\n", k + len + 2);
 			return E_NOMEM;
 		}
 		if ( *p_t == NULL ) t[0] = 0;
@@ -255,11 +284,106 @@ LOCAL void swap_str( UB **p_held, UB *nw )
 	*p_held = nw;
 }
 
+LOCAL void aliases_free( UB **a, INT n )
+{
+	INT	k;
+
+	if ( a == NULL ) {
+		return;
+	}
+	for ( k = 0; k < n; k++ ) {
+		if ( a[k] != NULL ) Kfree(a[k]);
+	}
+	Kfree(a);
+}
+
+/*
+ * "aliases": every id the program had before, each whole, in a table as
+ * long as the list, in place of what the entry held. FALSE when there
+ * was not the memory: the entry then keeps what it held.
+ */
+LOCAL BOOL read_aliases( CONST T_JSON *g, DTPROG *p )
+{
+	T_JSON	list, it;
+	UB	**a = NULL;
+	INT	n = 0, room = 0;
+
+	if ( js_get(g, "aliases", &list) >= E_OK ) {
+		room = js_count(&list);
+	}
+	if ( room > 0 ) {
+		a = (UB **)Kcalloc((SZ)room, sizeof(UB *));
+		if ( a == NULL ) {
+			DLOG(APP, (UB *)"dtprog: no memory for %d aliases of %s\n", room, p->id);
+			return FALSE;
+		}
+		for ( it.s = NULL; n < room && js_next(&list, &it); ) {
+			UB	*w;
+
+			if ( js_type(&it) != JS_STRING ) continue;
+			w = js_val_dup(&it, "aliases");
+			if ( w == NULL ) {
+				aliases_free(a, n);
+				return FALSE;
+			}
+			if ( w[0] == 0 ) {
+				Kfree(w);
+				continue;
+			}
+			a[n++] = w;
+		}
+	}
+	aliases_free(p->alias, p->nalias);
+	if ( n == 0 && a != NULL ) {
+		Kfree(a);
+		a = NULL;
+	}
+	p->alias = a;
+	p->nalias = n;
+	return TRUE;
+}
+
+/* "base": every template, in a table as long as the list; FALSE when there was not the memory */
+LOCAL BOOL read_bases( CONST T_JSON *g, DTPROG *p )
+{
+	T_JSON	list, it;
+	TS_UUID	*b = NULL;
+	INT	n = 0, room = 0;
+
+	if ( js_get(g, "base", &list) >= E_OK ) {
+		room = js_count(&list);
+	}
+	if ( room > 0 ) {
+		b = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)room);
+		if ( b == NULL ) {
+			DLOG(APP, (UB *)"dtprog: no memory for %d templates of %s\n", room, p->id);
+			return FALSE;
+		}
+		for ( it.s = NULL; n < room && js_next(&list, &it); ) {
+			UB	us[TS_UUID_STRLEN + 1];
+
+			/* a UUID is so many letters: anything else is no template */
+			if ( js_str(&it, us, sizeof(us)) == TS_UUID_STRLEN
+			  && ts_str_to_uuid((CONST char *)us, &b[n]) >= E_OK ) {
+				n++;
+			}
+		}
+	}
+	if ( p->base != NULL ) Kfree(p->base);
+	if ( n == 0 && b != NULL ) {
+		Kfree(b);
+		b = NULL;
+	}
+	p->base = b;
+	p->nbase = n;
+	return TRUE;
+}
+
 /* A program object's metadata read into an entry; FALSE when it is not a program */
 LOCAL BOOL read_prog( CONST TS_UUID *uuid, DTPROG *p )
 {
 	T_JSON	root, tf, g, base, it;
-	UB	*meta, *nm, *ver, *types = NULL, s[32];
+	UB	*meta, *nm, *ver, *types = NULL, *id = NULL, s[32];
 	SZ	size = 0;
 	INT	tcap = 0;
 	BOOL	ok;
@@ -270,7 +394,16 @@ LOCAL BOOL read_prog( CONST TS_UUID *uuid, DTPROG *p )
 	}
 	ok = (BOOL)( js_parse(meta, (INT)size, &root) >= E_OK
 		  && js_get(&root, "tessronos", &tf) >= E_OK && js_get(&tf, "program", &g) >= E_OK
-		  && js_get_str(&g, "id", p->id, DT_PROG_ID) > 0 );
+		  && ( id = js_dup(&g, "id") ) != NULL );
+	if ( ok && id[0] == 0 ) {
+		ok = FALSE;		/* an empty id names no program */
+	}
+	if ( !ok ) {
+		if ( id != NULL ) Kfree(id);
+		Kfree(meta);
+		return FALSE;
+	}
+	swap_str(&p->id, id);
 	if ( ok ) {
 		p->uuid = *uuid;
 		/* the program's name, whole; else the object's */
@@ -310,6 +443,7 @@ LOCAL BOOL read_prog( CONST TS_UUID *uuid, DTPROG *p )
 		p->menu = js_get_bool(&g, "menu", FALSE);
 		p->open_link = (BOOL)( js_get_str(&g, "openArg", s, sizeof(s)) > 0 && same(s, "link") );
 		p->once = js_get_bool(&g, "once", FALSE);
+		p->nowin = !js_get_bool(&g, "window", TRUE);
 
 		/* the kinds of object it opens from 実行: "fileTypes": ["xtad", "tad"], every one of them */
 		if ( js_get(&g, "fileTypes", &base) >= E_OK ) {
@@ -340,26 +474,13 @@ LOCAL BOOL read_prog( CONST TS_UUID *uuid, DTPROG *p )
 		}
 		swap_str(&p->types, types);
 
-		/* the ids it had before */
-		p->nalias = 0;
-		if ( js_get(&g, "aliases", &base) >= E_OK ) {
-			for ( it.s = NULL; p->nalias < DT_PROG_ALIAS && js_next(&base, &it); ) {
-				if ( js_str(&it, p->alias[p->nalias], DT_PROG_ID) > 0 ) p->nalias++;
-			}
+		/* the ids it had before, every one, each whole */
+		if ( !read_aliases(&g, p) || !read_bases(&g, p) ) {
+			Kfree(meta);
+			return FALSE;		/* said on the console */
 		}
-
-		/* its templates */
-		p->nbase = 0;
-		if ( js_get(&g, "base", &base) >= E_OK ) {
-			for ( it.s = NULL; p->nbase < DT_PROG_BASE && js_next(&base, &it); ) {
-				UB	us[TS_UUID_STRLEN + 1];
-
-				if ( js_str(&it, us, sizeof(us)) == TS_UUID_STRLEN
-				  && ts_str_to_uuid((CONST char *)us, &p->base[p->nbase]) >= E_OK ) {
-					p->nbase++;
-				}
-			}
-		}
+		/* its functions of 〈機能〉 and its sandbox: what could not be read is said on the console */
+		(void)dt_func_read(p, &g);
 	}
 	Kfree(meta);
 	return ok;
@@ -389,7 +510,7 @@ LOCAL void read_box( void )
 		if ( all < n ) n = all;
 		for ( i = 0; i < n; i++ ) {
 			if ( !prog_room() ) {
-				tm_printf((UB *)"desktop: no memory for the programs past %d\n", nprog);
+				DLOG(APP, (UB *)"desktop: no memory for the programs past %d\n", nprog);
 				break;
 			}
 			if ( read_prog(&lk[i], prog[nprog]) ) {
@@ -509,7 +630,7 @@ LOCAL ER plugin_install( CONST TS_UUID *dir, BOOL force, ID pid, CONST TS_UUID *
 			 TS_UUID *p_prog, UINT *p_how, UB **p_name )
 {
 	T_JSON		root, bf, cm, it, ft, t1;
-	UB		id[DT_PROG_ID], *name, *type = NULL, *ver = NULL, nul[1] = { 0 }, jf[128];
+	UB		*id = NULL, *name, *type = NULL, *ver = NULL, nul[1] = { 0 }, *jf;
 	UB		*types = NULL;
 	INT		tcap = 0;
 	UB		*j, *m, *from;
@@ -537,8 +658,9 @@ LOCAL ER plugin_install( CONST TS_UUID *dir, BOOL force, ID pid, CONST TS_UUID *
 		return E_OBJ;
 	}
 	if ( js_parse(j, (INT)size, &root) < E_OK
-	  || js_get_str(&root, "id", id, sizeof(id)) <= 0
+	  || ( id = js_dup(&root, "id") ) == NULL || id[0] == 0
 	  || ( *p_name = name = js_dup(&root, "name") ) == NULL || name[0] == 0 ) {
+		if ( id != NULL ) Kfree(id);
 		Kfree(j);
 		return E_OBJ;
 	}
@@ -581,9 +703,12 @@ LOCAL ER plugin_install( CONST TS_UUID *dir, BOOL force, ID pid, CONST TS_UUID *
 		char	us[TS_UUID_STRLEN + 1];
 		INT	k;
 
-		er = ( js_get_str(&bf, "json", jf, sizeof(jf)) >= TS_UUID_STRLEN ) ? E_OK : E_OBJ;
+		/* the file's name starts with the UUID: read whole, however long the rest is */
+		jf = js_dup(&bf, "json");
+		er = ( jf != NULL && knl_strlen((CONST char *)jf) >= TS_UUID_STRLEN ) ? E_OK : E_OBJ;
 		for ( k = 0; er >= E_OK && k < TS_UUID_STRLEN; k++ ) us[k] = (char)jf[k];
 		us[TS_UUID_STRLEN] = 0;
+		if ( jf != NULL ) Kfree(jf);
 		if ( er >= E_OK && ( ts_str_to_uuid(us, &brought) < E_OK || ob_ref_obj(&brought, &r) < E_OK ) ) {
 			er = E_OBJ;		/* the directory did not bring it */
 		}
@@ -666,9 +791,10 @@ LOCAL ER plugin_install( CONST TS_UUID *dir, BOOL force, ID pid, CONST TS_UUID *
 	dt_base_box_put(&prog, TRUE);
 	if ( p_prog != NULL ) *p_prog = prog;
 	if ( p_how != NULL ) *p_how = had ? DT_HOW_UPDATED : DT_HOW_NEW;
-	tm_printf((UB *)"dtprog: the plugin %s installed\n", id);
+	DLOG(APP, (UB *)"dtprog: the plugin %s installed\n", id);
 	er = E_OK;
 done:
+	if ( id != NULL ) Kfree(id);
 	if ( type != NULL && type != nul ) Kfree(type);
 	if ( ver != NULL && ver != nul ) Kfree(ver);
 	if ( types != NULL ) Kfree(types);
@@ -690,7 +816,7 @@ EXPORT BOOL dt_prog_read( CONST TS_UUID *uuid, DTPROG *p )
 EXPORT ER dt_prog_start( void )
 {
 	read_box();
-	tm_printf((UB *)"TessronOS desktop: %d programs\n", nprog);
+	DLOG(APP, (UB *)"TessronOS desktop: %d programs\n", nprog);
 
 	return ( nprog > 0 ) ? E_OK : E_NOEXS;
 }
@@ -713,6 +839,68 @@ EXPORT CONST DTPROG *dt_prog_find( CONST UB *id )
 		}
 	}
 	return NULL;
+}
+
+/* Whether s, ending in 0, is the len bytes of id */
+LOCAL BOOL same_n( CONST UB *s, CONST UB *id, INT len )
+{
+	INT	k;
+
+	for ( k = 0; k < len && s[k] != 0 && s[k] == id[k]; k++ ) ;
+	return (BOOL)( k == len && s[k] == 0 );
+}
+
+EXPORT CONST DTPROG *dt_prog_find_n( CONST UB *id, INT len )
+{
+	INT	i, k;
+
+	if ( id == NULL || len <= 0 ) {
+		return NULL;
+	}
+	for ( i = 0; i < nprog; i++ ) {
+		if ( same_n(prog[i]->id, id, len) ) return prog[i];
+	}
+	for ( i = 0; i < nprog; i++ ) {
+		for ( k = 0; k < prog[i]->nalias; k++ ) {
+			if ( same_n(prog[i]->alias[k], id, len) ) return prog[i];
+		}
+	}
+	return NULL;
+}
+
+EXPORT UB *dt_js_dup( CONST T_JSON *obj, CONST char *key )
+{
+	return js_dup(obj, key);
+}
+
+EXPORT UB *dt_link_app( CONST T_VOBJ *v, INT index )
+{
+	UB	head[64], *s;
+	INT	n, m;
+
+	if ( v == NULL ) {
+		return NULL;
+	}
+	/* the whole length is answered whatever fits: asked again in room enough */
+	n = ( index < 0 ) ? om_link_default_app(v, head, sizeof(head)) : om_link_app_id(v, index, head, sizeof(head));
+	if ( n <= 0 ) {
+		return NULL;
+	}
+	s = (UB *)Kmalloc((SZ)n + 1);
+	if ( s == NULL ) {
+		DLOG(APP, (UB *)"dtprog: no memory for a program id of %d bytes\n", n);
+		return NULL;
+	}
+	if ( n < (INT)sizeof(head) ) {
+		knl_memcpy(s, head, (SZ)n + 1);
+		return s;
+	}
+	m = ( index < 0 ) ? om_link_default_app(v, s, n + 1) : om_link_app_id(v, index, s, n + 1);
+	if ( m != n ) {
+		Kfree(s);		/* changed meanwhile */
+		return NULL;
+	}
+	return s;
 }
 
 /* The i-th program the registry knows, NULL past the last */
@@ -757,6 +945,36 @@ EXPORT INT dt_prog_list( UINT kind, CONST DTPROG **out, INT max )
 }
 
 /* The kind of object a link points at, as fileTypes names it: "xtad", or the extension of its file */
+/*
+ * The kind of a file taken in, by the name it had (tessronos.file.name),
+ * lower case: what follows its last dot, or the whole name when it has
+ * none (makefile). FALSE for an object that is no such file.
+ */
+LOCAL BOOL file_kind( CONST T_VOBJ *v, UB *t, INT max )
+{
+	T_JSON	root, tf, f;
+	UB	*meta, *name = NULL;
+	SZ	size = 0;
+	INT	n, i, k = 0;
+
+	t[0] = 0;
+	meta = om_obj_meta(&v->target, &size);
+	if ( meta == NULL ) return FALSE;
+	if ( js_parse(meta, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
+	  && js_get(&tf, "file", &f) >= E_OK && ( name = js_dup(&f, "name") ) != NULL
+	  && ( n = (INT)knl_strlen((CONST char *)name) ) > 0 ) {
+		/* after the last dot (.gitignore is gitignore), or from the start */
+		for ( i = n - 1; i >= 0 && name[i] != '.'; i-- ) ;
+		for ( i++; i < n && k < max - 1; i++ ) {
+			t[k++] = ( name[i] >= 'A' && name[i] <= 'Z' ) ? (UB)( name[i] - 'A' + 'a' ) : name[i];
+		}
+		t[k] = 0;
+	}
+	if ( name != NULL ) Kfree(name);
+	Kfree(meta);
+	return (BOOL)( k > 0 );
+}
+
 LOCAL BOOL obj_type( CONST T_VOBJ *v, UB *t, INT max )
 {
 	T_JSON	root, tf, f;
@@ -808,15 +1026,6 @@ LOCAL BOOL has_type( CONST UB *types, CONST UB *t )
 	return FALSE;
 }
 
-LOCAL INT copy_s( UB *d, INT max, CONST UB *s )
-{
-	INT	i;
-
-	for ( i = 0; s != NULL && s[i] != 0 && i < max - 1; i++ ) d[i] = s[i];
-	d[i] = 0;
-	return i;
-}
-
 /* One entry more, unless the program is in the list already: its place, or -1 */
 LOCAL INT app_put( DTAPP *out, INT max, INT *n, CONST UB *id, CONST UB *raw, CONST UB *name, BOOL listed )
 {
@@ -826,11 +1035,18 @@ LOCAL INT app_put( DTAPP *out, INT max, INT *n, CONST UB *id, CONST UB *raw, CON
 		if ( same(out[i].id, (CONST char *)id) ) return i;
 	}
 	if ( *n >= max ) return -1;
-	out[i].name = dt_cat(( name != NULL ) ? (CONST char *)name : "", NULL);	/* whole */
-	if ( out[i].name == NULL ) return -1;		/* said on the console */
-	(void)copy_s(out[i].id, DT_PROG_ID, id);
-	(void)copy_s(out[i].raw, DT_PROG_ID, raw);
+	/* each whole */
+	out[i].name = dt_cat(( name != NULL ) ? (CONST char *)name : "", NULL);
+	out[i].id = dt_cat((CONST char *)id, NULL);
+	out[i].raw = dt_cat(( raw != NULL ) ? (CONST char *)raw : "", NULL);
+	if ( out[i].name == NULL || out[i].id == NULL || out[i].raw == NULL ) {
+		if ( out[i].name != NULL ) Kfree(out[i].name);
+		if ( out[i].id != NULL ) Kfree(out[i].id);
+		if ( out[i].raw != NULL ) Kfree(out[i].raw);
+		return -1;		/* said on the console */
+	}
 	out[i].listed = listed;
+	out[i].own = FALSE;
 	(*n)++;
 	return i;
 }
@@ -844,12 +1060,26 @@ EXPORT void dt_app_free( DTAPP *a, INT n )
 	}
 	for ( i = 0; i < n; i++ ) {
 		if ( a[i].name != NULL ) Kfree(a[i].name);
+		if ( a[i].id != NULL ) Kfree(a[i].id);
+		if ( a[i].raw != NULL ) Kfree(a[i].raw);
 	}
 	Kfree(a);
 }
 
 EXPORT void dt_prog_clear( DTPROG *p )
 {
+	if ( p != NULL && p->id != NULL ) {
+		Kfree(p->id);
+		p->id = NULL;
+	}
+	if ( p != NULL ) {
+		aliases_free(p->alias, p->nalias);
+		p->alias = NULL;
+		p->nalias = 0;
+		if ( p->base != NULL ) Kfree(p->base);
+		p->base = NULL;
+		p->nbase = 0;
+	}
 	if ( p != NULL && p->name != NULL ) {
 		Kfree(p->name);
 		p->name = NULL;
@@ -862,11 +1092,50 @@ EXPORT void dt_prog_clear( DTPROG *p )
 		Kfree(p->types);
 		p->types = NULL;
 	}
+	dt_func_clear(p);
+}
+
+/* Whether a 固有データ holds a link (a TACL 付箋 of a script, not only a seal) */
+LOCAL BOOL link_has( CONST UB *d, SZ n )
+{
+	SZ	i;
+
+	for ( i = 0; i + 5 <= n; i++ ) {
+		if ( d[i] == '<' && d[i + 1] == 'l' && d[i + 2] == 'i' && d[i + 3] == 'n' && d[i + 4] == 'k' ) return TRUE;
+	}
+	return FALSE;
+}
+
+/* The name of the tacl entry of a link's own applist, whole (Kmalloc); NULL none */
+LOCAL UB *link_apl_name( CONST T_VOBJ *v )
+{
+	UB	*j, *nm = NULL;
+	SZ	i, k = 0, n = (SZ)v->vapplist_len;
+	T_JSON	root, e;
+
+	j = (UB *)Kmalloc(n + 1);
+	if ( j == NULL ) return NULL;
+	for ( i = 0; i < n; ) {
+		if ( i + 5 < n && v->vapplist[i] == '&' && v->vapplist[i + 1] == 'q' && v->vapplist[i + 2] == 'u'
+		  && v->vapplist[i + 3] == 'o' && v->vapplist[i + 4] == 't' && v->vapplist[i + 5] == ';' ) {
+			j[k++] = '"';
+			i += 6;
+		} else {
+			j[k++] = v->vapplist[i++];
+		}
+	}
+	j[k] = 0;
+	if ( js_parse(j, (INT)k, &root) >= E_OK && js_get(&root, TACL_APP_ID, &e) >= E_OK ) {
+		nm = (UB *)Kmalloc(k + 1);
+		if ( nm != NULL && js_get_str(&e, "name", nm, (INT)k + 1) <= 0 ) nm[0] = 0;
+	}
+	Kfree(j);
+	return nm;
 }
 
 EXPORT INT dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt )
 {
-	UB		**names = NULL, id[DT_PROG_ID], dflt[DT_PROG_ID], t[16];
+	UB		**names = NULL, *id, *dflt, t[16];
 	CONST DTPROG	*p;
 	INT		na, i, n = 0;
 
@@ -880,11 +1149,49 @@ EXPORT INT dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt )
 	names = ( na > 0 ) ? om_link_apps(v, &na) : NULL;
 	if ( names == NULL ) na = 0;
 	for ( i = 0; i < na; i++ ) {
-		if ( om_link_app_id(v, i, id, DT_PROG_ID) <= 0 ) continue;
+		id = dt_link_app(v, i);
+		if ( id == NULL ) continue;
 		p = dt_prog_find(id);
-		(void)app_put(out, max, &n, ( p != NULL ) ? p->id : id, id, ( p != NULL ) ? p->name : names[i], TRUE);
+		/* an entry with no name of its own (a file taken in) is shown by the program's: none, when the system has no such program */
+		if ( p == NULL && ( names[i] == NULL || names[i][0] == 0 ) ) {
+			Kfree(id);
+			continue;
+		}
+		/* a TACL 付箋 is listed by its own name (the script it runs), not as the program */
+		if ( p != NULL && same(p->id, TACL_APP_ID) && names[i] != NULL && names[i][0] != 0 ) {
+			(void)app_put(out, max, &n, p->id, id, names[i], TRUE);
+		} else {
+			(void)app_put(out, max, &n, ( p != NULL ) ? p->id : id, id, ( p != NULL ) ? p->name : names[i],
+				      TRUE);
+		}
+		Kfree(id);
 	}
 	om_apps_free(names, na);
+
+	/*
+	 * A TACL 付箋 the link has of its own (付箋指定's この仮身だけに付ける):
+	 * listed with the object's programs, by its name, when the object's
+	 * applist has none
+	 */
+	if ( v->vapplist != NULL && v->vapplist_len > 0 && n < max ) {
+		SZ	dl = 0;
+		UB	*d = om_app_data(&v->target, v->vapplist, (CONST UB *)TACL_APP_ID, &dl);
+		UB	*od = ( d != NULL ) ? om_app_data(&v->target, NULL, (CONST UB *)TACL_APP_ID, NULL) : NULL;
+		BOOL	there = FALSE;
+
+		for ( i = 0; i < n && !there; i++ ) there = same(out[i].id, TACL_APP_ID);
+		if ( d != NULL && od == NULL && !there && ( p = dt_prog_find((CONST UB *)TACL_APP_ID) ) != NULL
+		  && link_has(d, dl) ) {
+			UB	*nm = link_apl_name(v);
+			INT	at = app_put(out, max, &n, p->id, (CONST UB *)TACL_APP_ID,
+					     ( nm != NULL && nm[0] != 0 ) ? nm : p->name, TRUE);
+
+			if ( at >= 0 ) out[at].own = TRUE;
+			if ( nm != NULL ) Kfree(nm);
+		}
+		if ( d != NULL ) Kfree(d);
+		if ( od != NULL ) Kfree(od);
+	}
 
 	/*
 	 * An object that names no program (a file taken in): what opens an
@@ -896,13 +1203,33 @@ EXPORT INT dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt )
 			if ( prog[i]->types[0] == 0 || !has_type(prog[i]->types, t) ) continue;
 			(void)app_put(out, max, &n, prog[i]->id, (CONST UB *)"", prog[i]->name, FALSE);
 		}
+	} else if ( n > 0 && file_kind(v, t, sizeof(t)) ) {
+		/*
+		 * A file taken in whose applist names a program (a text file
+		 * names 基本文章編集): the programs for its kind too, after
+		 * those, so that a source file can be opened in コード編集.
+		 * The applist's program stays the one a double click opens.
+		 */
+		for ( i = 0; i < nprog; i++ ) {
+			if ( prog[i]->types[0] == 0 || !has_type(prog[i]->types, t) ) continue;
+			(void)app_put(out, max, &n, prog[i]->id, (CONST UB *)"", prog[i]->name, FALSE);
+		}
 	}
 
-	if ( p_dflt != NULL && om_link_default_app(v, dflt, DT_PROG_ID) > 0 ) {
+	if ( p_dflt != NULL && ( dflt = dt_link_app(v, -1) ) != NULL ) {
+		CONST UB	*want;
+
 		p = dt_prog_find(dflt);
-		if ( p != NULL ) (void)copy_s(dflt, DT_PROG_ID, p->id);
+		want = ( p != NULL ) ? p->id : dflt;
 		for ( i = 0; i < n && *p_dflt < 0; i++ ) {
-			if ( same(out[i].id, (CONST char *)dflt) ) *p_dflt = i;
+			if ( same(out[i].id, (CONST char *)want) ) *p_dflt = i;
+		}
+		Kfree(dflt);
+	}
+	/* one that names none: the program of its kind a double click opens it with */
+	if ( p_dflt != NULL && *p_dflt < 0 && n > 0 && !out[0].listed && ( p = dt_kind_prog(v) ) != NULL ) {
+		for ( i = 0; i < n && *p_dflt < 0; i++ ) {
+			if ( same(out[i].id, (CONST char *)p->id) ) *p_dflt = i;
 		}
 	}
 	return n;
@@ -940,6 +1267,21 @@ EXPORT CONST char *dt_prog_base_name( CONST TS_UUID *target )
 	return NULL;
 }
 
+/* Whether target is a template of a program that names two or more (tacl's TACL台本 and お回し) */
+EXPORT BOOL dt_prog_base_many( CONST TS_UUID *target )
+{
+	INT	i, k;
+
+	for ( i = 0; i < nprog; i++ ) {
+		for ( k = 0; k < prog[i]->nbase; k++ ) {
+			if ( ts_uuid_cmp(&prog[i]->base[k], target) == 0 ) {
+				return (BOOL)( prog[i]->nbase >= 2 );
+			}
+		}
+	}
+	return FALSE;
+}
+
 /* ---------------------------------------------------------------- the system's 原紙箱 */
 
 /* The 原紙箱 システム links to as the system's (SYSROLE_BASES): FALSE when there is none */
@@ -973,7 +1315,7 @@ EXPORT void dt_base_box_put( CONST TS_UUID *prog, BOOL add )
 	if ( read_prog(prog, p) && p->kind == DT_PK_APP ) {
 		for ( k = 0; k < p->nbase; k++ ) {
 			er = add ? om_obj_link_add(&box, &p->base[k]) : om_obj_link_del(&box, &p->base[k]);
-			tm_printf((UB *)"dtprog: template %d of %s %s the 原紙箱 (%d)\n",
+			DLOG(APP, (UB *)"dtprog: template %d of %s %s the 原紙箱 (%d)\n",
 				  k, p->id, add ? "linked from" : "taken out of", (INT)er);
 		}
 	}
@@ -1029,7 +1371,7 @@ LOCAL void made_place( CONST TS_UUID *made )
 	if ( wids != NULL ) Kfree(wids);
 	if ( moved ) {
 		(void)om_store_set_window(made, &r);
-		tm_printf((UB *)"dtprog: made from a template, kept at %d,%d beside the window there\n",
+		DLOG(APP, (UB *)"dtprog: made from a template, kept at %d,%d beside the window there\n",
 			  (INT)r.left, (INT)r.top);
 	}
 }
@@ -1076,7 +1418,7 @@ EXPORT void dt_template_made( CONST TS_UUID *tmpl, CONST TS_UUID *made )
 	tad_free(doc);
 	er = ( n > 0 ) ? om_obj_links_set(made, ids, n) : E_OK;
 	if ( ids != NULL ) Kfree(ids);
-	tm_printf((UB *)"dtprog: new 原紙箱 given the system's %d templates (%d)\n", n, (INT)er);
+	DLOG(APP, (UB *)"dtprog: new 原紙箱 given the system's %d templates (%d)\n", n, (INT)er);
 }
 
 /* ---------------------------------------------------------------- running one */
@@ -1115,6 +1457,8 @@ typedef struct {
 	UB	*raw;			/* (Kmalloc) */
 	UB	*data;			/* the 固有データ given after arg (Kmalloc); NULL none */
 	SZ	datalen;
+	UINT	sbx;			/* the groups shut out of the process before its first instruction (TS_SBX_*), 0 none */
+	INT	fn_wid, fn_call;	/* started for the call fn_call of 〈機能〉 on window fn_wid, 0 not */
 } DTSTART;
 
 /* What a start holds let go, once it is over: whoever has the DTSTART then */
@@ -1171,7 +1515,9 @@ EXPORT void dt_prog_rank( UINT group, UINT rank )
  * has, no window says it shows the object (wm_obj_showing). An open
  * asked for in that time -- a double click done twice quickly, 実行
  * chosen while the first is still starting -- finds the object here and
- * starts nothing: one object is open in one window. An entry is
+ * starts nothing: one object is open in one window of each session (an
+ * entry is the session's it was opened for, as wm_obj_showing looks
+ * among the windows of the session the desktop works for). An entry is
  * forgotten when the start failed, when the process has ended, and once
  * the process has shown a window, which says what it shows from then on.
  *
@@ -1191,6 +1537,7 @@ typedef struct openent {
 	TS_UUID		obj;
 	TS_UUID		proc;
 	UINT		keys;		/* asked again: the ticket of that act (wm_act_ticket), 0 none */
+	ID		ses;		/* the session it is opened for: one object is open in one window of each */
 } OPENENT;
 
 /* A place is kept once made and used again when it is free, so the table is as long as the most opened at once */
@@ -1209,7 +1556,7 @@ LOCAL OPENENT *opening_take( CONST TS_UUID *obj )
 	if ( e == NULL ) {
 		e = (OPENENT *)Kcalloc(1, sizeof(OPENENT));
 		if ( e == NULL ) {
-			tm_printf((UB *)"TessronOS desktop: no memory to watch an object being opened\n");
+			DLOG(APP, (UB *)"TessronOS desktop: no memory to watch an object being opened\n");
 			return NULL;
 		}
 		e->next = opening_head;
@@ -1217,6 +1564,7 @@ LOCAL OPENENT *opening_take( CONST TS_UUID *obj )
 	}
 	e->obj = *obj;
 	e->keys = 0;
+	e->ses = knl_ses_of(0);
 	__atomic_store_n(&e->state, OP_STARTING, __ATOMIC_RELEASE);
 	return e;
 }
@@ -1242,8 +1590,10 @@ LOCAL BOOL opening_stands( OPENENT *e )
 		 * gone on to something else since
 		 */
 		if ( pid > 0 && e->keys != 0 && wm_act_good(e->keys) ) {
+			ID	was = knl_ses_work(e->ses);	/* the window among that session's */
 			INT	wid = wm_obj_showing(&e->obj);
 
+			(void)knl_ses_work(was);
 			if ( wid > 0 ) {
 				wm_raise(wid);
 				(void)wm_focus(wid);
@@ -1259,9 +1609,11 @@ EXPORT BOOL dt_prog_opening( CONST TS_UUID *obj )
 {
 	OPENENT	*e;
 	BOOL	is = FALSE;
+	ID	sid = knl_ses_of(0);
 
+	/* in the session the desktop works for: another person's open does not keep this one from opening it */
 	for ( e = opening_head; e != NULL; e = e->next ) {
-		if ( opening_stands(e) && ts_uuid_cmp(&e->obj, obj) == 0 ) {
+		if ( opening_stands(e) && e->ses == sid && ts_uuid_cmp(&e->obj, obj) == 0 ) {
 			is = TRUE;
 		}
 	}
@@ -1271,9 +1623,10 @@ EXPORT BOOL dt_prog_opening( CONST TS_UUID *obj )
 EXPORT void dt_prog_opening_keys( CONST TS_UUID *obj )
 {
 	OPENENT	*e;
+	ID	sid = knl_ses_of(0);
 
 	for ( e = opening_head; e != NULL; e = e->next ) {
-		if ( opening_stands(e) && ts_uuid_cmp(&e->obj, obj) == 0 ) {
+		if ( opening_stands(e) && e->ses == sid && ts_uuid_cmp(&e->obj, obj) == 0 ) {
 			e->keys = ( dt_opens_quiet > 0 ) ? 0 : wm_act_ticket();
 		}
 	}
@@ -1320,6 +1673,34 @@ EXPORT BOOL dt_prog_settled( INT *p_drawn, INT *p_gone, INT *p_all )
 	*p_all = watch_asked;
 	/* over once every start watched is up, and none is to be asked any more */
 	return (BOOL)( n == watch_asked && !watch_on );
+}
+
+/*
+ * The watch let go of as the session ends: the next start counts what
+ * it opens from nothing. A place a starter has not filled in yet stays,
+ * since the starter still writes into it; the rest are freed.
+ */
+EXPORT void dt_prog_watch_reset( void )
+{
+	WATCHENT	*e, *next, *head = NULL, *tail = NULL;
+	INT		left = 0;
+
+	watch_on = FALSE;
+	for ( e = watch_head; e != NULL; e = next ) {
+		next = e->next;
+		if ( __atomic_load_n(&e->done, __ATOMIC_ACQUIRE) == 0 ) {
+			e->next = NULL;
+			if ( tail != NULL ) tail->next = e;
+			else head = e;
+			tail = e;
+			left++;
+		} else {
+			Kfree(e);
+		}
+	}
+	watch_head = head;
+	watch_tail = tail;
+	watch_asked = left;
 }
 
 /* The answer the next start takes over (dt_prog_reply) */
@@ -1385,7 +1766,9 @@ LOCAL ER start_now( CONST DTSTART *s, TS_UUID *pu )
 	}
 	knl_ob_act_arm(s->ticket);
 	knl_ob_rank_arm(s->rgroup, s->rank);
+	if ( s->sbx != 0 ) knl_prc_sbx_arm(s->sbx);
 	er = ob_cre_obj(&c, pu);
+	if ( s->sbx != 0 ) knl_prc_sbx_arm(0);
 	knl_ob_rank_arm(0, 0);
 	knl_ob_act_arm(0);
 	if ( arg != NULL ) Kfree(arg);
@@ -1420,7 +1803,7 @@ LOCAL void start_done( CONST DTSTART *s, ER er, CONST TS_UUID *pu )
 
 		(void)wm_msg_put(( msg != NULL ) ? (CONST char *)msg : "プログラムを起動できませんでした");
 		if ( msg != NULL ) Kfree(msg);
-		tm_printf((UB *)"TessronOS desktop: %s not started (%d)\n", pn, (INT)er);
+		DLOG(APP, (UB *)"TessronOS desktop: %s not started (%d)\n", pn, (INT)er);
 	}
 	if ( s->watch != NULL ) {
 		if ( er >= E_OK && pu != NULL ) {
@@ -1430,6 +1813,9 @@ LOCAL void start_done( CONST DTSTART *s, ER er, CONST TS_UUID *pu )
 	}
 	if ( s->info > 0 ) {
 		dt_info_started(s->info, er, pu);
+	}
+	if ( s->fn_call > 0 && er < E_OK ) {
+		knl_wmfunc_drop(s->fn_wid, s->fn_call, er);	/* said on the message line above */
 	}
 	if ( s->opening != NULL ) {
 		if ( er >= E_OK && pu != NULL ) {
@@ -1509,6 +1895,8 @@ LOCAL UB	*raw_next = NULL;		/* the argument dt_prog_run_arg gives the next start
 LOCAL SZ	raw_next_sz = 0;
 
 LOCAL INT	start_info = 0;		/* the place of the 管理情報 dt_prog_start_info starts */
+LOCAL UINT	sbx_next = 0;		/* what dt_prog_run_func gives the next start */
+LOCAL INT	fn_wid_next = 0, fn_call_next = 0;
 
 /*
  * 固有データ (design 11.3). The system does not read it: it is the
@@ -1577,14 +1965,114 @@ EXPORT BOOL dt_prog_data_take( UB **p_data, SZ *p_len )
 	return TRUE;
 }
 
+/*
+ * What this file's variables alone point at, let go as 強制終了 starts
+ * the desktop again (desktop.h). The desktop's task and the starter are
+ * dormant or deleted by now, so nobody adds to the lists, fills in a
+ * place or reads the queue any more, and every entry goes, a start's
+ * place not filled in yet among them. The starts still waiting in the
+ * starter's queue hold memory of their own, freed as the starter would
+ * have; the queue itself was made by the desktop's task, which owns no
+ * kernel object (the core deletes nothing with it), so it is deleted
+ * here. Only a start the starter had taken out when it was stopped is
+ * lost with its stack.
+ */
+EXPORT void dt_prog_release( void )
+{
+	WATCHENT	*w, *wn;
+	OPENENT		*o, *on;
+	DTSTART		s;
+	INT		nw = 0, no = 0, ns = 0, np;
+
+	if ( start_mbf > 0 ) {
+		while ( tk_rcv_mbf(start_mbf, &s, TMO_POL) == (INT)sizeof(s) ) {
+			start_free(&s);
+			ns++;
+		}
+		(void)tk_del_mbf(start_mbf);
+		start_mbf = 0;
+	}
+	start_tsk = 0;
+	for ( w = watch_head; w != NULL; w = wn ) {
+		wn = w->next;
+		Kfree(w);
+		nw++;
+	}
+	watch_head = watch_tail = NULL;
+	watch_asked = 0;
+	watch_on = FALSE;
+	for ( o = opening_head; o != NULL; o = on ) {
+		on = o->next;
+		Kfree(o);
+		no++;
+	}
+	opening_head = NULL;
+	if ( raw_next != NULL ) Kfree(raw_next);
+	raw_next = NULL;
+	raw_next_sz = 0;
+	(void)dt_prog_data_next(FALSE, NULL, 0);
+	np = prog_free_all();
+	DLOG(APP, (UB *)"TessronOS desktop: let go of %d program(s), %d watched start(s), %d object(s) being opened, %d start(s) queued\n",
+		  np, nw, no, ns);
+}
+
+LOCAL CONST TS_UUID	tacl_none;
+
+LOCAL BOOL bytes_are( CONST UB *d, CONST char *s, INT n )
+{
+	INT	i;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( d[i] != (UB)s[i] ) return FALSE;
+	}
+	return TRUE;
+}
+
+/* Whether a TACL 付箋's data says, in its <args>, "on":"container" (blanks around the colon let pass) */
+LOCAL BOOL on_container( CONST UB *d, SZ len )
+{
+	SZ	i, k;
+
+	for ( i = 0; i + 4 < len; i++ ) {
+		if ( !bytes_are(d + i, "\"on\"", 4) ) continue;
+		k = i + 4;
+		while ( k < len && ( d[k] == ' ' || d[k] == '\t' ) ) k++;
+		if ( k >= len || d[k] != ':' ) continue;
+		k++;
+		while ( k < len && ( d[k] == ' ' || d[k] == '\t' ) ) k++;
+		if ( k + 11 <= len && bytes_are(d + k, "\"container\"", 11) ) return TRUE;
+	}
+	return FALSE;
+}
+
 LOCAL ER start_process( CONST DTPROG *p, CONST TS_UUID *arg, CONST DTWIN *from, CONST T_VOBJ *v, BOOL opens )
 {
 	DTSTART	s;
 	TS_UUID	pu;
 	ER	er;
 
+	/*
+	 * A program of functions alone ("window": false) opened without a
+	 * call, from whatever way it is opened: it would find no call and
+	 * end showing nothing, so it is not started and a panel says how
+	 * it is used. A call of 〈機能〉 (dt_prog_run_func) starts it.
+	 */
+	if ( p->nowin && p->nfunc > 0 && fn_call_next == 0 && raw_next_sz == 0 ) {
+		UB	*d = NULL;
+		SZ	dl = 0;
+
+		if ( dt_prog_data_take(&d, &dl) && d != NULL ) Kfree(d);
+		sbx_next = 0;
+		dt_func_only_tell(p, ( from != NULL && from->used ) ? from->wid : 0);
+		return E_OK;
+	}
 	knl_memset(&s, 0, sizeof(s));
 	s.info = start_info;
+	s.sbx = sbx_next;
+	s.fn_wid = fn_wid_next;
+	s.fn_call = fn_call_next;
+	sbx_next = 0;
+	fn_wid_next = fn_call_next = 0;
 	if ( raw_next_sz > 0 ) {
 		s.raw = raw_next;		/* the start's now */
 		s.rawsz = raw_next_sz;
@@ -1605,7 +2093,7 @@ LOCAL ER start_process( CONST DTPROG *p, CONST TS_UUID *arg, CONST DTWIN *from, 
 			watch_asked++;
 			s.watch = we;
 		} else {
-			tm_printf((UB *)"TessronOS desktop: no memory to watch a start\n");
+			DLOG(APP, (UB *)"TessronOS desktop: no memory to watch a start\n");
 		}
 	}
 	s.arg.recno = -1;
@@ -1640,6 +2128,15 @@ LOCAL ER start_process( CONST DTPROG *p, CONST TS_UUID *arg, CONST DTWIN *from, 
 	if ( !dt_prog_data_take(&s.data, &s.datalen) ) {
 		s.data = dt_prog_data(p, ( v != NULL ) ? &v->target : arg, ( v != NULL ) ? v->vapplist : NULL,
 				      &s.datalen);
+	}
+	/*
+	 * A TACL 付箋 on a link in a document that says "on":"container" in
+	 * its <args>: the script works on the document the link is in, so
+	 * that document is the object it is started on
+	 */
+	if ( s.data != NULL && s.has_arg && same(p->id, TACL_APP_ID) && on_container(s.data, s.datalen)
+	  && ts_uuid_cmp(&s.arg.parent, &tacl_none) != 0 ) {
+		s.arg.target = s.arg.parent;
 	}
 	if ( s.data != NULL && s.datalen > 0 && p->open_link && !s.has_arg && s.rawsz == 0 ) {
 		/* no object: target 0, the data alone */
@@ -1768,6 +2265,172 @@ EXPORT ER dt_prog_run_arg( DTWIN *from, CONST DTPROG *p, CONST void *arg, SZ siz
 }
 
 /*
+ * お回しマネージャ (docs/design/11-desktop.md 11.35.5): tacl started
+ * with "--manager" in each person's session once it is entered, acting
+ * for the session's owner as every program the desktop starts for it
+ * does (the start made in that session, knl_ses_work). Each person's
+ * routes and the steps put to them are theirs: the one of a session runs
+ * while the session is there, locked or not, and is ended when it ends
+ * (design 8.7.8). Looked at each turn of the loop once the start is
+ * over; a system without tacl has none. The kernel tests start their
+ * own.
+ */
+#if !USE_KTEST
+typedef struct {
+	ID	sid;		/* the session it works for, 0 a free entry */
+	TS_UUID	ses;		/* that session's object, told apart from one given its number later */
+	TS_UUID	proc;		/* its process object */
+} TACLMGR;
+
+LOCAL TACLMGR	*tacl_mgr = NULL;	/* tacl_nmgr entries, a table that grows */
+LOCAL INT	tacl_nmgr = 0;
+
+/* The entry of session sid whose object is u, or a free one (sid 0) when there is none and room */
+LOCAL TACLMGR *tacl_of( ID sid, CONST TS_UUID *u, BOOL make )
+{
+	TACLMGR	*nt;
+	INT	i, n;
+
+	for ( i = 0; i < tacl_nmgr; i++ ) {
+		if ( tacl_mgr[i].sid == sid && ts_uuid_cmp(&tacl_mgr[i].ses, u) == 0 ) {
+			return &tacl_mgr[i];
+		}
+	}
+	if ( !make ) {
+		return NULL;
+	}
+	for ( i = 0; i < tacl_nmgr; i++ ) {
+		if ( tacl_mgr[i].sid == 0 ) {
+			return &tacl_mgr[i];
+		}
+	}
+	n = ( tacl_nmgr > 0 ) ? tacl_nmgr * 2 : 4;
+	nt = (TACLMGR *)Kmalloc(sizeof(TACLMGR) * (SZ)n);
+	if ( nt == NULL ) {
+		return NULL;
+	}
+	knl_memset(nt, 0, sizeof(TACLMGR) * (SZ)n);
+	if ( tacl_mgr != NULL ) {
+		knl_memcpy(nt, tacl_mgr, (INT)( sizeof(TACLMGR) * (SZ)tacl_nmgr ));
+		Kfree(tacl_mgr);
+	}
+	i = tacl_nmgr;
+	tacl_mgr = nt;
+	tacl_nmgr = n;
+	return &tacl_mgr[i];
+}
+#endif
+
+EXPORT void dt_tacl_start( void )
+{
+#if !USE_KTEST
+	ID		sid = knl_ses_front(), was;
+	CONST DTPROG	*p;
+	TACLMGR		*m;
+	T_SESINFO	si;
+	TS_UUID		u;
+	T_OBCRE		c;
+	INT		i;
+	ER		er;
+
+	/* the managers of the sessions that ended, or went, end with them */
+	for ( i = 0; i < tacl_nmgr; i++ ) {
+		m = &tacl_mgr[i];
+		if ( m->sid == 0 ) continue;
+		if ( knl_ses_info(m->sid, &si) >= E_OK ) {
+			BOOL	live = (BOOL)( si.state != OB_SES_ENDING && ts_uuid_cmp(&si.uuid, &m->ses) == 0 );
+
+			if ( si.name != NULL ) Kfree(si.name);
+			if ( live ) continue;
+		}
+		(void)ob_del_obj(&m->proc);
+		DLOG(APP, (UB *)"desktop: route manager of session %d ended\n", (INT)m->sid);
+		knl_memset(m, 0, sizeof(*m));
+	}
+	if ( sid == OB_SES_SYSTEM || knl_ses_uuid(sid, &u) < E_OK || tacl_of(sid, &u, FALSE) != NULL ) {
+		return;				/* the screens of the login and the lock, or one running already */
+	}
+	m = tacl_of(sid, &u, TRUE);
+	p = dt_prog_find((CONST UB *)TACL_APP_ID);
+	if ( m == NULL || p == NULL || p->builtin ) {
+		return;
+	}
+	m->sid = sid;
+	m->ses = u;
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_PROCESS;
+	c.prog = p->uuid;
+	c.arg = "--manager";
+	c.argsz = 10;
+	was = knl_ses_work(sid);
+	er = ob_cre_obj(&c, &m->proc);
+	(void)knl_ses_work(was);
+	DLOG(APP, (UB *)"desktop: route manager of session %d started: %d\n", (INT)sid, (INT)er);
+	/* one that did not start is not tried again in this session: the entry stays without a process */
+	if ( er < E_OK ) knl_memset(&m->proc, 0, sizeof(m->proc));
+#endif
+}
+
+/*
+ * A program started as a process for the call call of 〈機能〉 on window
+ * wid (dtfunc.c), arg its T_DTFUNC: started whether a window of it is
+ * up or not, its sandbox ("sandbox") shut before its first instruction.
+ * A start that fails takes the call away (knl_wmfunc_drop).
+ */
+EXPORT ER dt_prog_run_func( CONST DTPROG *p, CONST void *arg, SZ size, INT wid, INT call )
+{
+	if ( p == NULL || p->builtin || p->kind == DT_PK_COMMAND || size <= 0 ) {
+		return E_PAR;
+	}
+	if ( raw_next != NULL ) Kfree(raw_next);
+	raw_next = (UB *)Kmalloc((size_t)size);
+	if ( raw_next == NULL ) {
+		raw_next_sz = 0;
+		knl_wmfunc_drop(wid, call, E_NOMEM);
+		return E_NOMEM;
+	}
+	knl_memcpy(raw_next, arg, size);
+	raw_next_sz = size;
+	sbx_next = p->sbx;
+	fn_wid_next = wid;
+	fn_call_next = call;
+	return start_process(p, NULL, NULL, NULL, FALSE);
+}
+
+/*
+ * The accessory 操作説明 (help-contents): the table of contents
+ * SYSDEF_HELP, from wherever it is chosen. A window showing it is brought
+ * to the front; else it is opened as a double press on a link to it
+ * opens it, and dt_open_vobj brings forward a window still opening it,
+ * so it is never opened twice.
+ */
+LOCAL ER help_contents( void )
+{
+	T_VOBJ	v = { .recno = 0 };
+	TS_UUID	u;
+	INT	wid;
+
+	if ( ts_str_to_uuid(SYSDEF_HELP, &u) < E_OK || om_store_refs(&u) < 0 ) {
+		(void)wm_msg_put("操作説明の実身が見つかりません");
+		return E_NOEXS;
+	}
+	DLOG(APP, (UB *)"desktop: help: open\n");		/* for the tests */
+	if ( ( wid = wm_obj_showing(&u) ) > 0 ) {
+		wm_raise(wid);
+		(void)wm_focus(wid);
+		wm_update();
+		return E_OK;
+	}
+	tad_vobj_init(&v);
+	v.target = u;
+	v.recno = -1;
+	v.frcol = v.chcol = v.tbcol = v.bgcol = TAD_COL_NONE;
+	dt_open_vobj(NULL, &v);
+	tad_vobj_clear(&v);
+	return E_OK;
+}
+
+/*
  * A program run: one of the desktop's own by what it is, any other as a
  * process object made from it, given the object to open (its UUID as
  * the start-up argument) when there is one.
@@ -1820,6 +2483,9 @@ EXPORT ER dt_prog_run( DTWIN *from, CONST DTPROG *p, CONST T_VOBJ *v )
 	if ( same(p->id, "force-quit") ) {
 		knl_fq_open();			/* 強制終了's own window (outer_kernel/wm/fquit.c) */
 		return E_OK;
+	}
+	if ( same(p->id, "help-contents") ) {
+		return help_contents();		/* 操作説明: the table of contents */
 	}
 	/* an editor: the object opened in a window of that kind */
 	if ( v == NULL ) {

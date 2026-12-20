@@ -57,6 +57,7 @@
  */
 
 #include <sys/machine.h>
+#include <ts/dlog.h>
 
 #ifdef X64
 
@@ -111,21 +112,33 @@ EXPORT void knl_bootlog_tail( UD until, INT lines, void (*out)( CONST UB *s, INT
 {
 	UD	h = ( until < ring_head ) ? until : ring_head, lo = ( ring_head > LOG_SZ ) ? ring_head - LOG_SZ : 0, p = h;
 	INT	n = 0;
-	UB	line[200];
+	UB	part[200];
 
-	while ( p > lo && n <= lines ) {
+	/* lines below 0: every line the ring holds */
+	while ( p > lo && ( lines < 0 || n <= lines ) ) {
 		p--;
 		if ( ring[p % LOG_SZ] == 0x0a ) n++;
 	}
 	while ( p < h ) {
-		INT	k = 0;
+		UD	e = p;
+		INT	len, k;
+		UB	*line;
 
-		while ( p < h && ring[p % LOG_SZ] != 0x0a ) {
-			if ( k < (INT)sizeof(line) ) line[k++] = ring[p % LOG_SZ];
-			p++;
+		while ( e < h && ring[e % LOG_SZ] != 0x0a ) e++;
+		len = (INT)( e - p );
+		/* each line whole; without the memory for it, in pieces one after another */
+		line = ( len > (INT)sizeof(part) ) ? (UB *)Kmalloc((SZ)len) : part;
+		if ( line == NULL ) {
+			while ( p < e ) {
+				for ( k = 0; p < e && k < (INT)sizeof(part); k++, p++ ) part[k] = ring[p % LOG_SZ];
+				out(part, k);
+			}
+		} else {
+			for ( k = 0; k < len; k++ ) line[k] = ring[( p + (UD)k ) % LOG_SZ];
+			if ( len > 0 ) out(line, len);
+			if ( line != part ) Kfree(line);
 		}
-		p++;
-		if ( k > 0 ) out(line, k);
+		p = e + 1;
 	}
 }
 
@@ -171,7 +184,7 @@ LOCAL void boot_again( void )
 		knl_logvol_name[0] = '\0';
 	}
 	er = fs_attach("fatfs", (CONST char *)knl_bootvol_name, "/boot", 0);
-	tm_printf((UB *)"bootlog: /boot on %s again (%d)\n", (CONST char *)knl_bootvol_name, (INT)er);
+	DLOG(SYS, (UB *)"bootlog: /boot on %s again (%d)\n", (CONST char *)knl_bootvol_name, (INT)er);
 }
 
 LOCAL ER put_one( CONST char *dir, CONST char *name, CONST UB *a, INT alen, CONST UB *b, INT blen )
@@ -425,7 +438,7 @@ LOCAL ER write_usb( TXT *t, UW secs )
  * the start); DISPLAY.TXT when what it says has changed. Nothing is
  * written when the console has said nothing since the last time.
  */
-LOCAL ID	w_sem = 0;
+LOCAL ID	w_sem = 0;		/* one writing at a time (a mutex, TA_INHERIT) */
 LOCAL UD	w_head = 0;		/* the console as far as the last writing had it */
 LOCAL BOOL	w_acpi = FALSE;		/* ACPI.TXT written */
 LOCAL UW	w_disp_sum = 0;		/* what DISPLAY.TXT last held, as a sum of its bytes */
@@ -452,19 +465,19 @@ LOCAL void write_all( UW secs, BOOL always, TMO tmo )
 	TXT	t;
 	ER	a, b;
 
-	if ( w_sem > 0 && tk_wai_sem(w_sem, 1, tmo) < E_OK ) {
-		tm_printf((UB *)"bootlog: the records are being written by another: not again now\n");
+	if ( w_sem > 0 && tk_loc_mtx(w_sem, tmo) < E_OK ) {
+		DLOG(SYS, (UB *)"bootlog: the records are being written by another: not again now\n");
 		return;
 	}
 	if ( !always && ring_head == w_head ) {
-		if ( w_sem > 0 ) tk_sig_sem(w_sem, 1);
+		if ( w_sem > 0 ) tk_unl_mtx(w_sem);
 		return;				/* nothing new */
 	}
 	t.cap = TXT_SZ;
 	t.len = 0;
 	t.p = (UB *)Kmalloc(TXT_SZ);
 	if ( t.p == NULL ) {
-		if ( w_sem > 0 ) tk_sig_sem(w_sem, 1);
+		if ( w_sem > 0 ) tk_unl_mtx(w_sem);
 		return;
 	}
 	boot_again();
@@ -502,10 +515,10 @@ LOCAL void write_all( UW secs, BOOL always, TMO tmo )
 	a = write_kernel(&t, secs);
 	fs_sync();
 	Kfree(t.p);
-	tm_printf((UB *)"bootlog: %s/KERNEL.TXT %s, USB.TXT %s (%d s)\n", DIR,
+	DLOG(SYS, (UB *)"bootlog: %s/KERNEL.TXT %s, USB.TXT %s (%d s)\n", DIR,
 		  ( a >= E_OK ) ? "written" : "NOT written", ( b >= E_OK ) ? "written" : "NOT written", secs);
 	w_head = ring_head;			/* its own line is not something new */
-	if ( w_sem > 0 ) tk_sig_sem(w_sem, 1);
+	if ( w_sem > 0 ) tk_unl_mtx(w_sem);
 }
 
 /*
@@ -513,52 +526,98 @@ LOCAL void write_all( UW secs, BOOL always, TMO tmo )
  * network could not be joined): the files are written again two seconds
  * from now, so that what comes with it is in, besides when they are due.
  * Asked again before then, it is still one writing.
+ *
+ * The task sleeps on bl_flg until the next writing is due: BL_SOON wakes
+ * it to look at the time again, BL_STOP when the machine stopped.
  */
-LOCAL volatile UW	soon_at = 0;
-LOCAL volatile UW	secs_now = 0;
+#define BL_SOON		0x01
+#define BL_STOP		0x02
+#define BL_FIRST_MS	20000		/* the first writing, from the task's start */
+#define BL_EVERY_MS	60000		/* then every minute */
+
+LOCAL ID		bl_flg = 0;
+LOCAL UW		bl_t0 = 0;	/* the time the task started (ms) */
+LOCAL volatile UW	soon_at = 0;	/* bl_ms() of a writing asked for, 0 none */
 LOCAL BOOL		started = FALSE;
+
+/* ms since the task started */
+LOCAL UW bl_ms( void )
+{
+	SYSTIM	t;
+
+	(void)tk_get_otm(&t);
+	return (UW)t.lo - bl_t0;
+}
 
 EXPORT void knl_bootlog_soon( void )
 {
-	if ( soon_at == 0 ) soon_at = secs_now + 2;
+	if ( !started ) {
+		if ( soon_at == 0 ) soon_at = 2000;	/* two seconds from the task's start */
+		return;
+	}
+	if ( soon_at == 0 ) {
+		UW	at = bl_ms() + 2000;
+
+		soon_at = ( at != 0 ) ? at : 1;
+	}
+	if ( bl_flg > 0 ) (void)tk_set_flg(bl_flg, BL_SOON);
 }
 
-/* The machine stopped (an exception, a lockup): written now by the task, once (any context, no lock) */
+/*
+ * The machine stopped (an exception, a lockup): written now by the task,
+ * once. Called in any context, with locks perhaps held and the
+ * interrupts off, so nothing is called here: the stop is marked, and the
+ * flag is set by the next lockup tick of a processor that still runs
+ * (knl_bootlog_kick, every LK_PERIOD_MS in its timer interrupt).
+ */
 LOCAL volatile BOOL		stop_req = FALSE;
+LOCAL volatile UW		stop_kicked = 0;
 LOCAL CONST char *volatile	stop_why = NULL;
 
 EXPORT void knl_bootlog_stopped( CONST char *why )
 {
 	if ( stop_req ) return;
 	stop_why = why;
-	stop_req = TRUE;
+	__atomic_store_n(&stop_req, TRUE, __ATOMIC_RELEASE);
+}
+
+/* lockup.c, in the timer interrupt of each processor: a stop marked is passed on to the task */
+EXPORT void knl_bootlog_kick( void )
+{
+	if ( !__atomic_load_n(&stop_req, __ATOMIC_ACQUIRE) || bl_flg <= 0 ) return;
+	if ( __atomic_exchange_n(&stop_kicked, 1, __ATOMIC_ACQ_REL) == 0 ) {
+		(void)tk_set_flg(bl_flg, BL_STOP);
+	}
 }
 
 LOCAL void bootlog_task( INT stacd, void *exinf )
 {
-	UW	secs = 0, next = 20, quarter = 0;
+	UW	next = BL_FIRST_MS, now, due, pat;
 	BOOL	stop_done = FALSE;
 
 	(void)stacd;
 	(void)exinf;
 	for ( ;; ) {
-		tk_dly_tsk(250);
+		if ( !( stop_req && !stop_done ) ) {
+			now = bl_ms();
+			due = next;
+			if ( soon_at != 0 && (INT)( soon_at - due ) < 0 ) due = soon_at;
+			(void)tk_wai_flg(bl_flg, BL_SOON | BL_STOP, TWF_ORW | TWF_BITCLR, &pat,
+					 ( (INT)( due - now ) > 0 ) ? (TMO)( due - now ) : TMO_POL);
+		}
+		now = bl_ms();
 		if ( stop_req && !stop_done ) {
 			/* the machine stopped: written now, whatever was written before */
 			stop_done = TRUE;
-			tm_printf((UB *)"bootlog: the machine %s: the records written now\n", stop_why);
-			write_all(secs, TRUE, 3000);
+			DLOG(SYS, (UB *)"bootlog: the machine %s: the records written now\n", stop_why);
+			write_all(now / 1000, TRUE, 3000);
 			knl_exc_stop_all();	/* an exception that waited for them: the machine stops now */
 			continue;
 		}
-		if ( ++quarter < 4 ) continue;
-		quarter = 0;
-		secs++;
-		secs_now = secs;
-		if ( secs >= next || ( soon_at != 0 && secs >= soon_at ) ) {
+		if ( (INT)( now - next ) >= 0 || ( soon_at != 0 && (INT)( now - soon_at ) >= 0 ) ) {
 			soon_at = 0;
-			write_all(secs, FALSE, TMO_FEVR);
-			next = secs + 60;	/* every minute from then on */
+			write_all(now / 1000, FALSE, TMO_FEVR);
+			next = bl_ms() + BL_EVERY_MS;
 		}
 	}
 }
@@ -578,18 +637,18 @@ EXPORT void knl_bootlog_final( CONST char *why )
 	 * bootlog task, not done on the way to the machine going off or asleep.
 	 */
 	if ( knl_bootvol_name[0] != '\0' && !knl_fs_mount_of((CONST char *)knl_bootvol_name, NULL) ) {
-		tm_printf((UB *)"bootlog: the machine %s: /boot is not mounted, these records not written\n", why);
+		DLOG(SYS, (UB *)"bootlog: the machine %s: /boot is not mounted, these records not written\n", why);
 		return;
 	}
-	tm_printf((UB *)"bootlog: the machine %s: the records written last\n", why);
-	write_all(secs_now, TRUE, TMO_FEVR);
+	DLOG(SYS, (UB *)"bootlog: the machine %s: the records written last\n", why);
+	write_all(bl_ms() / 1000, TRUE, TMO_FEVR);
 }
 
 /*
  * After the last writing, the machine going off or starting again: /boot
  * and /tslog unmounted, which takes the in-use mark off them, so that the
  * next start does not look them over. The bootlog task stays out: w_sem is
- * not given back, and a writing that does not end in time leaves them
+ * kept by the task that turns the machine off, which does not end, and a writing that does not end in time leaves them
  * marked, as a machine that lost its power does.
  */
 EXPORT void knl_bootlog_unmount( void )
@@ -597,31 +656,37 @@ EXPORT void knl_bootlog_unmount( void )
 	ER	a, b = E_OK;
 
 	if ( !started ) return;
-	if ( w_sem > 0 && tk_wai_sem(w_sem, 1, 2000) < E_OK ) return;
+	if ( w_sem > 0 && tk_loc_mtx(w_sem, 2000) < E_OK ) return;
 	if ( knl_logvol_name[0] != '\0' ) b = fs_detach("/tslog");
 	a = fs_detach("/boot");
-	tm_printf((UB *)"bootlog: /boot unmounted (%d), /tslog (%d)\n", (INT)a, (INT)b);
+	DLOG(SYS, (UB *)"bootlog: /boot unmounted (%d), /tslog (%d)\n", (INT)a, (INT)b);
 }
 
 /* Started once /boot is mounted */
 EXPORT void knl_bootlog_start( void )
 {
 	T_CTSK	c;
-	T_CSEM	cs;
+	T_CMTX	cm;
 	ID	t;
 
-	knl_memset(&cs, 0, sizeof(cs));
-	cs.sematr = TA_TFIFO;
-	cs.isemcnt = 1;
-	cs.maxsem = 1;
-	w_sem = tk_cre_sem(&cs);
+	T_CFLG	cf;
+	SYSTIM	now;
+
+	knl_memset(&cm, 0, sizeof(cm));
+	cm.mtxatr = TA_INHERIT;
+	w_sem = tk_cre_mtx(&cm);
+	knl_memset(&cf, 0, sizeof(cf));
+	cf.flgatr = TA_TFIFO | TA_WSGL;
+	bl_flg = tk_cre_flg(&cf);
+	(void)tk_get_otm(&now);
+	bl_t0 = (UW)now.lo;
 	started = TRUE;
 	knl_memset(&c, 0, sizeof(c));
 	c.tskatr = TA_HLNG | TA_RNG0;
 	c.task = (FP)bootlog_task;
 	c.itskpri = 30;		/* low: the files wait for what else there is to do */
 	c.stksz = 16 * 1024;
-	t = tk_cre_tsk(&c);
+	t = ( bl_flg > 0 ) ? tk_cre_tsk(&c) : E_NOMEM;
 	if ( t > 0 ) {
 		tk_sta_tsk(t, 0);
 	}

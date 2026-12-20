@@ -28,6 +28,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 
 IMPORT void	knl_wifi_rx( CONST UB *frame, INT len );		/* wifi.c */
 IMPORT void	knl_wifisim_ap_rx( CONST UB *frame, INT len );		/* wifisim_ap.c */
@@ -93,7 +94,7 @@ EXPORT void rumpcomp_tswifi_input( CONST void *frame, UD len )
 
 EXPORT void rumpcomp_tswifi_say( CONST char *s )
 {
-	tm_putstring((CONST UB *)s);
+	DLOG(WIFI, (UB *)"%s", s);
 }
 
 /* A frame the access point received: to the simulated access point */

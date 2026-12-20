@@ -68,6 +68,20 @@ IMPORT void knl_wdog_alive( void );
 IMPORT void knl_wdog_idle( BOOL on );
 
 /*
+ * Other loops watched as the desktop's is, as a hung task is: a task
+ * that takes things as they come (the window layer's input task) is
+ * named once (knl_wdog_loop: its slot, -1 none left), says each time it
+ * comes round (knl_wdog_loop_beat) and while it waits for the next thing
+ * to come (knl_wdog_loop_wait), which is not being stuck. One away for
+ * LK_SILENT_S is told with where it waits; the machine is not reset.
+ */
+#define LK_LOOPS		4
+IMPORT INT  knl_wdog_loop( ID tskid, CONST char *name );
+IMPORT void knl_wdog_loop_beat( INT slot );
+IMPORT void knl_wdog_loop_wait( INT slot, BOOL on );
+IMPORT void knl_wdog_loop_end( INT slot );		/* no longer watched */
+
+/*
  * Whether the watched loop has stayed away for LK_SILENT_S (or the time
  * the tests set): TRUE with the milliseconds it has been away and the
  * task in *p_ms and *p_tsk (either may be NULL). FALSE while nothing is

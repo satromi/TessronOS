@@ -3,24 +3,139 @@
 <docScale hunit="-72" vunit="-72"/>
 <text lang="0" bpat="0"/>
 <p>
-<font size="28"><font color="#51aefb"><bold>□既存データ起動</bold></font></font>
+<font size="28"><font color="#51aefb"><bold>□ウインドウの操作</bold></font></font>
 </p>
 <p>
-<font size="14">既存データ起動は、TADjs Desktop環境に取込済のファイルを起動するランチャーです。通常のオフィス文章・プレゼンデータ等のファイルを仮身として扱うことができます。</font>
+<font size="18">□ウインドウの各部</font>
 </p>
 <p>
-<font size="18">□使い方</font>
+実身を開くと、その内容がウインドウに表示されます。ウインドウの上端にはタイトルバーがあり、ピクトグラム(実身やプログラムを表す小さな絵)と題名が出ます。内容が広いウインドウには、右と下にスクロールバーが付きます。
 </p>
 <p>
-・取込済データの仮身から「既存データ起動」を選択して起動する。
+ウインドウを押すと、そのウインドウが最前面に出ます。
 </p>
 <p>
-<br/>
-
+<font size="18">□ウインドウの移動と大きさの変更</font>
 </p>
 <p>
-<br/>
-
+・移動:タイトルバーをドラッグします。<br/>
+・大きさの変更:ウインドウの右下の角をドラッグします。右下の角にポインタを乗せると、ポインタがつかむ形に変わります。
+</p>
+<p>
+ウインドウの位置と大きさは、閉じるときに実身に記録されます。次に開くときは、前に閉じたときの位置と大きさで開きます。画面を2つ以上つないでいるときは、どの画面にあったかも記録されます。その画面がつながっていなければ、主画面に開きます。
+</p>
+<p>
+<font size="18">□全画面表示</font>
+</p>
+<p>
+ウインドウの右下の角をダブルクリックすると、全画面表示になります。全画面表示のウインドウで右下の角をもう一度ダブルクリックすると、全画面表示にする前の位置と大きさに戻ります。
+</p>
+<p>
+Ctrl+Lやメニューの〈表示〉の〈全画面表示〉でも、同じように切り替えられます。角のダブルクリックで全画面表示にしたウインドウをCtrl+Lで戻すことも、その逆もできます。
+</p>
+<p>
+全画面表示の大きさは、画面の下端のメッセージ行を除いた大きさです。
+</p>
+<p>
+<font size="18">□ウインドウを閉じる</font>
+</p>
+<p>
+次のどれでもウインドウを閉じられます。
+</p>
+<p>
+・タイトルバーのピクトグラムをダブルクリックする。<br/>
+・右ボタンでメニューを開き、先頭の〈閉じる〉を選ぶ。<br/>
+・Ctrl+Eを押す。
+</p>
+<p>
+保存していない変更があるウインドウを閉じると、保存するかどうかを尋ねられます。
+</p>
+<p>
+最初のウインドウ「BTRON」を閉じようとしたときだけは、OSを終了するかどうかを尋ねられます。<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="019ab4b4-b635-7923-bfbd-c7d5f16b1112" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="217" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を参照してください。
+</p>
+<p>
+<font size="18">□右ボタンのメニュー</font>
+</p>
+<p>
+ウインドウの上で右ボタンを押すと、ポインタの下にあるウインドウのメニューが開きます。自分のメニューを持たないプログラムのウインドウでも、右ボタンで共通の項目だけのメニューが開きます。
+</p>
+<p>
+サブメニューを持つ項目(〈小物〉〈ウインドウ〉〈実行〉〈仮身操作〉など)は、ポインタを乗せてしばらく待つとサブメニューが開き、ほかの項目へ移ると閉じます。項目をクリックすると、待たずにサブメニューが開いたままになります。サブメニューの項目をクリックすると選択が確定し、メニュー全体が閉じます。メニューの外を押すか、Escを押すと、何も選ばずに閉じます。
+</p>
+<p>
+サブメニューが開くまでの時間は、<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997_0.xtad" vobjid="019ab4b4-b635-72da-8e30-1b9757086b7a" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>のメニュー反応時間で変えられます。
+</p>
+<p>
+Ctrlを押しながら文字のキーを押すと、その文字が割り当てられたメニューの項目を選べます。
+</p>
+<p>
+<font size="18">□メニューの共通の項目</font>
+</p>
+<p>
+どのウインドウのメニューにも、先頭に〈閉じる〉、末尾に次の項目が出ます。
+</p>
+<p>
+・〈機能〉:ほかのプログラムが提供する機能を、このウインドウの内容に対して使います。出す機能が1つもないウインドウでは、この項目自体が出ません。最後の〈機能の設定...〉で、メニューに出す機能と並び順を変えられます。<br/>
+・〈仮身操作〉:押した位置の仮身について、開く、閉じる、属性変更、続柄設定、接続を行います。<br/>
+・〈実身操作〉:押した位置の仮身が指す実身について、実身名変更、実身複製、新版作成、管理情報、仮身ネットワーク、実身/仮身検索を行います。<br/>
+・〈屑実身操作〉:どの仮身からも指されなくなった実身の一覧を開きます。<br/>
+・〈ディスク操作〉:ディスクの接続、切り離し、状態表示、区画作成、拡張、形式を新しくする、を行います。<br/>
+・〈ウインドウ〉:開いているウインドウを前面にあるものから順に並べます。選んだウインドウが最前面に出て、キー入力の対象になります。<br/>
+・〈小物〉:小物を起動します。<br/>
+・〈実行〉:押した位置の仮身の実身を、一覧から選んだプログラムで開きます。ダブルクリックで開くプログラムには下線が付いています。
+</p>
+<p>
+〈仮身操作〉〈実身操作〉〈実行〉は、メニューを開いた位置の仮身に働きます。その位置に仮身がなければ、選んでいる仮身に働きます。対象の仮身がないときは灰色になります。
+</p>
+<p>
+〈仮身操作〉と〈実身操作〉については<link id="019a6c9b-e67e-7a35-a461-0d199550e4cf_0.xtad" vobjid="019ab4b4-b635-7920-8efa-f4ef4fb3db58" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="97" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>、〈屑実身操作〉については<link id="019ab4c0-8d40-7590-89a9-cde7934a6a2b_0.xtad" vobjid="019ab4b4-b635-7dff-ae2f-9945f7da9ac2" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>、〈小物〉については<link id="01a23f1c-9e17-7d4d-ab7d-793f1e22603d_0.xtad" vobjid="019ab4b4-b635-7e56-8851-782860a092ee" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="63" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>、〈ディスク操作〉については<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="019ab4b4-b635-7646-b3e4-4eee6e1cb1ce" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="217" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を参照してください。
+</p>
+<p>
+<font size="18">□キー操作</font>
+</p>
+<p>
+最前面のウインドウに対して、次のキーが使えます。項目の名前はプログラムによって少し違うことがあります。
+</p>
+<p>
+・Ctrl+S:保存する<br/>
+・Ctrl+E:保存して閉じる<br/>
+・Ctrl+A:すべて選択する<br/>
+・Ctrl+C:トレーへ複写する(コピー)<br/>
+・Ctrl+X:トレーへ移動する(切り取り)<br/>
+・Ctrl+V:トレーから複写する(貼り付け)<br/>
+・Ctrl+Z:トレーから移動する<br/>
+・Ctrl+L:全画面表示にする、元に戻す<br/>
+・Ctrl+F:最前面へ移動する<br/>
+・Ctrl+R:最背面へ移動する<br/>
+・Ctrl+D:整列する(仮身一覧などでは〈整頓〉)<br/>
+・Delete:選んだものを削除する
+</p>
+<p>
+ほかに、応答しないプログラムを終わらせるShift+PauseとCtrl+Shift+Pauseがあります。<link id="01a23f1c-9e16-7029-99d8-a1c23d9eeca7_0.xtad" vobjid="019ab4b4-b635-7c08-81b8-cdd5509a204a" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="105" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を参照してください。
+</p>
+<p>
+<font size="18">□トレー</font>
+</p>
+<p>
+トレーは、プログラムの間で仮身や文字、図形を受け渡すための一時的な置き場です。〈トレーへ複写〉や〈トレーへ移動〉で入れたものを、別のウインドウで〈トレーから複写〉や〈トレーから移動〉で取り出せます。
+</p>
+<p>
+トレーには複数の段があり、新しく入れたものが最上段に積まれます。保つ段の数は既定で10段で、<link id="019ab376-44fb-75a9-b4ac-fd05a52f8997_0.xtad" vobjid="019ab4b4-b635-7823-9e54-45fff50a78f7" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="133" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>の〈キー操作〉で1〜1000段に変えられます。段の数より古いものは消えます。トレーの中身は小物「トレー」で見られます(<link id="019aafc1-0e79-7996-9739-53b8f6a25c8b_0.xtad" vobjid="019ab4b4-b635-7a77-b6ec-ed249dea63f0" tbcol="#e1f2f9" frcol="#000000" chcol="#000000" bgcol="#ffffff" width="217" heightpx="19" dlen="0" chsz="14" framedisp="true" namedisp="true" pictdisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false" scrollx="0" scrolly="0" zoomratio="1" applist="{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}"/>を参照)。
+</p>
+<p>
+<font size="18">□取消</font>
+</p>
+<p>
+メニューの〈編集〉の〈取消〉を選ぶと、直前の変更を元に戻せます。
+</p>
+<p>
+<font size="18">□保存</font>
+</p>
+<p>
+Ctrl+Sかメニューの〈保存〉で、ウインドウの内容を実身に保存します。Ctrl+Eでは保存してからウインドウを閉じます。
+</p>
+<p>
+〈新たな実身に保存〉を選ぶと、名前を尋ねられ、今の内容を別の新しい実身として保存します。
 </p>
 </document>
 </tad>

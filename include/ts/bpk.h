@@ -460,6 +460,12 @@ typedef struct {
 	UINT		bgoff;
 } BPKAPPL;
 
+/*
+ * The programs the archive's applications stand for (bpk_arc.c's table):
+ * an object's applist in an archive names no more than these, so a
+ * table of them holds any applist
+ */
+#define BPK_APPL_MAP_N	7
 IMPORT BOOL bpk_prog_appl( const char *prog, BPKAPPL *a );
 
 /*

@@ -10,7 +10,7 @@
 /*
  *	si_core.c
  *	システム登録: the system the PC was started from put on an internal
- *	disk (si_core.h, docs/tessronos/03-platform.md 3.10.10).
+ *	disk (si_core.h, docs/design/03-platform.md 3.10.10).
  *
  *	What is written, and where:
  *
@@ -68,6 +68,7 @@
 #include "tstdlib.h"
 #include "../desktop/desktop.h"
 #include "si_core.h"
+#include <ts/dlog.h>
 
 IMPORT unsigned char	knl_sysvol_name[];
 IMPORT unsigned char	knl_bootvol_name[];
@@ -1159,7 +1160,7 @@ LOCAL ER esp_put_fs( CONST UB *dev, CONST SIFILE *f, INT nf, SI_PROG cb, void *c
 		if ( fs_fsync(fd) < EX_OK && er >= E_OK ) er = E_IO;
 		if ( fs_close(fd) < EX_OK && er >= E_OK ) er = E_IO;
 		fread_close(&r);
-		tm_printf((UB *)"sysinst: %s: %s from %s (%d)\n", dev, f[i].dst,
+		DLOG(APP, (UB *)"sysinst: %s: %s from %s (%d)\n", dev, f[i].dst,
 			  ( f[i].src[0] != 0 ) ? f[i].src : "memory", (INT)er);
 	}
 	fs_close(vd);
@@ -1566,7 +1567,7 @@ EXPORT ER si_fat_make( ID dd, UD first, UD last, BOOL fallback, CONST char *note
 		er = wr(dd, first, FAT_RSVD, bs);
 	}
 	dev_flush(dd);
-	tm_printf((UB *)"sysinst: FAT32 at %ld, %ld sectors, %d per cluster, %d clusters, %d free, %d files (%d)\n",
+	DLOG(APP, (UB *)"sysinst: FAT32 at %ld, %ld sectors, %d per cluster, %d clusters, %d free, %d files (%d)\n",
 		  (D)first, (D)nsect, (INT)m.spc, (INT)m.nclus, (INT)free_c, nf, (INT)er);
 out:
 	for ( j = 0; j < m.ndir; j++ ) {
@@ -1637,7 +1638,7 @@ LOCAL void run_out( SICOPY *c )
 				      (SZ)( n * TSFSBLK_BLOCK_SIZE ), &asz);
 	}
 	if ( c->er < E_OK ) {
-		tm_printf((UB *)"sysinst: the copy of blocks %ld to %ld failed (%d)\n", (D)c->pend,
+		DLOG(APP, (UB *)"sysinst: the copy of blocks %ld to %ld failed (%d)\n", (D)c->pend,
 			  (D)( c->pend + n - 1 ), (INT)c->er);
 		return;
 	}
@@ -1742,7 +1743,7 @@ EXPORT ER si_vol_copy( CONST char *src, ID dd, UD first, UD nsect, SI_PROG cb, v
 		tk_dly_tsk(500);
 	}
 	if ( fr < E_OK ) {
-		tm_printf((UB *)"sysinst: %s could not be frozen (%d)\n", src, (INT)fr);
+		DLOG(APP, (UB *)"sysinst: %s could not be frozen (%d)\n", src, (INT)fr);
 		er = fr;
 		goto out;
 	}
@@ -1754,7 +1755,7 @@ EXPORT ER si_vol_copy( CONST char *src, ID dd, UD first, UD nsect, SI_PROG cb, v
 		c.count_only = FALSE;
 		er = c.er;
 	}
-	tm_printf((UB *)"sysinst: %s frozen: %ld of %ld blocks to copy, %d at a time\n", src, (D)c.total,
+	DLOG(APP, (UB *)"sysinst: %s frozen: %ld of %ld blocks to copy, %d at a time\n", src, (D)c.total,
 		  (D)sb.total_blocks, (INT)c.chunk);
 	if ( er >= E_OK ) {
 		walk(&c, &sb, map);
@@ -1762,7 +1763,7 @@ EXPORT ER si_vol_copy( CONST char *src, ID dd, UD first, UD nsect, SI_PROG cb, v
 	}
 	dev_flush(dd);
 	(void)knl_jrnl_freeze(c.vol, FALSE);
-	tm_printf((UB *)"sysinst: %s thawed: %ld blocks in %d runs copied (%d)\n", src, (D)c.done, c.nrun, (INT)er);
+	DLOG(APP, (UB *)"sysinst: %s thawed: %ld blocks in %d runs copied (%d)\n", src, (D)c.done, c.nrun, (INT)er);
 
 	/* read back */
 	for ( i = 0; i < c.nrun && er >= E_OK; i++ ) {
@@ -1771,7 +1772,7 @@ EXPORT ER si_vol_copy( CONST char *src, ID dd, UD first, UD nsect, SI_PROG cb, v
 		er = tk_srea_dev_d(dd, (D)( first + c.run[i].blk * BLK_SECT ), c.buf,
 				   (SZ)c.run[i].n * TSFSBLK_BLOCK_SIZE, &asz);
 		if ( er >= E_OK && si_crc32(0, c.buf, (UD)c.run[i].n * TSFSBLK_BLOCK_SIZE) != c.run[i].crc ) {
-			tm_printf((UB *)"sysinst: blocks %ld to %ld do not read back as written\n", (D)c.run[i].blk,
+			DLOG(APP, (UB *)"sysinst: blocks %ld to %ld do not read back as written\n", (D)c.run[i].blk,
 				  (D)( c.run[i].blk + c.run[i].n - 1 ));
 			er = E_IO;
 		}
@@ -1919,10 +1920,10 @@ EXPORT ER si_run( T_SIPLAN *pl, SI_PROG cb, void *ctx, T_SIRES *res )
 	part[0] = 0;
 	if ( cb != NULL ) cb(ctx, SI_ST_CHECK, 0, 1);
 	if ( pl->why != SI_R_OK || !still(pl) ) {
-		tm_printf((UB *)"sysinst: %s is not as it was when the plan was made\n", pl->disk);
+		DLOG(APP, (UB *)"sysinst: %s is not as it was when the plan was made\n", pl->disk);
 		return E_OBJ;
 	}
-	tm_printf((UB *)"sysinst: %s: %s%s, %s (%ld blocks, %ld taken) to sectors %ld to %ld\n", pl->disk,
+	DLOG(APP, (UB *)"sysinst: %s: %s%s, %s (%ld blocks, %ld taken) to sectors %ld to %ld\n", pl->disk,
 		  si_mode_name(pl->mode), pl->keep ? " keep" : "", pl->src, (D)pl->src_blocks, (D)pl->src_used,
 		  (D)pl->ts_first, (D)pl->ts_last);
 
@@ -1937,19 +1938,19 @@ EXPORT ER si_run( T_SIPLAN *pl, SI_PROG cb, void *ctx, T_SIRES *res )
 		why = keep_onto(pl, TRUE, cb, ctx, &er);
 		if ( er >= E_OK && why != SI_R_OK ) er = E_OBJ;
 		if ( er < E_OK ) {
-			tm_printf((UB *)"sysinst: %s: the system could not be put over (%d, %d)\n", part, why, (INT)er);
+			DLOG(APP, (UB *)"sysinst: %s: the system could not be put over (%d, %d)\n", part, why, (INT)er);
 			goto fail;
 		}
 		res->nobj = pl->nobj;
-		if ( knl_ob_cnv_form((CONST char *)part, NULL) == TSFSBLK_VERSION ) {
+		if ( knl_ob_cnv_form((CONST char *)part, NULL) < TSFSBLK_VERSION_CUR ) {
 			/*
-			 * a volume of version 4 kept: converted at the first start from it, before it
+			 * a volume of version 4 or 5 kept: converted at the first start from it, before it
 			 * is attached (that start converts its system volume all the same; CONVREQ
 			 * says the person agreed to it)
 			 */
 			ER	ec = ob_cnv_request((CONST char *)part, TRUE);
 
-			tm_printf((UB *)"sysinst: %s: to be converted at its first start (%d)\n", part, (INT)ec);
+			DLOG(APP, (UB *)"sysinst: %s: to be converted at its first start (%d)\n", part, (INT)ec);
 		}
 	} else if ( pl->mode == SI_COEXIST || pl->mode == SI_REPLACE ) {
 		/* the partition: added after those in use, the one there is, or the one chosen made another */
@@ -2066,7 +2067,7 @@ EXPORT ER si_run( T_SIPLAN *pl, SI_PROG cb, void *ctx, T_SIRES *res )
 					res->vol_to = to;
 				}
 			}
-			tm_printf((UB *)"sysinst: %s: the partitions read again: %s\n", pl->disk,
+			DLOG(APP, (UB *)"sysinst: %s: the partitions read again: %s\n", pl->disk,
 				  res->grow_later ? "not until the next start" : "done");
 		}
 	}
@@ -2076,12 +2077,12 @@ EXPORT ER si_run( T_SIPLAN *pl, SI_PROG cb, void *ctx, T_SIRES *res )
 	er = ask_entry(pl);
 	res->entry_asked = (BOOL)( er >= E_OK );
 	if ( er < E_OK ) {
-		tm_printf((UB *)"sysinst: the boot entry could not be asked for (%d)\n", (INT)er);
+		DLOG(APP, (UB *)"sysinst: the boot entry could not be asked for (%d)\n", (INT)er);
 		er = E_OK;			/* the system is there: chosen from the firmware's menu */
 	}
 	res->failed_step = -1;
 	if ( cb != NULL ) cb(ctx, SI_ST_DONE, 1, 1);
-	tm_printf((UB *)"sysinst: done: %s on %s, %ld blocks copied, volume %ld -> %ld bytes%s, entry %s\n",
+	DLOG(APP, (UB *)"sysinst: done: %s on %s, %ld blocks copied, volume %ld -> %ld bytes%s, entry %s\n",
 		  pl->src, ( res->part[0] != 0 ) ? (CONST char *)res->part : (CONST char *)pl->disk,
 		  (D)res->copied, (D)res->vol_from, (D)res->vol_to, res->grow_later ? " (grown at the next start)" : "",
 		  res->entry_asked ? "asked" : "not asked");
@@ -2089,7 +2090,7 @@ EXPORT ER si_run( T_SIPLAN *pl, SI_PROG cb, void *ctx, T_SIRES *res )
 
 fail:
 	if ( dd > 0 ) tk_cls_dev(dd, 0);
-	tm_printf((UB *)"sysinst: failed at step %d (%d)\n", res->failed_step, (INT)er);
+	DLOG(APP, (UB *)"sysinst: failed at step %d (%d)\n", res->failed_step, (INT)er);
 	return er;
 }
 

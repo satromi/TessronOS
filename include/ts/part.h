@@ -45,7 +45,6 @@ extern "C" {
 #include <ts/dp.h>
 #include <ts/wm.h>
 
-#define WM_SB_MAX	6		/* fields in one box along a line */
 /*
  * The fields a part keeps its words in: a label of 127 bytes, the keys
  * that do the same of 11. They are where short words are kept, not how
@@ -238,11 +237,43 @@ typedef struct T_WMNAMES	T_WMNAMES;
  * What reads a part's words reads them through WM_PT_LABEL_S,
  * WM_PT_KEY_S and WM_PT_TEXT_S.
  */
+/*
+ * A field of a box of fields along a line, a list's column, or what a
+ * panel of tags keeps of a tag with a lower row: what it holds (v), how
+ * wide it is (w: characters of a field, pixels of a column, 0 an equal
+ * share), the range of a field of numbers (lo, hi; equal: as many nines
+ * as it is wide), where a field of names starts among the part's names
+ * (pool), and SBF_* (f).
+ */
+typedef struct {
+	INT	v, w, lo, hi, pool;
+	UB	f;
+} T_WMSBF;
+
+/*
+ * What a part is known by besides its number, so that a script names it
+ * however it is drawn (docs/design/10-display.md 10.11.5). A menu row
+ * says the item it is: the menu definition the item is in (def), its
+ * code there, its value, and its place in a list the program filled
+ * (inlist, 1 up; 0 not of a list). Any other part may have a key its
+ * program gave it (a row copied with ui_clone): def is then all nought
+ * and code holds the key. code is as long as it is, ending in a nought.
+ */
+typedef struct {
+	TS_UUID	def;
+	D	value;
+	INT	inlist;
+	UB	code[];
+} T_WMIDENT;
+
 typedef struct {
 	UB	*label;			/* NULL: label[] holds it */
 	UB	*key;			/* NULL: key[] holds it */
 	UB	*text;			/* NULL: text[] holds it */
 	INT	room;			/* the bytes text has room for */
+	T_WMSBF	*sb;			/* the fields, sbroom of them (zeroed past those set); NULL none */
+	INT	sbroom;
+	T_WMIDENT *id;			/* what it is known by besides its number, NULL nothing */
 } T_WMLONG;
 
 typedef struct {
@@ -293,15 +324,14 @@ typedef struct {
 	 *
 	 * A list, a selector or a pop-up whose names are parted into
 	 * columns by tabs keeps here the widths its definition gives the
-	 * columns (cols="0,72r,96"): sb_n of them, each sbw[] in pixels or
-	 * 0 for an equal share of what is left, SBF_RIGHT in sbf[] for one
-	 * set against its right end. sb_n 0: the widths come from the names.
+	 * columns (cols="0,72r,96"): sb_n of them, each w in pixels or 0
+	 * for an equal share of what is left, SBF_RIGHT in f for one set
+	 * against its right end. sb_n 0: the widths come from the names.
+	 *
+	 * The fields are as many as there are, in the table lng->sb
+	 * (WM_PT_SB), which has room for sb_n of them at least; a part
+	 * with none has no table.
 	 */
-	INT		sbv[WM_SB_MAX];
-	INT		sbw[WM_SB_MAX];
-	INT		sblo[WM_SB_MAX], sbhi[WM_SB_MAX];
-	UB		sbf[WM_SB_MAX];	/* SBF_* */
-	INT		sbpool[WM_SB_MAX];	/* a field of names: where its first name is among the part's names */
 	INT		sb_n;		/* fields, worked out from the label */
 	INT		sb_at;		/* the one the caret is in */
 
@@ -313,9 +343,9 @@ typedef struct {
 	 * name after it, ＋名前 adds a tag to that lower row, and a name
 	 * with neither is a tag of the upper row alone. The tags are
 	 * numbered from one as the names go, a ＠ and the name after it
-	 * being one tag; 'value' is the one shown, and sbv[] keeps, for
-	 * each upper tag with a lower row in turn, the one last shown in
-	 * that row.
+	 * being one tag; 'value' is the one shown, and the table of fields
+	 * (WM_PT_SB, v) keeps, for each upper tag with a lower row in turn,
+	 * the one last shown in that row.
 	 *
 	 * With P_DOWN the tags stand one under another down the left
 	 * side of 'inner' instead, all as wide as the widest name, and
@@ -338,6 +368,16 @@ typedef struct {
 				  ? (CONST UB *)(pt)->lng->key : (CONST UB *)(pt)->key )
 #define WM_PT_TEXT_S(pt)	( ( (pt)->lng != NULL && (pt)->lng->text != NULL ) \
 				  ? (CONST UB *)(pt)->lng->text : (CONST UB *)(pt)->text )
+/* The part's table of fields, and how many it has room for (0: none) */
+#define WM_PT_SB(pt)		( ( (pt)->lng != NULL ) ? (pt)->lng->sb : (T_WMSBF *)NULL )
+#define WM_PT_SBROOM(pt)	( ( (pt)->lng != NULL && (pt)->lng->sb != NULL ) ? (pt)->lng->sbroom : 0 )
+
+/*
+ * The table of fields given room for n at least (those added zeroed),
+ * its place answered; NULL when there is not the memory, the table then
+ * as it was.
+ */
+IMPORT T_WMSBF *wm_part_sb_room( T_WMPART *pt, INT n );
 
 /*
  * A part's label, keys or a box's letters set: n bytes of s (n below
@@ -358,6 +398,16 @@ IMPORT ER wm_part_set_text( T_WMPART *pt, CONST UB *s, INT n );
  */
 IMPORT BOOL wm_part_long_dup( T_WMPART *dst );
 IMPORT void wm_part_long_free( T_WMPART *pt );
+
+/*
+ * What a part is known by besides its number (T_WMIDENT): def NULL for
+ * a key, code the item's code or the key, n bytes of it (n below nought:
+ * up to its nought); code NULL or empty takes away what it had. E_NOMEM
+ * when there is not the memory, the part then as it was. WM_PT_ID reads
+ * it, NULL when it has none.
+ */
+IMPORT ER wm_part_set_ident( T_WMPART *pt, CONST TS_UUID *def, CONST UB *code, INT n, D value, INT inlist );
+#define WM_PT_ID(pt)		( ( (pt)->lng != NULL ) ? (CONST T_WMIDENT *)(pt)->lng->id : (CONST T_WMIDENT *)NULL )
 
 /*
  * A panel: where it sits, what is in it, and who it belongs to. The
@@ -386,6 +436,13 @@ IMPORT void wm_part_long_free( T_WMPART *pt );
  * the table may move. A part it could not add (NULL) leaves 'lost' set,
  * and the definition is then not opened (E_NOMEM): a panel is never
  * shown with a part missing.
+ *
+ * box and defnum name the definition it is made from, however it is
+ * placed and drawn, so that a script finds it by them (10.11.5): a panel
+ * of a data box has the box's UUID and its number there (knl_pn_load
+ * sets them); one a program builds itself may be given a UUID of the
+ * system's definitions (sysdef.h) that names that kind of panel, and a
+ * number of its own under it. box all nought: it says no definition.
  */
 typedef struct {
 	INT		num;
@@ -396,6 +453,8 @@ typedef struct {
 	INT		room;		/* parts the table has room for */
 	T_WMPART	*part;		/* the table, NULL while it has no room */
 	BOOL		lost;		/* a part could not be added */
+	TS_UUID		box;		/* the definition it is made from, nought none */
+	INT		defnum;		/* and its number there */
 } T_WMPANEL;
 
 /*
@@ -514,6 +573,14 @@ IMPORT ER  wm_panel_set_text( INT pid, INT num, CONST UB *s );
  */
 IMPORT BOOL wm_panel_type( INT wid, CONST UB *s, INT n );
 
+/*
+ * Whether a box of panel pid is in the middle of a かな漢字変換: a
+ * program that works the panel's input itself gives it Enter then, to
+ * commit what is being converted, rather than taking Enter as the
+ * panel's answer.
+ */
+IMPORT BOOL wm_panel_composing( INT pid );
+
 /* ---------------------------------------------------------------- menus */
 
 /*
@@ -532,6 +599,17 @@ typedef struct {
 	BOOL	grey;			/* shown, but cannot be chosen */
 	BOOL	tick;			/* shown with a mark */
 	UINT	llabel, lkey;		/* the words whole, after the items; 0 none */
+	BOOL	now;			/* the one in use now: its words underlined, as P_NOW a part's */
+	/*
+	 * The item it is, for a script (T_WMIDENT): the menu definition it
+	 * is in, its value, its place in a list the program filled (1 up, 0
+	 * none), and its code, after the items as the long words are (lcode,
+	 * 0 none). A menu made from definitions (mn.h) fills them in.
+	 */
+	TS_UUID	def;
+	D	value;
+	INT	inlist;
+	UINT	lcode;
 } T_WMITEM;
 
 typedef struct {
@@ -556,6 +634,7 @@ typedef struct {
 #define WM_MENU_SIZE(n)	( sizeof(T_WMMENU) + sizeof(T_WMITEM) * (SZ)(n) )
 #define WM_ITEM_LABEL(m, it)	( ( (it)->llabel != 0 ) ? (CONST UB *)(m) + (it)->llabel : (CONST UB *)(it)->label )
 #define WM_ITEM_KEY(m, it)	( ( (it)->lkey != 0 ) ? (CONST UB *)(m) + (it)->lkey : (CONST UB *)(it)->key )
+#define WM_ITEM_CODE(m, it)	( ( (it)->lcode != 0 ) ? (CONST UB *)(m) + (it)->lcode : (CONST UB *)"" )
 
 /*
  * Open a menu at a place in a window's work area. It is a panel of one
@@ -699,9 +778,66 @@ IMPORT ER   knl_pn_set_state( INT pid, INT i, CONST UB *buf, INT len );
 IMPORT UINT knl_pn_flags( INT pid, INT i );
 IMPORT ER   knl_pn_set_flags( INT pid, INT i, UINT f );
 IMPORT ER   knl_pn_set_names( INT pid, INT i, CONST UB *names, INT len );
+/*
+ * An operation on part i of an open panel, or on item i of a menu
+ * (T_OBWOPE of ts/ob.h, record OB_WR_OPE: docs/design/10-display.md
+ * 10.11.1), worked on the path the person's press takes: drawn, and told
+ * as a press would be, with by the process doing it (OB_BY_OPE). The
+ * one way in for every operation, whichever task drives the panels. A
+ * menu's item chosen answers its command in *p_cmd (0 none: grey, or a
+ * row whose list it opened). E_OBJ grey or not shown, E_BUSY held down
+ * by the person now, E_NOSPT not an operation of that part.
+ * knl_pn_ope_by answers, to what tells the notices under the panels'
+ * lock, the process whose operation is being done (0, and OB_BY_PERSON
+ * in *p_how, for the person's input). knl_pn_owner_wid is the window a
+ * panel was opened for (a menu's: the window it was opened over), and
+ * knl_pn_menu_root the menu a chain of menus was opened from.
+ */
+IMPORT ER   knl_pn_operate( INT pid, INT i, CONST T_OBWOPE *op, CONST UB *text, INT tlen, ID by, INT *p_cmd );
+/*
+ * The same, done only while the change serial of the object u (the part
+ * or the panel written to) is still serial, as looked at under the
+ * panels' lock (OB_OPE_SERIAL of ts/ob.h): E_CTX otherwise, nothing done.
+ * u NULL: not looked at.
+ */
+IMPORT ER   knl_pn_operate_if( INT pid, INT i, CONST T_OBWOPE *op, CONST UB *text, INT tlen, ID by, INT *p_cmd,
+			       CONST TS_UUID *u, UW serial );
+IMPORT ID   knl_pn_ope_by( UINT *p_how );
+IMPORT INT  knl_pn_owner_wid( INT pid );
+IMPORT INT  knl_pn_menu_root( INT pid );
+/*
+ * The parts numbered first to first + n - 1 of an open panel copied
+ * whole after its last part (wm_panel_clone of include/ts/uapp.h is the
+ * program's): map[k] the number of the copy of part first + k (0 none),
+ * *p_at the place of the first copy. How many were copied, E_NOEXS
+ * none; E_NOMEM with nothing added.
+ */
+IMPORT INT  knl_pn_clone( INT pid, INT first, INT n, INT *map, INT *p_at );
 IMPORT INT  knl_pn_names( INT pid, INT i, UB **p_buf );
 /* A part's label whole, in a copy made for the caller (*p_buf, Kfree): its bytes */
 IMPORT INT  knl_pn_label( INT pid, INT i, UB **p_buf );
+/*
+ * What a script knows a panel and its parts by (10.11.5): the definition
+ * the panel is made from (box all nought: none), its number there and
+ * its owner; a part's T_WMIDENT in a copy made for the caller (*p_id,
+ * Kfree; NULL when it has none) and its sheet. E_ID no such panel, E_PAR
+ * no such part.
+ */
+IMPORT ER   knl_pn_defid( INT pid, TS_UUID *box, INT *p_num, ID *p_owner );
+IMPORT ER   knl_pn_ident( INT pid, INT i, T_WMIDENT **p_id, INT *p_sheet );
+/*
+ * The menu a menu's list hangs from and the row of it that opened the
+ * list: *p_parent 0 (and *p_row -1) for a menu opened on its own. E_ID no
+ * such panel, E_OBJ a panel that is not a menu.
+ */
+IMPORT ER   knl_pn_menu_from( INT pid, INT *p_parent, INT *p_row );
+/*
+ * The list a menu row opens (T_WMITEM.sub, its number in the data box,
+ * the menu's owner): a copy made for the caller (*p_def, Kfree) whose
+ * words after the items are checked to lie inside it; its bytes, or an
+ * error (E_NOEXS none, E_NOMEM).
+ */
+IMPORT INT  knl_mn_list_get( INT num, ID owner, T_WMMENU **p_def );
 #if USE_KTEST
 /* For a test: the next n blocks of names are refused, as when the memory has run out */
 IMPORT void knl_pn_test_nomem( INT n );

@@ -1,0 +1,42 @@
+# A window's frame sized and moved past the screen's edges (design 10.2, 16.4), for
+# tools/ui_run.py and tools/x64/ui_run64.py on a kernel built with UITEST=1. The
+# screen is 1280x800, the message line under 780. The ソフトウェアキーボード
+# (270,448 to 1014,718) is made full by a double press on the corner that sizes it
+# (its grip 5 in from the corner), and then that corner is dragged to the screen's
+# last pixel: the frame asked for is 4 wider than the screen (0,0 to 1284,804), wider
+# than a row of the window's surface. The window manager makes it no wider than a
+# row holds (wm: ... cut) and the frame is drawn without writing past the surface,
+# where a window's surface ends on a page boundary. Then the window is carried by
+# its name's strip until most of it is past the right and the bottom edges.
+open 01a0d8c4-54b0-7ac1-8cd2-9fab0c1d54b0
+waitwin ソフトウェアキーボード 30
+wait 1500
+win ソフトウェアキーボード
+want ok 270 448 1014 718
+# 1. 全画面表示 by the corner
+dclick 1009 713
+wait 1000
+win ソフトウェアキーボード
+want ok 0 0 1280 780
+shot edge_full
+# 2. the corner dragged past the right and the bottom edges
+logmark
+hold 1275 775
+move 1278 790
+wait 200
+move 1279 799
+wait 300
+up
+wait 1000
+expectsince wm: outer 0,0-1284,804 wider than a surface row
+win ソフトウェアキーボード
+want ok 0 0 1280 804
+shot edge_grown
+# 3. carried by its name's strip until most of it is past the edges
+drag 640 8 1270 790
+wait 1000
+win ソフトウェアキーボード
+want ok 630 782 1910 1586
+shot edge_carried
+absent !EXCEPTION!
+absent !OACV!

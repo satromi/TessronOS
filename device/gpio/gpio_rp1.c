@@ -28,7 +28,7 @@
  *	  pads_bankN	the pad itself: input enable, output disable, pull
  *			up and pull down, drive strength.
  *
- *	NOT VERIFIED ON HARDWARE (docs/private/checklists/phase7.md item 28).
+ *	NOT VERIFIED ON HARDWARE.
  */
 
 #include <sys/machine.h>

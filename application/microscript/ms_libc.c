@@ -24,6 +24,8 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 #define ARENA_SIZE	( 16 * 1024 * 1024 )
 
@@ -126,7 +128,7 @@ void *ms_alloc( size_t n )
 	void	*p = calloc(1, n > 0 ? n : 1);
 
 	if ( p == NULL ) {
-		tm_putstring((const UB *)"microscript: out of memory\n");
+		DLOG(APP, (const UB *)"microscript: out of memory\n");
 		ts_ext_prc(3);
 	}
 	return p;
@@ -137,7 +139,7 @@ void *ms_realloc( void *p, size_t n )
 	void	*q = realloc(p, n > 0 ? n : 1);
 
 	if ( q == NULL ) {
-		tm_putstring((const UB *)"microscript: out of memory\n");
+		DLOG(APP, (const UB *)"microscript: out of memory\n");
 		ts_ext_prc(3);
 	}
 	return q;

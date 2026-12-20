@@ -2,5 +2,6 @@
 <document>
 <p>予定表</p>
 <p>月の表に予定を並べる。日の予定はその日の名前（YYYY/MM/DD）の実身で、年月日実身の原紙から作り、年月の実身の仮身として日のセルに置く。休日は休日の実身から読む。プロセスとして動くアプリ。実行形式はレコード1</p>
+<p>操作説明：<link id="019baac6-663a-76cb-b3cb-ce3270898e1f_0.xtad" vobjid="01a0d8c4-52d4-7749-b978-49399019d054" relationship="tessronos.help" chsz="14" frcol="#000000" chcol="#000000" tbcol="#ffffff" bgcol="#ffffff" pictdisp="true" namedisp="true" framedisp="true" roledisp="false" typedisp="false" updatedisp="false" autoopen="false"/></p>
 </document>
 </tad>

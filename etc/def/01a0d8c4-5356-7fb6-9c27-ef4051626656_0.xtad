@@ -1,0 +1,8 @@
+<tad version="1.0" encoding="UTF-8" filename="音声合成の辞書">
+<document>
+<p>音声合成の辞書</p>
+<p>音声合成のライブラリ（lib/libtts）が日本語を話すときに読む辞書と声。Open JTalkの辞書naist-jdicのファイル（圧縮したもの）と、HTSの声nitech_jp_atr503_m001をレコード1に持つ。tools/tts/build.shがビルドのときに作る。英語の声（Fliteのcmu_us_slt）はライブラリのコードに入っていて、この辞書を読まない。</p>
+<p>この辞書は次のデータを含む。naist-jdic（Copyright (c) 2009, Nara Institute of Science and Technology, Japan、修正BSDライセンス）。HTSの声nitech_jp_atr503_m001（Copyright (c) 2003-2012 Nagoya Institute of Technology Department of Computer Science、CC BY 3.0、https://creativecommons.org/licenses/by/3.0/）。</p>
+<p>音声合成のライブラリは次のソフトウェアを含む。Open JTalk 1.11とhts_engine API 1.10（名古屋工業大学、修正BSDライセンス）、Open JTalkが収めたMeCab（工藤拓、日本電信電話株式会社、修正BSDライセンス）、Flite 2.2とその声cmu_us_slt（カーネギーメロン大学、BSD型の許諾。Festival由来のファイルはカーネギーメロン大学とエディンバラ大学の共同の著作権で同じ許諾）。</p>
+</document>
+</tad>

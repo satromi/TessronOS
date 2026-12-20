@@ -10,7 +10,7 @@
 /*
  *	gpio_bcm2711.c
  *	The general purpose pins of the BCM2711 (design 4.10.1, 7;
- *	docs/tessronos/03-platform.md 3.6).
+ *	docs/design/03-platform.md 3.6).
  *
  *	One block holds all 58 pins. Each has three bits of function
  *	select (input, output or one of six alternate functions), a bit in

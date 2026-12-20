@@ -877,15 +877,18 @@ LOCAL void test_process( void )
 	KT_ASSERT_ER(ob_ref_obj(&pu, &r), E_OK);
 	KT_ASSERT_EQ(r.type, OB_T_PROCESS);
 
-	/* its record 0 says what it is doing, and what program it runs */
+	/* its record 0 says what it is doing; what program it runs, its exe links to (8.5) */
 	key = ob_opn_obj(&pu, OB_OP_READ | OB_OP_ATRRD);
 	if ( key > 0 && buf != NULL ) {
-		char	us[TS_UUID_STRLEN + 1];
+		TS_UUID	eu, ids[2];
+		INT	cnt = 0;
 
 		KT_ASSERT_ER(ob_rea_rec(key, 0, 0, buf, 4095, &asz), E_OK);
-		(void)ts_uuid_to_str(&prog, us, sizeof(us));
 		KT_ASSERT(has(buf, (INT)asz, "pid "));
-		KT_ASSERT(has(buf, (INT)asz, us));
+		KT_ASSERT(has(buf, (INT)asz, ">exe<"));
+		KT_ASSERT_ER(ob_fnd_lnk(&pu, (CONST UB *)"exe", &eu), E_OK);
+		KT_ASSERT_ER(ob_lst_lnk(&eu, NULL, ids, 2, &cnt), E_OK);
+		KT_ASSERT(cnt == 1 && ts_uuid_cmp(&ids[0], &prog) == 0);
 	}
 
 	if ( key > 0 ) (void)ob_cls_obj(key);
@@ -1411,7 +1414,7 @@ LOCAL void test_window( void )
 	KT_ASSERT_ER(ob_ref_obj(&w, &r), E_OK);
 	KT_ASSERT_EQ(r.type, OB_T_WINDOW);
 	KT_ASSERT_EQ(r.sub, OB_S_WINDOW);
-	KT_ASSERT_EQ(r.nrec, OB_WR_GSURF + 1);		/* and the drop record, the bars, the candidates, the question, the BOs */
+	KT_ASSERT_EQ(r.nrec, OB_WR_ALSO + 1);		/* and the drop record, the bars, the candidates, the question, the BOs, the content object, the functions, their calls and the other objects shown */
 	KT_ASSERT(( r.flags & OB_F_VOLATILE ) != 0);
 	KT_ASSERT(kt_name_has(&w, "ob window"));
 	KT_ASSERT_ER(ob_get_prt(&w, p, KT_PRT_SIZE, NULL), E_OK);
@@ -2441,32 +2444,32 @@ LOCAL void test_shared( void )
 LOCAL void test_fs_guard( void )
 {
 	T_OBCRD	user;
-	BOOL	boot_store;
 
 	knl_memset(&user, 0, sizeof(user));
 	make_uuid(&user.user, 0x50);
 	user.ngrp = 1;
 	make_uuid(&user.grp[0], 0x60);
 
-	/* the system's store on the boot file system: its objects' files
-	   are closed to a user, in any case of letters. With the system on
-	   a native volume the same files on /boot are only files */
-	boot_store = (BOOL)( knl_tsfs_guards("/boot/019a1132-762b-7b02-ba2a-a918a9b37c39.json") );
-	KT_ASSERT_EQ(!knl_fs_path_let("/boot/019a1132-762b-7b02-ba2a-a918a9b37c39.json", &user), boot_store);
-	KT_ASSERT_EQ(!knl_fs_path_let("/boot/019A1132-762B-7B02-BA2A-A918A9B37C39_0.XTAD", &user), boot_store);
-	KT_ASSERT_EQ(!knl_fs_path_let("/BOOT/019a1132-762b-7b02-ba2a-a918a9b37c39_0_1.png", &user), boot_store);
-	/* and not reached round about */
-	KT_ASSERT(!knl_fs_path_let("/boot/./019a1132-762b-7b02-ba2a-a918a9b37c39.json", &user));
-	KT_ASSERT(!knl_fs_path_let("/boot/x/../019a1132-762b-7b02-ba2a-a918a9b37c39.json", &user));
+	/* what the system mounted is the administrators' alone, read or written (design 7.2) */
+	KT_ASSERT_EQ(knl_fs_mount_kind("/boot/HELLO.ELF", NULL), FS_MT_SYSTEM);
+	KT_ASSERT_EQ(knl_fs_mount_kind("/", NULL), FS_MT_OWN);
+	KT_ASSERT(!knl_fs_path_let("/boot/HELLO.ELF", &user));
+	KT_ASSERT(!knl_fs_path_let("/boot", &user));
+	KT_ASSERT(!knl_fs_path_let("/boot/cmdline.txt", &user));
+	KT_ASSERT_EQ(knl_fs_mount_kind("/BOOT/CMDLINE.TXT", NULL), FS_MT_OWN);	/* not the boot mount: the objects' tree, where no such name is */
+	KT_ASSERT(!knl_fs_path_let("/boot/EFI/TESSRON/cmdline.txt", &user));
+	KT_ASSERT(!knl_fs_path_let("/boot/019a1132.json", &user));
+	KT_ASSERT(!knl_fs_path_let("/boot/x/../HELLO.ELF", &user));
 	KT_ASSERT(!knl_fs_path_let("//boot/HELLO.ELF", &user));
-	/* what is beside them is open */
-	KT_ASSERT(knl_fs_path_let("/boot/HELLO.ELF", &user));
-	KT_ASSERT(knl_fs_path_let("/boot", &user));
-	KT_ASSERT(knl_fs_path_let("/boot/sub/019a1132-762b-7b02-ba2a-a918a9b37c39.json", &user));
-	KT_ASSERT(knl_fs_path_let("/boot/019a1132.json", &user));
-	/* an administrator may go in */
+	KT_ASSERT(!knl_fs_path_let("/boot/./HELLO.ELF", &user));
+	KT_ASSERT(!knl_fs_path_let("/tslog/boot.log", &user) || knl_fs_mount_kind("/tslog", NULL) == FS_MT_OWN);
+	KT_ASSERT(!knl_fs_path_let("/boot/HELLO.ELF", &knl_ob_crd_users));
+	/* the system and an administrator may go in, but not to the store's own files */
+	KT_ASSERT(knl_fs_path_let("/boot/HELLO.ELF", &knl_ob_crd_system));
+	KT_ASSERT(knl_fs_path_let("/boot/cmdline.txt", &knl_ob_crd_system));
 	KT_ASSERT(knl_fs_path_let("/boot/019a1132-762b-7b02-ba2a-a918a9b37c39.json",
 				  &knl_ob_crd_system));
+	KT_ASSERT(!knl_fs_path_let("/boot/019A1132-762B-7B02-BA2A-A918A9B37C39_0.XTAD", &user));
 	/* a store attached later is closed the same way */
 	if ( store_up ) {
 		KT_ASSERT(!knl_fs_path_let(STORE "/019a1132-762b-7b02-ba2a-a918a9b37c39.json",
@@ -2477,6 +2480,51 @@ LOCAL void test_fs_guard( void )
 /* ---------------------------------------------------------------- a native volume */
 
 #define NATDEV	kt_scratch()
+
+/*
+ * A volume put in is no place of the system's: an object on it the
+ * system owns by its metadata -- an account of the administrators'
+ * group, say, which anyone can write on a medium of their own -- is
+ * nobody's, is no account, and nobody logs in as it, password or not
+ */
+LOCAL void test_user_media( void )
+{
+	T_OBCRE	c;
+	T_OBCRD	crd;
+	T_OBPRT	*p;
+	TS_UUID	u;
+	UB	meta[256];
+	INT	n;
+
+	if ( NATDEV == NULL ) KT_SKIP(KT_NO_SCRATCH);
+	if ( ob_att_vol(NATDEV, TSFS_STORE_BLK) < E_OK ) {
+		if ( ts_format_blk(NATDEV, "OBJECTS") < E_OK
+		  || ob_att_vol(NATDEV, TSFS_STORE_BLK) < E_OK ) {
+			KT_SKIP("no native volume");
+		}
+	}
+	n = knl_oj_put(meta, 0, sizeof(meta), "{\"name\":\"ktmedia\",\"tessronos\":{\"user\":{\"name\":\"ktmedia\",\"groups\":[");
+	n = knl_oj_put_uuid(meta, n, sizeof(meta), &ob_group_admin);
+	n = knl_oj_put(meta, n, sizeof(meta), "]}}}");
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.vol = NATDEV;
+	c.json = meta;
+	c.jsonsz = n;
+	KT_ASSERT(n > 0);
+	KT_ASSERT_ER(ob_cre_obj(&c, &u), E_OK);	/* the kernel's: the system's, as the metadata says */
+	KT_ASSERT(!knl_obfile_on_sys(&u));
+	p = knl_ob_prt_get(&u);
+	KT_ASSERT(p != NULL && knl_ob_uuid_zero(&p->owner));
+	if ( p != NULL ) Kfree(p);
+	KT_ASSERT_ER(ob_set_pwd(&u, (CONST UB *)"ktest-media"), E_OK);
+	KT_ASSERT_ER(knl_ob_login_check(&u, (CONST UB *)"ktest-media", &crd), E_OACV);
+	KT_ASSERT(!knl_ob_is_user(&u, NULL));
+	knl_memset(&crd, 0, sizeof(crd));
+	KT_ASSERT_ER(ob_del_obj(&u), E_OK);
+	(void)ob_det_vol(NATDEV);
+}
 
 LOCAL void test_native( void )
 {
@@ -2541,10 +2589,10 @@ LOCAL void test_native( void )
 		KT_ASSERT_ER(ob_rea_res(key, (CONST UB *)"_0_bgm.mp3", 0, back, 10, &asz), E_NOEXS);
 		/*
 		 * an extension of 26 bytes: past the 15 bytes of a volume of
-		 * version 4, kept in the table's text area on version 5; one
-		 * past TSFSO_EXT_MAX is refused on either
+		 * version 4, kept in the table's text area on version 5 and
+		 * later; one past TSFSO_EXT_MAX is refused on any
 		 */
-		if ( knl_ob_cnv_form((CONST char *)NATDEV, NULL) == TSFSBLK_VERSION5 ) {
+		if ( knl_ob_cnv_form((CONST char *)NATDEV, NULL) >= TSFSBLK_VERSION5 ) {
 			UB	*ln = (UB *)Kmalloc(3 + TSFSO_EXT_MAX + 2);
 
 			KT_ASSERT_ER(ob_wri_res(key, (CONST UB *)"_0_a-very-long-resource-name.bin",
@@ -3262,6 +3310,490 @@ LOCAL void test_box_links( void )
 	Kfree(t);
 }
 
+/* ---------------------------------------------------------------- the count of links under changes at once */
+
+/*
+ * The count of links to an object (refCount) while its metadata is
+ * changed at once from other processors: links added and taken out
+ * (ob_lnk_obj, ob_unl_obj), its mode changed as chmod changes it (the
+ * protection read and written back, and the mark of its exec), the file
+ * closed as the POSIX programs close it (xf_refresh: record 0 and
+ * "tessronos.file" made again), the metadata read and written back whole
+ * (om_obj_meta_put), and record 0 saved by the store (om_store_save).
+ * None of them may put the count back to what it was when it read the
+ * metadata, and the writes of record 0 wait for each other instead of
+ * being refused (E_BUSY).
+ */
+#define RC_LINKERS	2
+#define RC_ROUNDS	60		/* of each linker: two links added, one taken out */
+
+typedef struct {
+	TS_UUID	u;
+	volatile INT	linkers;	/* still running */
+	volatile INT	others;		/* the tasks that change the metadata, still running */
+	volatile INT	stop;
+	INT	lnk_bad, chmod_n, chmod_bad, close_n, close_bad, meta_n, meta_bad;
+	INT	save_n, save_busy, save_bad, put_busy, get_bad;
+	ER	chmod_er, close_er, meta_er, save_er;	/* the first error of each */
+} RCRACE;
+
+LOCAL RCRACE	rc;
+
+LOCAL void rc_bad( INT *cnt, ER *first, ER er )
+{
+	(*cnt)++;
+	if ( *first == E_OK ) *first = er;
+}
+
+LOCAL void rc_linker( INT stacd, void *exinf )
+{
+	INT	i;
+
+	(void)stacd;
+	(void)exinf;
+	for ( i = 0; i < RC_ROUNDS; i++ ) {
+		if ( ob_lnk_obj(&rc.u) < E_OK ) rc.lnk_bad++;
+		if ( ob_lnk_obj(&rc.u) < E_OK ) rc.lnk_bad++;
+		if ( ob_unl_obj(&rc.u) < E_OK ) rc.lnk_bad++;
+	}
+	__atomic_sub_fetch(&rc.linkers, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+/* chmod as objfs does it (mode_put): the protection and the mark of the exec, under the file's lock */
+LOCAL void rc_chmod( INT stacd, void *exinf )
+{
+	T_OBPRT	*p;
+	ER	er;
+	INT	k = 0;
+
+	(void)stacd;
+	(void)exinf;
+	while ( !rc.stop ) {
+		er = om_obj_lock(&rc.u);
+		if ( er >= E_OK ) {
+			p = knl_ob_prt_get(&rc.u);
+			if ( p == NULL ) {
+				er = E_NOMEM;
+			} else {
+				p->mode = ( p->mode & ~0777U ) | ( ( k & 1 ) ? 0755 : 0644 );
+				er = ob_set_prt(&rc.u, p);
+				Kfree(p);
+			}
+			if ( er >= E_OK ) er = xf_exec(&rc.u, (BOOL)( k & 1 ));
+			om_obj_unlock(&rc.u);
+		}
+		if ( er == E_BUSY ) rc.put_busy++;
+		else if ( er < E_OK ) rc_bad(&rc.chmod_bad, &rc.chmod_er, er);
+		rc.chmod_n++;
+		k++;
+	}
+	__atomic_sub_fetch(&rc.others, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+/* a file closed by the POSIX programs, and its metadata read and written back whole */
+LOCAL void rc_close( INT stacd, void *exinf )
+{
+	UB	*m;
+	SZ	n = 0;
+	ER	er;
+
+	(void)stacd;
+	(void)exinf;
+	while ( !rc.stop ) {
+		er = xf_refresh(&rc.u);
+		if ( er == E_BUSY ) rc.put_busy++;
+		else if ( er < E_OK ) rc_bad(&rc.close_bad, &rc.close_er, er);
+		rc.close_n++;
+		/* under the file's lock, as the changes of a file are made (a key that writes keeps out xf's) */
+		er = om_obj_lock(&rc.u);
+		if ( er >= E_OK ) {
+			m = om_obj_meta(&rc.u, &n);
+			er = ( m != NULL ) ? om_obj_meta_put(&rc.u, m, n) : E_NOEXS;
+			if ( m != NULL ) Kfree(m);
+			om_obj_unlock(&rc.u);
+		}
+		if ( er < E_OK ) rc_bad(&rc.meta_bad, &rc.meta_er, er);
+		rc.meta_n++;
+	}
+	__atomic_sub_fetch(&rc.others, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+/* record 0 saved by the store, from what it read of it */
+LOCAL void rc_save( INT stacd, void *exinf )
+{
+	ER	er;
+
+	(void)stacd;
+	(void)exinf;
+	while ( !rc.stop ) {
+		if ( om_store_get(&rc.u, 0) == NULL ) {
+			rc.get_bad++;		/* the record not read: it must always be there whole */
+			continue;
+		}
+		er = om_store_save(&rc.u, 0);
+		if ( er == E_BUSY ) {
+			rc.save_busy++;
+		} else if ( er < E_OK ) {
+			rc_bad(&rc.save_bad, &rc.save_er, er);
+		}
+		rc.save_n++;
+	}
+	__atomic_sub_fetch(&rc.others, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL ID rc_task( FP fn )
+{
+	T_CTSK	c;
+	ID	t;
+
+	c.exinf = NULL;
+	c.tskatr = TA_HLNG | TA_RNG0;
+	c.task = fn;
+	c.itskpri = 20;
+	c.stksz = 64 * 1024;
+	c.assprc = 0;
+	t = tk_cre_tsk(&c);
+	if ( t > 0 ) tk_sta_tsk(t, 0);
+	return t;
+}
+
+/* One run on the volume vol names (NULL: the first one); whether the store counts the links itself in *p_counts */
+LOCAL void rc_run( CONST char *vol, BOOL *p_counts )
+{
+	CONST char	meta[] = "{\"name\":\"refcnt race\",\"refCount\":0,\"recordCount\":0,"
+				 "\"tessronos\":{\"file\":{\"name\":\"rc.sh\"}}}";
+	CONST char	body[] = "#!/bin/sh\necho refcnt\n";
+	CONST char	tad0[] = "<tad version=\"1.0\" encoding=\"UTF-8\"><document></document></tad>";
+	T_OBCRE		c;
+	T_OBREF		r;
+	INT		i, recno = -1, t;
+	SZ		asz = 0;
+	ID		key;
+
+	knl_memset(&rc, 0, sizeof(rc));
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.vol = vol;
+	c.json = (CONST UB *)meta;
+	c.jsonsz = s_len(meta);
+	KT_ASSERT_ER(ob_cre_obj(&c, &rc.u), E_OK);
+	key = ob_opn_obj(&rc.u, OB_OP_R | OB_OP_W);
+	KT_ASSERT(key > 0);
+	if ( key <= 0 ) return;
+	KT_ASSERT_ER(ob_apd_rec(key, OB_RT_TAD, 0, &recno), E_OK);
+	KT_ASSERT_ER(ob_wri_rec(key, 0, 0, tad0, s_len(tad0), &asz), E_OK);
+	KT_ASSERT_ER(ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno), E_OK);
+	KT_ASSERT_ER(ob_wri_rec(key, 1, 0, body, s_len(body), &asz), E_OK);
+	ob_cls_obj(key);
+	*p_counts = om_store_counts(&rc.u);
+	/* held once, so that it is never garbage while the links come and go */
+	KT_ASSERT_ER(ob_lnk_obj(&rc.u), E_OK);
+
+	rc.linkers = RC_LINKERS;
+	rc.others = 3;
+	for ( i = 0; i < RC_LINKERS; i++ ) KT_ASSERT(rc_task((FP)rc_linker) > 0);
+	KT_ASSERT(rc_task((FP)rc_chmod) > 0);
+	KT_ASSERT(rc_task((FP)rc_close) > 0);
+	KT_ASSERT(rc_task((FP)rc_save) > 0);
+	for ( t = 0; t < 1200 && rc.linkers > 0; t++ ) tk_dly_tsk(100);
+	rc.stop = 1;
+	for ( t = 0; t < 600 && rc.others > 0; t++ ) tk_dly_tsk(100);
+	KT_ASSERT_EQ(rc.linkers, 0);
+	KT_ASSERT_EQ(rc.others, 0);
+
+	KT_ASSERT_ER(ob_ref_obj(&rc.u, &r), E_OK);
+	tm_printf((UB *)"  %s: refCount %d (want %d); chmod %d (%d failed, %d), close %d (%d, %d), "
+		  "meta %d (%d, %d), save %d (%d busy, %d failed, %d, %d not read), xf busy %d\n",
+		  *p_counts ? "native" : "FAT store", r.refcnt, 1 + RC_LINKERS * RC_ROUNDS,
+		  rc.chmod_n, rc.chmod_bad, (INT)rc.chmod_er, rc.close_n, rc.close_bad, (INT)rc.close_er,
+		  rc.meta_n, rc.meta_bad, (INT)rc.meta_er,
+		  rc.save_n, rc.save_busy, rc.save_bad, (INT)rc.save_er, rc.get_bad, rc.put_busy);
+	KT_ASSERT_EQ(rc.lnk_bad, 0);
+	KT_ASSERT_EQ(r.refcnt, 1 + RC_LINKERS * RC_ROUNDS);
+	KT_ASSERT(rc.chmod_n > 0 && rc.close_n > 0 && rc.meta_n > 0 && rc.save_n > 0);
+	KT_ASSERT_EQ(rc.chmod_bad, 0);
+	KT_ASSERT_EQ(rc.close_bad, 0);
+	KT_ASSERT_EQ(rc.meta_bad, 0);
+	KT_ASSERT_EQ(rc.save_bad, 0);
+	KT_ASSERT_EQ(rc.save_busy, 0);
+	KT_ASSERT_EQ(rc.put_busy, 0);
+	KT_ASSERT_EQ(rc.get_bad, 0);
+
+	/* and the count still moves from where it is */
+	KT_ASSERT_ER(ob_unl_obj(&rc.u), E_OK);
+	KT_ASSERT_ER(ob_ref_obj(&rc.u, &r), E_OK);
+	KT_ASSERT_EQ(r.refcnt, RC_LINKERS * RC_ROUNDS);
+
+	om_store_forget(&rc.u);
+	while ( ob_unl_obj(&rc.u) >= E_OK ) ;
+	(void)ob_del_obj(&rc.u);
+}
+
+LOCAL void test_refcnt_race( void )
+{
+	BOOL	counts = TRUE;
+
+	if ( !store_up ) KT_SKIP("no store");
+	rc_run(STORE, &counts);
+	KT_ASSERT(!counts);			/* the FAT store keeps the count in the text */
+}
+
+LOCAL void test_refcnt_race_native( void )
+{
+	BOOL	counts = FALSE;
+
+	rc_run(NULL, &counts);
+	if ( !counts ) tm_printf((UB *)"  the first volume is not native: the FAT store run again\n");
+}
+
+/* ---------------------------------------------------------------- a record read whole while it is replaced */
+
+/*
+ * A record read whole (om_obj_record, as om_store_get reads it) while
+ * another task replaces it again and again with records of other sizes
+ * (om_obj_record_put). Each reading must be one of the records written,
+ * whole: not the start of one and the end of another, nor cut at the
+ * size the record had when it was listed.
+ */
+#define RR_ROUNDS	150
+
+typedef struct {
+	TS_UUID	u;
+	volatile INT	running;
+	volatile INT	stop;
+	INT	reads, torn, unread;
+} RRRACE;
+
+LOCAL RRRACE	rr;
+
+LOCAL CONST char *CONST rr_doc[] = {
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>a</p></document></tad>",
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>a much longer paragraph than the other, "
+	"so that the record grows and shrinks as it is replaced</p><p>and a second</p></document></tad>",
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document></document></tad>"
+};
+
+LOCAL void rr_writer( INT stacd, void *exinf )
+{
+	INT	k;
+
+	(void)stacd;
+	(void)exinf;
+	for ( k = 0; k < RR_ROUNDS; k++ ) {
+		CONST char *d = rr_doc[k % 3];
+
+		(void)om_obj_record_put(&rr.u, 0, OB_RT_TAD, 0, (CONST UB *)d, s_len(d));
+	}
+	rr.stop = 1;
+	__atomic_sub_fetch(&rr.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void rr_reader( INT stacd, void *exinf )
+{
+	UB	*b;
+	SZ	n;
+	INT	i;
+
+	(void)stacd;
+	(void)exinf;
+	while ( !rr.stop ) {
+		n = 0;
+		b = om_obj_record(&rr.u, 0, &n);
+		rr.reads++;
+		if ( b == NULL ) {
+			rr.unread++;
+			continue;
+		}
+		for ( i = 0; i < 3; i++ ) {
+			if ( n == (SZ)s_len(rr_doc[i]) && knl_strcmp((CONST char *)b, rr_doc[i]) == 0 ) break;
+		}
+		if ( i == 3 ) {
+			if ( rr.torn == 0 ) tm_printf((UB *)"  torn: %d bytes: %.60s\n", (INT)n, b);
+			rr.torn++;
+		}
+		Kfree(b);
+	}
+	__atomic_sub_fetch(&rr.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void rr_run( CONST char *vol )
+{
+	CONST char	meta[] = "{\"name\":\"record race\",\"recordCount\":0}";
+	T_OBCRE		c;
+	INT		t;
+
+	knl_memset(&rr, 0, sizeof(rr));
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.vol = vol;
+	c.json = (CONST UB *)meta;
+	c.jsonsz = s_len(meta);
+	KT_ASSERT_ER(ob_cre_obj(&c, &rr.u), E_OK);
+	KT_ASSERT_ER(om_obj_record_put(&rr.u, 0, OB_RT_TAD, 0, (CONST UB *)rr_doc[2], s_len(rr_doc[2])), E_OK);
+
+	rr.running = 3;
+	KT_ASSERT(rc_task((FP)rr_writer) > 0);
+	KT_ASSERT(rc_task((FP)rr_reader) > 0);
+	KT_ASSERT(rc_task((FP)rr_reader) > 0);
+	for ( t = 0; t < 1200 && rr.running > 0; t++ ) tk_dly_tsk(100);
+	KT_ASSERT_EQ(rr.running, 0);
+	tm_printf((UB *)"  %s: %d read, %d torn, %d not read\n",
+		  ( vol != NULL ) ? vol : "first volume", rr.reads, rr.torn, rr.unread);
+	KT_ASSERT(rr.reads > 0);
+	KT_ASSERT_EQ(rr.torn, 0);
+	KT_ASSERT_EQ(rr.unread, 0);
+	(void)ob_del_obj(&rr.u);
+}
+
+LOCAL void test_record_read_race( void )
+{
+	if ( !store_up ) KT_SKIP("no store");
+	rr_run(STORE);
+}
+
+LOCAL void test_record_read_race_native( void )
+{
+	rr_run(NULL);
+}
+
+/* ---------------------------------------------------------------- the protection under metadata written whole */
+
+/*
+ * The protection (tessronos.access) written by ob_set_prt while another
+ * task reads the metadata whole and writes it back through a key
+ * (om_obj_meta_put, as the desktop writes a window's place), with no lock
+ * of the object held. ob_set_atr keeps the members only the kernel writes
+ * as the object has them; that must be what it has when the text is
+ * written, not what it had when the writer read it, or the protection
+ * just set goes back to the one before.
+ */
+#define PA_ROUNDS	120
+
+typedef struct {
+	TS_UUID	u;
+	volatile INT	running;
+	volatile INT	stop;
+	INT	lost, set_bad, put_n, put_bad;
+	UW	last;			/* the mode last set */
+	ER	set_er, put_er;
+} PARACE;
+
+LOCAL PARACE	pa;
+
+LOCAL UW pa_mode( INT k )
+{
+	return ( k % 3 == 0 ) ? 0644 : ( k % 3 == 1 ) ? 0600 : 0640;
+}
+
+/* the protection set again and again; each time, the one set before must still be there */
+LOCAL void pa_setter( INT stacd, void *exinf )
+{
+	T_OBPRT	*p;
+	INT	k;
+	ER	er;
+
+	(void)stacd;
+	(void)exinf;
+	for ( k = 0; k < PA_ROUNDS; k++ ) {
+		p = knl_ob_prt_get(&pa.u);
+		if ( p == NULL ) {
+			rc_bad(&pa.set_bad, &pa.set_er, E_NOMEM);
+			continue;
+		}
+		if ( k > 0 && ( p->mode & 0777U ) != pa.last ) pa.lost++;
+		p->mode = ( p->mode & ~0777U ) | pa_mode(k);
+		er = ob_set_prt(&pa.u, p);
+		Kfree(p);
+		if ( er < E_OK ) {
+			rc_bad(&pa.set_bad, &pa.set_er, er);
+		} else {
+			pa.last = pa_mode(k);
+		}
+		tk_dly_tsk(1);
+	}
+	pa.stop = 1;
+	__atomic_sub_fetch(&pa.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+/* the metadata read whole and written back, as the desktop does */
+LOCAL void pa_putter( INT stacd, void *exinf )
+{
+	UB	*m;
+	SZ	n = 0;
+	ER	er;
+
+	(void)stacd;
+	(void)exinf;
+	while ( !pa.stop ) {
+		m = om_obj_meta(&pa.u, &n);
+		er = ( m != NULL ) ? om_obj_meta_put(&pa.u, m, n) : E_NOEXS;
+		if ( m != NULL ) Kfree(m);
+		if ( er < E_OK ) rc_bad(&pa.put_bad, &pa.put_er, er);
+		pa.put_n++;
+	}
+	__atomic_sub_fetch(&pa.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void pa_run( CONST char *vol )
+{
+	CONST char	meta[] = "{\"name\":\"prt race\",\"recordCount\":0}";
+	T_OBCRE		c;
+	T_OBPRT		*p;
+	INT		t;
+
+	knl_memset(&pa, 0, sizeof(pa));
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.vol = vol;
+	c.json = (CONST UB *)meta;
+	c.jsonsz = s_len(meta);
+	KT_ASSERT_ER(ob_cre_obj(&c, &pa.u), E_OK);
+
+	pa.running = 3;
+	KT_ASSERT(rc_task((FP)pa_setter) > 0);
+	KT_ASSERT(rc_task((FP)pa_putter) > 0);
+	KT_ASSERT(rc_task((FP)pa_putter) > 0);
+	for ( t = 0; t < 1200 && pa.running > 0; t++ ) tk_dly_tsk(100);
+	KT_ASSERT_EQ(pa.running, 0);
+
+	p = knl_ob_prt_get(&pa.u);
+	KT_ASSERT(p != NULL);
+	tm_printf((UB *)"  %s: protection lost %d of %d; set failed %d (%d), put %d (%d failed, %d), mode 0x%x (want 0x%x)\n",
+		  ( vol != NULL ) ? vol : "first volume", pa.lost, PA_ROUNDS, pa.set_bad, (INT)pa.set_er,
+		  pa.put_n, pa.put_bad, (INT)pa.put_er, ( p != NULL ) ? (INT)( p->mode & 0777U ) : -1, (INT)pa.last);
+	KT_ASSERT_EQ(pa.set_bad, 0);
+	KT_ASSERT_EQ(pa.put_bad, 0);
+	KT_ASSERT(pa.put_n > 0);
+	KT_ASSERT_EQ(pa.lost, 0);
+	if ( p != NULL ) {
+		KT_ASSERT_EQ(p->mode & 0777U, pa.last);
+		Kfree(p);
+	}
+	(void)ob_del_obj(&pa.u);
+}
+
+LOCAL void test_prt_atr_race( void )
+{
+	if ( !store_up ) KT_SKIP("no store");
+	pa_run(STORE);
+}
+
+LOCAL void test_prt_atr_race_native( void )
+{
+	pa_run(NULL);
+}
+
 /* ---------------------------------------------------------------- a sound device as an object */
 
 /* A notice of one kind for one object, waited for up to ms */
@@ -3578,6 +4110,17 @@ LOCAL UB *pk_make( CONST char *const *names, UB *const *data, CONST SZ *size,
 	return b;
 }
 
+/* n bytes the same */
+LOCAL BOOL pk_same( CONST UB *a, CONST UB *b, SZ n )
+{
+	SZ	i;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( a[i] != b[i] ) return FALSE;
+	}
+	return TRUE;
+}
+
 /* A new object holding bytes in record 1, as ファイル変換 takes a file in */
 LOCAL ER pk_object( CONST UB *bytes, SZ len, TS_UUID *p_u )
 {
@@ -3602,8 +4145,9 @@ LOCAL ER pk_object( CONST UB *bytes, SZ len, TS_UUID *p_u )
  * newer than itself and goes on only when told to; packed as R1.001 it
  * updates; deleted, the registry no longer knows it and its object is
  * gone; installed again from the package, it is back at R1.001 and
- * runs. What is not a package, and a program of the desktop's own, are
- * refused.
+ * runs. What is not a package, a package that brings an object of the
+ * system or one it never brought, and a program of the desktop's own,
+ * are refused.
  */
 LOCAL void test_package( void )
 {
@@ -3728,6 +4272,73 @@ LOCAL void test_package( void )
 	}
 	(void)ob_del_obj(&pkg);
 
+	/*
+	 * A package of the clock that brings an object of the system too (the
+	 * machine's settings, the system box) or one it never brought: refused
+	 * whole, nothing of it put on, the object as it was
+	 */
+	{
+		CONST char	*sys[3] = { SYSDEF_CONF_DEV, SYSDEF_SYSTEM_BOX, NULL };
+		CONST char	*fake = "{\"name\":\"乗っ取り\",\"refCount\":0,\"recordCount\":0}";
+		char		man2[384], on[48], os[TS_UUID_STRLEN + 1];
+		CONST char	*n2[PK_N + 1];
+		UB		*d2[PK_N + 1], *before, *after;
+		SZ		s2[PK_N + 1], bsz = 0, asz2 = 0;
+		UW		rt2[PK_N + 1];
+		TS_UUID		other, mine;
+		T_OBCRE		c;
+		INT		j;
+
+		knl_memset(&c, 0, sizeof(c));
+		c.type = OB_T_STORAGE;
+		c.sub = OB_S_FILE;
+		c.json = (CONST UB *)fake;
+		c.jsonsz = (SZ)s_len(fake);
+		KT_ASSERT_ER(ob_cre_obj(&c, &mine), E_OK);	/* an object the clock never brought */
+		for ( j = 0; j < 3; j++ ) {
+			if ( sys[j] != NULL ) {
+				KT_ASSERT_ER(ts_str_to_uuid(sys[j], &other), E_OK);
+			} else {
+				other = mine;
+			}
+			(void)ts_uuid_to_str(&other, os, sizeof(os));
+			knl_strcpy(on, os);
+			knl_strcat(on, ".json");
+			knl_strcpy(man2, "{\"format\":1,\"program\":\"");
+			knl_strcat(man2, us);
+			knl_strcat(man2, "\",\"id\":\"clock\",\"name\":\"時計\",\"version\":\"R1.009\",\"objects\":[\"");
+			knl_strcat(man2, us);
+			knl_strcat(man2, "\",\"");
+			knl_strcat(man2, os);
+			knl_strcat(man2, "\"]}");
+			for ( i = 0; i < PK_N; i++ ) {
+				n2[i] = names[i];  d2[i] = data[i];  s2[i] = size[i];  rt2[i] = rt[i];
+			}
+			d2[0] = (UB *)man2;
+			s2[0] = (SZ)s_len(man2);
+			n2[PK_N] = on;
+			d2[PK_N] = (UB *)fake;
+			s2[PK_N] = (SZ)s_len(fake);
+			rt2[PK_N] = OB_RT_SYSDATA;
+			before = om_obj_meta(&other, &bsz);
+			raw = pk_make(n2, d2, s2, rt2, PK_N + 1, &len);
+			KT_ASSERT(raw != NULL && before != NULL);
+			if ( raw != NULL ) {
+				KT_ASSERT_ER(pk_object(raw, len, &bad), E_OK);
+				Kfree(raw);
+				KT_ASSERT_ER(dt_pkg_install(&bad, TRUE, 0, NULL, &got, &how), E_ILUSE);
+				(void)ob_del_obj(&bad);
+			}
+			after = om_obj_meta(&other, &asz2);
+			KT_ASSERT(after != NULL && before != NULL && asz2 == bsz && pk_same(after, before, bsz));
+			pp = dt_prog_find((CONST UB *)"clock");
+			KT_ASSERT(pp != NULL && dt_ver_num(pp->version) == 1001);	/* the clock not touched either */
+			if ( before != NULL ) Kfree(before);
+			if ( after != NULL ) Kfree(after);
+		}
+		(void)ob_del_obj(&mine);
+	}
+
 	/* not a package; the desktop's own */
 	KT_ASSERT_ER(pk_object((CONST UB *)"not a package at all", 20, &bad), E_OK);
 	KT_ASSERT_ER(dt_pkg_install(&bad, FALSE, 0, NULL, &got, &how), E_OBJ);
@@ -3743,6 +4354,300 @@ out:
 	for ( i = 1; i < PK_N; i++ ) {
 		if ( data[i] != NULL ) Kfree(data[i]);
 	}
+}
+
+/* ---------------------------------------------------------------- a package of a tree (dtpkg.c, design 12.1.1) */
+
+#define TP_TOP	"01a0d8c4-5d70-7f10-8b12-3c4d5e6f7d01"	/* ut-tree */
+#define TP_TXT	"01a0d8c4-5d70-7f10-8b12-3c4d5e6f7d02"	/* ut-tree/hello.txt */
+#define TP_BIN	"01a0d8c4-5d70-7f10-8b12-3c4d5e6f7d03"	/* ut-tree/bin */
+#define TP_RUN	"01a0d8c4-5d70-7f10-8b12-3c4d5e6f7d04"	/* ut-tree/bin/run */
+#define TP_NOTE	"01a0d8c4-5d70-7f10-8b12-3c4d5e6f7d05"	/* ut-tree/note.txt */
+#define TP_MAX	16
+#if defined(_X64_)
+#define TP_ARCH	"x86_64"
+#else
+#define TP_ARCH	"aarch64"
+#endif
+
+typedef struct {
+	INT	n;
+	char	name[TP_MAX][48];
+	UB	*data[TP_MAX];
+	SZ	size[TP_MAX];
+	UW	rt[TP_MAX], sub[TP_MAX];
+} TPKG;
+
+/* An entry of the package, its bytes copied */
+LOCAL void tp_add( TPKG *p, CONST char *u, CONST char *tail, CONST char *data, UW rt, UW sub )
+{
+	INT	i = p->n++;
+
+	knl_strcpy(p->name[i], u);
+	knl_strcat(p->name[i], tail);
+	p->size[i] = (SZ)s_len(data);
+	p->data[i] = (UB *)Kmalloc(p->size[i] + 1);
+	if ( p->data[i] != NULL ) knl_memcpy(p->data[i], data, p->size[i] + 1);
+	p->rt[i] = rt;
+	p->sub[i] = sub;
+}
+
+/* A box of the tree: its metadata and a record 0 of links to what it holds (n of them) */
+LOCAL void tp_box( TPKG *p, CONST char *u, CONST char *name, INT nrec, CONST char *const *in, INT n )
+{
+	char	m[256], r[1600];
+	INT	i;
+
+	knl_strcpy(m, "{\"name\":\"");
+	knl_strcat(m, name);
+	knl_strcat(m, nrec == 2 ? "\",\"refCount\":0,\"recordCount\":2," : "\",\"refCount\":0,\"recordCount\":1,");
+	knl_strcat(m, "\"editable\":true,\"deletable\":true,\"readable\":true,"
+		      "\"applist\":{\"virtual-object-list\":{\"name\":\"仮身一覧\",\"defaultOpen\":true}}}");
+	tp_add(p, u, ".json", m, OB_RT_SYSDATA, 0755);
+	knl_strcpy(r, "<tad version=\"1.0\" encoding=\"UTF-8\">\n<figure>\n");
+	for ( i = 0; i < n; i++ ) {
+		char	top[8];
+
+		(void)tm_sprintf((UB *)top, (UB *)"%d", 4 + 24 * i);
+		knl_strcat(r, "<link id=\"");
+		knl_strcat(r, in[i]);
+		knl_strcat(r, "_0.xtad\" vobjid=\"01a0d8c3-2500-7021-9a10-c1d2e3f40c22\" vobjleft=\"4\" vobjtop=\"");
+		knl_strcat(r, top);
+		knl_strcat(r, "\" vobjright=\"120\" vobjbottom=\"24\" height=\"20\" chsz=\"14\" frcol=\"#000000\""
+			      " chcol=\"#000000\" tbcol=\"#ffffff\" bgcol=\"#ffffff\" pictdisp=\"true\""
+			      " namedisp=\"true\" framedisp=\"true\"/>\n");
+	}
+	knl_strcat(r, "</figure>\n</tad>\n");
+	tp_add(p, u, "_0.xtad", r, OB_RT_TAD, 0);
+}
+
+/* A file of the tree: its metadata, a record 0 showing it and its bytes as record 1 */
+LOCAL void tp_file( TPKG *p, CONST char *u, CONST char *name, CONST char *bytes, UW mode )
+{
+	char	m[320];
+
+	knl_strcpy(m, "{\"name\":\"");
+	knl_strcat(m, name);
+	knl_strcat(m, "\",\"refCount\":0,\"recordCount\":2,\"editable\":true,\"deletable\":true,\"readable\":true,"
+		      "\"applist\":{},\"tessronos\":{\"file\":{\"name\":\"");
+	knl_strcat(m, name);
+	knl_strcat(m, "\",\"source\":\"package\"}}}");
+	tp_add(p, u, ".json", m, OB_RT_SYSDATA, mode);
+	tp_add(p, u, "_0.xtad", "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>file</p></document></tad>",
+	       OB_RT_TAD, 0);
+	tp_add(p, u, "_1.bin", bytes, OB_RT_SYSDATA, 0);
+}
+
+/* package.json of the tree: its version and objects, the top last */
+LOCAL void tp_man( TPKG *p, CONST char *ver, CONST char *arch, CONST char *const *obj, INT n )
+{
+	char	m[512];
+	INT	i;
+
+	knl_strcpy(m, "{\"format\":1,\"kind\":\"tree\",\"id\":\"ut-tree\",\"name\":\"ut-tree\",\"version\":\"");
+	knl_strcat(m, ver);
+	knl_strcat(m, "\",\"arch\":\"");
+	knl_strcat(m, arch);
+	knl_strcat(m, "\",\"top\":\"" TP_TOP "\",\"files\":2,\"bytes\":12,\"objects\":[");
+	for ( i = 0; i < n; i++ ) {
+		if ( i > 0 ) knl_strcat(m, ",");
+		knl_strcat(m, "\"");
+		knl_strcat(m, obj[i]);
+		knl_strcat(m, "\"");
+	}
+	knl_strcat(m, "]}");
+	tp_add(p, "package", ".json", m, OB_RT_SYSDATA, 0);
+}
+
+/* The package made an object, as ファイル変換 takes a .tpk in, its entries let go */
+LOCAL ER tp_object( TPKG *p, TS_UUID *p_u )
+{
+	SZ	len = 16 + 64 * (SZ)p->n, at;
+	UB	*b;
+	INT	i, k;
+	ER	er;
+
+	for ( i = 0; i < p->n; i++ ) len += p->size[i];
+	b = (UB *)Kcalloc(1, len);
+	er = ( b != NULL ) ? E_OK : E_NOMEM;
+	if ( b != NULL ) {
+		b[0] = 'T';  b[1] = 'S';  b[2] = 'P';  b[3] = 'K';
+		b[4] = 1;  b[6] = (UB)p->n;
+		at = 16 + 64 * (SZ)p->n;
+		for ( i = 0; i < p->n; i++ ) {
+			UB	*d = b + 16 + 64 * i;
+
+			for ( k = 0; p->name[i][k] != 0 && k < 47; k++ ) d[k] = (UB)p->name[i][k];
+			pk_le32(d + 48, (UW)at);
+			pk_le32(d + 52, (UW)p->size[i]);
+			pk_le32(d + 56, p->rt[i]);
+			pk_le32(d + 60, p->sub[i]);
+			if ( p->data[i] != NULL ) knl_memcpy(b + at, p->data[i], p->size[i]);
+			at += p->size[i];
+		}
+		er = pk_object(b, len, p_u);
+		Kfree(b);
+	}
+	for ( i = 0; i < p->n; i++ ) {
+		if ( p->data[i] != NULL ) Kfree(p->data[i]);
+	}
+	p->n = 0;
+	return er;
+}
+
+/* Version 1.0-1: hello.txt and bin/run; 1.0-2: hello.txt and note.txt, bin gone */
+LOCAL ER tp_version( INT v, CONST char *arch, TS_UUID *p_u )
+{
+	static CONST char *const o1[] = { TP_RUN, TP_BIN, TP_TXT, TP_TOP };
+	static CONST char *const o2[] = { TP_TXT, TP_NOTE, TP_TOP };
+	static CONST char *const t1[] = { TP_BIN, TP_TXT };
+	static CONST char *const t2[] = { TP_TXT, TP_NOTE };
+	static CONST char *const b1[] = { TP_RUN };
+	TPKG	*p = (TPKG *)Kcalloc(1, sizeof(TPKG));
+	ER	er;
+
+	if ( p == NULL ) return E_NOMEM;
+	if ( v == 1 ) {
+		tp_man(p, "1.0-1", arch, o1, 4);
+		tp_file(p, TP_RUN, "run", "#!/bin/sh\n", 0755);
+		tp_box(p, TP_BIN, "bin", 1, b1, 1);
+		tp_file(p, TP_TXT, "hello.txt", "hello\n", 0644);
+		tp_box(p, TP_TOP, "ut-tree", 2, t1, 2);
+	} else {
+		tp_man(p, "1.0-2", arch, o2, 3);
+		tp_file(p, TP_TXT, "hello.txt", "hello again\n", 0644);
+		tp_file(p, TP_NOTE, "note.txt", "note\n", 0600);
+		tp_box(p, TP_TOP, "ut-tree", 2, t2, 2);
+	}
+	er = tp_object(p, p_u);
+	Kfree(p);
+	return er;
+}
+
+LOCAL BOOL tp_there( CONST char *us )
+{
+	TS_UUID	u;
+	T_OBREF	r;
+
+	return (BOOL)( ts_str_to_uuid(us, &u) >= E_OK && ob_ref_obj(&u, &r) >= E_OK );
+}
+
+/*
+ * A package of a tree, installed in steps as システム環境設定 asks for
+ * them: one install or delete at a time (E_BUSY for another process, its
+ * steps E_OACV), an install begun again by the process that began it done
+ * from where it was (the top already made), linked from "/" once, and a
+ * top a first install left without its package.json made again;
+ * updated, what only the old version had deleted; deleted, every object
+ * it brought gone but one a box of the person's links to, and its top
+ * out of "/". A package for another processor is refused (E_NOSPT), and
+ * what is not a tree's top is not deleted as one.
+ */
+LOCAL void test_tree_pkg( void )
+{
+	TS_UUID	pkg, pkg2, other, top, got, box;
+	UB	said[128];
+	UINT	how = 0;
+	INT	left = 0, done = 0, total = 0;
+	T_OBCRE	c;
+
+	(void)dt_prog_start();
+	(void)ts_str_to_uuid(TP_TOP, &top);
+	if ( tp_there(TP_TOP) ) {
+		(void)dt_pkg_remove(&top, 0);		/* left by an earlier run */
+	}
+	{
+		static CONST char *const all[] = { TP_TOP, TP_TXT, TP_BIN, TP_RUN, TP_NOTE };
+		INT	i;
+
+		for ( i = 0; i < 5; i++ ) {
+			if ( tp_there(all[i]) && ts_str_to_uuid(all[i], &other) >= E_OK ) (void)ob_del_obj(&other);
+		}
+	}
+	KT_ASSERT(!tp_there(TP_TOP));
+
+	/* a first install cut just after its top was made: the top without its package.json */
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.uuid = top;
+	c.json = (CONST UB *)"{\"name\":\"ut-tree\",\"refCount\":0,\"recordCount\":0}";
+	c.jsonsz = (SZ)s_len((CONST char *)c.json);
+	KT_ASSERT_ER(ob_cre_obj(&c, &got), E_OK);
+
+	/* for another processor: refused, what it says told */
+	KT_ASSERT_ER(tp_version(1, "riscv64", &other), E_OK);
+	KT_ASSERT_ER(dt_pkg_install_begin(&other, FALSE, 0, NULL, &got, &how, &left), E_NOSPT);
+	KT_ASSERT(dt_pkg_said(said, sizeof(said)) && has(said, s_len((char *)said), "riscv64"));
+	(void)ob_del_obj(&other);
+
+	/* begun: the top made, the steps left; another process neither begins nor steps */
+	KT_ASSERT_ER(tp_version(1, TP_ARCH, &pkg), E_OK);
+	KT_ASSERT_ER(dt_pkg_install_begin(&pkg, FALSE, 0, NULL, &got, &how, &left), E_OK);
+	KT_ASSERT_EQ(left, 5);
+	KT_ASSERT_EQ((INT)how, DT_PKG_NEW);
+	KT_ASSERT(ts_uuid_cmp(&got, &top) == 0);
+	KT_ASSERT(dt_pkg_said(said, sizeof(said)) && said[0] == 'u' && has(said, s_len((char *)said), "1.0-1"));
+	KT_ASSERT(tp_there(TP_TOP) && !tp_there(TP_TXT));
+	KT_ASSERT_ER(dt_pkg_install_begin(&pkg, TRUE, 77, NULL, &got, &how, &left), E_BUSY);
+	KT_ASSERT_ER(dt_pkg_step(77, &done, &total), E_OACV);
+
+	/* begun again by the same process: the first given up, the top it made taken as its own */
+	KT_ASSERT_ER(dt_pkg_install_begin(&pkg, FALSE, 0, NULL, &got, &how, &left), E_LIMIT);
+	KT_ASSERT_ER(dt_pkg_install_begin(&pkg, TRUE, 0, NULL, &got, &how, &left), E_OK);
+	KT_ASSERT_EQ((INT)how, DT_PKG_UPDATED);
+	KT_ASSERT(left >= 5);
+	do {
+		KT_ASSERT_ER(dt_pkg_step(0, &done, &total), E_OK);
+	} while ( done < total && total > 0 );
+	KT_ASSERT_ER(dt_pkg_step(0, &done, &total), E_NOEXS);
+	KT_ASSERT(tp_there(TP_RUN) && tp_there(TP_BIN) && tp_there(TP_TXT));
+	KT_ASSERT_EQ(om_store_refs(&top), 1);		/* linked from "/", once */
+	{
+		T_OBREC	recs[8];
+
+		KT_ASSERT_EQ(om_obj_records(&top, recs, 8), 2);	/* record 0 and package.json */
+	}
+	(void)ob_del_obj(&pkg);
+
+	/* 1.0-2 over it: bin and bin/run gone, note.txt there, "/" still links once */
+	KT_ASSERT_ER(tp_version(2, TP_ARCH, &pkg2), E_OK);
+	KT_ASSERT_ER(dt_pkg_install(&pkg2, FALSE, 0, NULL, &got, &how), E_OK);
+	KT_ASSERT_EQ((INT)how, DT_PKG_UPDATED);
+	KT_ASSERT(!tp_there(TP_RUN) && !tp_there(TP_BIN));
+	KT_ASSERT(tp_there(TP_TXT) && tp_there(TP_NOTE));
+	KT_ASSERT_EQ(om_store_refs(&top), 1);
+	KT_ASSERT_ER(dt_pkg_install(&pkg2, FALSE, 0, NULL, &got, &how), E_LIMIT);
+	(void)ob_del_obj(&pkg2);
+
+	/* what is not a tree's top is not deleted as one */
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)"{\"name\":\"人の箱\",\"refCount\":0,\"recordCount\":1}";
+	c.jsonsz = (SZ)s_len((CONST char *)c.json);
+	KT_ASSERT_ER(ob_cre_obj(&c, &box), E_OK);
+	{
+		static CONST char	fig[] = "<tad version=\"1.0\" encoding=\"UTF-8\">\n<figure>\n</figure>\n</tad>\n";
+
+		KT_ASSERT_ER(om_obj_record_put(&box, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 )), E_OK);
+	}
+	KT_ASSERT_ER(dt_pkg_remove_begin(&box, 0, &left), E_OBJ);
+
+	/* deleted: what a box of the person's links to stays, the rest and the top gone */
+	(void)ts_str_to_uuid(TP_TXT, &other);
+	KT_ASSERT_ER(om_obj_link_add(&box, &other), E_OK);
+	KT_ASSERT_ER(dt_pkg_remove_begin(&top, 0, &left), E_OK);
+	KT_ASSERT_EQ(left, 5);
+	do {
+		KT_ASSERT_ER(dt_pkg_step(0, &done, &total), E_OK);
+	} while ( done < total && total > 0 );
+	KT_ASSERT(!tp_there(TP_TOP) && !tp_there(TP_NOTE));
+	KT_ASSERT(tp_there(TP_TXT));
+	KT_ASSERT_ER(dt_pkg_remove_begin(&top, 0, &left), E_OBJ);
+	(void)om_obj_link_del(&box, &other);
+	(void)ob_del_obj(&other);
+	(void)ob_del_obj(&box);
 }
 
 /* ---------------------------------------------------------------- names longer than 63 bytes */
@@ -3913,6 +4818,12 @@ EXPORT void ktest_ob( void )
 	KT_RUN(test_user);
 	KT_RUN(test_transfer);
 	KT_RUN(test_box_links);
+	KT_RUN(test_refcnt_race);
+	KT_RUN(test_refcnt_race_native);
+	KT_RUN(test_record_read_race);
+	KT_RUN(test_record_read_race_native);
+	KT_RUN(test_prt_atr_race);
+	KT_RUN(test_prt_atr_race_native);
 	KT_RUN(test_notice);
 	KT_RUN_SCREEN(test_window);
 	KT_RUN_SCREEN(test_window_events);
@@ -3926,6 +4837,7 @@ EXPORT void ktest_ob( void )
 	KT_RUN_SCREEN(test_app_from_box);
 	KT_RUN(test_fs_guard);
 	KT_RUN(test_native);
+	KT_RUN(test_user_media);
 	KT_RUN(test_long_name);
 	KT_RUN(test_icon);
 	KT_RUN(test_domain);
@@ -3933,6 +4845,7 @@ EXPORT void ktest_ob( void )
 	KT_RUN_SCREEN(test_sysres);
 	KT_RUN_SCREEN(test_system_object);
 	KT_RUN_SCREEN(test_package);
+	KT_RUN_SCREEN(test_tree_pkg);
 
 	if ( store_up ) {
 		(void)ob_det_vol(STORE);

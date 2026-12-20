@@ -1378,8 +1378,677 @@ LOCAL void test_net_samples( void )
 }
 #endif
 
+/* ---------------------------------------------------------------- tables past their old lengths */
+
+/* Text put on at *n in b (cap bytes); FALSE when it did not fit */
+LOCAL BOOL ap( UB *b, INT *n, INT cap, CONST char *s )
+{
+	INT	k = s_len(s);
+
+	if ( *n + k + 1 > cap ) return FALSE;
+	knl_memcpy(b + *n, s, k);
+	*n += k;
+	b[*n] = 0;
+	return TRUE;
+}
+
+LOCAL BOOL apn( UB *b, INT *n, INT cap, INT v )
+{
+	char	d[16];
+	INT	i = 0, k = 0;
+	char	o[16];
+
+	do { d[i++] = (char)( '0' + v % 10 ); v /= 10; } while ( v > 0 && i < 15 );
+	while ( i > 0 ) o[k++] = d[--i];
+	o[k] = 0;
+	return ap(b, n, cap, o);
+}
+
+#define MANY_IMG	300		/* image segments alive at once: more than the 256 of before */
+#define MANY_GNM	150		/* global names: more than the 128 of before */
+#define MANY_DEV	24		/* devices opened at once, of those there are: more than the 8 of before */
+#define LONG_GNM	100		/* bytes of a global name: more than the 59 of before */
+
+/*
+ * One script with 300 image segments alive at once, 150 global names
+ * and two of 100 bytes that differ only at their end, and every device
+ * there is (up to 24) opened at once. Before, the 257th picture, the
+ * 129th name and the 9th device were refused, and the two long names
+ * were one.
+ */
+LOCAL void test_many( void )
+{
+	TS_UUID	prog, scr, fig, pu, pic, vs, vp, *devl = NULL;
+	T_OBCRE	c;
+	T_OBREF	r;
+	T_PSTS	psts;
+	UB	*sx, *log, *fx, *nm;
+	char	us[40], vss[40], up[40], vpp[40], longn[LONG_GNM + 1];
+	INT	n = 0, i, ndev = 0, cand = 0, ok = 0;
+	ID	pid;
+	BOOL	fit = TRUE;
+	CONST INT cap = 96 * 1024;
+	UD	pos = 0;
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_PROG_MICROSCRIPT, &prog), E_OK);
+	if ( ob_ref_obj(&prog, &r) < E_OK ) KT_SKIP("no microscript program");
+	sx = (UB *)Kmalloc(cap);
+	log = (UB *)Kmalloc(LOG_MAX);
+	fx = (UB *)Kmalloc(4096);
+	if ( sx == NULL || log == NULL || fx == NULL ) {
+		if ( sx != NULL ) Kfree(sx);
+		if ( log != NULL ) Kfree(log);
+		if ( fx != NULL ) Kfree(fx);
+		KT_SKIP("no memory");
+	}
+	for ( i = 0; i < LONG_GNM; i++ ) longn[i] = (char)( 'a' + i % 26 );
+	longn[LONG_GNM] = 0;
+
+	fit &= ap(sx, &n, cap, "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>VERSION 3</p><p>VARIABLE g:I</p><p>SEGMENT ");
+	for ( i = 1; i <= MANY_IMG; i++ ) {
+		if ( i > 1 ) fit &= ap(sx, &n, cap, ", ");
+		fit &= ap(sx, &n, cap, "G");
+		fit &= apn(sx, &n, cap, i);
+	}
+	fit &= ap(sx, &n, cap, "</p><p>PROLOGUE</p>");
+	for ( i = 1; i <= MANY_IMG; i++ ) {
+		fit &= ap(sx, &n, cap, "<p>  SETSEG G");
+		fit &= apn(sx, &n, cap, i);
+		fit &= ap(sx, &n, cap, "=newimgseg(\"画像\", 0, 0)</p>");
+	}
+	fit &= ap(sx, &n, cap, "<p>  LOG \"im %d %d %d\", G1.W, G257.W, G300.W</p>");
+	for ( i = 1; i <= MANY_GNM; i++ ) {
+		fit &= ap(sx, &n, cap, "<p>  SET g=setgnm(\"ktmany");
+		fit &= apn(sx, &n, cap, i);
+		fit &= ap(sx, &n, cap, "\", ");
+		fit &= apn(sx, &n, cap, i * 3);
+		fit &= ap(sx, &n, cap, ")</p>");
+	}
+	fit &= ap(sx, &n, cap, "<p>  SET g=setgnm(\"");
+	fit &= ap(sx, &n, cap, longn);
+	fit &= ap(sx, &n, cap, "1\", 7001)</p><p>  SET g=setgnm(\"");
+	fit &= ap(sx, &n, cap, longn);
+	fit &= ap(sx, &n, cap, "2\", 7002)</p>");
+	fit &= ap(sx, &n, cap, "<p>  LOG \"gn %d %d %d\", getgnm(\"ktmany1\"), getgnm(\"ktmany129\"), getgnm(\"ktmany150\")</p>");
+	fit &= ap(sx, &n, cap, "<p>  LOG \"gl %d %d\", getgnm(\"");
+	fit &= ap(sx, &n, cap, longn);
+	fit &= ap(sx, &n, cap, "1\"), getgnm(\"");
+	fit &= ap(sx, &n, cap, longn);
+	fit &= ap(sx, &n, cap, "2\")</p>");
+	fit &= ap(sx, &n, cap, "<p>  LOG \"gd %d\", delgnm(\"ktmany75\")</p>");
+	fit &= ap(sx, &n, cap, "<p>  LOG \"ga %d %d %d\", getgnm(\"ktmany75\") == getgnm(\"ktmany_none\"), getgnm(\"ktmany74\"), getgnm(\"ktmany150\")</p>");
+	for ( i = 1; i <= MANY_GNM; i++ ) {
+		if ( i == 75 ) continue;
+		fit &= ap(sx, &n, cap, "<p>  SET g=delgnm(\"ktmany");
+		fit &= apn(sx, &n, cap, i);
+		fit &= ap(sx, &n, cap, "\")</p>");
+	}
+	fit &= ap(sx, &n, cap, "<p>  SET g=delgnm(\"");
+	fit &= ap(sx, &n, cap, longn);
+	fit &= ap(sx, &n, cap, "1\")</p><p>  SET g=delgnm(\"");
+	fit &= ap(sx, &n, cap, longn);
+	fit &= ap(sx, &n, cap, "2\")</p>");
+
+	/* the devices there are, by their names */
+	cand = kt_lst_obj(OB_T_DEVICE, 0, &devl);
+	for ( i = 0; i < cand && ndev < MANY_DEV; i++ ) {
+		INT	k, bad = 0;
+
+		nm = kt_name(&devl[i]);
+		if ( nm == NULL ) continue;
+		for ( k = 0; nm[k] != 0; k++ ) {
+			if ( nm[k] == '"' || nm[k] == '<' || nm[k] == '>' || nm[k] == '&' || nm[k] == '\\' ) bad++;
+		}
+		if ( k > 0 && bad == 0 ) {
+			ndev++;
+			fit &= ap(sx, &n, cap, "<p>  DOPEN \"");
+			fit &= ap(sx, &n, cap, (CONST char *)nm);
+			fit &= ap(sx, &n, cap, "\", \"R\"</p><p>  LOG \"do ");
+			fit &= apn(sx, &n, cap, ndev);
+			fit &= ap(sx, &n, cap, " %d\", $ERR</p>");
+		}
+		Kfree(nm);
+	}
+	if ( devl != NULL ) Kfree(devl);
+	fit &= ap(sx, &n, cap, "<p>  FINISH</p><p>END</p></document></tad>");
+	KT_ASSERT(fit);
+
+	KT_ASSERT_ER(make_object("{\"name\":\"SCRIPT:多数\"}", (CONST char *)sx, &scr), E_OK);
+	KT_ASSERT_ER(make_picture("{\"name\":\"画像\"}", &pic), E_OK);
+	(void)ts_gen_uuid(&vs);
+	(void)ts_gen_uuid(&vp);
+	ts_uuid_to_str(&scr, us, sizeof(us));
+	ts_uuid_to_str(&vs, vss, sizeof(vss));
+	ts_uuid_to_str(&pic, up, sizeof(up));
+	ts_uuid_to_str(&vp, vpp, sizeof(vpp));
+	n = 0;
+	(void)ap(fx, &n, 4096, "<tad version=\"1.0\" encoding=\"UTF-8\"><figure><link id=\"");
+	(void)ap(fx, &n, 4096, us);
+	(void)ap(fx, &n, 4096, "_0.xtad\" vobjid=\"");
+	(void)ap(fx, &n, 4096, vss);
+	(void)ap(fx, &n, 4096, "\" vobjleft=\"400\" vobjtop=\"50\" vobjright=\"600\" vobjbottom=\"81\"/><link id=\"");
+	(void)ap(fx, &n, 4096, up);
+	(void)ap(fx, &n, 4096, "_0.xtad\" vobjid=\"");
+	(void)ap(fx, &n, 4096, vpp);
+	(void)ap(fx, &n, 4096, "\" vobjleft=\"400\" vobjtop=\"150\" vobjright=\"520\" vobjbottom=\"181\"/></figure></tad>");
+	KT_ASSERT_ER(make_object("{\"name\":\"MS多数\"}", (CONST char *)fx, &fig), E_OK);
+	(void)log_from(&pos, log, LOG_MAX);
+
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_PROCESS;
+	c.prog = prog;
+	c.arg = &fig;
+	c.argsz = sizeof(fig);
+	KT_ASSERT_ER(ob_cre_obj(&c, &pu), E_OK);
+	pid = knl_prc_of_uuid(&pu);
+	KT_ASSERT(pid > 0);
+	if ( pid > 0 ) {
+		psts.exitcd = -1;
+		KT_ASSERT_ER(ts_wai_prc(pid, &psts, 60000), E_OK);
+		KT_ASSERT_EQ(psts.exitcd, 0);
+	}
+	n = log_from(&pos, log, LOG_MAX);
+	KT_ASSERT(has(log, n, "[MS-LOG] im 4 4 4"));		/* the 257th and the 300th made */
+	KT_ASSERT(has(log, n, "[MS-LOG] gn 3 387 450"));		/* the 129th and the 150th names kept */
+	KT_ASSERT(has(log, n, "[MS-LOG] gl 7001 7002"));	/* names past 59 bytes told apart */
+	KT_ASSERT(has(log, n, "[MS-LOG] gd 0"));
+	KT_ASSERT(has(log, n, "[MS-LOG] ga 1 222 450"));	/* the one deleted gone, the others where they were */
+	for ( i = 1; i <= ndev; i++ ) {
+		UB	w[32];
+		INT	k = 0;
+
+		(void)ap(w, &k, sizeof(w), "[MS-LOG] do ");
+		(void)apn(w, &k, sizeof(w), i);
+		(void)ap(w, &k, sizeof(w), " 0");
+		if ( has(log, n, (CONST char *)w) ) ok++;
+	}
+	tm_printf((UB *)"  %d devices named, %d opened at once\n", ndev, ok);
+	if ( ndev > 8 ) KT_ASSERT(ok > 8);			/* more than the 8 of before at once */
+	else tm_printf((UB *)"  fewer than 9 devices here: the 9th is not tried\n");
+	if ( !has(log, n, "[MS-LOG] im 4 4 4") || !has(log, n, "[MS-LOG] gl 7001 7002") ) {
+		log[( n < LOG_MAX ) ? n : LOG_MAX - 1] = 0;
+		tm_putstring(log);
+	}
+	(void)ob_del_obj(&fig);
+	(void)ob_del_obj(&scr);
+	(void)ob_del_obj(&pic);
+	Kfree(sx);
+	Kfree(fx);
+	Kfree(log);
+	wm_update();
+}
+
+#define MANY_VOPEN	70		/* accessories opened by one VOPEN: more than the 32 names and 64 kept of before */
+
+/*
+ * One VOPEN of 70 accessories by name, as the desktop sees it: the
+ * test keeps the desktop's channel and answers each request, the 70th
+ * with a process that is still there (the script's own). VWAIT with
+ * nothing named looks at all that VOPEN opened, and VWAIT naming all 70
+ * at the 70th: both find it open. Before, only 32 names were read and
+ * 64 kept, so the 70th was never asked for.
+ */
+LOCAL void test_vopen_many( void )
+{
+	TS_UUID	prog, scr, fig, pu, ch, v1;
+	T_OBCRE	c;
+	T_OBREF	r;
+	T_OBPRT	rp;
+	T_PSTS	psts;
+	T_DTREQ	rq;
+	T_DTANS	an;
+	static UB	msg[4096];
+	UB	*sx, *log, fx[1024];
+	char	u1[40], s1[40];
+	CONST INT cap = 16 * 1024;
+	UD	pos = 0;
+	SZ	asz = 0;
+	INT	i, n = 0, got = 0, named = 0, idle = 0;
+	ID	pid, kc, kr;
+	BOOL	fit = TRUE;
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_PROG_MICROSCRIPT, &prog), E_OK);
+	if ( ob_ref_obj(&prog, &r) < E_OK ) KT_SKIP("no microscript program");
+	if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &ch) >= E_OK ) KT_SKIP("a desktop is running");
+	knl_memset(&rp, 0, sizeof(rp));
+	rp.owner = ob_user_system;
+	rp.group = ob_group_admin;
+	rp.mode = 0622;
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_CHANNEL;
+	c.name = (CONST UB *)DT_REQ_NAME;
+	c.flags = OB_F_GLOBAL;
+	c.prt = &rp;
+	KT_ASSERT_ER(ob_cre_obj(&c, &ch), E_OK);
+	kc = ob_opn_obj(&ch, OB_OP_READ | OB_O_NOWAIT);
+	KT_ASSERT(kc > 0);
+	sx = (UB *)Kmalloc(cap);
+	log = (UB *)Kmalloc(LOG_MAX);
+	if ( kc <= 0 || sx == NULL || log == NULL ) {
+		if ( sx != NULL ) Kfree(sx);
+		if ( log != NULL ) Kfree(log);
+		if ( kc > 0 ) ob_cls_obj(kc);
+		(void)ob_del_obj(&ch);
+		KT_SKIP("no channel or memory");
+	}
+
+	fit &= ap(sx, &n, cap, "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>PROLOGUE</p><p>  VOPEN ");
+	for ( i = 1; i <= MANY_VOPEN; i++ ) {
+		if ( i > 1 ) fit &= ap(sx, &n, cap, ", ");
+		fit &= ap(sx, &n, cap, "\"ktvo");
+		fit &= apn(sx, &n, cap, i);
+		fit &= ap(sx, &n, cap, "\"");
+	}
+	fit &= ap(sx, &n, cap, "</p><p>  LOG \"vo %d\", $ERR</p><p>  VWAIT : 0</p><p>  LOG \"vw %d\", $ERR</p><p>  VWAIT ");
+	for ( i = 1; i <= MANY_VOPEN; i++ ) {
+		if ( i > 1 ) fit &= ap(sx, &n, cap, ", ");
+		fit &= ap(sx, &n, cap, "\"ktvo");
+		fit &= apn(sx, &n, cap, i);
+		fit &= ap(sx, &n, cap, "\"");
+	}
+	fit &= ap(sx, &n, cap, " : 0</p><p>  LOG \"vn %d\", $ERR</p><p>  VWAIT \"ktvo1\", \"ktvo2\" : 0</p>"
+		  "<p>  LOG \"v2 %d\", $ERR</p><p>  FINISH</p><p>END</p></document></tad>");
+	KT_ASSERT(fit);
+	KT_ASSERT_ER(make_object("{\"name\":\"SCRIPT:多く開く\"}", (CONST char *)sx, &scr), E_OK);
+	(void)ts_gen_uuid(&v1);
+	ts_uuid_to_str(&scr, u1, sizeof(u1));
+	ts_uuid_to_str(&v1, s1, sizeof(s1));
+	n = 0;
+	(void)ap(fx, &n, sizeof(fx), "<tad version=\"1.0\" encoding=\"UTF-8\"><figure><link id=\"");
+	(void)ap(fx, &n, sizeof(fx), u1);
+	(void)ap(fx, &n, sizeof(fx), "_0.xtad\" vobjid=\"");
+	(void)ap(fx, &n, sizeof(fx), s1);
+	(void)ap(fx, &n, sizeof(fx), "\" vobjleft=\"10\" vobjtop=\"10\" vobjright=\"200\" vobjbottom=\"41\"/></figure></tad>");
+	KT_ASSERT_ER(make_object("{\"name\":\"MS多く開く\"}", (CONST char *)fx, &fig), E_OK);
+	(void)log_from(&pos, log, LOG_MAX);
+
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_PROCESS;
+	c.prog = prog;
+	c.arg = &fig;
+	c.argsz = sizeof(fig);
+	KT_ASSERT_ER(ob_cre_obj(&c, &pu), E_OK);
+	pid = knl_prc_of_uuid(&pu);
+	KT_ASSERT(pid > 0);
+
+	/* each request answered as it comes: the 70th with a process that is there */
+	while ( pid > 0 && got < MANY_VOPEN && idle < 200 ) {
+		CONST UB	*nm;
+		SZ		len = 0;
+		UB		want[16];
+		INT		k = 0;
+
+		if ( ob_rea_rec(kc, 0, 0, msg, sizeof(msg), &asz) < E_OK || asz < (SZ)sizeof(rq) ) {
+			tk_dly_tsk(20);
+			idle++;
+			continue;
+		}
+		idle = 0;
+		knl_memcpy(&rq, msg, sizeof(rq));
+		got++;
+		(void)ap(want, &k, sizeof(want), "ktvo");
+		(void)apn(want, &k, sizeof(want), got);
+		nm = dt_tail_get(msg + sizeof(rq), ( (SZ)rq.tailsz <= asz - (SZ)sizeof(rq) ) ? rq.tailsz : (UINT)( asz - (SZ)sizeof(rq) ),
+				 DT_TAIL_NAME, &len);
+		if ( rq.req == DT_RQ_TOOL && nm != NULL && len == k ) {
+			INT	j;
+
+			for ( j = 0; j < k && nm[j] == want[j]; j++ ) ;
+			if ( j == k ) named++;
+		}
+		knl_memset(&an, 0, sizeof(an));
+		an.seq = rq.seq;
+		an.er = E_OK;
+		if ( got == MANY_VOPEN ) an.proc = pu;
+		kr = ob_opn_obj(&rq.reply, OB_OP_WRITE);
+		if ( kr > 0 ) {
+			(void)ob_wri_rec(kr, 0, 0, &an, sizeof(an), &asz);
+			ob_cls_obj(kr);
+		}
+	}
+	KT_ASSERT_EQ(got, MANY_VOPEN);
+	KT_ASSERT_EQ(named, MANY_VOPEN);		/* each by its whole name, in order */
+	if ( pid > 0 ) {
+		psts.exitcd = -1;
+		KT_ASSERT_ER(ts_wai_prc(pid, &psts, 20000), E_OK);
+	}
+	n = log_from(&pos, log, LOG_MAX);
+	KT_ASSERT(has(log, n, "[MS-LOG] vo 0"));
+	KT_ASSERT(has(log, n, "[MS-LOG] vw 1"));		/* the 70th kept: still open */
+	KT_ASSERT(has(log, n, "[MS-LOG] vn 1"));		/* the 70th name read */
+	KT_ASSERT(has(log, n, "[MS-LOG] v2 0"));		/* the first two: nothing started for them */
+	ob_cls_obj(kc);
+	(void)ob_del_obj(&ch);
+	(void)ob_del_obj(&fig);
+	(void)ob_del_obj(&scr);
+	Kfree(sx);
+	Kfree(log);
+}
+
+#define MANY_LINK	300		/* virtual objects in one object a path goes through: more than the 256 of before */
+#define MANY_REC	20		/* records before the picture: more than the 16 of before */
+
+/* An object of MANY_REC records that are not pictures and then a 5 by 2 PNG, green */
+LOCAL ER make_late_picture( CONST char *json, TS_UUID *u )
+{
+	T_OBCRE	c;
+	UW	px[10];
+	UB	*png = NULL, junk[16];
+	SZ	len = 0, asz = 0;
+	INT	recno = -1, i;
+	ID	key;
+	ER	er;
+
+	for ( i = 0; i < 10; i++ ) px[i] = 0x0000FF00;
+	for ( i = 0; i < 16; i++ ) junk[i] = (UB)( 'a' + i );
+	er = img_png_encode(px, 5, 2, &png, &len);
+	if ( er < E_OK ) return er;
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.json = (CONST UB *)json;
+	c.jsonsz = s_len(json);
+	er = ob_cre_obj(&c, u);
+	if ( er >= E_OK ) {
+		key = ob_opn_obj(u, OB_OP_R | OB_OP_W);
+		er = ( key > 0 ) ? E_OK : (ER)key;
+		for ( i = 0; i < MANY_REC && er >= E_OK; i++ ) {
+			er = ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno);
+			if ( er >= E_OK ) er = ob_wri_rec(key, recno, 0, junk, sizeof(junk), &asz);
+		}
+		if ( er >= E_OK ) er = ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno);
+		if ( er >= E_OK ) er = ob_wri_rec(key, recno, 0, png, len, &asz);
+		if ( key > 0 ) ob_cls_obj(key);
+	}
+	Kfree(png);
+	return er;
+}
+
+/*
+ * Paths through an object of 300 virtual objects: 299 of 下 and then
+ * 画像多, whose picture is its 21st record. "箱/画像多" and "箱/下:280"
+ * name the 300th and the 281st, filelist lists all 300, and newimgseg
+ * finds the picture after 20 records. Before, the links past the 256th
+ * were not read (the path not found) and the records past the 16th not
+ * looked at (no picture).
+ */
+LOCAL void test_many_links( void )
+{
+	TS_UUID	prog, scr, fig, pu, box, low, late, vs, vb;
+	T_OBCRE	c;
+	T_OBREF	r;
+	T_PSTS	psts;
+	UB	*bx, *log, fx[1024];
+	char	us[40], vss[40], ub[40], vbb[40], ul[40], ula[40];
+	INT	n = 0, i;
+	ID	pid;
+	BOOL	fit = TRUE;
+	CONST INT cap = 32 * 1024;
+	UD	pos = 0;
+	static CONST char sxml[] =
+		"<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>VERSION 3</p>"
+		"<p>VARIABLE NM:C[700]</p><p>SEGMENT P, Q</p><p>PROLOGUE</p>"
+		"<p>  SETSEG P=newimgseg(\"箱/画像多\", 0, 0)</p>"
+		"<p>  LOG \"pl %d %d\", P.W, P.H</p>"
+		"<p>  SETSEG Q=newimgseg(\"箱/下:280\", 0, 0)</p>"
+		"<p>  LOG \"pn %d %d\", Q.W, Q.H</p>"
+		"<p>  LOG \"pf %d\", filelist(\"箱\", NM)</p>"
+		"<p>  FINISH</p><p>END</p></document></tad>";
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_PROG_MICROSCRIPT, &prog), E_OK);
+	if ( ob_ref_obj(&prog, &r) < E_OK ) KT_SKIP("no microscript program");
+	bx = (UB *)Kmalloc(cap);
+	log = (UB *)Kmalloc(LOG_MAX);
+	if ( bx == NULL || log == NULL ) {
+		if ( bx != NULL ) Kfree(bx);
+		if ( log != NULL ) Kfree(log);
+		KT_SKIP("no memory");
+	}
+	KT_ASSERT_ER(make_picture("{\"name\":\"下\"}", &low), E_OK);
+	KT_ASSERT_ER(make_late_picture("{\"name\":\"画像多\"}", &late), E_OK);
+	ts_uuid_to_str(&low, ul, sizeof(ul));
+	ts_uuid_to_str(&late, ula, sizeof(ula));
+	fit &= ap(bx, &n, cap, "<tad version=\"1.0\" encoding=\"UTF-8\"><figure>");
+	for ( i = 1; i <= MANY_LINK; i++ ) {
+		fit &= ap(bx, &n, cap, "<link id=\"");
+		fit &= ap(bx, &n, cap, ( i < MANY_LINK ) ? ul : ula);
+		fit &= ap(bx, &n, cap, "_0.xtad\"/>");
+	}
+	fit &= ap(bx, &n, cap, "</figure></tad>");
+	KT_ASSERT(fit);
+	KT_ASSERT_ER(make_object("{\"name\":\"箱\"}", (CONST char *)bx, &box), E_OK);
+	KT_ASSERT_ER(make_object("{\"name\":\"SCRIPT:経路\"}", sxml, &scr), E_OK);
+	(void)ts_gen_uuid(&vs);
+	(void)ts_gen_uuid(&vb);
+	ts_uuid_to_str(&scr, us, sizeof(us));
+	ts_uuid_to_str(&vs, vss, sizeof(vss));
+	ts_uuid_to_str(&box, ub, sizeof(ub));
+	ts_uuid_to_str(&vb, vbb, sizeof(vbb));
+	n = 0;
+	(void)ap(fx, &n, sizeof(fx), "<tad version=\"1.0\" encoding=\"UTF-8\"><figure><link id=\"");
+	(void)ap(fx, &n, sizeof(fx), us);
+	(void)ap(fx, &n, sizeof(fx), "_0.xtad\" vobjid=\"");
+	(void)ap(fx, &n, sizeof(fx), vss);
+	(void)ap(fx, &n, sizeof(fx), "\" vobjleft=\"400\" vobjtop=\"50\" vobjright=\"600\" vobjbottom=\"81\"/><link id=\"");
+	(void)ap(fx, &n, sizeof(fx), ub);
+	(void)ap(fx, &n, sizeof(fx), "_0.xtad\" vobjid=\"");
+	(void)ap(fx, &n, sizeof(fx), vbb);
+	(void)ap(fx, &n, sizeof(fx), "\" vobjleft=\"400\" vobjtop=\"150\" vobjright=\"520\" vobjbottom=\"181\"/></figure></tad>");
+	KT_ASSERT_ER(make_object("{\"name\":\"MS経路\"}", (CONST char *)fx, &fig), E_OK);
+	(void)log_from(&pos, log, LOG_MAX);
+
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_PROCESS;
+	c.prog = prog;
+	c.arg = &fig;
+	c.argsz = sizeof(fig);
+	KT_ASSERT_ER(ob_cre_obj(&c, &pu), E_OK);
+	pid = knl_prc_of_uuid(&pu);
+	KT_ASSERT(pid > 0);
+	if ( pid > 0 ) {
+		psts.exitcd = -1;
+		KT_ASSERT_ER(ts_wai_prc(pid, &psts, 60000), E_OK);
+		KT_ASSERT_EQ(psts.exitcd, 0);
+	}
+	n = log_from(&pos, log, LOG_MAX);
+	KT_ASSERT(has(log, n, "[MS-LOG] pl 5 2"));		/* the 300th link, its picture after 20 records */
+	KT_ASSERT(has(log, n, "[MS-LOG] pn 4 3"));		/* the 281st of one name */
+	KT_ASSERT(has(log, n, "[MS-LOG] pf 300"));		/* every link listed */
+	if ( !has(log, n, "[MS-LOG] pf 300") || !has(log, n, "[MS-LOG] pl 5 2") ) {
+		log[( n < LOG_MAX ) ? n : LOG_MAX - 1] = 0;
+		tm_putstring(log);
+	}
+	(void)ob_del_obj(&fig);
+	(void)ob_del_obj(&scr);
+	(void)ob_del_obj(&box);
+	(void)ob_del_obj(&late);
+	(void)ob_del_obj(&low);
+	Kfree(bx);
+	Kfree(log);
+	wm_update();
+}
+
+/* ---------------------------------------------------------------- the session's shared names */
+
+LOCAL CONST char ses_set_xml[] =
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document>"
+	"<p>VERSION 3</p><p>VARIABLE g:I</p><p>PROLOGUE</p>"
+	"<p>  SET g=setgnm(\"ktsess\", 4242)</p>"
+	"<p>  SET $GV[7]=99</p>"
+	"<p>  LOG \"ss %d %d\", getgnm(\"ktsess\"), $GV[7]</p>"
+	"<p>  FINISH</p><p>END</p></document></tad>";
+
+LOCAL CONST char ses_other_xml[] =
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document>"
+	"<p>VERSION 3</p><p>VARIABLE g:I</p><p>PROLOGUE</p>"
+	"<p>  LOG \"so %d %d\", getgnm(\"ktsess\") == getgnm(\"ktsess_none\"), $GV[7]</p>"
+	"<p>  SET g=setgnm(\"ktsess\", 777)</p>"
+	"<p>  SET $GV[7]=5</p>"
+	"<p>  LOG \"sb %d %d\", getgnm(\"ktsess\"), $GV[7]</p>"
+	"<p>  FINISH</p><p>END</p></document></tad>";
+
+LOCAL CONST char ses_get_xml[] =
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document>"
+	"<p>VERSION 3</p><p>PROLOGUE</p>"
+	"<p>  LOG \"sg %d %d\", getgnm(\"ktsess\"), $GV[7]</p>"
+	"<p>  FINISH</p><p>END</p></document></tad>";
+
+LOCAL CONST char ses_del_xml[] =
+	"<tad version=\"1.0\" encoding=\"UTF-8\"><document>"
+	"<p>VERSION 3</p><p>VARIABLE g:I</p><p>PROLOGUE</p>"
+	"<p>  SET g=delgnm(\"ktsess\")</p>"
+	"<p>  SET $GV[7]=0</p>"
+	"<p>  FINISH</p><p>END</p></document></tad>";
+
+/*
+ * A script run once in the active session, as the desktop starts it (for
+ * the person at the machine): its figure and the script made there, and
+ * what it wrote to the console from *pos on into log; the bytes.
+ */
+LOCAL INT ses_run( CONST TS_UUID *prog, CONST char *sxml, UD *pos, UB *log )
+{
+	TS_UUID	scr, fig, pu, vs;
+	T_OBCRE	c;
+	T_PSTS	psts;
+	UB	fx[1024];
+	char	us[40], vss[40];
+	INT	n = 0;
+	ID	pid;
+
+	if ( make_object("{\"name\":\"SCRIPT:共有\"}", sxml, &scr) < E_OK ) return 0;
+	(void)ts_gen_uuid(&vs);
+	ts_uuid_to_str(&scr, us, sizeof(us));
+	ts_uuid_to_str(&vs, vss, sizeof(vss));
+	(void)ap(fx, &n, sizeof(fx), "<tad version=\"1.0\" encoding=\"UTF-8\"><figure><link id=\"");
+	(void)ap(fx, &n, sizeof(fx), us);
+	(void)ap(fx, &n, sizeof(fx), "_0.xtad\" vobjid=\"");
+	(void)ap(fx, &n, sizeof(fx), vss);
+	(void)ap(fx, &n, sizeof(fx), "\" vobjleft=\"400\" vobjtop=\"50\" vobjright=\"600\" vobjbottom=\"81\"/></figure></tad>");
+	if ( make_object("{\"name\":\"MS共有\"}", (CONST char *)fx, &fig) < E_OK ) {
+		(void)ob_del_obj(&scr);
+		return 0;
+	}
+	(void)log_from(pos, log, LOG_MAX);
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_PROCESS;
+	c.prog = *prog;
+	c.arg = &fig;
+	c.argsz = sizeof(fig);
+	if ( ob_cre_obj(&c, &pu) >= E_OK && ( pid = knl_prc_of_uuid(&pu) ) > 0 ) {
+		psts.exitcd = -1;
+		KT_ASSERT_ER(ts_wai_prc(pid, &psts, 30000), E_OK);
+		KT_ASSERT_EQ(psts.exitcd, 0);
+	} else {
+		KT_ASSERT(FALSE);
+	}
+	n = log_from(pos, log, LOG_MAX);
+	(void)ob_del_obj(&fig);
+	(void)ob_del_obj(&scr);
+	return n;
+}
+
+/* The owner and the mode of an object */
+LOCAL BOOL owned( CONST TS_UUID *u, CONST TS_UUID *owner, UINT mode )
+{
+	UB	pb[OB_PRT_SIZE(8, 0)];
+	T_OBPRT	*p = (T_OBPRT *)pb;
+
+	return (BOOL)( ob_get_prt(u, p, sizeof(pb), NULL) >= E_OK
+		       && p->owner.d.hi == owner->d.hi && p->owner.d.lo == owner->d.lo
+		       && ( p->mode & 0777 ) == mode );
+}
+
+/*
+ * $GV and the global names are the session's (design 8.7.8): a memory
+ * object made with the session, its owner's alone (rw-------), found by
+ * SYSROLE_MS_SHARED and linked from the session's record 0. Two scripts
+ * one after the other in the test person's session share them; another
+ * person's script sees none of them and what it sets stays its own;
+ * that person's goes at the logout, and the test person's is the same
+ * one after.
+ */
+LOCAL void test_session_names( void )
+{
+	TS_UUID		prog, ma, mb, again, x;
+	T_OBREF		r;
+	T_OBCRD		*crd;
+	CONST T_OBCRD	*ca, *cb;
+	UB		*log;
+	UD		pos = 0;
+	INT		n;
+	ID		sa, sb;
+
+	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_PROG_MICROSCRIPT, &prog), E_OK);
+	if ( ob_ref_obj(&prog, &r) < E_OK ) KT_SKIP("no microscript program");
+	log = (UB *)Kmalloc(LOG_MAX);
+	crd = (T_OBCRD *)Kmalloc(sizeof(T_OBCRD));
+	if ( log == NULL || crd == NULL ) {
+		if ( log != NULL ) Kfree(log);
+		if ( crd != NULL ) Kfree(crd);
+		KT_SKIP("no memory");
+	}
+
+	/* the test person's: made with the session, the owner's alone */
+	KT_ASSERT_ER(kt_session(NULL), E_OK);
+	sa = knl_ses_front();
+	ca = knl_ses_crd(sa);
+	KT_ASSERT_ER(ob_fnd_sys(SYSROLE_MS_SHARED, NULL, &ma), E_OK);
+	KT_ASSERT(owned(&ma, kt_person(), 0600));
+	KT_ASSERT_ER(knl_ses_shared(sa, &x), E_OK);
+	KT_ASSERT(x.d.hi == ma.d.hi && x.d.lo == ma.d.lo);
+	KT_ASSERT_ER(ob_ref_obj(&ma, &r), E_OK);
+	KT_ASSERT_EQ(r.sub, OB_S_MEMORY);
+
+	/* set by one script, seen by the next of the same person */
+	n = ses_run(&prog, ses_set_xml, &pos, log);
+	KT_ASSERT(has(log, n, "[MS-LOG] ss 4242 99"));
+	n = ses_run(&prog, ses_get_xml, &pos, log);
+	KT_ASSERT(has(log, n, "[MS-LOG] sg 4242 99"));
+
+	/* another person: one of their own, closed to the test person and the other way round */
+	knl_memset(crd, 0, sizeof(*crd));
+	KT_ASSERT_ER(ts_gen_uuid(&crd->user), E_OK);
+	crd->ngrp = 1;
+	crd->grp[0] = ob_group_users;
+	KT_ASSERT_ER(kt_session(crd), E_OK);
+	sb = knl_ses_front();
+	KT_ASSERT(sb != sa);
+	cb = knl_ses_crd(sb);
+	KT_ASSERT_ER(ob_fnd_sys(SYSROLE_MS_SHARED, NULL, &mb), E_OK);
+	KT_ASSERT(!( mb.d.hi == ma.d.hi && mb.d.lo == ma.d.lo ));
+	KT_ASSERT(owned(&mb, &crd->user, 0600));
+	if ( ca != NULL && cb != NULL ) {
+		KT_ASSERT_EQ(knl_ob_permit_on(&mb, ca) & ( OB_OP_READ | OB_OP_WRITE ), 0);
+		KT_ASSERT_EQ(knl_ob_permit_on(&ma, cb) & ( OB_OP_READ | OB_OP_WRITE ), 0);
+	}
+	n = ses_run(&prog, ses_other_xml, &pos, log);
+	KT_ASSERT(has(log, n, "[MS-LOG] so 1 0"));		/* none of the test person's */
+	KT_ASSERT(has(log, n, "[MS-LOG] sb 777 5"));
+	if ( !has(log, n, "[MS-LOG] sb 777 5") ) {
+		log[( n < LOG_MAX ) ? n : LOG_MAX - 1] = 0;
+		tm_putstring(log);
+	}
+
+	/* back: the other person logged out, theirs gone; the test person's as it was */
+	KT_ASSERT_ER(kt_session(NULL), E_OK);
+	KT_ASSERT_ER(ob_ref_obj(&mb, &r), E_NOEXS);
+	KT_ASSERT_ER(ob_fnd_sys(SYSROLE_MS_SHARED, NULL, &again), E_OK);
+	KT_ASSERT(again.d.hi == ma.d.hi && again.d.lo == ma.d.lo);
+	n = ses_run(&prog, ses_get_xml, &pos, log);
+	KT_ASSERT(has(log, n, "[MS-LOG] sg 4242 99"));
+	(void)ses_run(&prog, ses_del_xml, &pos, log);
+
+	Kfree(crd);
+	Kfree(log);
+	wm_update();
+}
+
 EXPORT void ktest_ms( void )
 {
+	KT_RUN(test_session_names);
+	KT_RUN(test_many);
+	KT_RUN(test_vopen_many);
+	KT_RUN(test_many_links);
 	KT_RUN(test_img);
 	KT_RUN(test_run);
 	KT_RUN(test_timer);

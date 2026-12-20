@@ -34,6 +34,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+#include <ts/dlog.h>
 #include "usbdev.h"
 
 #define HUB_REQ_OUT		(USB_RT_CLASS | USB_RT_OTHER)		/* 0x23 */
@@ -114,7 +115,7 @@ EXPORT ER knl_hub_attach( USBDEV *hub )
 	hub->hub_ports = d[2];
 	if ( hub->hub_ports > 31 ) {
 		/* the change map is read as 32 bits (bit 0 the hub itself): a hub of more ports is said */
-		USB_LOG("usb: hub of %d ports: those past 31 are not looked at\n", hub->hub_ports);
+		DLOG(USB, (UB *)"usb: hub of %d ports: those past 31 are not looked at\n", hub->hub_ports);
 		hub->hub_ports = 31;
 	}
 	pwr_delay = d[5] * 2;
@@ -127,7 +128,7 @@ EXPORT ER knl_hub_attach( USBDEV *hub )
 	}
 	er = hub->hc->ops->hub_config(hub->hc, hub);
 	if ( er < E_OK ) {
-		USB_LOG("usb: hub: the controller was not told (%d)\n", (INT)er);
+		DLOG(USB, (UB *)"usb: hub: the controller was not told (%d)\n", (INT)er);
 	}
 	for ( i = 1; i <= hub->hub_ports; i++ ) {
 		knl_usb_control(hub, HUB_REQ_OUT, USB_REQ_SET_FEATURE,
@@ -135,13 +136,13 @@ EXPORT ER knl_hub_attach( USBDEV *hub )
 	}
 	knl_usb_wait(( pwr_delay < 100 ) ? 100 : pwr_delay);
 	hub_stream(hub);
-	USB_LOG("usb: hub: %s%d ports%s\n", ss ? "SuperSpeed, " : "",
+	DLOG(USB, (UB *)"usb: hub: %s%d ports%s\n", ss ? "SuperSpeed, " : "",
 		hub->hub_ports, ( hub->hub_pipe != NULL ) ? "" : ", polled");
 	{
 		USBDEV	*half = knl_usb_hub_other_half(hub);
 
 		if ( half != NULL ) {
-			USB_LOG("usb: hub: the %s side of one USB 3 hub with %s (root port %d, route %05x)\n",
+			DLOG(USB, (UB *)"usb: hub: the %s side of one USB 3 hub with %s (root port %d, route %05x)\n",
 				ss ? "SuperSpeed" : "USB 2", (char *)half->product,
 				half->root_port, (UINT)half->route);
 		}
@@ -236,7 +237,7 @@ EXPORT ER knl_hub_port_warm_reset( USBDEV *hub, INT port )
 		}
 	}
 	knl_hub_clear_changes(hub, port, st & ( HUB_PC_BH_RESET | HUB_PC_RESET ));
-	USB_LOG("usb: %d-%d route %05x hub port %d warm reset: wPortStatus %04x\n", hub->hc->index,
+	DLOG(USB, (UB *)"usb: %d-%d route %05x hub port %d warm reset: wPortStatus %04x\n", hub->hc->index,
 		hub->root_port, hub->route, port, st & 0xffff);
 	return ( (st & HUB_PS_CONNECTION) != 0 ) ? E_OK : E_NOEXS;
 }

@@ -58,6 +58,8 @@ EXPORT UD		knl_pl011_pa[KNL_MAX_PL011];	/* reg of /pl011@* */
 EXPORT UW		knl_pl011_int[KNL_MAX_PL011];	/* its interrupt, 0 when none */
 EXPORT INT		knl_pl011_n = 0;
 EXPORT T_DTBFB		knl_dtb_fb;
+EXPORT T_DTBFB		knl_dtb_fb_more[KNL_DTBFB_MORE];
+EXPORT INT		knl_dtb_fb_more_n = 0;
 EXPORT UB		knl_dtb_compat[KNL_COMPAT_LEN];
 EXPORT INT		knl_dtb_compat_len = 0;
 EXPORT UB		knl_dtb_model[KNL_MODEL_LEN];
@@ -219,6 +221,7 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 	INT		fb_depth = 0;
 
 	knl_memset(&knl_dtb_fb, 0, sizeof(knl_dtb_fb));
+	knl_dtb_fb_more_n = 0;
 	knl_mem_range_n = 0;
 	knl_pl011_n = 0;
 	knl_bootargs[0] = '\0';
@@ -295,12 +298,16 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 			break;
 
 		case FDT_END_NODE:
-			if ( depth == fb_depth && fb_compat && fb_on && knl_dtb_fb.size == 0
+			if ( depth == fb_depth && fb_compat && fb_on
 			  && fb.pa != 0 && fb.width != 0 && fb.height != 0 && fb.stride != 0 ) {
 				if ( fb.size < (UD)fb.stride * fb.height ) {
 					fb.size = (UD)fb.stride * fb.height;
 				}
-				knl_dtb_fb = fb;
+				if ( knl_dtb_fb.size == 0 ) {
+					knl_dtb_fb = fb;
+				} else if ( knl_dtb_fb_more_n < KNL_DTBFB_MORE ) {
+					knl_dtb_fb_more[knl_dtb_fb_more_n++] = fb;
+				}
 			}
 			fb_depth = 0;
 			if ( depth == 2 ) {

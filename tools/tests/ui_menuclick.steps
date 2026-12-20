@@ -1,5 +1,5 @@
 # The press that opens a menu or a pop-up's list, and its release (design 10.6, メニューと一覧を
-# 開いた押下の離し), for tools/ui_run.py and tools/x64/ui_run64.py. The window TADjsについて is in
+# 開いた押下の離し), for tools/ui_run.py and tools/x64/ui_run64.py. The window 操作説明 is in
 # front at the start, its work area under 600,420; its menu opens with 閉じる under the pointer.
 # - the second button pressed and let go 50 ms later, and 800 ms later without moving: the menu
 #   stays open both times (shots mc_quick, mc_slow), and Esc puts it away;
@@ -43,7 +43,7 @@ expectsince wmobj: menu: button 0 pressed while the menu's is held: not taken
 wait 1000
 key 29
 wait 800
-front mc TADjsについて
+front mc 操作説明
 open 01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42
 expect sysenv: ready
 wait 800

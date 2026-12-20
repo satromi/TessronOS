@@ -9,7 +9,7 @@
 
 /*
  *	gpu.h
- *	The GPU layer (docs/tessronos/13-gpu.md).
+ *	The GPU layer (docs/design/13-gpu.md).
  *
  *	One GPU at a time is driven by a backend (the V3D of the Raspberry
  *	Pi 5, later virtio-gpu on the emulated machine) under a common layer

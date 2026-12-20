@@ -42,6 +42,8 @@
 #include <ts/json.h>
 #include <ts/tray.h>
 #include "../dtask.h"
+#define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
+#include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- state */
 
@@ -123,10 +125,10 @@ static D	g_cclip_time;			/* when it went in the tray */
 /* When the set in hand went in the tray; 0 when the tray is empty */
 static D hand_time( void )
 {
-	T_TRSTS	*s = malloc(sizeof(T_TRSTS));
+	T_TRSTSV *s = tray_stsv();
 	D	t = 0;
 
-	if ( s != NULL && tr_get_sts(s) >= E_OK && s->hand > 0 && s->hand <= TR_LEVELS ) t = s->set[s->hand].time;
+	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) t = s->set[s->hand].time;
 	free(s);
 	return t;
 }
@@ -138,7 +140,7 @@ void note( CONST char *s )
 	char	line[300];
 
 	snprintf(line, sizeof(line), "calc: %s\n", s);
-	tm_putstring((CONST UB *)line);
+	DLOG(APP, (CONST UB *)line);
 }
 
 
@@ -319,6 +321,21 @@ static void take_cell( INT col, INT row, BOOL extend )
 	g_dirty = TRUE;
 }
 
+void take_range( INT col, INT row, INT acol, INT arow )
+{
+	take_cell(acol, arow, FALSE);
+	take_cell(col, row, TRUE);
+}
+
+void take_chart( INT i )
+{
+	if ( i < 0 || i >= g_s.nch ) return;
+	g_chart = i;
+	g_cells_on = FALSE;
+	g_link_on = FALSE;
+	g_dirty = TRUE;
+}
+
 /* ---------------------------------------------------------------- the cells' look */
 
 static void style_range( CONST CXSTYLE *st )
@@ -338,7 +355,7 @@ static void style_range( CONST CXSTYLE *st )
 		}
 	}
 done:
-	g_changed = TRUE;
+	changed(&r);
 	g_dirty = TRUE;
 }
 
@@ -372,7 +389,7 @@ static void toggle( UINT bit )
 		}
 	}
 done:
-	g_changed = TRUE;
+	changed(&r);
 	g_dirty = TRUE;
 }
 
@@ -389,7 +406,7 @@ static void frames( INT how )
 
 	range_of(&r);
 	cx_frame_range(&g_s, &r, how, &g_side);
-	g_changed = TRUE;
+	changed(&r);
 	g_dirty = TRUE;
 }
 
@@ -402,6 +419,7 @@ static void set_colour( char *dst, UINT rgb )
 
 static void insert_or_delete( BOOL cols, INT d )
 {
+	eng_wait();		/* the engine not the work's */
 	INT	at = cols ? g_col : g_row;
 
 	ed_cancel();
@@ -414,7 +432,7 @@ static void insert_or_delete( BOOL cols, INT d )
 	}
 	(void)ce_move(cols, at, d);
 	shown_all();
-	g_changed = TRUE;
+	changed_all();
 	note(cols ? ( d > 0 ? "column inserted" : "column deleted" ) : ( d > 0 ? "row inserted" : "row deleted" ));
 }
 
@@ -493,6 +511,7 @@ static void fill_out( CONST CXRANGE *src, CONST CXRANGE *dst )
 
 static void merge( void )
 {
+	eng_wait();		/* the engine not the work's */
 	CXRANGE	r;
 	INT	col, row;
 
@@ -535,7 +554,7 @@ static void merge( void )
 	shown_all();
 	g_col = g_acol = r.c0;
 	g_row = g_arow = r.r0;
-	g_changed = TRUE;
+	changed(&r);
 	note("merged");
 }
 
@@ -544,8 +563,12 @@ static void unmerge( void )
 	INT	m = cx_merge_of(&g_s, g_col, g_row);
 
 	if ( m < 0 ) return;
-	cx_merge_del(&g_s, m);
-	g_changed = TRUE;
+	{
+		CXRANGE	r = g_s.m[m];
+
+		cx_merge_del(&g_s, m);
+		changed(&r);
+	}
 	g_dirty = TRUE;
 	note("unmerged");
 }
@@ -555,6 +578,7 @@ static void unmerge( void )
 /* Find and replace, worked while the panel is up */
 static INT find_from( CONST UB *pat, BOOL re, INT c0, INT r0, INT lc, INT lr, BOOL limit )
 {
+	eng_wait();		/* the engine not the work's */
 	INT	col, row;
 
 	for ( row = r0; row <= g_s.maxrow; row++ ) {
@@ -588,6 +612,7 @@ static INT find_from( CONST UB *pat, BOOL re, INT c0, INT r0, INT lc, INT lr, BO
 
 static BOOL find_next( CONST UB *pat, BOOL re )
 {
+	eng_wait();		/* the engine not the work's */
 	INT	c0 = g_col + 1, r0 = g_row;
 
 	if ( pat[0] == 0 ) return FALSE;
@@ -602,6 +627,7 @@ static BOOL find_next( CONST UB *pat, BOOL re )
 
 static void replace_cell( INT col, INT row, CONST UB *pat, CONST UB *rep, BOOL re )
 {
+	eng_wait();		/* the engine not the work's */
 	CXCELL	*c = cx_get(&g_s, col, row);
 	UB	*out;
 
@@ -629,6 +655,7 @@ static void replace_cell( INT col, INT row, CONST UB *pat, CONST UB *rep, BOOL r
 
 static void find_dialog( void )
 {
+	eng_wait();		/* the engine not the work's */
 	UI	q;
 	T_OBNTM	m;
 	INT	num, ev;
@@ -674,6 +701,7 @@ static void find_dialog( void )
 				snprintf(s, sizeof(s), "replaced %d", n);
 				note(s);
 			}
+			content_sync();
 			if ( g_dirty ) paint();
 			break;
 		case UI_EV_CLOSE:
@@ -749,7 +777,7 @@ static void page_dialog( void )
 		cx_free(g_s.margin);
 		g_s.paper = (UB *)strdup(el);
 		g_s.margin = (UB *)strdup(ml);
-		g_changed = TRUE;
+		changed(NULL);
 		note("paper set");
 	}
 	ui_dlg_close(&q);
@@ -768,15 +796,7 @@ static void close_asked( void )
 	ed_cancel();
 	a = ui_ask(&g_ui, PN_CLOSE, NULL, 0);
 	if ( a == CP_CLOSE_SAVE ) {
-		ER	er = save();
-
-		if ( er >= E_OK ) {
-			note("saved");
-			g_closing = TRUE;
-		} else {
-			/* the window stays, and what was changed with it */
-			warn("保存できませんでした", ( er == E_NOMEM ) ? "メモリが足りません" : "実身に書き込めませんでした");
-		}
+		save_start(TRUE);		/* closed once saved; kept, with what was changed, when not */
 	} else if ( a == CP_CLOSE_DROP ) {
 		note("not saved");
 		g_closing = TRUE;
@@ -796,17 +816,8 @@ void command( CONST char *code, INT index, D value )
 	memset(&st, 0, sizeof(st));
 	if ( strcmp(code, "close") == 0 ) close_asked();
 	else if ( strcmp(code, "save") == 0 ) {
-		ER	er;
-
 		ed_commit();
-		if ( ( er = save() ) >= E_OK ) {
-			note("saved");
-			say("保存しました");
-		} else {
-			snprintf(s, sizeof(s), "not saved %d", (int)er);
-			note(s);
-			warn("保存できませんでした", ( er == E_NOMEM ) ? "メモリが足りません" : "実身に書き込めませんでした");
-		}
+		save_start(FALSE);
 	} else if ( strcmp(code, "panel") == 0 ) {
 		if ( panel_on() ) {
 			ed_commit();
@@ -856,7 +867,7 @@ void command( CONST char *code, INT index, D value )
 				if ( code[1] == 'u' ) {
 					cx_chart_del(&g_s, g_chart);
 					g_chart = -1;
-					g_changed = TRUE;
+					changed(NULL);
 				}
 			}
 		} else {
@@ -873,7 +884,7 @@ void command( CONST char *code, INT index, D value )
 			if ( cx_chart_add(&g_s, &g_cclip) ) {
 				g_chart = g_s.nch - 1;
 				g_cells_on = FALSE;
-				g_changed = TRUE;
+				changed(NULL);
 				if ( code[0] == 'm' ) (void)tr_del_dat(TR_HAND);
 				note("chart pasted");
 				say("グラフを貼り付けました");
@@ -887,7 +898,7 @@ void command( CONST char *code, INT index, D value )
 		if ( g_chart >= 0 ) {
 			cx_chart_del(&g_s, g_chart);
 			g_chart = -1;
-			g_changed = TRUE;
+			changed(NULL);
 			note("chart deleted");
 		} else if ( cx_get(&g_s, g_col, g_row) != NULL ) {
 			cell_clear(g_col, g_row);
@@ -935,7 +946,7 @@ void command( CONST char *code, INT index, D value )
 				(void)cx_style_put(c, &cs);
 			}
 		}
-		g_changed = TRUE;
+		changed(&r);
 	} else if ( strcmp(code, "size") == 0 ) {
 		st.has = CX_S_SIZE;
 		st.size = (INT)value;
@@ -1403,6 +1414,7 @@ static void moved( CONST T_OBNTM *m )
 
 static void released( CONST T_OBNTM *m )
 {
+	eng_wait();		/* the engine not the work's */
 	INT	hold = g_hold, col, row;
 	char	s[80];
 
@@ -1416,7 +1428,7 @@ static void released( CONST T_OBNTM *m )
 
 			if ( w < 20 ) w = 20;
 			cx_set_width(&g_s, g_hat, w);
-			g_changed = TRUE;
+			changed(NULL);
 			snprintf(s, sizeof(s), "column %d width %d", g_hat, w);
 			note(s);
 		}
@@ -1427,7 +1439,7 @@ static void released( CONST T_OBNTM *m )
 
 			if ( h < 12 ) h = 12;
 			cx_set_height(&g_s, g_hat, h);
-			g_changed = TRUE;
+			changed(NULL);
 			snprintf(s, sizeof(s), "row %d height %d", g_hat, h);
 			note(s);
 		}
@@ -1444,7 +1456,7 @@ static void released( CONST T_OBNTM *m )
 		break;
 	case HOLD_CHART:
 	case HOLD_CSIZE:
-		if ( g_hmoved ) g_changed = TRUE;
+		if ( g_hmoved ) changed(NULL);
 		break;
 	case HOLD_LINK:
 		if ( !g_hmoved && g_htwice ) {
@@ -1470,6 +1482,7 @@ static void released( CONST T_OBNTM *m )
 						(void)ce_blank(col, row);
 						shown_all();
 					}
+					changed_cell(col, row);
 					free(el);
 					take_cell(col, row, FALSE);
 					g_link_on = TRUE;
@@ -1520,7 +1533,7 @@ static void released( CONST T_OBNTM *m )
 						free(tmp);
 					}
 				}
-				g_changed = TRUE;
+				changed_cell(g_col, g_row);
 				snprintf(s, sizeof(s), "link resized %dx%d", w, h);
 				note(s);
 			}
@@ -1600,6 +1613,7 @@ static void links_channel( void )
 
 void event( CONST T_OBNTM *m )
 {
+	if ( print_event(m) ) return;		/* 印刷 answered */
 	if ( panel_is(&m->uuid) ) {
 		/* a key with the panel in front is its box's, or the sheet's when the panel leaves it */
 		if ( !panel_event(m) && m->event == OB_E_KEY ) key(m);
@@ -1657,6 +1671,186 @@ void event( CONST T_OBNTM *m )
 	}
 }
 
+/* ---------------------------------------------------------------- opening */
+
+/*
+ * The sheet is read by a work of its own (lib/libtv/tv_work.c), for a
+ * large one takes long: the window is open meanwhile, showing the grid
+ * empty, and it is drawn again, scrolled, carried and its menu brought
+ * up while the work goes on; its panel (PN_WORK) says how far it has
+ * come. Only the work touches the engine and the sheet it reads until
+ * it ends; the program's g_s stays empty, and what would change it
+ * (the menu's items, the keys, the 操作パネル) is not to be worked.
+ * 中止 -- the panel's push button, Esc, or the window closed -- stops
+ * the work and closes the window: nothing is opened, and the object is
+ * as it was, for reading never writes it.
+ */
+static TV_WORK	g_open;
+static CXSHEET	g_opening;		/* the work's until it ends */
+static BOOL	g_loading;
+static BOOL	g_close_asked;		/* closing asked while it was opening */
+static INT	g_exit;
+static UD	g_stop_at;		/* when 中止 was seen asked, 0 not */
+
+BOOL sheet_held( void )
+{
+	return (BOOL)( g_loading || g_hold != HOLD_NONE || ed_on() );
+}
+
+static ER open_work( TV_WORK *w, void *arg )
+{
+	return load_into((CXSHEET *)arg, w);
+}
+
+/* The menu while the sheet is being read: 閉じる alone, for the sheet is not there yet */
+static void loading_menu( CONST T_OBNTM *m )
+{
+	static CONST char *CONST codes[] = {
+		"save", "panel", "fullscreen", "refresh", "bgcolour", "hidden", "tray",
+		"copy", "paste", "cut", "moveback", "clear", "row.insert", "col.insert", "row.delete",
+		"col.delete", "fill.down", "fill.right", "find", "merge", "unmerge", "font.gothic",
+		"font.mincho", "font.meiryo", "style.normal", "style.bold", "style.italic",
+		"style.underline", "style.strike", "style.mesh", "style.inverse", "style.super",
+		"style.sub", "size", "colour", "ground", "frame.all", "frame.outline", "frame.top",
+		"frame.bottom", "frame.left", "frame.right", "frame.none", "line.solid", "line.dashed",
+		"line.dotted", "line.double", "linewidth", "linecolour", "align.left", "align.center",
+		"align.right", "valign.top", "valign.middle", "valign.bottom", "chart.bar", "chart.sbar",
+		"chart.line", "chart.sline", "paperframe", "pagesetup", "print", "vobj", "real",
+		"disk", "win", "acc", "exec"
+	};
+	TS_UUID	def;
+	T_MNSEL	sel;
+	ID	mid;
+	INT	i;
+	BOOL	chosen;
+
+	if ( ui_uuid(SYSDEF_MENU_CALC, &def) < E_OK || mn_cre_men(&def, &mid) < E_OK ) return;
+	for ( i = 0; i < (INT)( sizeof(codes) / sizeof(codes[0]) ); i++ ) (void)mn_chg_atr(mid, NULL, codes[i], MN_GREY);
+	(void)mn_chg_atr(mid, NULL, "save.new", MN_HIDE);
+	(void)mn_chg_atr(mid, NULL, "trash", MN_HIDE);
+	note("menu while opening");
+	chosen = (BOOL)( mn_pop_men(mid, g_kw, m->x, m->y, m->when, &sel) >= E_OK );
+	(void)mn_del_men(mid);
+	if ( chosen && strcmp((CONST char *)sel.code, "close") == 0 ) {
+		note("close while opening");
+		g_close_asked = TRUE;
+		tw_stop(&g_open);
+	}
+}
+
+/* What the window is told while the sheet is being read */
+static void loading_event( CONST T_OBNTM *m )
+{
+	if ( g_lport > 0 && memcmp(&m->uuid, &g_lch, sizeof(TS_UUID)) == 0 ) {
+		links_told();
+		return;
+	}
+	if ( memcmp(&m->uuid, &g_win, sizeof(TS_UUID)) != 0 ) return;
+	switch ( m->event ) {
+	case OB_E_CLOSE:
+		note("close while opening");
+		g_close_asked = TRUE;
+		tw_stop(&g_open);
+		break;
+	case OB_E_DELETE:
+		g_closing = TRUE;
+		break;
+	case OB_E_PRESS:
+		if ( m->code == 1 ) loading_menu(m);
+		break;
+	case OB_E_KEY:
+		if ( m->code == K_ESC && ( m->mods & OB_KEY_UP ) == 0 ) tw_stop(&g_open);
+		break;
+	case OB_E_WHEEL:
+		wheel(m);
+		note("scrolled while opening");
+		break;
+	case OB_E_SCROLL:
+		scrolled(m);
+		note("scrolled while opening");
+		break;
+	case OB_E_REDRAW:
+		resized();
+		note("drawn while opening");
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * While the engine's work goes on (calc_obj.c): what the window is told
+ * that neither changes the sheet nor asks the engine is done at once --
+ * drawn again, and scrolled unless the sheet is being saved -- and the
+ * rest held until the work has ended
+ */
+static BOOL passes( CONST T_OBNTM *m )
+{
+	if ( memcmp(&m->uuid, &g_win, sizeof(TS_UUID)) != 0 ) return FALSE;
+	if ( m->event == OB_E_REDRAW || m->event == OB_E_DELETE ) return TRUE;
+	return (BOOL)( !eng_saving() && ( m->event == OB_E_WHEEL || m->event == OB_E_SCROLL ) );
+}
+
+/* What was held while the engine's work went on, handed on in order */
+static void replay( void )
+{
+	T_OBNTM	m;
+
+	while ( !g_closing && eng_next(&m) ) event(&m);
+}
+
+/* The links that ask to be opened with the sheet */
+static void auto_open( void )
+{
+	INT	i;
+
+	for ( i = 0; i < g_s.n; i++ ) {
+		CONST CXCELL	*c = g_s.c[i];
+
+		if ( c->kind == CX_LINK && ct_attr_bool(c->el, c->ellen, "autoopen", FALSE) ) link_open(c->col, c->row);
+	}
+}
+
+/* The work of opening ended with er: the sheet shown, or the window closed */
+static void opened( ER er, UD began )
+{
+	char	s[200];
+
+	g_loading = FALSE;
+	if ( er >= E_OK && !g_close_asked ) {
+		load_take(&g_opening);
+		eng_async(TRUE);
+		/* the grid as far as it was scrolled while the sheet was read */
+		cx_grow(&g_s, col_at(g_sx + g_w), row_at(g_sy + g_h));
+		/* the content object made the sheet's: its first part now, the rest from the loop */
+		content_sync();
+		if ( g_panel_shown ) panel_open();
+		snprintf(s, sizeof(s), "opened in %d ms", (INT)( ui_now() - began ));
+		note(s);
+		snprintf(s, sizeof(s), "ready %s cells %d charts %d joins %d engine %s", (CONST char *)g_name,
+			 g_s.n, g_s.nch, g_s.nm, ce_name());
+		note(s);
+		say("セルを選んで文字を入力すると値、= で始めると数式になります");
+		paint();
+		bars();
+		auto_open();
+		return;
+	}
+	cx_free_all(&g_opening);
+	g_closing = TRUE;
+	if ( er == E_ABORT || ( er >= E_OK && g_close_asked ) ) {
+		snprintf(s, sizeof(s), "open stopped after %d ms, %d ms after it was asked", (INT)( ui_now() - began ),
+			 ( g_stop_at != 0 ) ? (INT)( ui_now() - g_stop_at ) : 0);
+		note(s);
+		say("表計算の実身を開くのを中止しました");
+	} else {
+		snprintf(s, sizeof(s), "the object cannot be read (%d)", (INT)er);
+		note(s);
+		say("表計算の実身を読めません");
+		g_exit = 3;
+	}
+}
+
 /* ---------------------------------------------------------------- start and end */
 
 int main( void )
@@ -1665,8 +1859,8 @@ int main( void )
 	T_OBNTM	m;
 	T_OBREF	ref;
 	SZ	asz = 0, argn;
-	char	*title, s[160], arg[32];
-	ER	er;
+	char	*title, arg[32];
+	UD	began;
 
 	memset(arg, 0, sizeof(arg));
 	argn = ts_get_arg(arg, sizeof(arg) - 1);
@@ -1685,6 +1879,7 @@ int main( void )
 	}
 	title = (char *)g_name;
 	cx_init(&g_s);
+	cx_init(&g_opening);
 	if ( ce_start() < 0 ) {
 		note("the engine cannot be started");
 		(void)wm_msg_put("基本表計算の計算部を起動できません");
@@ -1698,62 +1893,105 @@ int main( void )
 		note("no channel");
 		return 2;
 	}
-	er = load();
-	if ( er < E_OK ) {
-		snprintf(s, sizeof(s), "the object cannot be read (%d)", (INT)er);
-		note(s);
-		(void)wm_msg_put("表計算の実身を読めません");
-		ob_cls_obj(g_port);
-		(void)ob_del_obj(&g_ch);
-		return 3;
-	}
 	if ( win_open(title) < E_OK ) {
 		note("no window");
 		ob_cls_obj(g_port);
 		(void)ob_del_obj(&g_ch);
 		return 3;
 	}
-	if ( g_panel_shown ) panel_open();
-	snprintf(s, sizeof(s), "ready %s cells %d charts %d joins %d engine %s", title, g_s.n, g_s.nch, g_s.nm, ce_name());
-	note(s);
-	say("セルを選んで文字を入力すると値、= で始めると数式になります");
+	/* the content object said in the window, empty until the sheet is read */
+	content_start(g_kw);
+	/* the window first, the grid empty in it; the sheet read by the work of opening */
 	paint();
 	bars();
-
-	/* the links that ask to be opened with the sheet */
-	{
-		INT	i;
-
-		for ( i = 0; i < g_s.n; i++ ) {
-			CONST CXCELL	*c = g_s.c[i];
-
-			if ( c->kind == CX_LINK && ct_attr_bool(c->el, c->ellen, "autoopen", FALSE) ) link_open(c->col, c->row);
-		}
+	began = ui_now();
+	g_loading = TRUE;
+	if ( tw_start(&g_open, g_port, open_work, &g_opening) >= E_OK ) {
+		note("opening");
+		tw_panel(&g_open, &g_ui, PN_WORK);
+	} else {
+		/* no task for it: read here, the window waiting */
+		opened(load_into(&g_opening, NULL), began);
 	}
 
 	while ( !g_closing ) {
-		for ( TMO tmo = TMO_FEVR; !g_closing && ob_rea_tmo(g_port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK; tmo = TMO_POL ) event(&m);
+		/* while the content is written anew in parts, the next part is written when nothing comes */
+		for ( TMO tmo = content_busy() ? TMO_POL : TMO_FEVR;
+		      !g_closing && ob_rea_tmo(g_port, 0, 0, &m, sizeof(m), &asz, tmo) >= E_OK; tmo = TMO_POL ) {
+			if ( g_loading ) {
+				INT	w = tw_event(&g_open, &m);
+
+				if ( w == TW_NOT ) loading_event(&m);
+				if ( g_stop_at == 0 && tw_stopping(&g_open) ) {
+					g_stop_at = ui_now();
+					note("stop asked");
+				}
+				if ( w == TW_ENDED ) opened(g_open.er, began);
+				continue;
+			}
+			if ( eng_busy() ) {
+				INT	e = eng_event(&m);
+
+				if ( e == TW_ENDED ) {
+					replay();
+					content_sync();
+				}
+				else if ( e == TW_NOT && !print_event(&m) ) {
+					if ( passes(&m) ) {
+						event(&m);
+						if ( m.event == OB_E_REDRAW ) note("drawn while working out");
+						else if ( m.event != OB_E_DELETE ) note("scrolled while working out");
+					} else {
+						eng_hold(&m);
+					}
+				}
+				continue;
+			}
+			event(&m);
+			replay();
+			content_sync();
+			panel_field();		/* before the next notice is read: a key after it is worked on the box then */
+		}
 		links_told();		/* what a panel's wait took the notice of is read too */
+		(void)print_event(NULL);
+		if ( g_loading && tw_event(&g_open, NULL) == TW_ENDED ) opened(g_open.er, began);
+		if ( eng_busy() && eng_event(NULL) == TW_ENDED ) replay();
+		if ( !g_loading ) content_sync();
+		if ( !g_closing ) content_reqs();	/* what other processes asked, each an operation of its own */
 		if ( g_dirty && !g_closing ) {
 			paint();
 			bars();
 		}
 	}
+	if ( tw_busy(&g_open) ) {
+		/* the window went while the work went on: it is stopped and waited for */
+		(void)tw_wait(&g_open);
+		cx_free_all(&g_opening);
+	}
+	eng_end();
+	prints_drop();
 	if ( g_lport > 0 ) {
 		ob_cls_obj(g_lport);
 		(void)ob_del_obj(&g_lch);
 	}
 	ed_end();
 	panel_close();
-	if ( g_kw > 0 ) ob_cls_obj(g_kw);
+	/*
+	 * The window goes first, so that the sheet is closed for the desktop
+	 * at once; letting a large content object go takes seconds. Its
+	 * window's key is closed after it, so the record cleared on the way
+	 * goes to the window deleted and to no other object.
+	 */
 	(void)ob_del_obj(&g_win);
+	content_end();
+	if ( g_kw > 0 ) ob_cls_obj(g_kw);
 	ob_cls_obj(g_port);
 	(void)ob_del_obj(&g_ch);
 	cx_free_all(&g_s);
 	ce_end();
-	(void)wm_msg_put(NULL);
+	if ( g_exit == 0 ) (void)wm_msg_put(NULL);
 	note("closed");
-	return 0;
+	return g_exit;
 }
 
 /* Memory for the sheet */

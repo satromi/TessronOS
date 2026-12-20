@@ -303,6 +303,32 @@ LOCAL void test_silent( void )
 	KT_ASSERT(!b.failing);			/* the machine is not reset for it */
 }
 
+/*
+ * Another loop watched besides the desktop's (knl_wdog_loop): told when it
+ * does not come round, not while it waits for something to come
+ */
+LOCAL void test_loops( void )
+{
+	T_LKSTAT	a, b, c;
+	INT		slot;
+
+	slot = knl_wdog_loop(tk_get_tid(), "the tests' loop");
+	KT_ASSERT(slot >= 0);
+	if ( slot < 0 ) return;
+	knl_lockup_stat(&a);
+	tk_dly_tsk(STOP_MS * 2);
+	knl_lockup_stat(&b);
+	KT_ASSERT(b.silent > a.silent);
+	KT_ASSERT(!b.failing);			/* the machine is not reset for it */
+	knl_wdog_loop_beat(slot);
+	knl_wdog_loop_wait(slot, TRUE);
+	tk_dly_tsk(STOP_MS * 2);
+	knl_lockup_stat(&c);
+	KT_ASSERT_EQ(c.silent, b.silent);	/* waiting for something to come is not being stuck */
+	knl_wdog_loop_wait(slot, FALSE);
+	knl_wdog_loop_end(slot);
+}
+
 /* the watched loop waits for a mutex another task holds: told, with what the holder is doing */
 LOCAL void mtx_waiter( INT stacd, void *exinf )
 {
@@ -371,6 +397,7 @@ EXPORT void ktest_lockup( void )
 	KT_RUN(test_circle);
 	KT_RUN(test_kicks);
 	KT_RUN(test_silent);
+	KT_RUN(test_loops);
 	KT_RUN(test_silent_mutex);
 	knl_lockup_tune(0, 0, 0);
 }

@@ -1,0 +1,30 @@
+# コード編集 started from 実行 of a file's link (design 11.2, 11.36.1), for tools/ui_run.py: the box
+# コード編集テスト of the test disk opened in 仮身一覧 (its window at 60,40, main.c at 115,85). 実行 of
+# main.c lists 基本文章編集 (the one a double click opens it with, underlined) and then コード編集;
+# コード編集 chosen opens with the box the link is in as its place, its band saying the box's name,
+# and main.c in a tag.
+logmark
+pcab 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630
+waitwin コード編集テスト 20
+wait 800
+click 115 85
+wait 300
+logmark
+click 115 85 1
+menu m1 open 30
+expectsince cabinet: exec now 0
+move 125 345
+wait 200
+move 180 345
+wait 300
+move 230 345
+wait 600
+shot ceexec_list
+logmark
+click 250 365
+expectsincein 60 codeedit: opened 01a0d8c4-5630-7a01-8b12-3c4d5e6f5630
+expectsince codeedit: file opened main.c lines 10
+waitwin コード編集テスト - コード編集 20
+wait 800
+shot ceexec_place
+key 08 01

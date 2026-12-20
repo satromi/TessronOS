@@ -12,7 +12,7 @@
 <item code="slide.refresh">再表示</item>
 <item code="slide.bg">背景色変更</item>
 <line/>
-<item code="slide.print">印刷...</item>
+<item code="print">印刷...</item>
 <include><link id="01a0d889-46bd-7f9c-8bad-e3f4a5b6c789_0.xtad" vobjid="01a0d8c3-2002-7fd1-9a11-c1d2e3f40a12"/></include>
 </menu>
 </tad>

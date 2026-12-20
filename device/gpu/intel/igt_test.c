@@ -12,7 +12,7 @@
  *	The tests of the render and copy engines at start-up ("igt=2"),
  *	each told on the console on a line of its own that begins
  *	"igt test:" and so kept in KERNEL.TXT: one start of the machine
- *	tells all of them (docs/tessronos/13-gpu.md 13.11.5).
+ *	tells all of them (docs/design/13-gpu.md 13.11.5).
  *
  *	Each job has a time limit, after which the common layer resets the
  *	engine; a test that fails goes on to the next. The tests that may
@@ -32,6 +32,7 @@
 #include <tm/tmonitor.h>
 #include "sysman/pfalloc.h"
 #include "igt.h"
+#include <ts/dlog.h>
 
 LOCAL INT	t_pass, t_run;
 LOCAL char	t_failed[160];
@@ -68,7 +69,7 @@ LOCAL BOOL tb_make( TBUF *b, UD bytes )
 
 	b->bo = knl_gpu_bo_create((SZ)bytes, 0, &er);
 	if ( b->bo == NULL ) {
-		tm_printf((UB *)"igt test: no BO of %ld bytes (%d)\n", bytes, er);
+		DLOG(GPU, (UB *)"igt test: no BO of %ld bytes (%d)\n", bytes, er);
 		return FALSE;
 	}
 	(void)knl_gpu_bo_ref(b->bo, &bi);
@@ -190,10 +191,10 @@ LOCAL void t_store( INT eng, CONST char *name )
 			if ( *tb_at(&tg, (UD)i * 260) != 0xc0ffee00 + (UW)i ) wrong++;
 		}
 		if ( *tb_at(&tg, 4) != 0xdeadbeef ) wrong++;		/* not written between */
-		tm_printf((UB *)"igt test: %s %s %s: job %d, %d of 17 words wrong (first %08x), %ld us\n", name,
+		DLOG(GPU, (UB *)"igt test: %s %s %s: job %d, %d of 17 words wrong (first %08x), %ld us\n", name,
 			  eng_name(eng), ( er == E_OK && wrong == 0 ) ? "ok" : "FAIL", er, wrong, *tb_at(&tg, 0), t0);
 	} else {
-		tm_printf((UB *)"igt test: %s %s FAIL: no memory\n", name, eng_name(eng));
+		DLOG(GPU, (UB *)"igt test: %s %s FAIL: no memory\n", name, eng_name(eng));
 	}
 	note(name, er == E_OK && wrong == 0);
 	tb_drop(&bb);
@@ -235,11 +236,11 @@ LOCAL void t_fill( INT w, INT h, CONST char *name )
 		for ( off = (UD)pitch * (UD)( h + 1 ); off < tg.bytes; off += 4 ) {
 			if ( *tb_at(&tg, off) != 0x11111111 ) past++;
 		}
-		tm_printf((UB *)"igt test: %s %dx%d %s: job %d, %d of %d pixels wrong, %d written outside, %ld us, %ld MB/s\n",
+		DLOG(GPU, (UB *)"igt test: %s %dx%d %s: job %d, %d of %d pixels wrong, %d written outside, %ld us, %ld MB/s\n",
 			  name, w, h, ( er == E_OK && wrong == 0 && past == 0 ) ? "ok" : "FAIL", er, wrong, w * h, past,
 			  t0, ( t0 != 0 ) ? (UD)w * (UD)h * 4 / t0 : 0);
 	} else {
-		tm_printf((UB *)"igt test: %s FAIL: no memory\n", name);
+		DLOG(GPU, (UB *)"igt test: %s FAIL: no memory\n", name);
 	}
 	note(name, er == E_OK && wrong == 0 && past == 0);
 	tb_drop(&bb);
@@ -291,11 +292,11 @@ LOCAL void t_copy( INT w, INT h, INT sx, INT sy, INT dx, INT dy, CONST char *nam
 				}
 			}
 		}
-		tm_printf((UB *)"igt test: %s %dx%d from (%d,%d) to (%d,%d) %s: job %d, %d pixels wrong, %d written outside, "
+		DLOG(GPU, (UB *)"igt test: %s %dx%d from (%d,%d) to (%d,%d) %s: job %d, %d pixels wrong, %d written outside, "
 			  "%ld us\n", name, w, h, sx, sy, dx, dy, ( er == E_OK && wrong == 0 && past == 0 ) ? "ok" : "FAIL",
 			  er, wrong, past, t0);
 	} else {
-		tm_printf((UB *)"igt test: %s FAIL: no memory\n", name);
+		DLOG(GPU, (UB *)"igt test: %s FAIL: no memory\n", name);
 	}
 	note(name, er == E_OK && wrong == 0 && past == 0);
 	tb_drop(&bb);
@@ -350,7 +351,7 @@ LOCAL void t_queue( void )
 	for ( i = 0; i < 4; i++ ) {
 		if ( *tb_at(&tg, (UD)i * 64) != 0x51000000 + (UW)i ) wrong++;
 	}
-	tm_printf((UB *)"igt test: queue of 4 on both engines %s: last job %d, fences in order %s, %d of 4 wrong\n",
+	DLOG(GPU, (UB *)"igt test: queue of 4 on both engines %s: last job %d, fences in order %s, %d of 4 wrong\n",
 		  ( er == E_OK && wrong == 0 && order ) ? "ok" : "FAIL", er, order ? "yes" : "no", wrong);
 	note("queue", er == E_OK && wrong == 0 && order);
 	for ( i = 0; i < 4; i++ ) tb_drop(&bb[i]);
@@ -392,7 +393,7 @@ LOCAL void t_coherence( void )
 			else other++;
 		}
 	}
-	tm_printf((UB *)"igt test: coherence %s: job %d; read back without flushing: %d new, %d stale, %d other of %d "
+	DLOG(GPU, (UB *)"igt test: coherence %s: job %d; read back without flushing: %d new, %d stale, %d other of %d "
 		  "(new: the GPU read the processor's cache and the processor saw the GPU's writes)\n",
 		  ( er == E_OK && newv == n ) ? "ok" : "FAIL", er, newv, stale, other, n);
 	note("coherence", er == E_OK && newv == n);
@@ -458,7 +459,7 @@ LOCAL void t_spaces( void )
 	}
 	got = *tb_at(&pb, 16);
 out:
-	tm_printf((UB *)"igt test: spaces %s: job %d in a space of its own, its BO %s (%08x), the kernel's BO at %08x: "
+	DLOG(GPU, (UB *)"igt test: spaces %s: job %d in a space of its own, its BO %s (%08x), the kernel's BO at %08x: "
 		  "%d words changed; %ld tables in the space\n",
 		  ( er == E_OK && got == 0x5a5a0001 && changed == 0 ) ? "ok" : "FAIL", er,
 		  ( got == 0x5a5a0001 ) ? "written" : "NOT written", got, kb.gpu, changed,
@@ -494,7 +495,7 @@ LOCAL void t_hang( INT eng )
 		t0 = igt_now_us();
 		er = igt_kjob(eng, bb.gpu, bend(&bt), bos, 1);
 		t0 = igt_now_us() - t0;
-		tm_printf((UB *)"igt test: hang %s %s: job %d after %ld ms, resets of the engine %ld\n", eng_name(eng),
+		DLOG(GPU, (UB *)"igt test: hang %s %s: job %d after %ld ms, resets of the engine %ld\n", eng_name(eng),
 			  ( er == E_IO ) ? "ok" : "FAIL", er, t0 / 1000, knl_igt.eng[eng].resets);
 	}
 	note("hang", er == E_IO);
@@ -507,7 +508,7 @@ EXPORT void igt_test_start( void )
 
 	t_pass = t_run = 0;
 	t_failed[0] = '\0';
-	tm_printf((UB *)"igt test: start\n");
+	DLOG(GPU, (UB *)"igt test: start\n");
 	t_store(IGT_BCS, "store");
 	t_store(IGT_RCS, "store");
 	t_fill(64, 64, "fill");
@@ -526,18 +527,18 @@ EXPORT void igt_test_start( void )
 		IGTENG	*e = &knl_igt.eng[k];
 
 		if ( !e->up ) continue;
-		tm_printf((UB *)"igt test: interrupts %s: jobs %ld, user %ld, context switch %ld, errors %ld; "
+		DLOG(GPU, (UB *)"igt test: interrupts %s: jobs %ld, user %ld, context switch %ld, errors %ld; "
 			  "ended by the look %ld, without word of idle %ld; resets %ld\n", e->name, e->jobs, e->irq_user,
 			  e->irq_ctx, e->irq_err, e->by_poll, e->no_idle, e->resets);
-		tm_printf((UB *)"igt test: interrupts %s: RING_IMR %08x HWSTAM %08x, its bits of GT IER %04x IMR %04x ISR %04x\n",
+		DLOG(GPU, (UB *)"igt test: interrupts %s: RING_IMR %08x HWSTAM %08x, its bits of GT IER %04x IMR %04x ISR %04x\n",
 			  e->name, igt_erd(e, RING_IMR), igt_erd(e, RING_HWSTAM), ( igt_rd(GT_IER(e->iir)) >> e->shift ) & 0xffff,
 			  ( igt_rd(GT_IMR(e->iir)) >> e->shift ) & 0xffff, ( igt_rd(GT_ISR(e->iir)) >> e->shift ) & 0xffff);
 	}
-	tm_printf((UB *)"igt test: interrupt %d taken %ld times (spurious %ld, the display's %ld%s)\n", knl_igt.intno,
+	DLOG(GPU, (UB *)"igt test: interrupt %d taken %ld times (spurious %ld, the display's %ld%s)\n", knl_igt.intno,
 		  knl_igt.irq_n, knl_igt.irq_spurious, knl_igt.irq_display,
 		  knl_igt.irq_off ? ", turned off: only the look" : "");
 	note("interrupts", knl_igt.intno == 0 || knl_igt.eng[IGT_BCS].irq_user > 0);
-	tm_printf((UB *)"igt test: summary %d/%d passed%s%s\n", t_pass, t_run, ( t_failed[0] != '\0' ) ? "; failed: " : "",
+	DLOG(GPU, (UB *)"igt test: summary %d/%d passed%s%s\n", t_pass, t_run, ( t_failed[0] != '\0' ) ? "; failed: " : "",
 		  t_failed);
 }
 

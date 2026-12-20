@@ -1,0 +1,43 @@
+# TACL and お回し on the desktop (design 11.35.5), for tools/ui_run.py
+# (make DESKTOP=1 UITEST=1 CMD_TACL=1): a script made from the template
+# TACL台本 out of the 原紙箱 into the BTRON window, and opened: its
+# applist opens it with tacl, which runs it and says its result on the
+# console. Then a route made from the template お回し and opened: tacl
+# opens the route's window (the panel of お回しのデータボックス), and
+# 〈始める〉 of a route with no steps is not to be worked. The script's
+# link carried from the BTRON window onto the route's list of steps puts
+# a script step in the route (design 11.35.4). The route manager the desktop
+# starts for the session ui_run logs in is looked for first, by what tacl says
+# once it is up. It may say so before ui_run keeps the machine or after; what
+# the console said before is kept with the machine and counts in a run from
+# the kept state (12.4), so the line is met either way. tacl names
+# two templates, so each makes an object of its own name.
+expectin 120 tacl route: manager up
+click 990 48
+wait 300
+logmark
+linkdrag 原紙箱 TACL台本 250 60
+wait 1000
+key 28
+expectsince desktop: TACL台本 made from the template TACL台本
+logmark
+dclick 250 60
+expectsincein 300 tacl: result
+wait 500
+logmark
+linkdrag 原紙箱 お回し 250 100
+wait 1000
+key 28
+expectsince desktop: お回し made from the template お回し
+logmark
+dclick 250 100
+expectsincein 300 tacl route: window
+waitwin お回し 60
+shot tacl_route_window
+logmark
+# the script's link, at 245,60 of the BTRON window, carried onto the list of steps
+drag 245 60 300 340
+expectsince tacl route: window added script step 1
+wait 500
+shot tacl_route_dropped
+absent !OACV!

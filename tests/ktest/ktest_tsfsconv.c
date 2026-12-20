@@ -9,8 +9,8 @@
 
 /*
  *	ktest_tsfsconv.c
- *	The conversion of a native volume from version 4 to version 5
- *	(docs/tessronos/07-filesystem.md 7.3, ts/tsfsck.h ts_cnv_vol and
+ *	The conversion of a native volume from version 4 or 5 to version 6
+ *	(docs/design/07-filesystem.md 7.3, ts/tsfsck.h ts_cnv_vol and
  *	knl_ob_conv_boot), on the scratch partition
  *
  *	A volume of version 4 is made with objects the way the format had
@@ -20,13 +20,16 @@
  *	is not converted, and no block of it is written but those a plain
  *	opening and closing write. With CONVREQ, the start's conversion
  *	leaves it of version 4, keeps what its check found, and takes the
- *	request off. Put right, it is converted: of version 5, the request
+ *	request off. Put right, it is converted: of version 6, the request
  *	gone, every byte read back as written, and the check finding
- *	nothing; converted again it is not a volume of version 4. Disk
+ *	nothing; converted again it is not a volume of version 4 or 5. Disk
  *	operation's conversion takes an attached volume off and puts it
  *	back, refuses one an object of which is open, and the system's. The
  *	power cut after each step of the conversion's writes leaves a
- *	volume of version 4 that converts again, or one of version 5.
+ *	volume of version 4 that converts again, or one of version 6. A
+ *	volume of version 5 converts writing only its superblocks, their
+ *	spares and its journal; its objects are read as version 5 wrote them
+ *	and written as version 6 the next time they change.
  *
  *	Until the block layer makes the conversion final (ts_blk_convert
  *	and ts_blk_convreq answer E_NOSPT), the side that converts nothing
@@ -39,6 +42,7 @@
 #include <ts/tsfs.h>
 #include <ts/tsfsblk.h>
 #include <ts/tsfsobj.h>
+#include <ts/tsfsbtree.h>
 #include <ts/tsfsck.h>
 #include <ts/crc32c.h>
 #include <ts/ob.h>
@@ -335,7 +339,7 @@ LOCAL void test_boot_damage( void )
 	KT_ASSERT_EQ(r.state, TSFSCNV_S_NONE);
 }
 
-/* put right, the volume is converted: version 5, every byte as it was written, nothing found */
+/* put right, the volume is converted: version 6, every byte as it was written, nothing found */
 LOCAL void test_convert( void )
 {
 	T_TSFSBLK_SB	sb;
@@ -372,10 +376,11 @@ LOCAL void test_convert( void )
 	KT_ASSERT_ER(er, E_OK);
 	KT_ASSERT_EQ(r.state, TSFSCNV_S_DONE);
 	KT_ASSERT_ER(sb_of(&sb), E_OK);
-	KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION5);
+	KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION6);
 	KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0);
+	KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0);
 	KT_ASSERT(( sb.compat & TSFSBLK_COMPAT_CONVREQ ) == 0);
-	KT_ASSERT_EQ(knl_ob_cnv_form(DEV, NULL), TSFSBLK_VERSION5);
+	KT_ASSERT_EQ(knl_ob_cnv_form(DEV, NULL), TSFSBLK_VERSION6);
 	bvol = ts_obj_mount(DEV);
 	KT_ASSERT(bvol > 0);
 	if ( bvol > 0 ) {
@@ -394,7 +399,7 @@ LOCAL void test_convert( void )
 	KT_ASSERT_ER(ob_chk_run(DEV, TSFSCK_FULL, ck, NULL, NULL), E_OK);
 	KT_ASSERT_EQ(ck->problems, 0);
 
-	/* a volume of version 5 is not converted again */
+	/* a volume of version 6 is not converted again */
 	KT_ASSERT_ER(convert(&r), E_OK);
 	KT_ASSERT_EQ(r.state, TSFSCNV_S_NOTV4);
 	KT_ASSERT_ER(ob_cnv_request(DEV, TRUE), E_OBJ);
@@ -425,7 +430,7 @@ LOCAL void test_boot_convert( void )
 	KT_ASSERT_ER(knl_ob_conv_boot(NULL), E_OK);
 	(void)ob_cnv_boot_result(dev, sizeof(dev), &r, NULL, 0);
 	KT_ASSERT_EQ(r.state, TSFSCNV_S_DONE);
-	KT_ASSERT_EQ(knl_ob_cnv_form(DEV, &req), TSFSBLK_VERSION5);
+	KT_ASSERT_EQ(knl_ob_cnv_form(DEV, &req), TSFSBLK_VERSION6);
 	KT_ASSERT(!req);
 	knl_ob_cnv_boot_forget();
 }
@@ -433,7 +438,7 @@ LOCAL void test_boot_convert( void )
 /*
  * the power cut after each step of the conversion's writes: after the
  * ring was emptied the volume is of version 4 still and converts again;
- * after the first copy of the superblock and later it is of version 5,
+ * after the first copy of the superblock and later it is of version 6,
  * opens, and its objects read as they were written
  */
 LOCAL void test_cut( void )
@@ -466,8 +471,8 @@ LOCAL void test_cut( void )
 		(void)ts_obj_unmount(bvol);
 
 		KT_ASSERT_ER(sb_of(&sb), E_OK);
-		tm_printf((UB *)"  cut after step %d: version %d, FMT5 %d\n", (INT)where[i], (INT)sb.version,
-			  ( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0 ? 1 : 0);
+		tm_printf((UB *)"  cut after step %d: version %d, FMT6 %d\n", (INT)where[i], (INT)sb.version,
+			  ( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0 ? 1 : 0);
 		if ( where[i] == TSFSBLK_CNV_RING ) {
 			KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION);
 			KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) == 0);
@@ -475,8 +480,8 @@ LOCAL void test_cut( void )
 			KT_ASSERT_EQ(r.state, TSFSCNV_S_DONE);
 			KT_ASSERT_ER(sb_of(&sb), E_OK);
 		}
-		KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION5);
-		KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0);
+		KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION6);
+		KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0);
 		bvol = ts_obj_mount(DEV);
 		KT_ASSERT(bvol > 0);
 		if ( bvol <= 0 ) break;
@@ -530,7 +535,7 @@ LOCAL void test_run( void )
 	if ( final ) {
 		KT_ASSERT_ER(er, E_OK);
 		KT_ASSERT_EQ(r.state, TSFSCNV_S_DONE);
-		KT_ASSERT_EQ(knl_ob_cnv_form(DEV, NULL), TSFSBLK_VERSION5);
+		KT_ASSERT_EQ(knl_ob_cnv_form(DEV, NULL), TSFSBLK_VERSION6);
 	} else {
 		KT_ASSERT_ER(er, E_NOSPT);
 		KT_ASSERT_EQ(r.state, TSFSCNV_S_FAILED);
@@ -538,6 +543,196 @@ LOCAL void test_run( void )
 	}
 	(void)ob_del_obj(&u);
 	KT_ASSERT_ER(ob_det_vol(DEV), E_OK);
+	(void)ts_format_blk(DEV, "CONV");
+}
+
+/* ---------------------------------------------------------------- from version 5 */
+
+LOCAL TS_UUID	u5_a, u5_b;
+LOCAL BOOL	made5 = FALSE;
+
+/* The flags of an object's block as the medium holds them, 0 when it cannot be read */
+LOCAL UW blk_flags( ID bvol, CONST TS_UUID *u, UB *b )
+{
+	UD	blk = 0;
+
+	if ( ts_btree_lookup(bvol, u, &blk) < E_OK || ts_read_blk(bvol, blk, b) < E_OK ) {
+		return 0;
+	}
+	return (UW)b[80] | ( (UW)b[81] << 8 ) | ( (UW)b[82] << 16 ) | ( (UW)b[83] << 24 );
+}
+
+/*
+ * A volume of version 5 with two objects converted: blocks other than
+ * the superblocks, their spares and the journal are as they were (a
+ * plain opening and closing put aside), the volume is of version 6, and
+ * its objects are still of version 5 with their times
+ */
+LOCAL void test_from5( void )
+{
+	T_TSFSBLK_SB	sb;
+	T_TSFSFMT	f;
+	T_TSFSCNV	r;
+	T_TSFSTIM	t0, t1;
+	UW		*c0 = NULL, *c1 = NULL, *c2 = NULL;
+	UB		*b;
+	UD		n, i, plain = 0, more = 0, other = 0, ag_first;
+	SZ		asz = 0;
+	ID		bvol;
+	INT		pos = -1;
+
+	(void)ob_det_vol(DEV);
+	knl_memset(&f, 0, sizeof(f));
+	f.version = TSFSBLK_VERSION5;
+	if ( ts_format_blk_opt(DEV, "CONV5", &f) < E_OK ) {
+		KT_SKIP("no block device to make a volume on");
+	}
+	b = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	KT_ASSERT(b != NULL);
+	if ( b == NULL ) return;
+	bvol = ts_obj_mount(DEV);
+	KT_ASSERT(bvol > 0);
+	if ( bvol <= 0 ) {
+		Kfree(b);
+		return;
+	}
+	KT_ASSERT_ER(ts_obj_create(bvol, (CONST UB *)"{\"name\":\"five a\"}", 17, &u5_a), E_OK);
+	KT_ASSERT_ER(ts_obj_create(bvol, (CONST UB *)"{\"name\":\"five b\"}", 17, &u5_b), E_OK);
+	KT_ASSERT_ER(ts_obj_ins_rec(bvol, &u5_a, -1, 5, 0, &pos), E_OK);
+	KT_ASSERT_ER(ts_obj_wri_rec(bvol, &u5_a, 0, 0, (CONST UB *)"written by version 5", 20, &asz), E_OK);
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u5_a, &t0), E_OK);
+	KT_ASSERT_EQ(blk_flags(bvol, &u5_a, b) & TSFSO_F_FMT6, 0);
+	(void)ts_obj_unmount(bvol);
+
+	KT_ASSERT_ER(sb_of(&sb), E_OK);
+	n = sb.total_blocks;
+	ag_first = sb.journal_start + sb.journal_blocks;
+	c0 = crcs(n);
+	KT_ASSERT_ER(sb_of(&sb), E_OK);
+	c1 = crcs(n);
+	KT_ASSERT_ER(convert(&r), E_OK);
+	c2 = crcs(n);
+	KT_ASSERT_EQ(r.state, TSFSCNV_S_DONE);
+	KT_ASSERT(c0 != NULL && c1 != NULL && c2 != NULL);
+	if ( c0 != NULL && c1 != NULL && c2 != NULL ) {
+		for ( i = 0; i < n; i++ ) {
+			if ( c0[i] != c1[i] ) {
+				plain++;
+			} else if ( c1[i] != c2[i] ) {
+				more++;
+				/* the superblocks, the journal, a group's spare superblock */
+				if ( i >= ag_first && ( i - ag_first ) % sb.ag_blocks != 1 ) {
+					other++;
+					tm_printf((UB *)"  block %d written by the conversion\n", (INT)i);
+				}
+			}
+		}
+		tm_printf((UB *)"  %d blocks: %d changed by an opening, %d more by the conversion\n",
+			  (INT)n, (INT)plain, (INT)more);
+		KT_ASSERT_EQ(other, 0);
+	}
+	KT_ASSERT_ER(sb_of(&sb), E_OK);
+	KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION6);
+	KT_ASSERT_EQ(knl_ob_cnv_form(DEV, NULL), TSFSBLK_VERSION6);
+
+	bvol = ts_obj_mount(DEV);
+	KT_ASSERT(bvol > 0);
+	if ( bvol > 0 ) {
+		KT_ASSERT_EQ(blk_flags(bvol, &u5_a, b) & TSFSO_F_FMT6, 0);	/* not written by the conversion */
+		KT_ASSERT_ER(ts_obj_get_tim(bvol, &u5_a, &t1), E_OK);
+		KT_ASSERT(t1.made.sec == t0.made.sec && t1.made.nsec == t0.made.nsec);
+		KT_ASSERT(t1.updated.sec == t0.updated.sec && t1.updated.nsec == t0.updated.nsec);
+		KT_ASSERT(t1.changed.sec == t1.updated.sec && t1.changed.nsec == t1.updated.nsec);
+		(void)ts_obj_unmount(bvol);
+	}
+	made5 = TRUE;
+	if ( c0 != NULL ) Kfree(c0);
+	if ( c1 != NULL ) Kfree(c1);
+	if ( c2 != NULL ) Kfree(c2);
+	Kfree(b);
+}
+
+/*
+ * The objects of a converted volume: one read is still of version 5;
+ * one written is of version 6 with the times it had (the update and the
+ * change moved by the write) and a generation; the check finds nothing;
+ * a block of version 6 with its fields wrong is found and repaired
+ */
+LOCAL void test_from5_objects( void )
+{
+	T_TSFSTIM	t0, t1;
+	T_TSFSCK	*ck;
+	UB		*b, rb[32];
+	UD		blk = 0;
+	SZ		asz = 0;
+	ID		bvol;
+	UW		crc;
+
+	if ( !made5 ) KT_SKIP("no volume converted from version 5");
+	b = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
+	ck = (T_TSFSCK *)Kmalloc(sizeof(T_TSFSCK));
+	KT_ASSERT(b != NULL && ck != NULL);
+	if ( b == NULL || ck == NULL ) goto out;
+	bvol = ts_obj_mount(DEV);
+	KT_ASSERT(bvol > 0);
+	if ( bvol <= 0 ) goto out;
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u5_a, &t0), E_OK);
+	KT_ASSERT_ER(ts_obj_rea_rec(bvol, &u5_a, 0, 0, rb, 20, &asz), E_OK);
+	KT_ASSERT(asz == 20 && same(rb, "written by version 5", 20));
+	KT_ASSERT_EQ(blk_flags(bvol, &u5_b, b) & TSFSO_F_FMT6, 0);
+	KT_ASSERT_ER(ts_obj_wri_rec(bvol, &u5_a, 0, 0, (CONST UB *)"WRITTEN", 7, &asz), E_OK);
+	KT_ASSERT((blk_flags(bvol, &u5_a, b) & TSFSO_F_FMT6) != 0);
+	KT_ASSERT(b[104] == 0 && b[112] == 0 && b[120] == 0);		/* the fields of version 5 are 0 */
+	KT_ASSERT(b[416] >= 1);						/* its generation */
+	KT_ASSERT_ER(ts_obj_get_tim(bvol, &u5_a, &t1), E_OK);
+	KT_ASSERT(t1.made.sec == t0.made.sec && t1.made.nsec == t0.made.nsec);
+	KT_ASSERT(t1.updated.sec > t0.updated.sec
+		  || ( t1.updated.sec == t0.updated.sec && t1.updated.nsec > t0.updated.nsec ));
+	KT_ASSERT(t1.changed.sec == t1.updated.sec && t1.changed.nsec == t1.updated.nsec);
+	(void)ts_obj_unmount(bvol);
+	KT_ASSERT_ER(ob_chk_run(DEV, TSFSCK_FULL, ck, NULL, NULL), E_OK);
+	KT_ASSERT_EQ(ck->problems, 0);
+
+	/* a field kept 0 and a time's nanoseconds spoilt below the volume: found, and repaired */
+	bvol = ts_obj_mount(DEV);
+	KT_ASSERT(bvol > 0);
+	if ( bvol <= 0 ) goto out;
+	KT_ASSERT_ER(ts_btree_lookup(bvol, &u5_a, &blk), E_OK);
+	(void)ts_obj_unmount(bvol);
+	{
+		ID	dd = tk_opn_dev((UB *)DEV, TD_UPDATE);
+		SZ	a2 = 0;
+		INT	i;
+
+		KT_ASSERT(dd > 0);
+		if ( dd <= 0 ) goto out;
+		KT_ASSERT_ER(tk_srea_dev_d(dd, (D)( blk * TSFSBLK_SECT_PER_BLK ), b, TSFSBLK_BLOCK_SIZE, &a2), E_OK);
+		b[490] = 0x5A;					/* kept 0 */
+		b[368 + 8] = 0xFF; b[368 + 9] = 0xFF; b[368 + 10] = 0xFF; b[368 + 11] = 0xFF;	/* the update's nanoseconds */
+		for ( i = 48; i < 52; i++ ) b[i] = 0;
+		crc = ts_crc32c(b, TSFSBLK_BLOCK_SIZE);
+		for ( i = 0; i < 4; i++ ) b[48 + i] = (UB)( crc >> ( 8 * i ) );
+		KT_ASSERT_ER(tk_swri_dev_d(dd, (D)( blk * TSFSBLK_SECT_PER_BLK ), b, TSFSBLK_BLOCK_SIZE, &a2), E_OK);
+		tk_cls_dev(dd, 0);
+	}
+	KT_ASSERT_ER(ob_chk_run(DEV, 0, ck, NULL, NULL), E_OK);
+	tm_printf((UB *)"  a spoilt block of version 6: %d found, %d of the fields\n", ck->problems,
+		  ck->found[TSFSCK_K_FIELD]);
+	KT_ASSERT_EQ(ck->found[TSFSCK_K_FIELD], 2);
+	KT_ASSERT_ER(ob_chk_run(DEV, TSFSCK_REPAIR, ck, NULL, NULL), E_OK);
+	KT_ASSERT_EQ(ck->fixed[TSFSCK_K_FIELD], 2);
+	KT_ASSERT_ER(ob_chk_run(DEV, 0, ck, NULL, NULL), E_OK);
+	KT_ASSERT_EQ(ck->problems, 0);
+	bvol = ts_obj_mount(DEV);
+	KT_ASSERT(bvol > 0);
+	if ( bvol > 0 ) {
+		KT_ASSERT_ER(ts_obj_get_tim(bvol, &u5_a, &t1), E_OK);
+		KT_ASSERT_EQ(t1.updated.nsec, 999999999);
+		(void)ts_obj_unmount(bvol);
+	}
+    out:
+	if ( b != NULL ) Kfree(b);
+	if ( ck != NULL ) Kfree(ck);
 	(void)ts_format_blk(DEV, "CONV");
 }
 
@@ -550,4 +745,6 @@ EXPORT void ktest_tsfsconv( void )
 	KT_RUN(test_boot_convert);
 	KT_RUN(test_cut);
 	KT_RUN(test_run);
+	KT_RUN(test_from5);
+	KT_RUN(test_from5_objects);
 }

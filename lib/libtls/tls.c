@@ -19,6 +19,13 @@
  *	the caller's wait and not a block of the task. The roots are read
  *	once, the first time they are needed, from the record 1 of
  *	ルート証明書.
+ *
+ *	The random generator, the roots and the PSA key store are one for
+ *	the whole program, and mbed TLS is built without its own locking:
+ *	tls_lock is held while they are made and around every call into
+ *	mbed TLS, so that connections of several tasks do not step on each
+ *	other. No call waits with it held: the socket is not blocking, and
+ *	the waits are taken between the calls.
  */
 
 #include <tk/typedef.h>
@@ -65,6 +72,20 @@ static mbedtls_entropy_context	entropy;
 static mbedtls_ctr_drbg_context	drbg;
 static mbedtls_x509_crt		roots;
 static UW			last_verify;
+static volatile UB		tls_lock;
+
+/* The program's TLS state taken: a short wait between tries, as it is held only through a call */
+static void tls_take( void )
+{
+	while ( __atomic_test_and_set(&tls_lock, __ATOMIC_ACQUIRE) ) {
+		(void)tk_dly_tsk(1);
+	}
+}
+
+static void tls_give( void )
+{
+	__atomic_clear(&tls_lock, __ATOMIC_RELEASE);
+}
 
 /* ---------------------------------------------------------------- what mbed TLS asks of the system */
 
@@ -174,22 +195,36 @@ static INT roots_load( void )
 	return ( r < 0 ) ? r : 0;
 }
 
-static INT setup( void )
+/* Made once, by the first task to ask, with tls_lock held */
+static INT setup_locked( void )
 {
 	static const char pers[] = "TessronOS TLS";
+	static BOOL	inited;
 	INT	r;
 
 	if ( ready ) {
 		return 0;
 	}
-	if ( psa_crypto_init() != PSA_SUCCESS ) {
-		return TS_TLS_E_NOMEM;
+	switch ( psa_crypto_init() ) {
+	  case PSA_SUCCESS:			break;
+	  case PSA_ERROR_INSUFFICIENT_MEMORY:	return TS_TLS_E_NOMEM;
+	  case PSA_ERROR_INSUFFICIENT_ENTROPY:	return TS_TLS_E_RANDOM;
+	  default:				return TS_TLS_E_CRYPTO;
 	}
+	if ( inited ) {				/* what a try that failed left */
+		mbedtls_x509_crt_free(&roots);
+		mbedtls_ctr_drbg_free(&drbg);
+		mbedtls_entropy_free(&entropy);
+	}
+	inited = TRUE;
 	mbedtls_entropy_init(&entropy);
 	mbedtls_ctr_drbg_init(&drbg);
 	mbedtls_x509_crt_init(&roots);
 	r = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
 				  (const unsigned char *)pers, sizeof(pers) - 1);
+	if ( r == MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED ) {
+		return TS_TLS_E_RANDOM;
+	}
 	if ( r != 0 ) {
 		return r;
 	}
@@ -199,6 +234,16 @@ static INT setup( void )
 	}
 	ready = TRUE;
 	return 0;
+}
+
+static INT setup( void )
+{
+	INT	r;
+
+	tls_take();
+	r = setup_locked();
+	tls_give();
+	return r;
 }
 
 /* ---------------------------------------------------------------- the socket under it */
@@ -285,6 +330,7 @@ TS_TLS *ts_tls_open( INT s, CONST char *host, INT tmo_ms, TS_TLS_WAIT wait, void
 	t->tmo_ms = tmo_ms;
 	t->wait = wait;
 	t->arg = arg;
+	tls_take();
 	mbedtls_ssl_init(&t->ssl);
 	mbedtls_ssl_config_init(&t->conf);
 	r = mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
@@ -305,7 +351,10 @@ TS_TLS *ts_tls_open( INT s, CONST char *host, INT tmo_ms, TS_TLS_WAIT wait, void
 			if ( r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE ) {
 				break;
 			}
-			if ( ( r = waited(t, &since) ) != 0 ) {
+			tls_give();
+			r = waited(t, &since);
+			tls_take();
+			if ( r != 0 ) {
 				break;
 			}
 		}
@@ -323,9 +372,11 @@ TS_TLS *ts_tls_open( INT s, CONST char *host, INT tmo_ms, TS_TLS_WAIT wait, void
 		*p_err = r;
 		mbedtls_ssl_free(&t->ssl);
 		mbedtls_ssl_config_free(&t->conf);
+		tls_give();
 		free(t);
 		return NULL;
 	}
+	tls_give();
 	*p_err = 0;
 	return t;
 }
@@ -336,7 +387,9 @@ INT ts_tls_write( TS_TLS *t, CONST void *buf, INT len )
 	mbedtls_ms_time_t	since = 0;
 
 	while ( done < len ) {
+		tls_take();
 		r = mbedtls_ssl_write(&t->ssl, (const unsigned char *)buf + done, (size_t)( len - done ));
+		tls_give();
 		if ( r > 0 ) {
 			done += r;
 			continue;
@@ -357,7 +410,9 @@ INT ts_tls_read( TS_TLS *t, void *buf, INT len )
 	mbedtls_ms_time_t	since = 0;
 
 	for ( ;; ) {
+		tls_take();
 		r = mbedtls_ssl_read(&t->ssl, buf, (size_t)len);
+		tls_give();
 		if ( r >= 0 ) {
 			return r;
 		}
@@ -382,11 +437,13 @@ void ts_tls_close( TS_TLS *t )
 	if ( t == NULL ) {
 		return;
 	}
+	tls_take();
 	if ( !t->stopped ) {
 		(void)mbedtls_ssl_close_notify(&t->ssl);
 	}
 	mbedtls_ssl_free(&t->ssl);
 	mbedtls_ssl_config_free(&t->conf);
+	tls_give();
 	free(t);
 }
 
@@ -397,6 +454,8 @@ void ts_tls_strerror( INT err, char *out, INT max )
 	case TS_TLS_E_NOMEM:	strncpy(out, "no memory", (size_t)max); break;
 	case TS_TLS_E_TIMEOUT:	strncpy(out, "timed out", (size_t)max); break;
 	case TS_TLS_E_STOPPED:	strncpy(out, "stopped", (size_t)max); break;
+	case TS_TLS_E_RANDOM:	strncpy(out, "no random bytes (the random source cannot be read)", (size_t)max); break;
+	case TS_TLS_E_CRYPTO:	strncpy(out, "the cryptography cannot be made ready", (size_t)max); break;
 	case TS_TLS_E_VERIFY:	(void)mbedtls_x509_crt_verify_info(out, (size_t)max, "", last_verify); break;
 	default:		mbedtls_strerror(err, out, (size_t)max); break;
 	}

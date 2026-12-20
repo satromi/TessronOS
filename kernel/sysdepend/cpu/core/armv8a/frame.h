@@ -87,4 +87,64 @@
 	add	sp, sp, #SSF_CALLEE_SIZE
 	.endm
 
+/*
+ * A Linux program's task keeps its x19-x28 in its TCB (CTXB.ucallee)
+ * where the kernel may read or set them: system calls, faults and the
+ * signals taken on the way back to EL0. These need offset.h.
+ */
+	.macro	LX_SAVE_UCALLEE reg
+	stp	x19, x20, [\reg, #0]
+	stp	x21, x22, [\reg, #16]
+	stp	x23, x24, [\reg, #32]
+	stp	x25, x26, [\reg, #48]
+	stp	x27, x28, [\reg, #64]
+	.endm
+
+/*
+ * x19-x28 set for the running task to go on with (rt_sigreturn, execve,
+ * a signal's handler): CTXB.lx bit 1, cleared so that a bit another
+ * processor sets meanwhile (bit 2) is kept. x1-x4 are lost.
+ */
+	.macro	LX_LOAD_UCALLEE
+	mrs	x2, tpidr_el1
+	ldr	x2, [x2, #PCPU_ctxtsk]
+	ldr	x1, [x2, #(TCB_tskctxb + CTXB_lx)]
+	tbz	x1, #1, 8f
+	add	x3, x2, #(TCB_tskctxb + CTXB_lx)
+7:	ldxr	x1, [x3]
+	and	x1, x1, #~2
+	stxr	w4, x1, [x3]
+	cbnz	w4, 7b
+	add	x1, x2, #(TCB_tskctxb + CTXB_ucallee)
+	ldp	x19, x20, [x1, #0]
+	ldp	x21, x22, [x1, #16]
+	ldp	x23, x24, [x1, #32]
+	ldp	x25, x26, [x1, #48]
+	ldp	x27, x28, [x1, #64]
+8:
+	.endm
+
+/*
+ * The frame at sp about to go back to EL0, outside any interrupt and
+ * with dispatching allowed: a Linux program's task with a signal to
+ * look at (CTXB.lx bit 2) takes it first; knl_lx_uret rewrites the
+ * frame and may set x19-x28. x0-x4 are lost (the frame holds them).
+ */
+	.macro	LX_URET_CHK
+	ldr	x0, [sp, #SSF_OFF_SPSR]
+	tst	x0, #0x1f			/* M[4:0] 0: EL0t */
+	b.ne	9f
+	mrs	x2, tpidr_el1
+	ldr	x2, [x2, #PCPU_ctxtsk]
+	cbz	x2, 9f
+	ldr	x1, [x2, #(TCB_tskctxb + CTXB_lx)]
+	tbz	x1, #2, 9f
+	add	x1, x2, #(TCB_tskctxb + CTXB_ucallee)
+	LX_SAVE_UCALLEE x1
+	mov	x0, sp
+	bl	knl_lx_uret			/* returns with interrupts masked */
+	LX_LOAD_UCALLEE
+9:
+	.endm
+
 #endif /* _SYSDEPEND_CPU_CORE_FRAME_ */

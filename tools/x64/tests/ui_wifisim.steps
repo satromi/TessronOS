@@ -1,5 +1,5 @@
 # The Wi-Fi joined from ネットワーク設定 through the Wi-Fi simulator on the x64 PC
-# (docs/tessronos/09-network.md 9.6.12), for tools/x64/ui_run64.py with the image of
+# (docs/design/09-network.md 9.6.12), for tools/x64/ui_run64.py with the image of
 # make TARGET=_X64_ DESKTOP=1 UITEST=1 WIFI_SIM=1 BUILD_ID=simui sdimg. The simulator's station is
 # the card (iwm0, Simulated Wi-Fi) and its access point TessronOS-Sim (WPA2-Personal, passphrase
 # wifisim-pass-2026, DHCP from 192.168.77.100), so no wifitest is asked. The places are those of

@@ -81,9 +81,10 @@ LOCAL void test_open( void )
 	KT_ASSERT_ER(ts_jrnl_ref(vol, &j), E_OK);
 	KT_ASSERT_EQ(j.start, sb.journal_start);
 
-	/* a volume made now is of version 5; on this small one the budget is what one descriptor names */
-	KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION5);
+	/* a volume made now is of version 6 with the log of version 5; on this small one the budget is what one descriptor names */
+	KT_ASSERT_EQ(sb.version, TSFSBLK_VERSION6);
 	KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT5 ) != 0);
+	KT_ASSERT(( sb.incompat & TSFSBLK_INCOMPAT_FMT6 ) != 0);
 	KT_ASSERT(j.v5);
 	KT_ASSERT_EQ(j.budget, (UINT)TSFSJ_MAX_BLOCKS);
 
@@ -621,7 +622,7 @@ LOCAL void test_busy( void )
 	KT_ASSERT_ER(ts_jrnl_close(vol, NULL), E_OK);
 
 	KT_ASSERT_ER(ts_jrnl_begin(vol), E_OK);
-	KT_ASSERT_ER(ts_alloc_ext_at(vol, run, 4, &got), E_NOMEM);
+	KT_ASSERT_ER(ts_alloc_ext_at(vol, run, 4, &got), E_LIMIT);
 	KT_ASSERT_ER(ts_alloc_ext(vol, 4, &other, &count), E_OK);
 	KT_ASSERT(other + count <= run || other >= run + 4);	/* somewhere else */
 	KT_ASSERT_ER(ts_jrnl_abort(vol), E_OK);
