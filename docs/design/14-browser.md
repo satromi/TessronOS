@@ -137,6 +137,33 @@ x64で確認したこと(2026-10-21、QEMU q35、Windowsのハイパーバイザ
 - テストグループ`v8`の全体(`make TARGET=_X64_ KTEST=1 KTONLY=v8 DESKTOP=1 BROWSER=1 BROWSER_BLINK=1 GL=1 NET=user sdimg`、`tools/x64/ktest64.sh`に`USBQ=1 NET=user`)は91件(V3Dを模擬する`test_blink_v3dfall`はスキップしていた。2026年10月23日からはx64ではIntelのGPUを模擬して実行する)で、2026年10月21日に下の修正を入れて実行したときは、`test_blink_gpu`がcanvasの画素の1点だけ違って失敗したほかは成功した(`test_blink_gpu`はその前の2回では成功した)。QEMU virtでは92件中、`test_blink_dialog`のほかは成功し、それを修正したあとの`test_blink_dialog`も成功した。以前はx64とQEMU virtの両方で失敗していたテストの原因と修正は次のとおりである。`test_jit`は、プログラムとV8の起動の時間が支配的なので、スクリプトが自分で測ったループの時間で比べるようにした。`test_blink_file`は、ページの3つの保存が同時に終わって保存箱を開き合い、1つが`E_BUSY`で失敗していた(保存を1つずつにした、14.7.4)。`test_blink_csp`は、Cookieを確認するパス`/csk`が、`test_blink_cachekeep`の同じ名前のパスに先に取られていた(`/csq`に分けた)。`test_blink_api5`は、保存域の許可のハンドルが作った`blob:`のURLを、登録が届く前に引いていた(表の「保存域の許可のハンドルの`createObjectURL`」)。`test_blink_menu`は、押す行が再読込の1つ上(灰色の「進む」)だった。メニューの区切り線も1行の高さを持つ。`test_blink_speech`の最初の1件は、前の`test_blink_iwa`で印刷のパネルに応答したEnterがページにも届いてボタンをもう一度押し、2つ目の印刷のパネルが応答のないまま残って、デスクトップが終了しなかった(パネルの表示中はキーをアプリに渡さないようにした、11章)。QEMU virtだけで失敗していた`test_blink_dialog`は、遅いマシンでページがまだ`prompt`の応答を受け取る前に`<select>`を押していた(タイトルとパネルを待つようにした)。`test_blink_capture`は、ブラウザと同じ方法でマシンにマイクがあるかを調べて判定を選び、`test_blink_speech`と`test_blink_audio`は、音声の出力デバイスがないマシンではスキップする。V8のJIT、WebAssemblyとそのトラップ、ワーカー、Service Worker、WebGL(ANGLEとsoftpipe)、WebGPU、WebRTC、メディア、PDF、音声の認識と合成、ゲームパッドとMIDI(ソフトウェアのUSBコントローラ)はx64でも成功した。
 - `test_blink_rtc`は最初、送信する映像のエンコードで`std::bad_alloc`で終了した。WebRTCの`common_audio/wav_header.cc`が`#pragma pack(2)`を戻さずに終わり、8ファイルの翻訳単位の中でその後ろの`generic_frame_info.cc`の構造体がパックされた配置になって、`GenericFrameInfo`のコンストラクタが`part_of_chain`の中に書き込んでいた。`translate.py`は、`#pragma pack(<数>)`があって`pop`のないソースを、翻訳単位から外して単独でコンパイルする(翻訳単位の区切りは変えない。ARMとx64の両方)。
 
+### 14.3.2 Raspberry Pi 4系(ARMv8.0-A)
+
+Raspberry Pi 4、400、CM4(3.6)のCortex-A72はARMv8.0-Aで、ARMv8.2-A向けのブラウザにあるLSEのアトミック命令、`ldapr`、内積、暗号拡張の命令を持たない。`TARGET=_RPI4_`のブラウザは、同じChromiumのチェックアウト、同じパッチ、同じ移植レイヤから、`-march=armv8-a+crc -mtune=cortex-a72`でコンパイルし直した別のオブジェクトファイルでリンクする。gnの出力(`~/cr6/src/out/tessronos`)と生成したソースはARMv8.2-Aのものを共有する。gnの引数にはプロセッサの世代を表すものがなく、`translate.py`はgnのコマンドの`-march`を落として自分の基準を付けるので、gnの出力を分ける必要がない。
+
+スクリプト(`build.sh`、`translate.py`、`blink.sh`、`rust.sh`、`speech.sh`)は、環境変数`TS_ISA=v80`でこの基準でビルドする。付けないときのコマンドは以前と同じなので、ARMv8.2-Aのオブジェクトファイルは作り直しにならない。`make TARGET=_RPI4_ BROWSER=1`は、`cxxrt.mk`の`BROWSER_ARCH_ENV`で`TS_ISA=v80`を渡す。V8を使う基本表計算とTACL(`build.sh v8app`)も同じものをリンクする。
+
+```sh
+cd tessron-chromium/tools/browser
+mkdir -p ~/tessronos-obj-v80 && cp ~/tessronos-obj/labels_blink.txt ~/tessronos-obj-v80/
+TS_ISA=v80 JOBS=8 bash blink.sh all     # Blinkの全体
+TS_ISA=v80 bash rust.sh merge           # Rustの部分(ARMv8.2-Aと共通のrust.sh buildの結果をまとめる)
+cd ../../../TessronOS/build_make
+make TARGET=_RPI4_ DESKTOP=1 MOZC=1 BROWSER=1 BROWSER_BLINK=1 BUILD_ID=<名前> sdimg
+```
+
+| 項目 | ARMv8.2-A(Raspberry Pi 5、QEMU virt) | ARMv8.0-A(Raspberry Pi 4系) |
+| --- | --- | --- |
+| オブジェクトファイル | `~/tessronos-obj/tessronos` | `~/tessronos-obj-v80/tessronos` |
+| コンパイラの基準 | `-march=armv8.2-a -mtune=cortex-a76` | `-march=armv8-a+crc -mtune=cortex-a72` |
+| 音声合成のライブラリ | `~/tstts/armv8.2-a` | `~/tstts/armv8-a+crc` |
+| `getauxval(AT_HWCAP)`の答え | Cortex-A76の機能(暗号拡張、LSE、内積など) | FP、ASIMD、CRC32だけ |
+| GPU | `GL=1`でANGLEとMesa、Raspberry Pi 5ではV3D | 使わない(CPUで描く) |
+
+- 実行時にプロセッサの機能を調べて処理を選ぶもの(V8のコード生成、BoringSSL、zlib、libyuv、libvpx、libaom、dav1d、FFmpeg)は、Linuxと同じく`getauxval(AT_HWCAP)`に問い合わせる。移植レイヤ(`port/compat/ts_linux.c`)は、ARMv8.2-AでコンパイルしたときはCortex-A76の機能を、ARMv8.0-AでコンパイルしたときはFP、ASIMD、CRC32だけを答える(BCM2711は暗号拡張を持たない)。V8はコンパイラの定義(`__ARM_FEATURE_ATOMICS`など)と`getauxval`の両方からLSE、内積、JSCVT、PMULLを使わないと判断し、JITはアトミック操作を排他ロードとストアの命令で生成する。
+- そのような部分は、使わない側の命令もプログラムに含む。mksnapshotが作るV8の組込み関数(`embedded.S`)のアトミック操作は、LSEの形と排他ロード・ストアの形の両方を持ち、Isolateが持つCPUの機能のフラグで分岐する。`flags.txt`で内積や行列積の命令を許可してコンパイルするlibyuv、libvpx、libaomのファイルも、プロセッサがその命令を持つと答えたときだけ呼ばれる。
+- Raspberry Pi 4のGPU(V3D 4.2)はTessronOSのドライバの対象外(3.6.1)で、Mesa(`~/tsmesa`)はARMv8.2-A向けにしか作っていないので、`GL=1`は付けない。ページとcanvasはCPUで描き、WebGLは1だけをCPUで描く(14.6.1)。WebGL 2とWebGPUは使えない。HEVCのハードウェアデコーダもないので、HEVCは扱えないと答える(14.6.7)。
+
 ## 14.4 エンジンの起動
 
 Chromiumの`content`レイヤは使わない。ブラウザプロセスの中で、`base`の終了時処理、コマンドライン、機能の一覧、スレッドプール、プロセス内のMojoを用意し、`blink::Platform`の実装(埋め込んだ`blink_resources.pak`のリソース、フォント、既定の言語`ja`、ユーザエージェント)、メインスレッドのスケジューラ、V8を順に起動する。ページは`Page`と`LocalFrame`で作る。描画するときは文書のライフサイクルを進めて、描画の記録を、システムがプロセスにマップしたウインドウの作業領域の面にSkiaで再生し、変わった矩形だけをウインドウに置く(14.7.1)。ページは常にアクティブで入力フォーカスを持つものとし(`FocusController`)、入力欄のキャレットを表示して点滅させる。

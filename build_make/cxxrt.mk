@@ -175,10 +175,15 @@ BROWSER_STAMP := $(UOBJ)/browser.stamp
 $(shell mkdir -p $(UOBJ); [ -f $(BROWSER_STAMP) ] && [ "$$(cat $(BROWSER_STAMP))" = "$(BROWSER)$(BROWSER_BLINK)" ] || echo "$(BROWSER)$(BROWSER_BLINK)" > $(BROWSER_STAMP))
 # エンジンを結んだプログラム(browser.mk、v8app)の置き場と、tessron-chromium のスクリプトに渡す
 # アーキテクチャ。x86-64 では命令セットの違うものを混ぜないよう $(UOBJ) に置き、TS_ARCH=x86_64 で
-# x86-64 の目的物(~/tessronos-obj-x64)とツールチェーンを使わせる(設計書 14.3)
+# x86-64 の目的物(~/tessronos-obj-x64)とツールチェーンを使わせる(設計書 14.3)。
+# Raspberry Pi 4 系(TARGET=_RPI4_)では TS_ISA=v80 で ARMv8.0-A 向けの目的物(~/tessronos-obj-v80)を
+# 使わせる(設計書 3.6.2)
 ifeq ($(ARCH),x86_64)
 BROWSER_OUT      := $(UOBJ)
 BROWSER_ARCH_ENV := TS_ARCH=x86_64
+else ifeq ($(TARGET),_RPI4_)
+BROWSER_OUT      := $(UOBJ)
+BROWSER_ARCH_ENV := TS_ISA=v80
 else
 BROWSER_OUT      := $(UOBJ)
 BROWSER_ARCH_ENV :=

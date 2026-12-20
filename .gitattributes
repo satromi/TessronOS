@@ -1,5 +1,7 @@
 # WSL と Windows の両方からビルドするため、テキストは LF で統一する
 * text=auto eol=lf
+# Windows のバッチファイルは cmd が CRLF を前提に読むので CRLF にする
+*.bat text eol=crlf
 *.pdf binary
 *.png binary
 *.img binary

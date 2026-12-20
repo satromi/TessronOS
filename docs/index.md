@@ -35,8 +35,8 @@ TADはxmlTADを採用し、実身/仮身のIDはUUIDv7で扱っているため�
 
 ## 入手と試し方
 
-- イメージは、GitHubの[リリース](https://github.com/satromi/TessronOS/releases)で配布しています。
-- ビルド、SDカードへの書き込み、WindowsのQEMUでの試し方は、[ビルドと実行](build-and-run.md)にまとめています。
+- Raspberry Pi 5、Raspberry Pi 4系、x64のPC用のイメージは、GitHubの[リリース](https://github.com/satromi/TessronOS/releases)で配布しています。
+- 配布のイメージの書き込みと起動、WindowsのQEMUでの試し方、ソースからのビルドは、[ビルドと実行](build-and-run.md)にまとめています。
 - ThinkPad X1 YogaとSurface Go 2で、USBから起動して試す手順は、[x64の実機で試す手順](x64-hw-test.md)にあります。
 - バージョンごとの変更は、[CHANGELOG](https://github.com/satromi/TessronOS/blob/main/CHANGELOG.md)にあります。
 

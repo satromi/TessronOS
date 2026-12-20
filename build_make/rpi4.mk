@@ -3,7 +3,8 @@
 #
 #   命令セットの基準は ARMv8.0-A に CRC32 を足したもの(common.mk)。NetBSD のスタックと
 #   mozc もその基準で作った別の置き場のもの(~/tessronos-netbsd-v80、~/tessronos-mozc-v80)を
-#   結ぶ。ブラウザ(BROWSER=1)は組み込まない(docs/design/03-platform.md 3.6)
+#   結ぶ。ブラウザ(BROWSER=1)も同じ基準で作った ~/tessronos-obj-v80 のものを結ぶ(cxxrt.mk の
+#   BROWSER_ARCH_ENV、docs/design/03-platform.md 3.6.2)
 #
 
 LNKFILE := $(TOP)/etc/linker/rpi4/tkernel_map.ld
@@ -11,10 +12,6 @@ LOAD_PA := 0x200000
 
 CFLAGS_TARGET  :=
 IMAGE_TARGETS  := $(EXE_FILE).img
-
-ifeq ($(BROWSER),1)
-$(error TARGET=_RPI4_ does not take BROWSER=1 (the browser is built for ARMv8.2-A only))
-endif
 
 # イメージに組み込むアプリのパッケージ(.tpk)。etc/pkg/ のものは ARMv8.2-A 向けなので、
 # ARMv8.0-A(Cortex-A72)向けに作ったものを etc/pkg/rpi4/ に置く。MPEG Player は
