@@ -83,7 +83,7 @@ lxのホストのライブラリ(gmp、mpfr、mpc、isl、ncurses、expat)は、
 | ツリーのもの | 実身 |
 | --- | --- |
 | ディレクトリ | 仮身一覧で開く普通の実身(`mkdir`で作るものと同じ)。レコード0が中のものへの仮身を縦に並べた図形 |
-| ファイル | ファイルの形の実身(outer_kernel/xf)。レコード1がファイルのバイト列で、ELFはレコードタイプ9、ほかは15。レコード0はテキストならその行、ほかは名前を表示する。メタデータの`tessronos.file`に名前、メディアタイプ、大きさ、更新日時、取り込み元(`"package"`)を書く |
+| ファイル | ファイルの形の実身(peripheral_kernel/obj/xf.c)。レコード1がファイルのバイト列で、ELFはレコードタイプ9、ほかは15。レコード0はテキストならその行、ほかは名前を表示する。メタデータの`tessronos.file`に名前、メディアタイプ、大きさ、更新日時、取り込み元(`"package"`)を書く |
 | 実行のビット | モードにxがあるファイルだけ、`chmod +x`と同じく`tessronos.exec`(ELFのアーキテクチャとABI)を書く |
 | 権限 | ファイルのモード(`mode & 0777`)を実身の保護のモードにする。所有者はシステム、グループは管理者。モードは`{uuid}.json`のエントリのサブタイプの欄で運ぶ |
 | シンボリックリンク | リンクの実身(`tessronos.file.link`)。指す先の文字列はそのまま持つ |
@@ -176,7 +176,7 @@ makefileは`build_make/`にあり、再帰呼出しをしない1つのmakefile�
 | `DWC2=0` | Raspberry PiのUSB-CのポートのDWC2を調べず、使わない(3.6.7) |
 | `PCIE_POLL=1` | Raspberry Pi 4系で、PCIeの先のxHCIを割込みではなく一定の間隔のポーリングで見る(3.6.4) |
 | `OBJTEST=0` | Raspberry Pi 5と4系で、起動の後のデバイスの実身とボードの確認(`objtest:`)を行わない |
-| `TS_VERSION=R1.500` | システムのバージョン。システムの実身の情報に`VERSION`として出る |
+| `TS_VERSION=R1.700` | システムのバージョン。システムの実身の情報に`VERSION`として出る |
 | `PKGS="a.tpk …"` | イメージに組み込むアプリケーションのパッケージ。既定は`etc/pkg/`の.tpk、x64では`etc/pkg/x64/`の.tpk、Raspberry Pi 4系では`etc/pkg/rpi4/`の.tpk(`build_make/rpi4.mk`、11.8) |
 | `BUILD_ID=<名前>` | 出力先を分ける。中間の生成物は`$(OBJ_ROOT)/<マシン><名前>/`と`$(OBJ_ROOT)/user_<名前>/`に、イメージ、パッケージ、テスト用ディスクは`obj/<マシン><名前>/`に、カーネルは`tessronos<名前>.*`になる(12.2.1)。BUILD_IDの違うビルドは同時に実行できる |
 | `OBJ_ROOT=<ディレクトリ>` | 中間の生成物の置き場。既定は`~/tessronos-obj-ts/<ソースツリーの場所>`(WSLのext4)。`OBJ_ROOT=obj`で、前と同じ`build_make/obj`の下に置く(12.2.1) |
@@ -184,6 +184,8 @@ makefileは`build_make/`にあり、再帰呼出しをしない1つのmakefile�
 システムボリュームは、`etc/def`(システムの実身)、`etc/xtad`(サンプルと原紙)、ビルドで生成したプログラムの実身、組み込むパッケージの実身から`tools/mktsfs`で作成する。
 
 実時間制御TAD(第15章)の実行系`lib/librtad/`と再生部`lib/librtplay/`は、再生するアプリ(スライドとMPEG Player)に、文章と図形の表示部(`TV_LIB_SRCS`)とともに`TV_USER`でリンクする。newlibだけのスライドは`lib/librtplay/rtp_mlock.c`もリンクする。実行系はカーネルのテストのためにカーネルにも入り、デスクトップは`<realtime>`だけのレコードを見分けるのに`rt_find`を使う。音を鳴らす実時間メディア(`application/rtmedia/`)はnewlibとlibmを使うプロセスで、MP3のデコードにminimp3(CC0、`application/rtmedia/minimp3.h`)を使う。ビルドでその実行ファイル`rtmedia.elf`(`UOBJ`、12.2.1)を作り、プログラムの実身(`01a0d8c4-52da-7c34-9d45-be6f708192a3`)のレコード1にする。実時間制御TADの実身を開くアプリと映像のデコードは、別のリポジトリ`ffmpeg_btron`のMPEG Playerである(11.12)。MPEG Playerは再生部と表示部をTessronOSの作業ツリーのソースからコンパイルしてリンクするので、それらか`include/ts/rtplay.h`、`rtmedia.h`を変えたときと、MPEG Playerを変えたときは、`wsl.exe bash ffmpeg_btron/tessron/build-tessron.sh`でパッケージ`mpegplay.tpk`を作り直し、`etc/pkg/`に置く。AArch64のランタイムライブラリ(`~/ffbt/ts-rt`)は、プロセスのシステムコールの入口(`lib/libts/svc_stub.S`)を含むので、システムコールが増えたときは`build-ffmpeg-ts.sh rt`(Raspberry Pi 4系は`TS_CPU=cortex-a72`も)で作り直す。x64のものは`TS_ARCH=x86_64`で作って`etc/pkg/x64/`に、Raspberry Pi 4系のものは`TS_CPU=cortex-a72`で作って(FFmpegも`TS_CPU=cortex-a72`の`build-ffmpeg-ts.sh`で一度作っておく)`etc/pkg/rpi4/`に置く。
+
+カーネルをリンクした直後に、レイヤの構成(2.1)に合わない参照がないかを`tools/layer_check.py`で検査する。`tools/layer_allow.txt`にない参照があると、呼ぶ側と呼ばれる側のファイルとシンボルの名前を出してビルドをエラーにし、作った`.elf`を消す。`python3`がないときは`LAYER skipped: no python3`と出して検査を省く。ファイルを移動したときや不要になった例外を消すときは、`tools/layer_check.py --write`で一覧を作り直す。一覧はすべての機種と構成で共通なので、`KTEST=1`のあり、なしを含めて各機種のビルドを渡す。新しく見つかった組は`# NO REASON`の下に入り、理由を付けたグループに移すまで検査はエラーのままになる。
 
 ### 12.2.1 出力の置き場とビルドのロック
 
@@ -241,7 +243,7 @@ makefileは`build_make/`にあり、再帰呼出しをしない1つのmakefile�
 | `lx` | Linux互換のレイヤ |
 | `app` | デスクトップとアプリケーション |
 
-`DLOG`の引数は、組み込まないビルドでもコンパイルする。組み込まないあいだに書式や変数が古くならないようにするためで、呼出しはコンパイラが消す。引数に副作用のある式(状態を変える関数の呼出しなど)を書かない。そのような値は、先に変数に入れてから`DLOG`に渡す。分野ごとの`-DDLOG_ON_<分野>=1`、`all`の`-DDLOG_ALL=1`は`-D`の定義なので、`DLOG`の指定を変えたビルドはBUILD_IDを分ける。
+`DLOG`の引数は、組み込まないビルドでもコンパイルする。組み込まないあいだに書式や変数が古くならないようにするためで、呼出しはコンパイラが消す。引数に副作用のある式(状態を変える関数の呼出しなど)を書かない。そのような値は、先に変数に入れてから`DLOG`に渡す。分野ごとの`-DDLOG_ON_<分野>=1`、`all`の`-DDLOG_ALL=1`は`-D`の定義なので、`DLOG`の指定を変えたビルドはBUILD_IDを分ける。利用者のプログラムの置き場(`UOBJ`)は`KTEST`の有無で分かれないが、`DLOG`の既定値は`KTEST=1`で変わる。そこでmakefileは、プログラムをビルドしたときの指定を`UOBJ`の`dlog.stamp`に記録し、指定が変わったときはプログラムとそれらがリンクするライブラリを作り直す。`DLOG`を使わないMbed TLSとsshは作り直さない。
 
 普段のコンソールに残すのは、カーネルの異常(例外、パニック、ロックアップの検出)と、その報告に要る情報(例外のダンプ、レジスタ、バックトレース)だけである。起動の初めの機種を見分けた1行程度の要約は残してよい。利用者が気づかないと困る失敗(ディスクの異常、設定の読込みの失敗など)は、コンソールではなく画面の知らせ(パネルや通知)で出す。ブラウザのログは別の変数`BRLOG=1`で組み込む(14.1.1)。
 
@@ -366,7 +368,7 @@ shot info_window
 | `stkuse` | 今あるタスクと、削除したタスクの開始アドレスとスタックの大きさの組ごとに、スタックの最も深い使用量をコンソールに`stkuse:`の行で出す。残りが4分の1を切るものには`LOW`を付ける(4.7.7) |
 | `look 番号 値` | 見た目の表(`include/ts/look.h`)の項目を書き換えて、画面を合成し直す |
 | `sysnote LEVEL KEY 題`、`sysnoteo UUID LEVEL KEY 題` | カーネルの`knl_sys_note`を、全員に向けた知らせとして呼ぶ(`LEVEL`は`SN_INFO`の0から`SN_ERROR`の2、本文は決まった1行)。`sysnoteo`は実身UUIDについての知らせにし、〈開く〉でその実身を開く。`ok`と応答する。システムの知らせ(11.28.1)の画面のテストに使う。`USE_UITEST`のビルドだけにある |
-| `wifitest` | Wi-Fiのデバイスがないマシンに、決まったアクセスポイントの一覧を返すテスト用のWi-Fiのデバイスを置く(`device/net/wifi/wifi.c`)。Wi-Fiを入れずにビルドしたカーネルでは`err no wifi`と応答する |
+| `wifitest` | Wi-Fiのデバイスがないマシンに、決まったアクセスポイントの一覧を返すテスト用のWi-Fiのデバイスを置く(`peripheral_kernel/network/wifi/wifi.c`)。Wi-Fiを入れずにビルドしたカーネルでは`err no wifi`と応答する |
 | `accpos ID`、`progrm UUID`、`proginst UUID`、`proginstq UUID`、`progres`、`adminpanels`、`refs UUID`、`mkpkg` | 小物の順番と表示、プログラムの削除とインストール、管理者のパネルが出た数、実身の参照数、テスト用の小さなパッケージの実身の作成(11.2.1、11.8)。`proginstq`は権限のないプロセスとして置き換えを依頼し、すぐに応答する |
 | `fileobj PATH`、`lastput`、`rmobj UUID`、`bksave ROOT PARENT [EXCL …]`、`bkrest VOLUME CABINET` | 実身を運び込む操作とバックアップ。`fileobj`はファイルを、試験用の遠隔操作の`put`と同じ形の実身(レコード1がファイルのバイト列)にして`ok UUID`と応答する。`lastput`は、最後に`put`か`fileobj`で作った実身を`ok UUID`で応答する(`keep`で受けて`{名前}`で後の行に渡す)。`rmobj`はその実身を消す。`bksave`はバックアップをウインドウなしで起動し、ROOTとそれが指す実身を最初のキャビネットの中の巻の実身に保存する(PARENTの中のルートの仮身の場所を巻に残し、EXCLは保存せずに仮身のまま残す)。`bkrest`は、VOLUMEの実身が持つ巻から復帰し、ルートの仮身を巻が覚えている場所に戻す(戻せなければCABINETに置く)。どちらも`ok started`と応答し、終わるとコンソールに`backup: saved`、`backup: restored`と出る。見本「TACLの見本」の巻を作る`tools/tests/ui_tacl_samples_save.steps`と、実機に取り込む`tools/tests/ui_tacl_samples_load.steps`が使う(11.35.6) |
 | `cpfile FROM TO` | `FROM`のファイル(利用者のプロセスからは見えないテスト用のディスクの`/boot`のものなど)を、ファイルのレイヤで`TO`に写す。ログインしている人が作ったファイルとし、モードを0755にする。ファイルのレイヤが実行のビットを付けるときに`tessronos.exec`を書くので、テスト用のディスクの`/boot`にあるLinuxのプログラムを、利用者が入れたプログラムと同じに起動できる。写したバイト数を`ok バイト数`で応答する。`tools/tests/ui_console_linux.steps`が使う(11.29) |
@@ -380,7 +382,7 @@ shot info_window
 
 `UITEST=1`でビルドしたカーネルは、プロセスの呼出しが権限の不足(`E_OACV`)で拒否されるたびに、コンソールへ`!OACV! pid=N "プログラム名" 操作 obj=UUID type=種類.副種類 "実身名" want=0x.. may=0x..`の1行を出す(`knl_ob_deny_note`、8.7.4)。`want`は求めた操作ビット、`may`は許されている操作ビットである。実身によらない呼出し(SVCゲートの権限の表、ボリュームのマウントなど)では`obj`以下を省き、SVCゲートでは`want`が機能コード、`may`が表の権限になる。`UITEST=1`でないビルドも`make OACVLOG=1`で同じ行を出す。デスクトップから起動したプログラムは利用者の資格で動くので(8.7)、この行で、プログラムが必要以上の権限で実身を開いていないか、システムのものに書き込もうとしていないかを探す。`tools/tests/ui_user_apps.steps`は、プログラム箱のプログラム(パッケージで入るものを含む)を利用者の資格で一つずつ起動してウインドウが出ることを見て、システム環境設定での壁紙の変更と、バックアップの保存と復帰を行い、最後に拒否された呼出しがないことを確認する。
 
-`make PGCHECK=1`(`-DPF_FREE_CHECK=1`)でビルドしたカーネルは、解放した後に書き込まれたページを見つける(`peripheral_kernel/sysman/pfalloc.c`)。`knl_free_pages`は解放するページ全部にフレーム番号から作ったパターンを書き、どこから解放されたか(呼出し元のアドレス)をページごとの表に残す。`knl_alloc_pages`は渡す前にページをパターンと比べる。違っていれば、解放した後に誰かが書き込んだことになる(残ったマッピングや変換、デバイス、まだ持っていたコード)。空いたままのページをもう一度解放したときは、二重解放としてリストに入れない。表(ページごとに24バイト。解放した場所、所有者、解放した時刻で、4MBのブロックを3つずつ、最大16組で32GB分)はプロセスの回収のタスクが始まるときに作り、`pgcheck: on, N of M pages watched`を出す。所有者は、プロセスが手放したページ(umemの`pages_drop`)と空間を破棄するときのページ(`free_level`)について、そのプロセスとページのアドレスを書く(`knl_pf_check_owner`)。見つけたものは、プロセスが終わるたびに回収のタスクが出す(最初の24ページまで1ページずつ)。`pgcheck: N pages written while free`の後の行は、ページごとに、物理アドレス、崩れた最初の位置、崩れたワードの数、解放した場所のアドレスと何マイクロ秒前に解放したか、解放したpidとそのアドレスとプロセッサ、確保した場所のアドレスとそのpidとプロセッサ、その場所の64バイトを示す(アドレスはカーネルのelfの`nm`で引く)。`pgcheck: N pages given back while free`の行は最初に解放した場所と2度目に解放した場所を示す。オーバーヘッドは解放するときのページの書き込みと渡すときの読み出しだけなので、実機でも使える。このフラグは全部のコンパイルに効くので、`BUILD_ID`を分けて作る。
+`make PGCHECK=1`(`-DPF_FREE_CHECK=1`)でビルドしたカーネルは、解放した後に書き込まれたページを見つける(`kernel/tkernel/pfalloc.c`)。`knl_free_pages`は解放するページ全部にフレーム番号から作ったパターンを書き、どこから解放されたか(呼出し元のアドレス)をページごとの表に残す。`knl_alloc_pages`は渡す前にページをパターンと比べる。違っていれば、解放した後に誰かが書き込んだことになる(残ったマッピングや変換、デバイス、まだ持っていたコード)。空いたままのページをもう一度解放したときは、二重解放としてリストに入れない。表(ページごとに24バイト。解放した場所、所有者、解放した時刻で、4MBのブロックを3つずつ、最大16組で32GB分)はプロセスの回収のタスクが始まるときに作り、`pgcheck: on, N of M pages watched`を出す。所有者は、プロセスが手放したページ(umemの`pages_drop`)と空間を破棄するときのページ(`free_level`)について、そのプロセスとページのアドレスを書く(`knl_pf_check_owner`)。見つけたものは、プロセスが終わるたびに回収のタスクが出す(最初の24ページまで1ページずつ)。`pgcheck: N pages written while free`の後の行は、ページごとに、物理アドレス、崩れた最初の位置、崩れたワードの数、解放した場所のアドレスと何マイクロ秒前に解放したか、解放したpidとそのアドレスとプロセッサ、確保した場所のアドレスとそのpidとプロセッサ、その場所の64バイトを示す(アドレスはカーネルのelfの`nm`で引く)。`pgcheck: N pages given back while free`の行は最初に解放した場所と2度目に解放した場所を示す。オーバーヘッドは解放するときのページの書き込みと渡すときの読み出しだけなので、実機でも使える。このフラグは全部のコンパイルに効くので、`BUILD_ID`を分けて作る。
 
 x86-64では、フラグに関わらず、変換を破棄する依頼(`shoot_cpus`、4.5.2)に上限を過ぎてから応答したプロセッサの回数を数え、0でないときに、回収のタスクが`TessronOS x64: N requests to drop translations were answered only past the bound`の行で、最後のプロセッサとともに出す。依頼する側は待つのをやめず、応答が揃うまでページを解放しない。テストは`cxx`のグループの`test_tlb_stale`で、プログラムの`tlbre`の2つのプロセスが、ほかのスレッドが書いて読み直すのを待っているページを手放し(`MADV_DONTNEED`)、その間にすぐ終わるプロセスを次々に起動して、古い中身が見えないこと、`PGCHECK=1`では空きのページへの書き込みと二重解放がないことを見る。
 
@@ -511,6 +513,7 @@ Raspberry Pi 4、400、CM4では`make TARGET=_RPI4_ sdimg`でイメージを作�
 | `tools/x64/wifi/fw.sh`、`mkobj.py` | Wi-Fiのファームウェアをlinux-firmwareから取得してSHA-256を検証し、システムボリュームに載せる実身(ファームウェア、Wi-Fiの設定、それらへの仮身を持つ実身「システム」)を作る(09章9.6.5) |
 | `tools/x64/netbsd/build.sh`、`tools/x64/mozc/build.sh`、`tools/x64/mesa/build.sh` | NetBSDのスタック、Mozc、Mesaのx86_64用のもの(`~/tessronos-netbsd-x64`、`~/tessronos-mozc-x64`、`~/tsmesa-x64`)を作る。手順はそれぞれ`tools/netbsd`、`tools/mozc`、`tools/mesa`のものと同じで、ツールチェーンと命令セットの基準だけが違う |
 | `tools/chk_isa.sh` | オブジェクトやイメージに、ARMv8.0-AにないLSEのアトミック命令や暗号拡張の命令が残っていないかを調べる(3.6.2) |
+| `tools/layer_check.py` | カーネルのオブジェクトファイルから、下位のレイヤから上位のレイヤへの参照を探す。例外の一覧は`tools/layer_allow.txt`(2.1、12.2) |
 | `tools/mesa/probe.sh` | Mesaを取得し、その一部をプロセス用のツールチェーンで試しにコンパイルする。`pack`はV3Dのパケットを詰めるヘッダを生成してリポジトリに書く(13.6.4) |
 
 ## 12.7 NetBSDのスタックのビルド
@@ -528,3 +531,11 @@ TCP/IPスタック(第9章)は、NetBSD 11.0のカーネルのソースからビ
 引数を付けなければすべての段階を実行する。ソースを取得するときだけネットワークを使う。命令セットの基準は`MARCH`で変える(既定は`armv8.2-a`)。Raspberry Pi 4系向けのビルドは`MARCH=armv8-a+crc OUT=~/tessronos-netbsd-v80`で作る(3.6.2)。コンパイルは12並列で10秒ほどで終わる。makefileは、このスクリプトか`rumpcomp/`のファイルが新しくなると、リンクの前にスクリプトを実行し直す。
 
 コンパイルするファイルの一覧はスクリプトに書いてあり、NetBSDのmakefileの`SRCS`をコピーしたものである。NetBSDのバージョンを上げるときは、スクリプトの`NB_VER`と`NB_SHA512`を変え、新しいバージョンのmakefileと突き合わせて一覧を修正する。展開するディレクトリの一覧(`EXTRACT_DIRS`)は、コンパイルで生成される依存関係のファイル(`*.o.d`)から求められる。展開したファイルをまとめ直したものを新しいバージョンのリリースに添付し、そのチェックサムを`NB_SUB_SHA512`に書く。リンクと著作権表示の一覧には、一覧にあるソースのオブジェクトだけを使う。前のバージョンで作った置き場で作り直しても、新しいバージョンでなくなったソースのオブジェクトは取り込まない。
+
+## 12.8 文書の公開
+
+`docs/`は、GitHub Pagesの<https://satromi.github.io/TessronOS/>で公開する。GitHubでリリースを公開すると、ワークフロー`.github/workflows/pages.yml`が、リリースのタグの`docs/`をJekyllでHTMLに変換してデプロイする。プレリリースでは公開しない。リリースの後で文書だけを直したときは、GitHubのActionsの画面で〈Run workflow〉を選び、`main`の`docs/`を公開する。
+
+初めて公開する前に一度だけ、リポジトリのSettingsの〈Pages〉で、Sourceに〈GitHub Actions〉を選ぶ。
+
+サイトの名前とテーマは`docs/_config.yml`、本文の幅と表の表示は`docs/assets/css/style.scss`で決める。本文で`[項目](説明)`と書くとリンクになるので、角括弧の前に`\`を付ける。開き波括弧を2つ続けた記号と、開き波括弧の直後に`%`を続けた記号は、Jekyllが命令として解釈するので、コードの中でも書かない。

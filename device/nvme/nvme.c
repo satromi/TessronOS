@@ -52,14 +52,14 @@
 #include <ts/blk.h>
 #include <ts/pcie.h>
 #include <ts/pm.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "nvme.h"
 #include <ts/dlog.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
+#include "tkernel/tk_ext.h"
+#include "../dmapages.h"
 
 #if defined(PCIE_ECAM_PA) || defined(PCIE_CFG_BOARD)
-
-IMPORT void	knl_int_count_at( UINT intno, volatile UW *cnt );	/* kernel/tkernel/inttarget.c */
 
 /* Controller registers */
 #define NV_CAP			0x00
@@ -435,7 +435,7 @@ LOCAL ER nv_apst( NV_DEV *d );
 /* The person told that the disk is not usable any more; from a task, with the queues' locks maybe held */
 LOCAL void nv_note_dead( void )
 {
-	knl_sys_note(SN_ERROR, "disk.dead", NULL, NULL, "NVMeのディスクが使えなくなりました",
+	knl_dev_note(SN_ERROR, "disk.dead", DN_NONE, "NVMeのディスクが使えなくなりました",
 		     "ディスクが応答しなくなったため、以後このディスクには読み書きできません。\n"
 		     "保存していない変更は、保存できない恐れがあります。\n"
 		     "コンピュータを再起動してください。");
@@ -864,24 +864,12 @@ LOCAL ER nv_define( NV_DEV *d )
 
 /* ---------------------------------------------------------------- the controller started */
 
-/* Pages below 4GB, zeroed, and their physical address */
-LOCAL void *nv_pages( UINT order, UD *p_pa )
-{
-	PFRAME	*pf = knl_alloc_pages(order, ZONE_DMA32, KAF_ZERO | KAF_DMA32);
-
-	if ( pf == NULL ) {
-		return NULL;
-	}
-	*p_pa = knl_pf_to_pa(pf);
-	return PA2VA(*p_pa);
-}
-
 LOCAL ER nv_queue_mem( NV_QUEUE *q, UINT qid )
 {
 	T_CMTX	cmtx;
 
-	q->sq = (NV_SQE *)nv_pages(0, &q->sq_pa);
-	q->cq = (volatile NV_CQE *)nv_pages(0, &q->cq_pa);
+	q->sq = (NV_SQE *)knl_dma_pages(0, &q->sq_pa);
+	q->cq = (volatile NV_CQE *)knl_dma_pages(0, &q->cq_pa);
 	if ( q->sq == NULL || q->cq == NULL ) {
 		return E_NOMEM;
 	}
@@ -997,7 +985,7 @@ LOCAL void nv_hmb_alloc( NV_DEV *d, UW hmpre, UW hmmin, UW hmminds, UW hmmaxd )
 	}
 	if ( hmmaxd != 0 && hmmaxd < maxn ) maxn = hmmaxd;
 	while ( order < PF_MAX_ORDER && ( (UD)PAGE_SIZE << order ) < piece_min ) order++;
-	d->hmb_desc = (UD *)nv_pages(0, &d->hmb_desc_pa);
+	d->hmb_desc = (UD *)knl_dma_pages(0, &d->hmb_desc_pa);
 	if ( d->hmb_desc == NULL ) {
 		return;
 	}
@@ -1442,8 +1430,8 @@ LOCAL ER nv_setup( NV_DEV *d )
 	if ( nv_queue_mem(&d->adm, 0) < E_OK || nv_queue_mem(&d->io, 1) < E_OK ) {
 		return E_NOMEM;
 	}
-	d->buf = (UB *)nv_pages(5, &d->buf_pa);		/* 32 pages */
-	d->prpl = (UD *)nv_pages(0, &d->prpl_pa);
+	d->buf = (UB *)knl_dma_pages(5, &d->buf_pa);		/* 32 pages */
+	d->prpl = (UD *)knl_dma_pages(0, &d->prpl_pa);
 	if ( d->buf == NULL || d->prpl == NULL ) {
 		return E_NOMEM;
 	}

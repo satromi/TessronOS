@@ -20,7 +20,9 @@
 
 #if USE_TMONITOR
 #include "libtm.h"
+#include "tm_log.h"
 #include <ts/ob.h>
+#include "../../device/devhook.h"
 
 /*
  * The console. Interrupts disabled keep out only this processor, so the
@@ -73,7 +75,7 @@ EXPORT void tm_out_unlock( UINT intsts )
 	}
 	enaint(intsts);
 	if ( out && __atomic_exchange_n(&tm_kick, 0, __ATOMIC_SEQ_CST) != 0 ) {
-		knl_ob_edge_kick(&knl_tm_log_edge);
+		knl_dev_edge_kick(&knl_tm_log_edge);
 	}
 }
 

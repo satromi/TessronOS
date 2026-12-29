@@ -37,9 +37,7 @@
 #include "../../peripheral_kernel/obj/obj.h"
 #include "../../outer_kernel/wm/wmobj.h"
 #include "../../application/backup/bk_arg.h"
-
-IMPORT CONST UB kt_bk_vol[], kt_bk_vol_end[];
-IMPORT CONST UB kt_bk_png[], kt_bk_png_end[];
+#include "ktest_bkdata.h"
 
 #define LOG_MAX		( 64 * 1024 )
 #define SAVE_FILE	"/boot/\xEF\xBC\x91\xE3\x83\xBBKTEST\xE4\xBF\x9D\xE5\xAD\x98.TAD"	/* １・KTEST保存.TAD */
@@ -1676,7 +1674,7 @@ LOCAL void test_window( void )
 		KT_ASSERT_EQ(n, 3);
 		KT_ASSERT(refcnt_of(&root) >= 1);
 		KT_ASSERT(said(", roots 1 back 1"));		/* back into the figure it was chosen in */
-		(void)om_obj_link_del(&na, &root);
+		(void)knl_obj_link_del(&na, &root);
 		unmake(got, n);
 		(void)ob_del_obj(&win);
 		psts.exitcd = -1;

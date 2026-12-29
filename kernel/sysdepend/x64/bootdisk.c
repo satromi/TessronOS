@@ -30,13 +30,13 @@
 #include <tm/tmonitor.h>
 #include <ts/blk.h>
 #include "../cpu/core/x86_64/bootinfo.h"
+#include "boot_ext.h"
+#include <ts/bytes.h>
 
 EXPORT unsigned char	knl_sysvol_name[L_DEVNM + 1] = "";	/* the system volume, "" for none */
 EXPORT unsigned char	knl_bootvol_name[L_DEVNM + 1] = "";	/* the EFI system partition, "" for none */
 EXPORT unsigned char	knl_logvol_name[L_DEVNM + 1] = "";	/* the records' partition TSLOG, "" for none */
 EXPORT unsigned char	knl_bootdisk_note[256] = "";		/* what was found, for the boot log */
-
-IMPORT CONST UB	knl_tsfs_type_guid[16];
 
 /*
  * The disks a PC starts from, in the order they are tried: the NVMe SSDs,
@@ -134,14 +134,9 @@ LOCAL INT list_disks( DISKNM **p_names )
 	return n;
 }
 
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
 LOCAL UD le64( CONST UB *p )
 {
-	return (UD)le32(p) | ( (UD)le32(p + 4) << 32 );
+	return (UD)ts_get_le32(p) | ( (UD)ts_get_le32(p + 4) << 32 );
 }
 
 LOCAL BOOL same16( CONST UB *a, CONST UB *b )
@@ -223,8 +218,8 @@ LOCAL ER scan( CONST char *disk, CONST UB *guid, INT *p_esp, INT *p_sys, INT *p_
 		goto out;
 	}
 	entlba = le64(s + 72);
-	nent = le32(s + 80);
-	entsz = le32(s + 84);
+	nent = ts_get_le32(s + 80);
+	entsz = ts_get_le32(s + 84);
 	if ( entsz < 128 || entsz > bs || ( bs % entsz ) != 0 || nent > 1024 || entlba >= nsect ) {
 		er = E_OBJ;
 		goto out;
@@ -312,8 +307,6 @@ EXPORT BOOL knl_bootdisk_find( CONST T_BOOTINFO *bi, TMO tmo )
 	tm_sprintf((UB *)knl_bootdisk_note, (UB *)"not found after %d ms", waited);
 	return FALSE;
 }
-
-IMPORT CONST T_BOOTINFO	*knl_bootinfo;
 
 /*
  * The disk started from looked for again after it was taken out: put

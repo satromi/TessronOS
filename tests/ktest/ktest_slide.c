@@ -191,7 +191,7 @@ LOCAL void test_sample( void )
 	INT	n, w = 0, h = 0;
 
 	KT_ASSERT_ER(ts_str_to_uuid(DECK, &deck), E_OK);
-	rec = om_obj_record(&deck, 0, &size);
+	rec = knl_obj_record(&deck, 0, &size);
 	if ( rec == NULL ) KT_SKIP("the sample is not on this disk");
 	KT_ASSERT_ER(tad_parse(rec, size, NULL, &doc), E_OK);
 	Kfree(rec);
@@ -241,7 +241,7 @@ LOCAL void test_process_svc( void )
 }
 
 /*
- * An environment of memory of a process (dp_open_mem, svc_gate.c;
+ * An environment of memory of a process (dp_open_mem, outer_kernel/svc/svc_dp.c;
  * tests/uprog/svcprog.c, SP_DPMEM): what a process draws into its
  * picture through one comes back to it as the kernel draws the same,
  * pixel for pixel, its picture written back as it is closed; what is
@@ -331,7 +331,7 @@ LOCAL void test_process_dpmem( void )
 
 /*
  * The faces of the kernel's listed by a process (fn_nface, fn_face_at,
- * fn_family, svc_gate.c; tests/uprog/svcprog.c, SP_FNFACE), as the
+ * fn_family, svc_dp.c; tests/uprog/svcprog.c, SP_FNFACE), as the
  * kernel lists them for 書体の一覧 of 基本文章編集
  */
 #define SP_FNFACE	48		/* as tests/uprog/svcprog.c */

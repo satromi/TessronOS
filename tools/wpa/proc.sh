@@ -19,7 +19,7 @@
 # OpenSSL has for a system without one, and its reading of directories is built against the
 # declarations of application/wpasupp/include/dirent.h (the process finds none).
 #
-# wpasupp_lib.o is the glue (device/net/wifi/wpa/wpa_glue.c), wpa_supplicant's sources, its
+# wpasupp_lib.o is the glue (peripheral_kernel/network/wifi/wpa/wpa_glue.c), wpa_supplicant's sources, its
 # crypto_openssl.c, the process's answering of the kernel's messages (wps_serve.c) and the
 # parts of libcrypto they reach (--gc-sections from wps_serve), in one object of which
 # wps_serve alone stays global (the glue's own strtol, strdup and abort do not meet newlib's). The program's main
@@ -28,7 +28,7 @@
 #
 # "test" and "modtest" run tools/wpa/build.sh's tests on the host with OpenSSL: test_wpa.c's
 # handshakes with every call of knl_wpa_* made into a message by the kernel's side
-# (device/net/wifi/wpaproc/wpaproc_call.c), answered by the process's (wps_serve.c) and its
+# (peripheral_kernel/network/wifi/wpaproc/wpaproc_call.c), answered by the process's (wps_serve.c) and its
 # callbacks carried back (tools/wpa/proc_loop.c); the upstream module tests with the same
 # sources and crypto_openssl.c.
 #
@@ -64,8 +64,8 @@ JOBS=${JOBS:-12}
 
 WSRC=${WPASRC:-$HOME/netbsd/wpa-11.0}
 D=$WSRC/dist/src
-GLUE=$TOP/device/net/wifi/wpa
-WPP=$TOP/device/net/wifi/wpaproc
+GLUE=$TOP/peripheral_kernel/network/wifi/wpa
+WPP=$TOP/peripheral_kernel/network/wifi/wpaproc
 APP=$TOP/application/wpasupp
 WORK=$OUT/work
 
@@ -92,7 +92,7 @@ EAPSRCS="eapol_supp/eapol_supp_sm.c eap_peer/eap.c eap_peer/eap_methods.c eap_pe
  eap_peer/eap_tls_common.c eap_peer/eap_peap.c eap_peer/eap_mschapv2.c eap_peer/mschapv2.c
  eap_common/eap_common.c eap_common/eap_peap_common.c eap_common/chap.c
  crypto/ms_funcs.c crypto/tls_openssl.c utils/base64.c"
-EAPDEFS="-include $TOP/device/net/wifi/wpa/ts_eap_defs.h -DIEEE8021X_EAPOL -DEAP_TLS -DEAP_PEAP -DEAP_MSCHAPv2 -DEAP_TLS_FUNCS"
+EAPDEFS="-include $TOP/peripheral_kernel/network/wifi/wpa/ts_eap_defs.h -DIEEE8021X_EAPOL -DEAP_TLS -DEAP_PEAP -DEAP_MSCHAPv2 -DEAP_TLS_FUNCS"
 DEFS="-DCONFIG_NO_RANDOM_POOL
  -DCONFIG_NO_VLAN -DCONFIG_SHA256 -DCONFIG_SHA384 -DCONFIG_SHA512 -DCONFIG_NO_RADIUS
  -DCONFIG_HMAC_SHA256_KDF -DCONFIG_HMAC_SHA384_KDF -DCONFIG_HMAC_SHA512_KDF
@@ -189,7 +189,7 @@ compile() {
 	echo "$APP/wps_serve.c" >> "$WORK/sources.txt"
 	xargs -P "$JOBS" -n 1 -a "$WORK/sources.txt" sh -c '
 		src=$1; o='"$O"'/$(basename "$(dirname "$src")")_$(basename "$src" .c).o
-		if [ ! -f "$o" ] || [ "$src" -nt "$o" ] || [ -n "$(find '"$GLUE"' '"$WPP"' -maxdepth 1 -newer "$o" -name "*.h" | head -1)" ]; then
+		if [ ! -f "$o" ] || [ "$src" -nt "$o" ] || [ -n "$(find '"$GLUE"' '"$WPP"' '"$APP"' -maxdepth 1 -newer "$o" -name "*.h" | head -1)" ]; then
 			'"$CC"' '"$(echo $CFLAGS)"' -c "$src" -o "$o" || exit 255
 		fi' _
 	while read -r s; do

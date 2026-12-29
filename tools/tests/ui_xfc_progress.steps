@@ -1,0 +1,57 @@
+# How far ファイル変換 is with a long file, for tools/ui_run.py:
+# a USB disk with a file of 60MB (--vols DIR, DIR made by
+# tools/tests/mkbigvol.py) made 実身 with Ctrl+I, then written out again
+# with Ctrl+O. The line at the foot of the window and the message line say
+# the share done, the bytes and the name while it goes; Esc stops it.
+# The bytes go 4MB at a time: a quarter is told of at 26%, a half at 53%.
+hmp drive_add 0 if=none,id=uvd,file=$VOLS/bigv.img,format=raw
+hmp device_add usb-storage,drive=uvd,id=uvdd,bus=xhci.0
+wait 3000
+open 01a0d8c4-52b1-7c21-9a31-4f5e6d7c8b91
+expect xfconv: ready
+wait 500
+win ファイル変換
+dclick 182 144
+expect xfconv: window uda
+wait 500
+win uda
+# L: the entry whose name starts with it
+key 0f
+wait 300
+shot xfc_prog_list
+# stopped part way: nothing is made
+logmark
+key 0c 1
+expectsincein 90 xfconv: asked how to import 1: LARGE.BIN
+key 28
+expectsincein 90 xfconv: progress copy 2
+key 29
+expectsincein 90 xfconv: imported 0 of 1
+wait 300
+shot xfc_prog_stopped
+logmark
+key 0c 1
+expectsincein 90 xfconv: asked how to import 1: LARGE.BIN
+key 28
+expectsincein 90 xfconv: progress copy 5
+shot xfc_prog_import
+expectsincein 90 xfconv: imported 1 of 1
+wait 1500
+# the new box the desktop opened is closed, and the list is in front again
+key 08 1
+wait 1000
+win uda
+click 600 480
+wait 300
+logmark
+key 12 1
+expectsincein 90 xfconv: asked how to export 1:
+key 28
+expectsincein 90 xfconv: progress check 5
+shot xfc_prog_check
+expectsincein 90 xfconv: progress copy 5
+shot xfc_prog_export
+expectsincein 90 xfconv: exported LARGE (2).BIN
+wait 500
+shot xfc_prog_done
+absent !OACV!

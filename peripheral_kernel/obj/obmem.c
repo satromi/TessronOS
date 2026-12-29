@@ -39,11 +39,9 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/proc.h>
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include "obj.h"
-
-IMPORT UD knl_pf_free_want( UD want );	/* sysman/pfalloc.c: free pages, what a cache keeps given back first */
 
 /*
  * The table of objects grows by OBM_GROW as it fills, up to OBM_MAX.
@@ -132,16 +130,6 @@ LOCAL ID	obm_mtx = 0;
 #define UNLOCK()	tk_unl_mtx(obm_mtx)
 
 #define PAGES(b)	( ( (UD)(b) + PAGE_SIZE - 1 ) >> PAGE_SHIFT )
-
-LOCAL BOOL same_name( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; a[i] != 0 && b[i] != 0; i++ ) {
-		if ( a[i] != b[i] ) return FALSE;
-	}
-	return (BOOL)( a[i] == b[i] );
-}
 
 LOCAL INT hash_of( CONST TS_UUID *u )
 {
@@ -453,7 +441,7 @@ LOCAL BOOL name_taken( CONST UB *name )
 
 	for ( i = 0; i < obm_cap; i++ ) {
 		if ( obm[i] != NULL && !obm[i]->doomed && obm[i]->global
-		  && same_name(obm[i]->name, name) ) {
+		  && knl_ob_same_name(obm[i]->name, name) ) {
 			return TRUE;
 		}
 	}
@@ -1083,7 +1071,7 @@ LOCAL ER obm_fndnam( CONST UB *name, TS_UUID *p_uuid )
 	LOCK();
 	for ( i = 0; i < obm_cap; i++ ) {
 		if ( obm[i] != NULL && !obm[i]->doomed && obm[i]->global
-		  && same_name(obm[i]->name, name) ) {
+		  && knl_ob_same_name(obm[i]->name, name) ) {
 			*p_uuid = obm[i]->uuid;
 			er = E_OK;
 			break;

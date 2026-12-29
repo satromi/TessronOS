@@ -36,6 +36,7 @@
  *	only the QEMU monitor does.
  */
 
+#include "kernel.h"
 #include "ktest.h"
 #include "tstdlib.h"
 #include <ts/fs.h>
@@ -43,9 +44,8 @@
 #include <ts/proc.h>
 #include <ts/usb.h>
 #include "../../peripheral_kernel/obj/obj.h"
-
-IMPORT UD	knl_pf_free_count( INT zone );
-IMPORT UW	knl_prc_ter_inside;
+#include "tkernel/pfalloc.h"
+#include "sysman/sysman.h"
 
 #define SVCPROG		"/boot/SVCPROG.ELF"
 #define HELLO		"/boot/HELLO.ELF"
@@ -1053,23 +1053,28 @@ LOCAL void kill_io_after( void )
 	volume_whole(kill_dir, TRUE);
 }
 
-/* The file the program was at, its size the length of its chain (volume_whole), and gone */
-LOCAL void kill_io_in( CONST char *dir, INT runs )
+/*
+ * The file the program was at deleted, under one of its two names: an end
+ * that came between the rename and the making anew leaves only the old one.
+ */
+LOCAL void kill_io_gone( CONST char *dir )
 {
 	char	f[48];
 	INT	gone;
 
-	kill_dir = dir;
-	kill_runs(SP_KILLIO, dir, runs, kill_io_after);
-	/*
-	 * The file under one of its two names: an end that came between the
-	 * rename and the making anew leaves only the old one.
-	 */
 	str_cat(f, dir, "/KILLIO.BIN");
 	gone = ( fs_unlink(f) == EX_OK ) ? 1 : 0;
 	str_cat(f, dir, "/KILLIO.OLD");
 	if ( fs_unlink(f) == EX_OK ) gone++;
 	KT_ASSERT(gone >= 1);
+}
+
+/* The file the program was at, its size the length of its chain (volume_whole), and gone */
+LOCAL void kill_io_in( CONST char *dir, INT runs )
+{
+	kill_dir = dir;
+	kill_runs(SP_KILLIO, dir, runs, kill_io_after);
+	kill_io_gone(dir);
 	volume_whole(dir, TRUE);
 }
 
@@ -1117,8 +1122,7 @@ LOCAL void test_prc_kill_sub( void )
 	kill_dir = "/boot";
 	kill_runs(SP_KILLSUB, "/boot", 8, kill_io_after);
 	KT_ASSERT(knl_prc_ter_inside - inside > 0);
-	KT_ASSERT_ER(fs_unlink("/boot/KILLIO.BIN"), EX_OK);
-	(void)fs_unlink("/boot/KILLIO.OLD");
+	kill_io_gone("/boot");
 	volume_whole("/boot", TRUE);
 }
 
@@ -1182,8 +1186,6 @@ LOCAL void kill_force_runs( INT runs )
  * calls again.
  */
 IMPORT void	knl_tsfs_test_take( ID pid, ID mtx );
-IMPORT INT	knl_klock_held( ID tid );
-IMPORT UW	knl_prc_stuck_wait( ID pid, ID *p_wid );
 
 LOCAL volatile INT	vol_asked;
 

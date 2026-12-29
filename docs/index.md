@@ -36,7 +36,7 @@ TADはxmlTADを採用し、実身/仮身のIDはUUIDv7で扱っているため�
 ## 入手と試し方
 
 - Raspberry Pi 5、Raspberry Pi 4系、x64のPC用のイメージは、GitHubの[リリース](https://github.com/satromi/TessronOS/releases)で配布しています。
-- 配布のイメージの書き込みと起動、WindowsのQEMUでの試し方、ソースからのビルドは、[ビルドと実行](build-and-run.md)にまとめています。
+- 配布のイメージの書き込みと起動、WindowsとMacのQEMUでの試し方、ソースからのビルドは、[ビルドと実行](build-and-run.md)にまとめています。
 - ThinkPad X1 YogaとSurface Go 2で、USBから起動して試す手順は、[x64の実機で試す手順](x64-hw-test.md)にあります。
 - バージョンごとの変更は、[CHANGELOG](https://github.com/satromi/TessronOS/blob/main/CHANGELOG.md)にあります。
 
@@ -56,9 +56,10 @@ TessronOSの設計と実装は、[仕様書](design.md)にまとめています�
 - [第9章　ネットワークとカレンダ](design/09-network.md)
 - [第10章　表示とウインドウ](design/10-display.md)
 - [第11章　デスクトップとアプリケーション](design/11-desktop.md)
-- [第12章　開発と試験](design/12-development.md)
+- [第12章　開発とテスト](design/12-development.md)
 - [第13章　GPU](design/13-gpu.md)
 - [第14章　ブラウザ](design/14-browser.md)
+- [第15章　実時間制御TAD](design/15-realtime.md)
 - [付録A　SVCの一覧](design/A-svc.md)
 - [付録B　用語](design/B-glossary.md)
 

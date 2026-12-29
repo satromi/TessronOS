@@ -66,12 +66,14 @@
 #include <ts/umem.h>
 #include <ts/sysdef.h>
 #include <ts/sbx.h>
-#include "sysman/pfalloc.h"
-#include <ts/tray.h>
+#include "tkernel/pfalloc.h"
 #include <ts/blk.h>
 #include <ts/time.h>
 #include "lx/lx.h"
+#include "fs/fs_int.h"
 #include "obj.h"
+#include "tkernel/tk_ext.h"
+#include "sysdepend/cpu/cpu_ext.h"
 
 EXPORT CONST TS_UUID	ob_uuid_proc = OB_UUID_PROC_INIT;
 
@@ -705,13 +707,6 @@ LOCAL INT mounts_text( UB *t, INT max )
 	return n;
 }
 
-IMPORT UD   knl_ctxsw_total( void );				/* the processors' smp.c */
-IMPORT UD   knl_prc_made( void );				/* sysman/proc.c */
-IMPORT ER   knl_prc_nice( ID pid, INT *p_nice, PRI *p_base );
-IMPORT BOOL knl_dev_io_get( ID devid, BOOL all, UD out[9] );	/* kernel/tkernel/deviceio.c */
-IMPORT CONST char *knl_fs_fimp_name( INT i );			/* fs/fs.c */
-IMPORT INT  knl_lx_cpuinfo( UB *t, INT n, INT max );		/* lx/sysdepend/<core>/lx_sysent.c */
-
 /* A number right-aligned in width columns */
 LOCAL INT put_pad( UB *t, INT n, INT max, D v, INT width )
 {
@@ -1119,8 +1114,6 @@ LOCAL UD rss_of( ID pid )
 	Kfree(pr);
 	return b;
 }
-
-IMPORT ID knl_ttydev_fg( INT no );		/* fs/devfs.c */
 
 /* A terminal's number as Linux's tty_nr says it: the device ptsN is, major 5 and minor N (devfs's st_rdev) */
 LOCAL UD tty_nr( INT no )
@@ -1621,6 +1614,7 @@ LOCAL CONST char *ses_state_name( UINT st )
  */
 LOCAL INT session_text( CONST PWHAT *w, UB *t, INT max )
 {
+	CONST T_SESWIN	*win = knl_seswin();
 	T_SESINFO	si;
 	T_OBREF		r;
 	TS_UUID		u;
@@ -1647,7 +1641,7 @@ LOCAL INT session_text( CONST PWHAT *w, UB *t, INT max )
 	if ( si.sid != OB_SES_SYSTEM && knl_usres_find(&si.user, NULL, OB_USR_FIND, &u) >= E_OK ) {
 		n = knl_obdev_link(t, n, max, &u, (CONST UB *)"usres");
 	}
-	if ( knl_tray_uuid(si.sid, &u) >= E_OK ) {
+	if ( win != NULL && win->tray_uuid(si.sid, &u) >= E_OK ) {
 		n = knl_obdev_link(t, n, max, &u, (CONST UB *)"tray");
 	}
 	if ( knl_ses_shared(si.sid, &u) >= E_OK ) {

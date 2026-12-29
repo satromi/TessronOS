@@ -46,7 +46,7 @@
 #include <tk/tkernel.h>
 #include <tk/smem.h>
 #include <tm/tmonitor.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/sysdepend.h"
 #include "igt.h"
 #define IGT_CP_WANT_CODE

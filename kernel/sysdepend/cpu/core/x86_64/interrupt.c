@@ -19,6 +19,7 @@
 
 #include <kernel.h>
 #include "../../../sysdepend.h"
+#include "tkernel/tk_ext.h"
 
 /*
  * Interrupt vector table (indexed by vector): the C handlers, called as
@@ -31,7 +32,6 @@ Noinit(EXPORT FP knl_intvec_tbl[N_INTVEC]);
  * source the interrupt's time and number (rng.c) first: the handlers
  * themselves are kept here.
  */
-IMPORT void knl_rng_irq( UINT intno );
 Noinit(LOCAL FP rng_hdr_tbl[N_INTVEC]);
 
 LOCAL void rng_inthdr( UINT intno, UW ack )

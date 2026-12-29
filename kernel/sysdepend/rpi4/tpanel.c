@@ -52,6 +52,7 @@
 #include <ts/gpio.h>
 #include "../../../device/i2c/i2cbus.h"
 #include "../../../device/i2c/gt911.h"
+#include "sysdepend/rpi/rpi_dev.h"
 
 #ifndef CNF_RPI_TPANEL
 #define CNF_RPI_TPANEL	1

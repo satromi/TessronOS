@@ -62,6 +62,9 @@
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
 #include <ts/lockup.h>
+#include <ts/pm.h>
+#include "obj/ob_ext.h"
+#include "network/wifi/wifi_ext.h"
 #include "desktop.h"
 #include <ts/dlog.h>
 
@@ -105,9 +108,9 @@
 #define LG_ANS_POWER	WM_ANS_ACT
 #define LG_ANS_GO	( WM_ANS_ACT + 1 )
 
-IMPORT ER	knl_pm_sleep( CONST char *why ) __attribute__((weak));
-IMPORT void	knl_wifi_adopt( CONST TS_UUID *to ) __attribute__((weak));
-IMPORT ER	knl_ob_login_check( CONST TS_UUID *user, CONST UB *password, T_OBCRD *crd );
+/* Weak: a build without the power management or without the Wi-Fi has none */
+#pragma weak knl_pm_sleep
+#pragma weak knl_wifi_adopt
 
 /* What one turn of the screen has */
 typedef struct {

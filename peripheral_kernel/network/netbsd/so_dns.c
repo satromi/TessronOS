@@ -54,6 +54,7 @@
 #include <ts/time.h>
 #include <ts/uuid.h>
 #include "tstdlib.h"
+#include <ts/bytes.h>
 #include "so_nb.h"
 #include <ts/dlog.h>
 
@@ -271,16 +272,6 @@ LOCAL void cache_put( CONST char *name, INT kind, CONST KIND *k, UINT ttl_s )
 
 /* ---------------------------------------------------------------- messages */
 
-LOCAL UH get16( CONST UB *p )
-{
-	return (UH)( ( p[0] << 8 ) | p[1] );
-}
-
-LOCAL UW get32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
-}
-
 /* The question of one type for name; its length, or 0 when the name will not go */
 LOCAL INT make_query( UB *m, UH id, CONST char *name, UH type )
 {
@@ -403,12 +394,12 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 		return E_IO;
 	}
 	/* the question: the one asked, or this is not the answer to it */
-	if ( get16(m + 4) != 1 ) {
+	if ( ts_get_be16(m + 4) != 1 ) {
 		return ST_FOREIGN;
 	}
 	at = get_name(m, len, 12, target);
 	if ( at < 0 || at + 4 > len || !name_is(target, name)
-	  || get16(m + at) != kind_type[kind] || get16(m + at + 2) != C_IN ) {
+	  || ts_get_be16(m + at) != kind_type[kind] || ts_get_be16(m + at + 2) != C_IN ) {
 		return ST_FOREIGN;
 	}
 	first = at + 4;
@@ -420,7 +411,7 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 	case 3:		k->n = 0; k->ttl = DNS_TTL_NONAME_S; return ST_NONE;
 	default:	return E_IO;
 	}
-	an = get16(m + 6);
+	an = ts_get_be16(m + 6);
 
 	/* the chain of aliases from the name asked, as far as the answer carries it */
 	for ( hops = 0, moved = TRUE; moved && hops <= an; hops++ ) {
@@ -430,9 +421,9 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 			if ( at < 0 || at + 10 > len ) {
 				return E_IO;
 			}
-			type = get16(m + at);
-			class = get16(m + at + 2);
-			rdlen = get16(m + at + 8);
+			type = ts_get_be16(m + at);
+			class = ts_get_be16(m + at + 2);
+			rdlen = ts_get_be16(m + at + 8);
 			if ( at + 10 + rdlen > len ) {
 				return E_IO;
 			}
@@ -440,8 +431,8 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 				if ( get_name(m, at + 10 + rdlen, at + 10, target) < 0 ) {
 					return E_IO;
 				}
-				if ( get32(m + at + 4) < ttl ) {
-					ttl = get32(m + at + 4);
+				if ( ts_get_be32(m + at + 4) < ttl ) {
+					ttl = ts_get_be32(m + at + 4);
 				}
 				moved = TRUE;
 				break;
@@ -459,9 +450,9 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 		if ( at < 0 || at + 10 > len ) {
 			return E_IO;
 		}
-		type = get16(m + at);
-		class = get16(m + at + 2);
-		rdlen = get16(m + at + 8);
+		type = ts_get_be16(m + at);
+		class = ts_get_be16(m + at + 2);
+		rdlen = ts_get_be16(m + at + 8);
 		if ( at + 10 + rdlen > len ) {
 			return E_IO;
 		}
@@ -472,8 +463,8 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 			knl_memset(k->addr[n], 0, 16);
 			knl_memcpy(k->addr[n], m + at + 10, rdlen);	/* stays in network byte order */
 			n++;
-			if ( get32(m + at + 4) < ttl ) {
-				ttl = get32(m + at + 4);
+			if ( ts_get_be32(m + at + 4) < ttl ) {
+				ttl = ts_get_be32(m + at + 4);
 			}
 		}
 		at += 10 + rdlen;
@@ -484,14 +475,6 @@ LOCAL INT read_answer( CONST UB *m, INT len, CONST char *name, INT kind, KIND *k
 }
 
 /* ---------------------------------------------------------------- asking */
-
-LOCAL BOOL same16( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; i < 16 && a[i] == b[i]; i++ ) ;
-	return ( i == 16 );
-}
 
 /* Room for n servers in *srv of *cap; FALSE when there is no memory */
 LOCAL BOOL srv_room( T_SOADDR **srv, INT *cap, INT n )
@@ -542,7 +525,7 @@ LOCAL INT servers( T_SOADDR **p_srv )
 	}
 	for ( i = 0; so_getdns6(i, a6) == E_OK; i++ ) {
 		for ( dup = FALSE, j = 0; j < n; j++ ) {
-			if ( srv[j].family == AF_INET6 && same16(srv[j].addr, a6) ) dup = TRUE;
+			if ( srv[j].family == AF_INET6 && knl_so_same16(srv[j].addr, a6) ) dup = TRUE;
 		}
 		if ( dup ) {
 			continue;
@@ -616,7 +599,7 @@ LOCAL BOOL from_server( CONST T_SOADDR *server, CONST SRVADDR *from, socklen_t f
 	if ( server->family == AF_INET6 ) {
 		return (BOOL)( flen >= (socklen_t)sizeof(from->in6) && from->in6.sin6_family == AF_INET6
 			    && from->in6.sin6_port == so_htons(DNS_PORT)
-			    && same16((CONST UB *)&from->in6.sin6_addr, server->addr) );
+			    && knl_so_same16((CONST UB *)&from->in6.sin6_addr, server->addr) );
 	}
 	return (BOOL)( flen >= (socklen_t)sizeof(from->in) && from->in.sin_family == AF_INET
 		    && from->in.sin_port == so_htons(DNS_PORT)
@@ -700,7 +683,7 @@ LOCAL ER ask( INT s, CONST T_SOADDR *server, CONST char *name, KIND *k, INT ms )
 			continue;		/* not from the server asked */
 		}
 		for ( kind = 0; kind < KINDS; kind++ ) {
-			if ( asked[kind] && get16(m) == k[kind].id ) break;
+			if ( asked[kind] && ts_get_be16(m) == k[kind].id ) break;
 		}
 		if ( kind == KINDS ) {
 			continue;		/* not the answer to these questions */
@@ -797,7 +780,7 @@ LOCAL ER ask_tcp( CONST T_SOADDR *server, CONST char *name, INT kind, KIND *k )
 	if ( !tcp_all(s, q, n + 2, until, TRUE) || !tcp_all(s, hd, 2, until, FALSE) ) {
 		goto out;
 	}
-	len = get16(hd);
+	len = ts_get_be16(hd);
 	m = (UB *)Kmalloc((size_t)( len > 0 ? len : 1 ));
 	if ( m == NULL ) {
 		DLOG(NET, (UB *)"net: DNS: no memory for an answer of %d bytes\n", len);
@@ -808,7 +791,7 @@ LOCAL ER ask_tcp( CONST T_SOADDR *server, CONST char *name, INT kind, KIND *k )
 		goto out;
 	}
 	er = E_IO;
-	if ( len < 12 || get16(m) != k->id ) {
+	if ( len < 12 || ts_get_be16(m) != k->id ) {
 		goto out;
 	}
 	st = read_answer(m, len, name, kind, k);

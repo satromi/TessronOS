@@ -54,6 +54,8 @@
 #include <ts/sysdef.h>
 #include <tm/tmonitor.h>
 #include "obj/obj.h"
+#include <ts/bytes.h>
+#include "wmlayer.h"
 #include <ts/dlog.h>
 
 #define TONE_RATE	48000
@@ -110,17 +112,6 @@ LOCAL ER	try_er;				/* and its answer */
 
 LOCAL CONST char *CONST beep_obj[3] = { SYSDEF_SND_BUZZER, SYSDEF_SND_PRESS, SYSDEF_SND_RELEASE };
 
-/* A little-endian number in a WAV file */
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
-LOCAL UH le16( CONST UB *p )
-{
-	return (UH)( p[0] | ( p[1] << 8 ) );
-}
-
 LOCAL BOOL tag_is( CONST UB *p, CONST char *tag )
 {
 	return (BOOL)( p[0] == (UB)tag[0] && p[1] == (UB)tag[1] && p[2] == (UB)tag[2] && p[3] == (UB)tag[3] );
@@ -154,11 +145,11 @@ LOCAL BOOL wav_parse( CONST UB *buf, INT len, INT *p_off, INT *p_n, SDPcmMode *m
 		return FALSE;
 	}
 	while ( at + 8 <= len ) {
-		UW	sz = le32(buf + at + 4);
+		UW	sz = ts_get_le32(buf + at + 4);
 
 		if ( tag_is(buf + at, "fmt ") && sz >= 16 && at + 8 + 16 <= len ) {
-			UH	kind = le16(buf + at + 8), ch = le16(buf + at + 10), bits = le16(buf + at + 22);
-			INT	rc = rate_code(le32(buf + at + 12));
+			UH	kind = ts_get_le16(buf + at + 8), ch = ts_get_le16(buf + at + 10), bits = ts_get_le16(buf + at + 22);
+			INT	rc = rate_code(ts_get_le32(buf + at + 12));
 
 			if ( kind != 1 || ( ch != 1 && ch != 2 ) || ( bits != 8 && bits != 16 ) || rc < 0 ) {
 				return FALSE;
@@ -494,8 +485,6 @@ EXPORT ER wm_beep_try( UINT what )
  * a mixer that took nothing).
  */
 #define VOL_STEP	5
-
-IMPORT void knl_msg_note( CONST char *utf8 );	/* msgline.c */
 
 EXPORT INT knl_wm_volume_key( UINT code )
 {

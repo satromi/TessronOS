@@ -698,11 +698,13 @@ LOCAL ER rec0_image( ID key, CONST TS_UUID *u, XBUF *w, CONST UB *stem, CONST UB
 /*
  * As many bytes as there are, up to n. Fewer than n means the end was
  * met, and the file is not read again: a connection that has closed
- * may answer a further read with a fault.
+ * may answer a further read with a fault. base is how many were read
+ * before; a slow connection is told of, and can be stopped, at each read.
  */
-LOCAL INT fill( CONST T_XFUTREE *t, INT h, UB *b, INT n, BOOL *p_eof )
+LOCAL INT fill( XFU *x, INT h, UB *b, INT n, D base, BOOL *p_eof )
 {
-	INT	got = 0, k;
+	CONST T_XFUTREE	*t = x->t;
+	INT		got = 0, k;
 
 	if ( *p_eof ) {
 		return 0;
@@ -715,6 +717,8 @@ LOCAL INT fill( CONST T_XFUTREE *t, INT h, UB *b, INT n, BOOL *p_eof )
 			break;
 		}
 		got += k;
+		xfu_tick(x, base + got);
+		if ( x->stop ) return E_ABORT;
 	}
 	return got;
 }
@@ -723,7 +727,6 @@ LOCAL INT fill( CONST T_XFUTREE *t, INT h, UB *b, INT n, BOOL *p_eof )
 LOCAL ER take_tad( XFU *x, INT h, INT got, BOOL *p_eof, CONST UB *file, CONST UB *stem, D mtime,
 		   TS_UUID *p_uuid )
 {
-	CONST T_XFUTREE	*t = x->t;
 	FILEFACT	f;
 	XBUF		all;
 	INT		recno = -1;
@@ -733,7 +736,7 @@ LOCAL ER take_tad( XFU *x, INT h, INT got, BOOL *p_eof, CONST UB *file, CONST UB
 	xb_init(&all);
 	while ( got > 0 && !all.bad ) {
 		xb_bytes(&all, x->chunk, got);
-		got = fill(t, h, x->chunk, XFU_CHUNK, p_eof);
+		got = fill(x, h, x->chunk, XFU_CHUNK, (D)all.at, p_eof);
 		if ( got < 0 ) er = (ER)got;
 	}
 	if ( er >= E_OK && all.bad ) er = E_NOMEM;
@@ -764,7 +767,7 @@ LOCAL ER take_tad( XFU *x, INT h, INT got, BOOL *p_eof, CONST UB *file, CONST UB
 	return er;
 }
 
-LOCAL ER imp_file( XFU *x, CONST UB *path, CONST UB *file, D mtime, UINT as, TS_UUID *p_uuid )
+LOCAL ER imp_file( XFU *x, CONST UB *path, CONST UB *file, D size, D mtime, UINT as, TS_UUID *p_uuid )
 {
 	CONST T_XFUTREE	*t = x->t;
 	CONST char	*type = NULL;
@@ -783,7 +786,8 @@ LOCAL ER imp_file( XFU *x, CONST UB *path, CONST UB *file, D mtime, UINT as, TS_
 	if ( h < 0 ) {
 		return (ER)h;
 	}
-	got = fill(t, h, x->chunk, XFU_CHUNK, &eof);
+	xfu_tick_of(x, file, FALSE, size);
+	got = fill(x, h, x->chunk, XFU_CHUNK, 0, &eof);
 	if ( got < 0 ) {
 		(void)t->close(t->ctx, h);
 		return (ER)got;
@@ -835,9 +839,7 @@ LOCAL ER imp_file( XFU *x, CONST UB *path, CONST UB *file, D mtime, UINT as, TS_
 		er = ob_wri_rec(key, 1, total, x->chunk, got, &asz);
 		crc = xfu_crc32(crc, x->chunk, got);
 		total += got;
-		xfu_tick(x, total);
-		if ( x->stop ) er = E_ABORT;
-		if ( er >= E_OK ) got = fill(t, h, x->chunk, XFU_CHUNK, &eof);
+		if ( er >= E_OK ) got = fill(x, h, x->chunk, XFU_CHUNK, total, &eof);
 		if ( got < 0 ) er = (ER)got;
 	}
 	e2 = t->close(t->ctx, h);
@@ -1026,8 +1028,14 @@ LOCAL ER read_all( XFU *x, CONST UB *path, XBUF *w, SZ max )
 	if ( h < 0 ) {
 		return (ER)h;
 	}
+	xfu_tick_of(x, path, FALSE, -1);
 	while ( ( got = t->read(t->ctx, h, x->chunk, XFU_CHUNK) ) > 0 ) {
 		xb_bytes(w, x->chunk, got);
+		xfu_tick(x, (D)w->at);
+		if ( x->stop ) {
+			er = E_ABORT;
+			break;
+		}
 		if ( w->at > max ) {
 			er = E_LIMIT;
 			break;
@@ -1326,7 +1334,7 @@ LOCAL ER imp_sets( XFU *x, INT plen, DLIST *d, TSET *s, INT ns )
 LOCAL ER imp_dir( XFU *x, CONST UB *file, D mtime, INT level, TS_UUID *p_uuid );
 
 /* An entry of a directory taken in */
-LOCAL ER imp_entry( XFU *x, CONST UB *name, UINT kind, D mtime, INT level, TS_UUID *p_uuid )
+LOCAL ER imp_entry( XFU *x, CONST UB *name, UINT kind, D size, D mtime, INT level, TS_UUID *p_uuid )
 {
 	if ( kind == XFU_K_DIR ) {
 		if ( level >= x->depth ) {
@@ -1334,7 +1342,7 @@ LOCAL ER imp_entry( XFU *x, CONST UB *name, UINT kind, D mtime, INT level, TS_UU
 		}
 		return imp_dir(x, name, mtime, level + 1, p_uuid);
 	}
-	return imp_file(x, x->path, name, mtime, XFU_AS_AUTO, p_uuid);
+	return imp_file(x, x->path, name, size, mtime, XFU_AS_AUTO, p_uuid);
 }
 
 #define DIR_ROWS	20		/* links in a column of a directory's figure */
@@ -1417,7 +1425,7 @@ LOCAL ER imp_dir( XFU *x, CONST UB *file, D mtime, INT level, TS_UUID *p_uuid )
 			continue;
 		}
 		ek = sub_path(x, plen, nm);
-		if ( ek >= E_OK ) ek = imp_entry(x, nm, d.e[i].kind, d.e[i].mtime, level, &u);
+		if ( ek >= E_OK ) ek = imp_entry(x, nm, d.e[i].kind, d.e[i].size, d.e[i].mtime, level, &u);
 		x->path[plen] = 0;
 		if ( ek >= E_OK ) {
 			xb_bytes(&kids, &u, sizeof(TS_UUID));
@@ -1545,8 +1553,8 @@ EXPORT ER xfu_import( CONST T_XFUTREE *t, CONST UB *path, CONST T_XFUOPT *opt,
 		if ( x->ent.kind == XFU_K_DIR ) {
 			er = imp_dir(x, name, x->ent.mtime, 0, p_uuid);
 		} else {
-			er = imp_file(x, x->path, name, x->ent.mtime, ( opt != NULL ) ? opt->as : XFU_AS_AUTO,
-				      p_uuid);
+			er = imp_file(x, x->path, name, x->ent.size, x->ent.mtime,
+				      ( opt != NULL ) ? opt->as : XFU_AS_AUTO, p_uuid);
 		}
 	}
 	if ( er >= E_OK && x->stop ) {

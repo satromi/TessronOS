@@ -53,9 +53,7 @@
 #include <ts/pcie.h>
 #include "sysdepend/sysdepend.h"
 #include "../usbdev.h"
-
-IMPORT void  knl_xhci_pc_no_bei( USBHC *hc );
-IMPORT UBINT knl_xhci_pc_xcap( USBHC *hc, INT id );
+#include "xhci_pc.h"
 
 #define VID_INTEL		0x8086
 

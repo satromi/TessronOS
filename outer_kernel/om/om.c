@@ -32,6 +32,7 @@
 #include <ts/dp.h>
 #include <ts/fn.h>
 #include <ts/img.h>
+#include "fs/objalias.h"
 
 typedef struct {
 	BOOL		used;
@@ -445,14 +446,14 @@ EXPORT ER om_cre_obj( CONST char *vol, CONST UB *name, UINT body, TS_UUID *p_uui
 			return E_PAR;	/* the record's attribute could not hold it */
 		}
 	}
-	ql = om_json_quote(NULL, 0, name, nl);
+	ql = knl_obj_json_quote(NULL, 0, name, nl);
 	cap = ql + nl * 6 + 512;
 	buf = (UB *)Kmalloc(cap);
 	if ( buf == NULL ) {
 		return E_NOMEM;
 	}
 	pos = s_put(buf, 0, "{\"name\":");
-	(void)om_json_quote(buf + pos, cap - pos, name, nl);
+	(void)knl_obj_json_quote(buf + pos, cap - pos, name, nl);
 	pos += ql;
 	buf[pos] = '\0';
 	pos = s_put(buf, pos, ",\"refCount\":0,\"recordCount\":1,"
@@ -482,7 +483,7 @@ EXPORT ER om_cre_obj( CONST char *vol, CONST UB *name, UINT body, TS_UUID *p_uui
 		pos = s_put(buf, pos, ( body == OM_BODY_FIG )
 				    ? "<figure>\n</figure>\n" : "<document>\n</document>\n");
 		pos = s_put(buf, pos, "</tad>\n");
-		er = om_obj_record_put(&uuid, 0, OB_RT_TAD, 0, buf + xoff, pos - xoff);
+		er = knl_obj_record_put(&uuid, 0, OB_RT_TAD, 0, buf + xoff, pos - xoff);
 	}
 	Kfree(buf);
 	if ( er < E_OK ) {
@@ -509,7 +510,7 @@ EXPORT ER om_rea_doc( CONST TS_UUID *uuid, INT recno, CONST T_TADLIM *lim, T_TAD
 	if ( uuid == NULL || p_doc == NULL || recno < 0 ) {
 		return E_PAR;
 	}
-	cnt = om_obj_records_all(uuid, &rec);
+	cnt = knl_obj_records_all(uuid, &rec);
 	if ( cnt < 0 ) {
 		return (ER)cnt;
 	}
@@ -523,7 +524,7 @@ EXPORT ER om_rea_doc( CONST TS_UUID *uuid, INT recno, CONST T_TADLIM *lim, T_TAD
 	if ( !doc ) {
 		return E_OBJ;			/* not a document */
 	}
-	buf = om_obj_record(uuid, recno, &size);
+	buf = knl_obj_record(uuid, recno, &size);
 	if ( buf == NULL ) {
 		return E_IO;
 	}
@@ -532,8 +533,6 @@ EXPORT ER om_rea_doc( CONST TS_UUID *uuid, INT recno, CONST T_TADLIM *lim, T_TAD
 
 	return er;
 }
-
-IMPORT void knl_objal_note( CONST TS_UUID *box, CONST TS_UUID *u );	/* peripheral_kernel/fs/objalias.c */
 
 /*
  * Write the document back and settle what its edits owe the reference
@@ -567,7 +566,7 @@ EXPORT ER om_wri_doc( CONST TS_UUID *uuid, INT recno, T_TAD *doc )
 	}
 	er = E_OK;
 
-	n = om_store_counts(uuid) ? 0 : tad_lnk_ndelta(doc);
+	n = knl_obj_counts(uuid) ? 0 : tad_lnk_ndelta(doc);
 	for ( i = 0; i < n && er >= E_OK; i++ ) {
 		er = tad_lnk_delta(doc, i, &target, &delta);
 		while ( er >= E_OK && delta > 0 ) {

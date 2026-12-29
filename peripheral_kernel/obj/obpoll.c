@@ -620,14 +620,6 @@ LOCAL INT harvest( OBPSET *s, T_OBPLEV *out, INT max )
 	return n;
 }
 
-LOCAL UD obp_now( void )
-{
-	SYSTIM	t;
-
-	(void)tk_get_otm(&t);
-	return ( (UD)(UW)t.hi << 32 ) | (UD)(UW)t.lo;
-}
-
 /*
  * Record 1 read: the items ready, waited for up to tmo. E_OK with none
  * when the set was woken (OB_PL_WAKE), E_TMOUT when the time ran out.
@@ -637,7 +629,7 @@ LOCAL ER obp_wait( INT h, void *buf, SZ size, SZ *p_asize, TMO tmo )
 	T_OBPLEV	ev[OBPL_BATCH];
 	OBPSET		*s;
 	BOOL		sliced = (BOOL)( ts_get_pid() > 0 );
-	UD		start = ( tmo > 0 ) ? obp_now() : 0;
+	UD		start = ( tmo > 0 ) ? knl_ob_now_ms() : 0;
 	INT		max = (INT)( size / (SZ)sizeof(T_OBPLEV) ), n = 0;
 	ER		er = E_OK;
 
@@ -682,7 +674,7 @@ LOCAL ER obp_wait( INT h, void *buf, SZ size, SZ *p_asize, TMO tmo )
 		tk_unl_mtx(s->mtx);
 		t = tmo;
 		if ( tmo != TMO_FEVR ) {
-			UD	gone = obp_now() - start;
+			UD	gone = knl_ob_now_ms() - start;
 
 			t = ( gone >= (UD)tmo ) ? 0 : (TMO)( (UD)tmo - gone );
 		}
@@ -693,7 +685,7 @@ LOCAL ER obp_wait( INT h, void *buf, SZ size, SZ *p_asize, TMO tmo )
 		PL_UNLOCK();
 		if ( er == E_TMOUT ) {
 			if ( sliced && knl_prc_ending() ) return E_DISWAI;
-			if ( tmo != TMO_FEVR && obp_now() - start >= (UD)tmo ) {
+			if ( tmo != TMO_FEVR && knl_ob_now_ms() - start >= (UD)tmo ) {
 				/* one more look: what came as the time ran out */
 				tmo = TMO_POL;
 			}

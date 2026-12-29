@@ -222,7 +222,7 @@ EXPORT INT dt_tray_pictures( CONST TS_UUID *id, CONST T_TAD *rec, T_TAD *frag )
 			while ( i > 0 ) name[k++] = (UB)t[--i];
 			name[k++] = '.';  name[k++] = 'p';  name[k++] = 'n';  name[k++] = 'g';
 			name[k] = 0;
-			if ( om_obj_res_put(id, name + TS_UUID_STRLEN, png, asz) >= E_OK
+			if ( knl_obj_res_put(id, name + TS_UUID_STRLEN, png, asz) >= E_OK
 			  && tad_set_attr(frag, n, "href", name) >= E_OK ) {
 				DLOG(APP, (UB *)"tray: picture %s\n", name);
 				done++;

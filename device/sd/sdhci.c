@@ -106,7 +106,8 @@
 #include <tm/tmonitor.h>
 #include <ts/blk.h>
 #include <ts/board.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
+#include <ts/bytes.h>
 #if defined(RPI5)
 #include <ts/gpio.h>
 #else
@@ -115,7 +116,7 @@
 #ifdef X64
 #include <ts/pm.h>
 #endif
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend.h"
 #ifdef RPI4
 #include "sysdepend/sysdepend.h"
@@ -1558,7 +1559,7 @@ LOCAL void sd_wp_note( void )
 			  ( sd.wp & SD_WP_TMP ) ? " write protected (temporary)" : "",
 			  ( sd.wp & SD_WP_PERM ) ? " write protected (permanent)" : "",
 			  ( sd.wp & SD_WP_LOCKED ) ? " locked by a password" : "");
-		knl_sys_note(SN_WARN, "sd.wprotect", NULL, NULL, "SDカードに書き込めません",
+		knl_dev_note(SN_WARN, "sd.wprotect", DN_NONE, "SDカードに書き込めません",
 			     ( sd.wp & SD_WP_LOCKED )
 			     ? "SDカードがパスワードでロックされているため、書き込みません。\n"
 			       "ロックを解除したSDカードに入れ替えてください。"
@@ -1570,7 +1571,7 @@ LOCAL void sd_wp_note( void )
 /* The person told that the card is not usable any more; from a task, with the card's lock maybe held */
 LOCAL void sd_note_dead( void )
 {
-	knl_sys_note(SN_ERROR, "sd.dead", NULL, NULL, "SDカードが使えなくなりました",
+	knl_dev_note(SN_ERROR, "sd.dead", DN_NONE, "SDカードが使えなくなりました",
 		     "SDカードが応答しなくなったため、以後このカードには読み書きできません。\n"
 		     "保存していない変更は、保存できない恐れがあります。\n"
 		     "カードを入れ直すか、コンピュータを再起動してください。");
@@ -3390,11 +3391,6 @@ LOCAL ER sd_define( void )
 }
 
 #ifdef RPI5
-LOCAL UW sd_be32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | (UW)p[3];
-}
-
 LOCAL BOOL sd_str_is( CONST UB *v, INT len, CONST char *s )
 {
 	INT	i;
@@ -3442,21 +3438,21 @@ LOCAL void sd_slot_probe( void )
 	if ( v == NULL || !sd_str_is(v, len, "regulator-gpio") ) return;
 	v = knl_dtb_prop(SD_IO_REG_PATH, "gpios", &len);
 	if ( v == NULL || len < 12 ) return;
-	sd_slot.io_pin = sd_be32(v + 4);
-	inv = sd_be32(v + 8) & 1;
+	sd_slot.io_pin = ts_get_be32(v + 4);
+	inv = ts_get_be32(v + 8) & 1;
 	v = knl_dtb_prop(SD_IO_REG_PATH, "states", &len);
 	if ( v == NULL ) return;
 	for ( i = 0; i + 8 <= len; i += 8 ) {
-		uv = sd_be32(v + i);
-		if ( uv == 1800000 ) { sd_slot.io_1v8 = ( sd_be32(v + i + 4) & 1 ) ^ inv; got18 = TRUE; }
-		if ( uv == 3300000 ) { sd_slot.io_3v3 = ( sd_be32(v + i + 4) & 1 ) ^ inv; got33 = TRUE; }
+		uv = ts_get_be32(v + i);
+		if ( uv == 1800000 ) { sd_slot.io_1v8 = ( ts_get_be32(v + i + 4) & 1 ) ^ inv; got18 = TRUE; }
+		if ( uv == 3300000 ) { sd_slot.io_3v3 = ( ts_get_be32(v + i + 4) & 1 ) ^ inv; got33 = TRUE; }
 	}
 	if ( !got18 || !got33 || sd_slot.io_1v8 == sd_slot.io_3v3 ) return;
 	sd_slot.settle_us = knl_dtb_u32(SD_IO_REG_PATH, "regulator-settling-time-us", 0);
 
 	v = knl_dtb_prop(SD_VCC_REG_PATH, "gpios", &len);
 	if ( v == NULL || len < 12 ) return;
-	sd_slot.vcc_pin = sd_be32(v + 4);
+	sd_slot.vcc_pin = ts_get_be32(v + 4);
 	sd_slot.vcc_on = ( knl_dtb_prop(SD_VCC_REG_PATH, "enable-active-high", &len) != NULL ) ? 1 : 0;
 
 	if ( gpio_bank_pins(0) <= (INT)sd_slot.io_pin || gpio_bank_pins(0) <= (INT)sd_slot.vcc_pin ) return;

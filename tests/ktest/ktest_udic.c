@@ -685,7 +685,7 @@ LOCAL void test_person( void )
 			n = 0;
 		}
 		if ( ob_fnd_sys(SYSROLE_USRES, SYSDEF_USRES, &root) >= E_OK ) {
-			KT_ASSERT_ER(om_obj_link_del(&root, &person), E_OK);
+			KT_ASSERT_ER(knl_obj_link_del(&root, &person), E_OK);
 		}
 		(void)ob_del_obj(&person);
 		for ( i = 0; i < n && i < cnt; i++ ) (void)ob_del_obj(&lk[i]);

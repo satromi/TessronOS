@@ -48,6 +48,13 @@ typedef struct {
 IMPORT void	knl_netsel_add( INT c, CONST T_NETDRV *d );
 IMPORT CONST T_NETDRV *knl_netsel_drv( INT c );	/* NULL when card c registered nothing */
 
+/*
+ * The Wi-Fi (NETSEL_WIFI), reached through get_mac, send, recv and stat of
+ * w: registered once, before the first ask for a card's address (netadp.c).
+ * In a build without the Wi-Fi nobody does.
+ */
+IMPORT void	knl_netsel_wifi( CONST T_NETDRV *w );
+
 IMPORT INT	knl_netsel_first( void );		/* the first card there is */
 IMPORT INT	knl_netsel_card( void );		/* the card in use */
 IMPORT void	knl_netsel_set( INT c );		/* the card chosen */
@@ -62,15 +69,39 @@ IMPORT ER	knl_netsel_stat( INT c, T_NETSTAT *st );
  */
 IMPORT BOOL	knl_netsel_silent( void );
 
-/* The adapters' manager (netadp.c), started by the first ask for the card's address */
-IMPORT void	knl_netadp_start( void );
+/*
+ * The first card: ts/net.h's calls of its driver, built with these names
+ * (build_make/x64.mk, wifi_arm.mk): virtio-net on a PC, the board's
+ * Ethernet on the others
+ */
+#ifdef X64
+IMPORT ER	knl_vnet_get_mac( UB *mac );
+IMPORT ER	knl_vnet_send( CONST void *frame, SZ len );
+IMPORT INT	knl_vnet_recv( void *frame, SZ size, TMO tmout );
+IMPORT ER	knl_vnet_stat( T_NETSTAT *st );
+#else
+IMPORT ER	knl_eth_get_mac( UB *mac );
+IMPORT ER	knl_eth_send( CONST void *frame, SZ len );
+IMPORT INT	knl_eth_recv( void *frame, SZ size, TMO tmout );
+IMPORT ER	knl_eth_stat( T_NETSTAT *st );
+#endif
 
-/* The Wi-Fi manager (wifi.c): started by the adapters' manager once the object layer is up */
-IMPORT void	knl_wifi_start( void );
-IMPORT BOOL	knl_wifi_connected( void );
-IMPORT BOOL	knl_wifi_mac_known( void );	/* the card's own address read: the card started */
-/* The adapters' list's lines of it; without measured, its signal and rate left out (what is told of) */
-IMPORT INT	knl_wifi_line( UB *t, INT n, INT max, BOOL measured );
-IMPORT INT	knl_wifi_name( UB *t, INT n, INT max );	/* its name as the adapters are shown */
+/*
+ * x86_64/e1k.c; told: a change of the link is told by its interrupt;
+ * speed: Mb/s, 0 while it is down, and the card's device number
+ */
+IMPORT ER	knl_e1k_get_mac( UB *m );
+IMPORT ER	knl_e1k_send( CONST void *frame, SZ len );
+IMPORT INT	knl_e1k_recv( void *frame, SZ size, TMO tmout );
+IMPORT ER	knl_e1k_stat( T_NETSTAT *st );
+IMPORT BOOL	knl_e1k_told( void );
+IMPORT INT	knl_e1k_speed( UH *p_device );
+
+/* ../usb/x86_64/cdcnet.c: a card on USB */
+IMPORT BOOL	knl_cdcnet_present( void );
+IMPORT ER	knl_cdcnet_get_mac( UB *mac );
+IMPORT ER	knl_cdcnet_send( CONST void *frame, SZ len );
+IMPORT INT	knl_cdcnet_recv( void *frame, SZ size, TMO tmout );
+IMPORT ER	knl_cdcnet_stat( T_NETSTAT *st );
 
 #endif /* __NETSEL_H__ */

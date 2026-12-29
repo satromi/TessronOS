@@ -38,6 +38,7 @@
 
 #include "kernel.h"
 #include "../../../sysdepend.h"
+#include <ts/bytes.h>
 
 #define FDT_MAGIC		0xd00dfeed
 #define FDT_BEGIN_NODE		1
@@ -71,16 +72,11 @@ EXPORT UD		knl_cpu_release[KNL_MAX_CPU];	/* its cpu-release-addr (spin table) */
 /* How deep the cells of the nodes are followed; a framebuffer is no deeper */
 #define DEPTH_MAX		8
 
-/* big-endian access */
-LOCAL UW be32( const UB *p )
-{
-	return ((UW)p[0] << 24) | ((UW)p[1] << 16) | ((UW)p[2] << 8) | (UW)p[3];
-}
 LOCAL UD be_cells( const UB *p, UW cells )
 {
 	UD	v = 0;
 	while ( cells-- > 0 ) {
-		v = (v << 32) | be32(p);
+		v = (v << 32) | ts_get_be32(p);
 		p += 4;
 	}
 	return v;
@@ -155,14 +151,14 @@ EXPORT ER knl_dtb_root( CONST UB *fdt, UB *compat, INT cmax, INT *p_clen, UB *mo
 
 	*p_clen = 0;
 	if ( mmax > 0 ) model[0] = '\0';
-	if ( fdt == NULL || be32(fdt) != FDT_MAGIC ) {
+	if ( fdt == NULL || ts_get_be32(fdt) != FDT_MAGIC ) {
 		return E_NOEXS;
 	}
-	p = fdt + be32(fdt + 8);
-	strs = fdt + be32(fdt + 12);
+	p = fdt + ts_get_be32(fdt + 8);
+	strs = fdt + ts_get_be32(fdt + 12);
 
 	for ( ;; ) {
-		token = be32(p);
+		token = ts_get_be32(p);
 		p += 4;
 		switch ( token ) {
 		case FDT_BEGIN_NODE:
@@ -173,10 +169,10 @@ EXPORT ER knl_dtb_root( CONST UB *fdt, UB *compat, INT cmax, INT *p_clen, UB *mo
 			p = (CONST UB *)(((UBINT)p + 4) & ~(UBINT)3);
 			break;
 		case FDT_PROP:
-			len = be32(p);
+			len = ts_get_be32(p);
 			pval = p + 8;
 			if ( depth == 1 ) {
-				CONST char *pname = (CONST char *)strs + be32(p + 4);
+				CONST char *pname = (CONST char *)strs + ts_get_be32(p + 4);
 
 				if ( str_eq(pname, "compatible") ) {
 					INT	n = (INT)len;
@@ -230,10 +226,10 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 	knl_dtb_compat_len = 0;
 	knl_dtb_model[0] = '\0';
 
-	if ( dtb == 0 || be32(fdt) != FDT_MAGIC ) {
+	if ( dtb == 0 || ts_get_be32(fdt) != FDT_MAGIC ) {
 		return E_NOEXS;
 	}
-	knl_dtb_size = be32(fdt + 4);
+	knl_dtb_size = ts_get_be32(fdt + 4);
 	(void)knl_dtb_root(fdt, knl_dtb_compat, KNL_COMPAT_LEN, &knl_dtb_compat_len,
 			   knl_dtb_model, KNL_MODEL_LEN);
 
@@ -243,7 +239,7 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 	 */
 	knl_mem_rsv_n = 0;
 	{
-		const UB	*r = fdt + be32(fdt + 16);	/* off_mem_rsvmap */
+		const UB	*r = fdt + ts_get_be32(fdt + 16);	/* off_mem_rsvmap */
 
 		while ( knl_mem_rsv_n < KNL_MAX_MEMRSV ) {
 			UD	a = be_cells(r, 2), s = be_cells(r + 8, 2);
@@ -260,11 +256,11 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 		knl_cpu_release[cpu_idx] = 0;
 	}
 	cpu_idx = 0;
-	p = fdt + be32(fdt + 8);		/* off_dt_struct */
-	strs = fdt + be32(fdt + 12);		/* off_dt_strings */
+	p = fdt + ts_get_be32(fdt + 8);		/* off_dt_struct */
+	strs = fdt + ts_get_be32(fdt + 12);		/* off_dt_strings */
 
 	while (1) {
-		token = be32(p);
+		token = ts_get_be32(p);
 		p += 4;
 		switch ( token ) {
 		case FDT_BEGIN_NODE:
@@ -319,15 +315,15 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 			break;
 
 		case FDT_PROP:
-			len = be32(p);
-			nameoff = be32(p + 4);
+			len = ts_get_be32(p);
+			nameoff = ts_get_be32(p + 4);
 			pval = p + 8;
 			pname = (const char *)strs + nameoff;
 			p = (const UB *)(((UBINT)pval + len + 3) & ~(UBINT)3);
 
 			if ( depth <= DEPTH_MAX ) {
-				if ( str_eq(pname, "#address-cells") ) acells[depth] = be32(pval);
-				else if ( str_eq(pname, "#size-cells") ) scells[depth] = be32(pval);
+				if ( str_eq(pname, "#address-cells") ) acells[depth] = ts_get_be32(pval);
+				else if ( str_eq(pname, "#size-cells") ) scells[depth] = ts_get_be32(pval);
 			}
 			if ( depth == fb_depth && depth >= 2 && depth <= DEPTH_MAX ) {
 				if ( str_eq(pname, "compatible") ) {
@@ -339,18 +335,18 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 					fb.pa = be_cells(pval, acells[depth - 1]);
 					fb.size = be_cells(pval + acells[depth - 1] * 4, scells[depth - 1]);
 				} else if ( str_eq(pname, "width") && len >= 4 ) {
-					fb.width = be32(pval);
+					fb.width = ts_get_be32(pval);
 				} else if ( str_eq(pname, "height") && len >= 4 ) {
-					fb.height = be32(pval);
+					fb.height = ts_get_be32(pval);
 				} else if ( str_eq(pname, "stride") && len >= 4 ) {
-					fb.stride = be32(pval);
+					fb.stride = ts_get_be32(pval);
 				} else if ( str_eq(pname, "format") ) {
 					str_copy(fb.format, pval, (INT)len, KNL_FB_FORMAT_LEN);
 				}
 			}
 			if ( depth == 1 ) {			/* root node */
-				if ( str_eq(pname, "#address-cells") ) addr_cells = be32(pval);
-				else if ( str_eq(pname, "#size-cells") ) size_cells = be32(pval);
+				if ( str_eq(pname, "#address-cells") ) addr_cells = ts_get_be32(pval);
+				else if ( str_eq(pname, "#size-cells") ) size_cells = ts_get_be32(pval);
 			} else if ( in_memory && str_eq(pname, "reg") ) {
 				UW	entry = (addr_cells + size_cells) * 4;
 				while ( len >= entry && knl_mem_range_n < KNL_MAX_MEMRANGE ) {
@@ -374,7 +370,7 @@ EXPORT ER knl_dtb_init( UBINT dtb )
 				knl_pl011_pa[knl_pl011_n - 1] = be_cells(pval, addr_cells);
 			} else if ( in_uart && depth == 2 && str_eq(pname, "interrupts") && len >= 12 ) {
 				/* GIC: kind (0 SPI, 1 PPI), number, flags */
-				knl_pl011_int[knl_pl011_n - 1] = be32(pval + 4) + ( ( be32(pval) == 0 ) ? 32 : 16 );
+				knl_pl011_int[knl_pl011_n - 1] = ts_get_be32(pval + 4) + ( ( ts_get_be32(pval) == 0 ) ? 32 : 16 );
 			} else if ( in_psci && str_eq(pname, "method") ) {
 				if ( str_eq_n((const char *)pval, "smc", 3) ) knl_psci_method = PSCI_METHOD_SMC;
 				else if ( str_eq_n((const char *)pval, "hvc", 3) ) knl_psci_method = PSCI_METHOD_HVC;
@@ -452,7 +448,7 @@ LOCAL BOOL dtb_find( const char *path, const char *prop, DTPROP *r )
 	r->pac = 2;
 	if ( knl_dtb_addr == 0 ) return FALSE;
 	fdt = (const UB *)PA2VA(knl_dtb_addr);
-	if ( be32(fdt) != FDT_MAGIC ) return FALSE;
+	if ( ts_get_be32(fdt) != FDT_MAGIC ) return FALSE;
 
 	/* the path's components */
 	while ( *path != '\0' ) {
@@ -465,10 +461,10 @@ LOCAL BOOL dtb_find( const char *path, const char *prop, DTPROP *r )
 		ncomp++;
 	}
 
-	p = fdt + be32(fdt + 8);
-	strs = fdt + be32(fdt + 12);
+	p = fdt + ts_get_be32(fdt + 8);
+	strs = fdt + ts_get_be32(fdt + 12);
 	for (;;) {
-		token = be32(p);
+		token = ts_get_be32(p);
 		p += 4;
 		switch ( token ) {
 		case FDT_BEGIN_NODE: {
@@ -503,13 +499,13 @@ LOCAL BOOL dtb_find( const char *path, const char *prop, DTPROP *r )
 			const UB	*pval;
 			const char	*pname;
 
-			len = be32(p);
-			pname = (const char *)strs + be32(p + 4);
+			len = ts_get_be32(p);
+			pname = (const char *)strs + ts_get_be32(p + 4);
 			pval = p + 8;
 			p = (const UB *)(((UBINT)pval + len + 3) & ~(UBINT)3);
 			if ( depth <= DEPTH_MAX + 1 ) {
-				if ( str_eq(pname, "#address-cells") && len >= 4 ) acells[depth] = be32(pval);
-				else if ( str_eq(pname, "#size-cells") && len >= 4 ) scells[depth] = be32(pval);
+				if ( str_eq(pname, "#address-cells") && len >= 4 ) acells[depth] = ts_get_be32(pval);
+				else if ( str_eq(pname, "#size-cells") && len >= 4 ) scells[depth] = ts_get_be32(pval);
 			}
 			if ( depth == ncomp + 1 && matched == ncomp ) {
 				if ( str_eq(pname, prop) ) {
@@ -564,7 +560,7 @@ EXPORT UW knl_dtb_u32( CONST char *path, CONST char *prop, UW dflt )
 	INT		len;
 	CONST UB	*v = knl_dtb_prop(path, prop, &len);
 
-	return ( v != NULL && len >= 4 ) ? be32(v) : dflt;
+	return ( v != NULL && len >= 4 ) ? ts_get_be32(v) : dflt;
 }
 
 /*

@@ -36,6 +36,7 @@
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
+#include <ts/bytes.h>
 #include <ts/proc.h>
 #include "obj.h"
 
@@ -76,18 +77,13 @@ LOCAL UINT	obs_gen = 0;
 #define LOCK()		tk_loc_mtx(obs_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(obs_mtx)
 
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
-
 /* The slot of an end, -1 none (under the lock) */
 LOCAL INT index_of( CONST TS_UUID *uuid )
 {
 	INT	i;
 
 	for ( i = 0; i < OBS_MAX; i++ ) {
-		if ( obs[i] != NULL && same_uuid(&obs[i]->uuid, uuid) ) {
+		if ( obs[i] != NULL && ts_uuid_same(&obs[i]->uuid, uuid) ) {
 			return i;
 		}
 	}
@@ -121,7 +117,7 @@ LOCAL void tell_add( OBSTELL *t, OBSEND *e )
 
 	knl_obpoll_tell(&e->pw);		/* under the lock, as the poll sets ask */
 	for ( i = 0; i < t->n; i++ ) {
-		if ( same_uuid(&t->u[i], &e->uuid) ) return;
+		if ( ts_uuid_same(&t->u[i], &e->uuid) ) return;
 	}
 	if ( t->n < 2 ) {
 		t->u[t->n] = e->uuid;
@@ -386,14 +382,6 @@ LOCAL ER obs_close( INT h )
 	return E_OK;
 }
 
-LOCAL UD obs_now( void )
-{
-	SYSTIM	t;
-
-	(void)tk_get_otm(&t);
-	return ( (UD)(UW)t.hi << 32 ) | (UD)(UW)t.lo;
-}
-
 /*
  * A wait for the next change of end h, the flag cleared under the lock
  * by the caller before it looked; up to what is left of tmo since start
@@ -407,7 +395,7 @@ LOCAL ER obs_wait( ID flg, TMO tmo, UD start )
 
 	for ( ;; ) {
 		if ( tmo != TMO_FEVR ) {
-			UD	gone = obs_now() - start;
+			UD	gone = knl_ob_now_ms() - start;
 
 			if ( gone >= (UD)tmo ) return E_TMOUT;
 			t = (TMO)( (UD)tmo - gone );
@@ -445,7 +433,7 @@ LOCAL ER obs_get( INT h, UB *dst, SZ size, SZ *p_asize, TMO tmo, T_OBSTMSG *m )
 	OBSTELL	t;
 	OBSEND	*e, *p;
 	OBSKEY	*taken = NULL;
-	UD	start = ( tmo > 0 ) ? obs_now() : 0;
+	UD	start = ( tmo > 0 ) ? knl_ob_now_ms() : 0;
 	INT	n = 0, nk = 0, i, first;
 	BOOL	full;
 	ER	er = E_OK;
@@ -769,7 +757,7 @@ LOCAL ER msg_put( INT h, CONST void *buf, SZ size, SZ *p_asize, BOOL nowait )
 				   sizeof(k));
 			er = knl_ob_key_hold(k.key, &held[n], &u);
 			if ( er < E_OK ) break;
-			if ( same_uuid(&u, &self) || same_uuid(&u, &peer) ) {
+			if ( ts_uuid_same(&u, &self) || ts_uuid_same(&u, &peer) ) {
 				knl_ob_key_drop(&held[n]);
 				er = E_PAR;		/* the pair inside itself would never close */
 				break;

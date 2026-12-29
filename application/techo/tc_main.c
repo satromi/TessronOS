@@ -49,6 +49,7 @@
 #include <ts/obatr.h>
 #include <ts/obdrop.h>
 #include <ts/tvwork.h>
+#include <ts/tvwin.h>
 #include "../dtask.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
@@ -176,22 +177,7 @@ static ER rec_write( CONST UB *data, INT len )
 
 static INT meta_of( CONST TS_UUID *u )
 {
-	UB	*m = NULL;
-	INT	n;
-	ID	k = ob_opn_obj(u, OB_OP_ATRRD);
-
-	/* the metadata whole, in memory of its own: the last one read let go */
-	if ( g_meta != g_meta_none ) free(g_meta);
-	g_meta = g_meta_none;
-	if ( k <= 0 ) return 0;
-	n = ob_atr_read(k, 0, &m);
-	ob_cls_obj(k);
-	if ( n <= 0 ) {
-		free(m);
-		return 0;
-	}
-	g_meta = (char *)m;
-	return n;
+	return tv_meta_read(u, &g_meta, g_meta_none);
 }
 
 static ER load( void )
@@ -1197,57 +1183,11 @@ static void print( void )
 	ui_prn_close(up);
 }
 
-/*
- * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
- * said it takes, again while a set put in meanwhile makes it more
- */
-static T_TRSTSV *tray_stsv( void )
-{
-	T_TRSTSV	*s;
-	ER		n = tr_get_stsv(NULL, 0), got;
-
-	while ( n > 0 ) {
-		s = malloc((size_t)n);
-		if ( s == NULL ) return NULL;
-		got = tr_get_stsv(s, n);
-		if ( got >= E_OK && got <= n ) return s;
-		free(s);
-		n = got;
-	}
-	return NULL;
-}
-
 /* ---------------------------------------------------------------- the tray */
-
-static void tray_menu( ID mid )
-{
-	TS_UUID		td;
-	T_TRSTSV	*s = tray_stsv();
-	UB		*rows;
-	INT		i, at = 0, room = 0;
-
-	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
-		/* the rows one after another, each with its terminator: the list whole (stride 0) */
-		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
-		rows = malloc((size_t)room + 1);
-		if ( rows != NULL ) {
-			for ( i = 1; i <= s->nlevel; i++ ) {
-				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
-					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
-			}
-			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
-			free(rows);
-		}
-		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
-		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
-	}
-	free(s);
-}
 
 static BOOL tray_has( void )
 {
-	T_TRSTSV *s = tray_stsv();
+	T_TRSTSV *s = tv_tray_stsv();
 	BOOL	yes = FALSE;
 
 	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) {
@@ -1563,7 +1503,7 @@ static void menu( CONST T_OBNTM *m, INT w )
 	g = ( edit && tray_has() ) ? 0 : MN_GREY;
 	(void)mn_chg_atr(mid, NULL, "paste", g);
 	(void)mn_chg_atr(mid, NULL, "moveback", g);
-	tray_menu(mid);
+	tv_tray_menu(mid);
 	(void)mn_chg_atr(mid, NULL, "print", ( w == W_CAL ) ? MN_GREY : 0);
 	note("menu");			/* for the tests: the menu comes up now */
 	chosen = (BOOL)( mn_pop_men(mid, g_w[w].kw, m->x, m->y, m->when, &s) >= E_OK );

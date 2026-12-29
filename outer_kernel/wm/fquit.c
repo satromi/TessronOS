@@ -58,7 +58,9 @@
 #include <ts/sysdef.h>
 #include <ts/fquit.h>
 #include "wmobj.h"
+#include "wmlayer.h"
 #include "obj/obj.h"
+#include "sysman/sysman.h"
 #include <ts/dlog.h>
 
 /* ---------------------------------------------------------------- numbers */
@@ -574,10 +576,6 @@ LOCAL INT fq_desk_tasks( ID *tids, INT max, ID *p_main )
 #define FQ_HALT_MS	5000
 #define FQ_HALT_STEP	20		/* ms between the looks */
 #define TTW_CUT		( TTW_SLP | TTW_FLG | TTW_MBX | TTW_SMBF | TTW_RMBF )	/* as proc.c: not a delay */
-
-IMPORT INT	knl_klock_held( ID tid );	/* peripheral_kernel/sysman/proc.c */
-IMPORT BOOL	knl_tsk_holds_mtx( ID tid );
-IMPORT UW	knl_prc_stuck_wait( ID pid, ID *p_wid );
 
 LOCAL BOOL fq_live( ID tid )
 {

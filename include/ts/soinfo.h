@@ -34,6 +34,13 @@
 
 #include <ts/so.h>
 
+/*
+ * The stack's TCP counters (TCP_STAT_* of the NetBSD stack), up to n of
+ * them in v: how many were put. Weak where it is called (#pragma weak):
+ * the stack may not be in the build.
+ */
+IMPORT INT knl_so_tcp_stats( UD *v, INT n );
+
 #define SO_LXNAME_MAX	16		/* IFNAMSIZ of Linux, the 0 included */
 
 /* Interface flags, Linux's numbers (IFF_* of linux/if.h) */

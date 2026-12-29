@@ -21,7 +21,7 @@
  *	frames to it:
  *
  *	- the station has the name of the Raspberry Pi 5's chip, bwfm0, so
- *	  that the Wi-Fi manager (device/net/wifi/wifi.c) and the component
+ *	  that the Wi-Fi manager (peripheral_kernel/network/wifi/wifi.c) and the component
  *	  it drives the card with (rumpcomp/wifi/tswifi_if.c) are the ones
  *	  the chip has, unchanged. It moves net80211 as bwfm does: a start
  *	  begins no scan (the manager asks for the first); the signal is
@@ -29,7 +29,7 @@
  *	  layer, device/net/wifi/sim/obsd_sim.c);
  *	- the access point, wsimap0, is net80211 in its HOSTAP mode on
  *	  channel 6. The simulated access point outside the rump kernel
- *	  (device/net/wifi/sim/wifisim_ap.c) sets its network up, gets the
+ *	  (peripheral_kernel/network/wifi/sim/wifisim_ap.c) sets its network up, gets the
  *	  Ethernet frames it receives (rumpcomp_tswifisim_ap_input) instead
  *	  of a stack, sends frames through it, sets its keys and opens a
  *	  station's port, as hostapd does through the same ioctls.

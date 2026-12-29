@@ -32,7 +32,7 @@
 #include <ts/time.h>
 #include <ts/snd.h>
 #include "../../outer_kernel/wm/wmobj.h"
-#include "../../outer_kernel/wm/compose.h"
+#include "../../lib/libcompose/compose.h"
 #include "../../device/disp/disp_hw.h"
 #include <ts/dispout.h>
 #include <ts/json.h>
@@ -2882,8 +2882,6 @@ LOCAL void test_coalesce( void )
 
 /* ---------------------------------------------------------------- the vector unit */
 
-IMPORT void knl_wm_hold( BOOL hold );
-
 #define SV_W		200
 #define SV_H		140
 #define SV_WINS		4
@@ -3020,7 +3018,7 @@ LOCAL void st_time( void )
 			for ( v = 0; v < 2; v++ ) {
 				cp_simd_use((BOOL)( v != 0 ));
 				for ( rep = 0; rep < 3; rep++ ) {
-					knl_wm_hold(TRUE);
+					cp_hold(TRUE);
 					(void)ts_get_mono(&t0);
 					for ( y = 0; y < ST_H; y++ ) {
 						cp_copy(back + y * ST_W, ground + y * ST_W, ST_W);
@@ -3029,7 +3027,7 @@ LOCAL void st_time( void )
 						cp_window(&d, &w[i]);
 					}
 					(void)ts_get_mono(&t1);
-					knl_wm_hold(FALSE);
+					cp_hold(FALSE);
 					if ( rep == 0 || ( t1 - t0 ) / 1000 < st_us[k][v] ) {
 						st_us[k][v] = ( t1 - t0 ) / 1000;
 					}
@@ -3074,12 +3072,12 @@ LOCAL void sv_task( INT stacd, void *exinf )
 			sv_ground[i] = sv_rand() * 2246822519U;
 			sv_a[i] = sv_b[i] = 0xA5000000U ^ ( (UW)i * 0x9E3779B1U );
 		}
-		knl_wm_hold(TRUE);
+		cp_hold(TRUE);
 		cp_simd_use(FALSE);
 		sv_lay(sv_a, &box, w, n);
 		cp_simd_use(TRUE);
 		sv_lay(sv_b, &box, w, n);
-		knl_wm_hold(FALSE);
+		cp_hold(FALSE);
 		for ( i = 0; i < SV_W * SV_H; i++ ) {
 			if ( sv_a[i] != sv_b[i] ) {
 				if ( sv_bad++ == 0 ) {
@@ -3337,7 +3335,7 @@ LOCAL void ht_time( void )
 		for ( h = 0; h < 2; h++ ) {
 			d.back = (UB *)back[h];
 			for ( rep = 0; rep < 3; rep++ ) {
-				knl_wm_hold(TRUE);
+				cp_hold(TRUE);
 				cp_hide_use((BOOL)( h != 0 ));
 				h0 = cp_hidden();
 				(void)ts_get_mono(&t0);
@@ -3348,7 +3346,7 @@ LOCAL void ht_time( void )
 				(void)ts_get_mono(&t1);
 				ht_px[k] = cp_hidden() - h0;
 				cp_hide_use(TRUE);
-				knl_wm_hold(FALSE);
+				cp_hold(FALSE);
 				if ( rep == 0 || ( t1 - t0 ) / 1000 < ht_us[k][h] ) {
 					ht_us[k][h] = ( t1 - t0 ) / 1000;
 				}
@@ -3364,7 +3362,7 @@ LOCAL void ht_time( void )
 	/* the second scene, every window whole, a stage at a time */
 	ht_scene(w, 1, pix);
 	d.back = (UB *)back[0];
-	knl_wm_hold(TRUE);
+	cp_hold(TRUE);
 	(void)ts_get_mono(&t0);
 	for ( y = 0; y < ST_H; y++ ) {
 		cp_copy(back[0] + y * ST_W, ground + y * ST_W, ST_W);
@@ -3383,7 +3381,7 @@ LOCAL void ht_time( void )
 		ht_part[2] += ( t2 - t1 ) / 1000;
 		ht_part[3] += ( t3 - t2 ) / 1000;
 	}
-	knl_wm_hold(FALSE);
+	cp_hold(FALSE);
 out:
 	if ( ground != NULL ) Kfree(ground);
 	if ( pix != NULL ) Kfree(pix);
@@ -3417,12 +3415,12 @@ LOCAL void hd_task( INT stacd, void *exinf )
 			sv_ground[i] = sv_rand() * 2246822519U;
 			sv_a[i] = sv_b[i] = 0xA5000000U ^ ( (UW)i * 0x9E3779B1U );
 		}
-		knl_wm_hold(TRUE);
+		cp_hold(TRUE);
 		cp_simd_use((BOOL)( ( s & 2 ) != 0 ));
 		sv_lay(sv_a, &box, w, n);
 		hd_lay(sv_b, &box, w, n);
 		cp_simd_use(TRUE);
-		knl_wm_hold(FALSE);
+		cp_hold(FALSE);
 		for ( i = 0; i < SV_W * SV_H; i++ ) {
 			if ( sv_a[i] != sv_b[i] ) {
 				if ( hd_bad++ == 0 ) {

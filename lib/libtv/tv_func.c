@@ -44,6 +44,7 @@
 #include <ts/tvfunc.h>
 #include <ts/proc.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 
 #define TF_NTF		0x7446		/* "tF": the notices asked here */
 #define TF_TELL_MS	3000		/* the desktop's answer to DT_RQ_TELL waited for */
@@ -93,11 +94,6 @@ LOCAL BOOL zero_uuid( CONST TS_UUID *u )
 		if ( b[i] != 0 ) return FALSE;
 	}
 	return TRUE;
-}
-
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( same_bytes(a, b, sizeof(*a)) == 0 );
 }
 
 LOCAL void copy_code( UB *to, CONST UB *from, INT max )
@@ -965,11 +961,11 @@ EXPORT INT tf_event( TV_FUNC *f, CONST T_OBNTM *m )
 	}
 	if ( m->event == OB_E_DELETE ) {
 		/* the window of the call went: gone with it */
-		return ( f->call > 0 && !f->ended && same_uuid(&m->uuid, &f->win) ) ? TF_GONE : TF_NOT;
+		return ( f->call > 0 && !f->ended && ts_uuid_same(&m->uuid, &f->win) ) ? TF_GONE : TF_NOT;
 	}
 	if ( m->event == OB_E_FUNC ) {
 		for ( i = 0; i < OB_FN_ITEMS; i++ ) {
-			if ( t_on[i].key > 0 && same_uuid(&t_on[i].win, &m->uuid) ) break;
+			if ( t_on[i].key > 0 && ts_uuid_same(&t_on[i].win, &m->uuid) ) break;
 		}
 		if ( i >= OB_FN_ITEMS ) {
 			return TF_NOT;
@@ -983,7 +979,7 @@ EXPORT INT tf_event( TV_FUNC *f, CONST T_OBNTM *m )
 		}
 		return TF_CALL;
 	}
-	if ( m->event == OB_E_CHANGE && t_key > 0 && same_uuid(&m->uuid, &t_ch) ) {
+	if ( m->event == OB_E_CHANGE && t_key > 0 && ts_uuid_same(&m->uuid, &t_ch) ) {
 		SZ	n;
 
 		/* each message read until one is a call; one left after it is told again */
@@ -1050,7 +1046,7 @@ EXPORT ER tf_add( CONST TS_UUID *win, ID port, CONST UB *code, UINT flags, CONST
 	}
 	for ( nl = 0; name[nl] != 0 && nl < OB_FN_NAME_MAX - 1; nl++ ) ;
 	for ( i = 0; i < OB_FN_ITEMS; i++ ) {
-		if ( t_on[i].key > 0 && same_uuid(&t_on[i].win, win) ) break;
+		if ( t_on[i].key > 0 && ts_uuid_same(&t_on[i].win, win) ) break;
 		if ( t_on[i].key <= 0 && at < 0 ) at = i;
 	}
 	if ( i >= OB_FN_ITEMS ) {
@@ -1111,7 +1107,7 @@ EXPORT ER tf_del( CONST TS_UUID *win, CONST UB *code )
 		return E_PAR;
 	}
 	for ( i = 0; i < OB_FN_ITEMS; i++ ) {
-		if ( t_on[i].key > 0 && same_uuid(&t_on[i].win, win) ) break;
+		if ( t_on[i].key > 0 && ts_uuid_same(&t_on[i].win, win) ) break;
 	}
 	if ( i >= OB_FN_ITEMS ) {
 		return E_NOEXS;

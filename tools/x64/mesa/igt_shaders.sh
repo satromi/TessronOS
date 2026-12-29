@@ -95,7 +95,7 @@ test() {
 	local fl
 	fl=$(flags)
 	# compose.c and the kernel's plan of the rectangles, built for the host with the kernel's types
-	gcc -O1 -g0 -std=gnu11 -w -I"$TOP/tools/mesa/hostshim" -c -o "$WORK/compose_host.o" "$TOP/outer_kernel/wm/compose.c"
+	gcc -O1 -g0 -std=gnu11 -w -I"$TOP/tools/mesa/hostshim" -c -o "$WORK/compose_host.o" "$TOP/lib/libcompose/compose.c"
 	gcc -O1 -g0 -std=gnu11 -w -I"$TOP/tools/mesa/hostshim" -c -o "$WORK/host_compose.o" \
 		"$TOP/tools/mesa/hostshim/host_compose.c"
 	gcc -O1 -g0 -std=gnu11 -w -DIGT_RPLAN_HOST -I"$XHERE/hostshim" -I"$TOP/tools/mesa/hostshim" \

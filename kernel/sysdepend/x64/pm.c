@@ -51,42 +51,20 @@
 #include <ts/pcie.h>
 #include <ts/fs.h>
 #include <ts/pm.h>
-#include <ts/sysnote.h>
+#include "../../../device/devhook.h"
 #include "tstdlib.h"
 #include "sysdepend.h"
 #include "../acpi/acpi.h"
 #include "../cpu/core/x86_64/cpu_task.h"
 #include "../cpu/core/x86_64/sys_timer.h"
+#include "boot_ext.h"
+#include "vtd.h"
+#include <ts/lockup.h>
+#include "pcpm.h"
 
-IMPORT BOOL	knl_acpi_os_alone;		/* acpi_os.c */
-IMPORT D	knl_real_time_ofs;		/* timer.c */
-IMPORT UD	knl_hrt_base;			/* sys_timer.c */
-IMPORT UW	knl_xsave_size;
-IMPORT BOOL	knl_xsave_on;
-IMPORT void	knl_bootlog_final( CONST char *why );
-IMPORT ER	knl_rtc_read( UD *p_sec );
-IMPORT void	knl_vtd_again( void );			/* vtd.c */
-IMPORT INT	knl_acpica_sleep_caps( void );		/* acpica_sleep.c */
-IMPORT void	knl_acpica_lps0_constraints( void );
-IMPORT void	knl_acpica_lps0( INT fn );
-IMPORT void	knl_acpica_wake_devices( INT on, INT state );
-IMPORT INT	knl_acpica_s3_prep( unsigned long long vector );
-IMPORT INT	knl_acpica_s3_enter( void );
-IMPORT void	knl_acpica_s3_leave_prep( void );
-IMPORT void	knl_acpica_s3_leave( void );
-IMPORT INT	knl_acpica_tts( INT state );
-IMPORT void	knl_apic_sleep_quiet( void );		/* apic.c */
-IMPORT void	knl_apic_wake_init( void );
-IMPORT BOOL	knl_apic_any_pending( void );
-IMPORT INT	knl_ioapic_save( UW *buf, INT max );
-IMPORT void	knl_ioapic_restore( CONST UW *buf );
-IMPORT UD	knl_smp_wake_vector( void (*entry)( INT ) );	/* smp.c */
-IMPORT void	knl_smp_wake_others( void );
 IMPORT UD	knl_pm_ctx_save( UD *ctx );		/* pm_ctx.S */
 IMPORT void	knl_pm_ctx_load( UD *ctx );
 IMPORT void	knl_pm_segs_load( void );
-IMPORT void	knl_lockup_stop( void );
-IMPORT void	knl_cpu_pm_again( T_PCPU *p );		/* cpuidle.c */
 
 #define PMC_S3		1
 #define PMC_LOW_S0	2
@@ -918,9 +896,9 @@ LOCAL void pm_note_unslept( void )
 		knl_strcat(text, "」を止められなかったため、スリープしませんでした。\n"
 				 "コンピュータは動いたままです。\n"
 				 "デバイスを使っているアプリを終了してから、もう一度スリープしてください。");
-		knl_sys_note(SN_WARN, "pm.nosleep", NULL, NULL, "スリープできませんでした", text);
+		knl_dev_note(SN_WARN, "pm.nosleep", DN_NONE, "スリープできませんでした", text);
 	} else if ( pm_s3_refused ) {
-		knl_sys_note(SN_WARN, "pm.nosleep", NULL, NULL, "スリープできませんでした",
+		knl_dev_note(SN_WARN, "pm.nosleep", DN_NONE, "スリープできませんでした",
 			     "ファームウェアがスリープを受け付けなかったため、スリープしませんでした。\n"
 			     "コンピュータは動いたままです。\n"
 			     "ファームウェアの設定でスリープの方式を確認してください。");
@@ -941,7 +919,7 @@ LOCAL ER sleep_once( void )
 	pm_sleeps++;
 	DLOG(SYS, (UB *)"pm: sleep %ld begins, by %s\n", (D)pm_sleeps,
 		  ( how == PM_S3 ) ? "S3" : "low power S0 idle");
-	(void)fs_sync();
+	(void)knl_dev_fs_sync();
 	knl_bootlog_final("goes to sleep");
 	(void)knl_acpica_tts(( how == PM_S3 ) ? 3 : 0);
 

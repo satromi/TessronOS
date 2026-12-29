@@ -184,16 +184,7 @@ EXPORT BOOL ft_hex_colour( CONST UB *s, UW *p_col )
 
 EXPORT BOOL ft_same_word( CONST UB *a, CONST char *b )
 {
-	INT	i;
-
-	if ( a == NULL ) {
-		return FALSE;
-	}
-	for ( i = 0; b[i] != 0 && a[i] == (UB)b[i]; i++ ) {
-		;
-	}
-
-	return (BOOL)( b[i] == 0 && a[i] == 0 );
+	return tv_same_word(a, b);
 }
 
 /*

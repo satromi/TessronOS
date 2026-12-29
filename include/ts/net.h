@@ -54,15 +54,15 @@ IMPORT INT knl_netdev_init( void );	/* the card as "neta" (device/net/netdev.c) 
 /*
  * A card's link came up or went down, or a card came or went (a USB
  * adapter): said by its driver as it sees it, so that the adapters'
- * manager (device/net/netadp.c) looks at the cards again then, and not
+ * manager (peripheral_kernel/dev/netadp.c) looks at the cards again then, and not
  * by looking every so often. A build without that manager has none of
  * it, and nothing is said.
  */
-IMPORT void knl_netadp_link( void ) __attribute__((weak));
+IMPORT void knl_dev_net_link( void );	/* device/devhook.c */
 
 static __inline__ void knl_net_link_said( void )
 {
-	if ( knl_netadp_link != NULL ) knl_netadp_link();
+	knl_dev_net_link();
 }
 
 #ifdef __cplusplus

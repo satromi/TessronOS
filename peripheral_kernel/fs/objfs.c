@@ -86,7 +86,7 @@
 #include <tk/tkernel.h>
 #include <ts/fs.h>
 #include <ts/ob.h>
-#include <ts/om.h>
+#include <ts/obrec.h>
 #include <ts/xf.h>
 #include <ts/dt.h>
 #include <ts/time.h>
@@ -96,10 +96,10 @@
 #include <ts/psxid.h>
 #include <ts/tsfs.h>
 #include <ts/dlog.h>
-#include <ts/wm.h>
 #include <ts/crc32c.h>
 #include "../obj/obj.h"
 #include "objalias.h"
+#include "fs_int.h"
 
 #define OBJ_SHOWN	( FS_NAME_MAX - 1 )	/* bytes of a name shown at most: NAME_MAX */
 #define OBJ_NUM_ROOM	12		/* "~" and the digits of a number, kept free in a name shortened */
@@ -117,7 +117,6 @@
 #define K_ANON		7		/* a process's descriptor that no path names: a pipe, a socket */
 #define K_NONE		8		/* a window, a channel: listed, never opened */
 #define K_FIFO		9		/* a FIFO: the file's form marked "tessronos.fifo", opened as a pipe (pipefs.c) */
-IMPORT ER knl_fifo_open( CONST TS_UUID *u, UINT oflags, T_FILE *f );
 
 #define LINK_HOPS	40		/* links followed in one walk at most, as Linux */
 #define WK_NOFOLLOW	0x0001		/* the last name is not followed when it is a link */
@@ -325,17 +324,6 @@ LOCAL TS_TIME iso_time( CONST UB *s )
 	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
 	days = era * 146097 + doe - 719468;		/* since 1970-01-01 */
 	return (TS_TIME)( days * 86400 + v[3] * 3600 + v[4] * 60 + v[5] ) - 473385600LL;
-}
-
-LOCAL UD ino_of( CONST TS_UUID *u )
-{
-	UD	h = 1469598103934665603ULL;
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		h = ( h ^ u->b[i] ) * 1099511628211ULL;
-	}
-	return h & 0x7FFFFFFFFFFFFFFFULL;
 }
 
 LOCAL BOOL uuid_of( CONST char *s, TS_UUID *u )
@@ -581,7 +569,7 @@ LOCAL ER ent_of( CONST TS_UUID *u, OENT *e )
 			return name_show(e, e->oname);	/* a window, a channel: listed, not opened */
 		}
 	}
-	meta = om_obj_meta(u, &size);
+	meta = knl_obj_meta(u, &size);
 	if ( meta != NULL && js_parse(meta, (INT)size, &root) >= E_OK ) {
 		if ( js_get_str(&root, "updateDate", upd, sizeof(upd)) > 0 ) {
 			e->mtime = iso_time(upd);
@@ -1493,7 +1481,7 @@ LOCAL UB *link_target( CONST TS_UUID *u )
 	Kfree(t);
 	t = NULL;
 
-	meta = om_obj_meta(u, &size);
+	meta = knl_obj_meta(u, &size);
 	if ( meta == NULL ) return NULL;
 	if ( js_parse(meta, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &ts) >= E_OK
 	  && js_get(&ts, "file", &f) >= E_OK && js_get(&f, "link", &lk) >= E_OK
@@ -1823,13 +1811,9 @@ LOCAL BOOL bytes_same( CONST UB *a, CONST UB *b, UD n )
 /* Whether a window shows u: an application has it open, whoever's session it is in */
 LOCAL BOOL doc_shown( CONST TS_UUID *u )
 {
-	TS_UUID	s;
-	INT	n = knl_wm_nwin(), wid;
+	CONST T_OBWIN	*w = knl_obwin();
 
-	for ( wid = 1; wid <= n; wid++ ) {
-		if ( wm_obj_shown(wid, &s) && ts_uuid_cmp(&s, u) == 0 ) return TRUE;
-	}
-	return FALSE;
+	return ( w != NULL && w->shown(u) );
 }
 
 /*
@@ -2059,7 +2043,7 @@ LOCAL ER doc_commit( OFILE *of )
 	}
 	/*
 	 * What is put is the copy with its links saying on which volume
-	 * their objects are (om_link_fix), as the desktop saves a record:
+	 * their objects are (knl_obj_link_fix), as the desktop saves a record:
 	 * a link written with the bare UUID of an object of another volume
 	 * is given that volume's UUID
 	 */
@@ -2070,20 +2054,20 @@ LOCAL ER doc_commit( OFILE *of )
 		}
 		knl_memcpy(now, of->db, (SZ)of->dlen);
 		nlen = (SZ)of->dlen;
-		er = om_link_fix(&now, &nlen, &of->n.u);
+		er = knl_obj_link_fix(&now, &nlen, &of->n.u);
 		if ( er < E_OK ) {
 			Kfree(now);
 			return fx(er);
 		}
 	}
-	er = om_obj_lock(&of->n.u);
+	er = knl_obj_lock(&of->n.u);
 	if ( er < E_OK ) {
 		if ( now != NULL ) Kfree(now);
 		return fx(er);
 	}
 	key = ob_opn_obj(&of->n.u, OB_OP_READ | OB_OP_WRITE | OB_OP_ATRRD | OB_O_WEXCL);
 	if ( key < E_OK ) {
-		om_obj_unlock(&of->n.u);
+		knl_obj_unlock(&of->n.u);
 		if ( now != NULL ) Kfree(now);
 		return fk(key);
 	}
@@ -2114,14 +2098,15 @@ LOCAL ER doc_commit( OFILE *of )
 	ob_cls_obj(key);
 	if ( put ) {
 		/* the objects its links name: counted by what changed, links added and links gone */
-		if ( !om_store_counts(&of->n.u) ) {
-			om_store_relink(&of->n.u, was, (SZ)wlen, now, nlen);
+		if ( !knl_obj_counts(&of->n.u) ) {
+			knl_obj_relink(&of->n.u, was, (SZ)wlen, now, nlen);
 		}
 	}
-	om_obj_unlock(&of->n.u);
+	knl_obj_unlock(&of->n.u);
 	if ( put ) {
-		/* the desktop reads it again; out of the object's lock, which the store takes inside its own */
-		om_store_outdated(&of->n.u, 0);
+		CONST T_OBCHG	*c = knl_obchg();
+
+		if ( c != NULL ) c->record(&of->n.u, 0);	/* the desktop reads it again */
 	}
 	if ( was != NULL ) Kfree(was);
 	if ( put ) {
@@ -2242,7 +2227,7 @@ LOCAL BOOL open_drop( CONST TS_UUID *u )
 LOCAL BOOL posix_made( CONST TS_UUID *u )
 {
 	SZ	len = 0;
-	UB	*j = om_obj_meta(u, &len);
+	UB	*j = knl_obj_meta(u, &len);
 	BOOL	made;
 
 	if ( j == NULL ) return FALSE;
@@ -2257,7 +2242,7 @@ LOCAL BOOL posix_made( CONST TS_UUID *u )
  * closed (at_close): deleted when the POSIX layer made it, nothing links
  * to it and no window of the desktop shows it, as unlink(2) deletes a
  * file -- now, or, while files are open on it, when the last is closed.
- * The deletion is the system's (om_store_delete_sys): taking the last
+ * The deletion is the system's (knl_obj_delete_sys): taking the last
  * name was what the caller's rights had to allow, as with unlink(2).
  * Any other object stays a 屑実身, for 屑実身操作 to give back or delete
  * (design 7.2): a document the person made is never lost by a POSIX
@@ -2265,10 +2250,11 @@ LOCAL BOOL posix_made( CONST TS_UUID *u )
  */
 LOCAL void posix_gone( CONST TS_UUID *u, BOOL at_close )
 {
+	CONST T_OBWIN	*w = knl_obwin();
 	OOPEN	*o;
 	ER	er;
 
-	if ( om_store_refs(u) != 0 || !posix_made(u) ) {
+	if ( knl_obj_refs(u) != 0 || !posix_made(u) ) {
 		return;
 	}
 	if ( !at_close ) {
@@ -2278,10 +2264,10 @@ LOCAL void posix_gone( CONST TS_UUID *u, BOOL at_close )
 		tk_unl_mtx(ob_mtxid);
 		if ( o != NULL ) return;	/* deleted at the last close */
 	}
-	if ( wm_obj_showing_main(u) > 0 ) {
+	if ( w != NULL && w->showing_main(u) > 0 ) {
 		return;				/* the desktop shows it: a 屑実身, as it is */
 	}
-	er = om_store_delete_sys(u);
+	er = knl_obj_delete_sys(u);
 	if ( er < E_OK && DLOG_ON(FS) ) {
 		char	us[TS_UUID_STRLEN + 1];
 
@@ -2382,18 +2368,18 @@ LOCAL ER of_open_on( CONST char *path, UINT oflags, T_FILE *f, OCHAIN *ch )
 		}
 		/* the box locked and the name looked up again: one made meanwhile is opened, or EX_EXIST */
 		box = nd.u;
-		er = om_box_lock(&box);
+		er = knl_obj_box_lock(&box);
 		if ( er < E_OK ) return fx(er);
 		er = walk_c(path, &nd, &last, &len, NULL, how);
 		if ( er != EX_NOENT || last == NULL || nd.node != N_OBJ || ts_uuid_cmp(&nd.u, &box) != 0 ) {
-			om_box_unlock(&box);
+			knl_obj_box_unlock(&box);
 			if ( er == EX_NOENT && last != NULL ) continue;	/* the box moved: from where it is now */
 			if ( er >= EX_OK ) er = walk_c(path, &nd, NULL, NULL, ch, how);
 			break;
 		}
 		name = (UB *)Kmalloc((SZ)len + 1);
 		if ( name == NULL ) {
-			om_box_unlock(&box);
+			knl_obj_box_unlock(&box);
 			return EX_NOMEM;
 		}
 		knl_memcpy(name, last, len);
@@ -2417,7 +2403,7 @@ LOCAL ER of_open_on( CONST char *path, UINT oflags, T_FILE *f, OCHAIN *ch )
 		}
 		knl_tsfs_lazy_end(&lz);
 		box_forget(&box);
-		om_box_unlock(&box);
+		knl_obj_box_unlock(&box);
 		if ( er < E_OK ) {
 			return fx(er);
 		}
@@ -2493,7 +2479,7 @@ LOCAL ER of_open_on( CONST char *path, UINT oflags, T_FILE *f, OCHAIN *ch )
 		}
 		f->size = of->dlen;
 	} else if ( f->mode == FS_IFREG ) {
-		if ( wr && ( oflags & O_TRUNC ) != 0 && om_obj_lock(&nd.u) >= E_OK ) {
+		if ( wr && ( oflags & O_TRUNC ) != 0 && knl_obj_lock(&nd.u) >= E_OK ) {
 			/* under the file's lock, as a write (of_write); on the medium at the close */
 			knl_tsfs_lazy_begin();
 			if ( of_hold(of) ) {
@@ -2509,7 +2495,7 @@ LOCAL ER of_open_on( CONST char *path, UINT oflags, T_FILE *f, OCHAIN *ch )
 				}
 			}
 			knl_tsfs_lazy_end(&lz);
-			om_obj_unlock(&nd.u);
+			knl_obj_unlock(&nd.u);
 		}
 		f->size = rec_size(&nd.u, nd.rec);
 	}
@@ -2523,7 +2509,7 @@ LOCAL ER of_open_on( CONST char *path, UINT oflags, T_FILE *f, OCHAIN *ch )
 	knl_tsfs_lazy_merge(&of->lz, &lz);
 	of->counted = open_add(&nd.u);
 	f->obj = of;
-	f->ino = ( nd.node == N_OBJ ) ? ino_of(&nd.u) : (UD)nd.node;
+	f->ino = ( nd.node == N_OBJ ) ? knl_objfs_ino(&nd.u) : (UD)nd.node;
 	f->offset = 0;
 	return EX_OK;
 }
@@ -2600,10 +2586,10 @@ LOCAL INT of_read_at( T_FILE *f, void *buf, SZ len, UD off )
 
 	if ( of->n.kind == K_DOC ) {
 		/* the copy taken at the open, under the lock its writers take */
-		er = om_obj_lock(&of->n.u);
+		er = knl_obj_lock(&of->n.u);
 		if ( er < E_OK ) return fx(er);
 		r = doc_read_at(of, buf, len, off);
-		om_obj_unlock(&of->n.u);
+		knl_obj_unlock(&of->n.u);
 		return r;
 	}
 	er = E_BUSY;
@@ -2641,7 +2627,7 @@ LOCAL INT of_read( T_FILE *f, void *buf, SZ len )
 LOCAL INT of_write_at( T_FILE *f, CONST void *buf, SZ len, UD off, BOOL apd, UD *p_at );
 
 /*
- * A write under the file's lock (om_obj_lock): while another open file's
+ * A write under the file's lock (knl_obj_lock): while another open file's
  * closing makes record 0 and the metadata again (xf_refresh) its key
  * keeps writers out, and a write that came then would be refused
  * (E_BUSY); it waits for the closing instead. The open file's offset is
@@ -2659,7 +2645,7 @@ LOCAL INT of_write( T_FILE *f, CONST void *buf, SZ len )
 	if ( of->n.kind != K_FILE && of->n.kind != K_DOC ) {
 		return EX_ACCES;
 	}
-	er = om_obj_lock(&of->n.u);
+	er = knl_obj_lock(&of->n.u);
 	if ( er < E_OK ) {
 		return fx(er);
 	}
@@ -2668,7 +2654,7 @@ LOCAL INT of_write( T_FILE *f, CONST void *buf, SZ len )
 	  : of_write_at(f, buf, len, f->offset, ( f->oflags & O_APPEND ) != 0, &at);
 	if ( r >= 0 && of->n.kind == K_DOC ) f->size = of->dlen;
 	if ( r >= 0 ) f->offset = at;
-	om_obj_unlock(&of->n.u);
+	knl_obj_unlock(&of->n.u);
 	return r;
 }
 
@@ -2715,7 +2701,7 @@ LOCAL INT of_pwritev( T_FILE *f, CONST T_FSIOV *iov, INT cnt, UD off )
 	if ( of->n.kind != K_FILE && of->n.kind != K_DOC ) {
 		return EX_ACCES;
 	}
-	er = om_obj_lock(&of->n.u);
+	er = knl_obj_lock(&of->n.u);
 	if ( er < E_OK ) {
 		return fx(er);
 	}
@@ -2728,7 +2714,7 @@ LOCAL INT of_pwritev( T_FILE *f, CONST T_FSIOV *iov, INT cnt, UD off )
 		if ( r < iov[i].len ) break;
 	}
 	if ( of->n.kind == K_DOC ) f->size = of->dlen;
-	om_obj_unlock(&of->n.u);
+	knl_obj_unlock(&of->n.u);
 	return ( total > 0 || r >= 0 ) ? (INT)total : r;
 }
 
@@ -2836,19 +2822,19 @@ LOCAL ER of_truncate( T_FILE *f, UD len )
 	ER	er;
 
 	if ( of->n.kind == K_DOC ) {
-		er = om_obj_lock(&of->n.u);
+		er = knl_obj_lock(&of->n.u);
 		if ( er < E_OK ) {
 			return fx(er);
 		}
 		er = doc_cut(of, len);
 		if ( er >= EX_OK ) f->size = of->dlen;
-		om_obj_unlock(&of->n.u);
+		knl_obj_unlock(&of->n.u);
 		return er;
 	}
 	if ( of->n.kind != K_FILE ) {
 		return EX_ACCES;
 	}
-	er = om_obj_lock(&of->n.u);
+	er = knl_obj_lock(&of->n.u);
 	if ( er < E_OK ) {
 		return fx(er);
 	}
@@ -2857,7 +2843,7 @@ LOCAL ER of_truncate( T_FILE *f, UD len )
 	}
 	if ( len > f->size ) {
 		r = of_write_at(f, (CONST UB *)"", 1, len - 1, FALSE, &at);
-		om_obj_unlock(&of->n.u);
+		knl_obj_unlock(&of->n.u);
 		return ( r < 0 ) ? r : EX_OK;
 	}
 	if ( of_hold(of) ) {
@@ -2865,13 +2851,13 @@ LOCAL ER of_truncate( T_FILE *f, UD len )
 	} else {
 		key = ob_opn_obj(&of->n.u, OB_OP_WRITE);
 		if ( key < E_OK ) {
-			om_obj_unlock(&of->n.u);
+			knl_obj_unlock(&of->n.u);
 			return fk(key);
 		}
 		er = ob_trn_rec(key, of->n.rec, len);
 		ob_cls_obj(key);
 	}
-	om_obj_unlock(&of->n.u);
+	knl_obj_unlock(&of->n.u);
 	if ( er < E_OK ) {
 		return fx(er);
 	}
@@ -2921,7 +2907,7 @@ LOCAL ER node_st( CONST ONODE *nd, T_FSXSTAT *st )
 	T_OBTIM	t;
 
 	knl_memset(st, 0, sizeof(*st));
-	st->st.ino = ino_of(&nd->u);
+	st->st.ino = knl_objfs_ino(&nd->u);
 	st->st.mtime = (UD)( ( nd->mtime > 0 ) ? nd->mtime : ob_boot );
 	if ( ob_ref_tim(&nd->u, &t) >= E_OK ) {
 		/* the object's own times, read now: a file written since it was opened shows it */
@@ -3222,14 +3208,14 @@ LOCAL INT of_getdents( T_FILE *f, T_DIRENT *buf, INT nent )
 	for ( i = (INT)f->offset; i < l->n && k < nent; i++ ) {
 		dent(&buf[k++], e[i].name, ( e[i].kind == K_DIR ) ? FS_IFDIR : ( e[i].kind == K_DEV ) ? dev_kind(&e[i].u)
 				: ( e[i].kind == K_LINK ) ? FS_IFLNK : ( e[i].kind == K_FIFO ) ? FS_IFIFO : FS_IFREG,
-				ino_of(&e[i].u));
+				knl_objfs_ino(&e[i].u));
 		f->offset++;
 	}
 	return k;
 }
 
 /*
- * The boxes whose links a call changes locked (om_box_lock), in the
+ * The boxes whose links a call changes locked (knl_obj_box_lock), in the
  * order of their UUIDs so that two calls never wait for each other; the
  * same box may be named twice. u is sorted in place.
  */
@@ -3247,9 +3233,9 @@ LOCAL ER boxes_lock( CONST TS_UUID **u, INT n )
 		}
 	}
 	for ( i = 0; i < n; i++ ) {
-		er = om_box_lock(u[i]);
+		er = knl_obj_box_lock(u[i]);
 		if ( er < E_OK ) {
-			while ( --i >= 0 ) om_box_unlock(u[i]);
+			while ( --i >= 0 ) knl_obj_box_unlock(u[i]);
 			return fx(er);
 		}
 	}
@@ -3258,7 +3244,7 @@ LOCAL ER boxes_lock( CONST TS_UUID **u, INT n )
 
 LOCAL void boxes_unlock( CONST TS_UUID **u, INT n )
 {
-	while ( --n >= 0 ) om_box_unlock(u[n]);
+	while ( --n >= 0 ) knl_obj_box_unlock(u[n]);
 }
 
 /*
@@ -3317,7 +3303,7 @@ LOCAL ER new_name( CONST char *path, ONODE *dir, UB **p_name )
 		if ( er < EX_OK ) {
 			return er;
 		}
-		er = om_box_lock(&dir->u);
+		er = knl_obj_box_lock(&dir->u);
 		if ( er < E_OK ) {
 			Kfree(*p_name);
 			*p_name = NULL;
@@ -3328,7 +3314,7 @@ LOCAL ER new_name( CONST char *path, ONODE *dir, UB **p_name )
 		  && ts_uuid_cmp(&now.u, &dir->u) == 0 ) {
 			return EX_OK;
 		}
-		om_box_unlock(&dir->u);
+		knl_obj_box_unlock(&dir->u);
 		Kfree(*p_name);
 		*p_name = NULL;
 		if ( er >= EX_OK ) {
@@ -3386,7 +3372,7 @@ LOCAL ER of_mkdir_do( T_MOUNT *m, CONST char *path )
 	}
 	if ( !may(&dir.u, OB_OP_WRITE) ) {
 		Kfree(name);
-		om_box_unlock(&dir.u);
+		knl_obj_box_unlock(&dir.u);
 		return EX_ACCES;
 	}
 	/* an escaped byte takes at most six */
@@ -3397,7 +3383,7 @@ LOCAL ER of_mkdir_do( T_MOUNT *m, CONST char *path )
 		if ( j != NULL ) Kfree(j);
 		if ( t != NULL ) Kfree(t);
 		Kfree(name);
-		om_box_unlock(&dir.u);
+		knl_obj_box_unlock(&dir.u);
 		return EX_NOMEM;
 	}
 	jn = 0;
@@ -3430,11 +3416,11 @@ LOCAL ER of_mkdir_do( T_MOUNT *m, CONST char *path )
 	if ( er < E_OK ) {
 		DLOG(FS, (UB *)"objfs: mkdir %s: ob_cre_obj %d\n", path, (INT)er);
 	} else {
-		er = om_obj_record_put(&u, 0, OB_RT_TAD, 0, t, tn);
+		er = knl_obj_record_put(&u, 0, OB_RT_TAD, 0, t, tn);
 		if ( er < E_OK ) {
 			DLOG(FS, (UB *)"objfs: mkdir %s: record of the new object %d\n", path, (INT)er);
 		} else {
-			er = om_obj_link_add(&dir.u, &u);
+			er = knl_obj_link_add(&dir.u, &u);
 			if ( er < E_OK ) DLOG(FS, (UB *)"objfs: mkdir %s: link into the box %d\n", path, (INT)er);
 		}
 		if ( er < E_OK ) (void)ob_del_obj(&u);
@@ -3442,7 +3428,7 @@ LOCAL ER of_mkdir_do( T_MOUNT *m, CONST char *path )
 	Kfree(j);
 	Kfree(t);
 	box_forget(&dir.u);
-	om_box_unlock(&dir.u);
+	knl_obj_box_unlock(&dir.u);
 	return ( er < E_OK ) ? fx(er) : EX_OK;
 }
 
@@ -3527,7 +3513,7 @@ LOCAL ER unname( CONST char *path, BOOL isdir )
 		}
 	}
 	if ( isdir ) {
-		er = om_obj_link_del(&nd.parent, &nd.u);
+		er = knl_obj_link_del(&nd.parent, &nd.u);
 		gone = (BOOL)( er >= E_OK );
 	} else {
 		/* the name taken: a second name, or the object's own (objalias.c) */
@@ -3630,7 +3616,7 @@ LOCAL ER of_rename_do( T_MOUNT *m, CONST char *from, CONST char *to )
 		lk[nl++] = &a.parent;
 		lk[nl++] = had ? &b.parent : &b.u;
 		if ( had ) lk[nl++] = &b.u;	/* a box emptied, or a file whose name goes (objalias.c) */
-		lk[nl++] = &a.u;		/* its name changed (om_store_rename, xf_rename take its lock) */
+		lk[nl++] = &a.u;		/* its name changed (knl_obj_rename, xf_rename take its lock) */
 		er = boxes_lock(lk, nl);
 		if ( er < EX_OK ) return er;
 		/* what each name leads to now */
@@ -3732,7 +3718,7 @@ LOCAL ER of_rename_steps( ONODE *pa, ONODE *pb, BOOL had, CONST TS_UUID *dir, UB
 	moved = (BOOL)( ts_uuid_cmp(dir, &pa->parent) != 0 );
 	er = E_OK;
 	if ( moved ) {
-		er = om_obj_link_add(dir, &pa->u);
+		er = knl_obj_link_add(dir, &pa->u);
 		if ( er >= E_OK ) er = knl_objal_own(dir, &pa->u);
 		box_forget(dir);
 	}
@@ -3740,16 +3726,16 @@ LOCAL ER of_rename_steps( ONODE *pa, ONODE *pb, BOOL had, CONST TS_UUID *dir, UB
 		/* the object takes the name whole: a long one is never cut */
 		name_raw(name, raw, len + 1);
 		/* the name is in the object: changed with the system's right, the boxes' asked before (of_rename_do) */
-		er = ( pa->kind == K_FILE || pa->kind == K_FIFO ) ? xf_rename_sys(&pa->u, raw) : om_store_rename_sys(&pa->u, raw);
+		er = ( pa->kind == K_FILE || pa->kind == K_FIFO ) ? xf_rename_sys(&pa->u, raw) : knl_obj_rename_sys(&pa->u, raw);
 		box_forget_ent(dir, &pa->u);
 		box_forget_ent(&pa->parent, &pa->u);
 		if ( er < E_OK && moved ) {
-			(void)om_obj_link_del(dir, &pa->u);	/* as it was: in the box it was in alone */
+			(void)knl_obj_link_del(dir, &pa->u);	/* as it was: in the box it was in alone */
 		}
 	}
 	if ( er >= E_OK && had ) {
 		if ( pb->kind == K_DIR ) {
-			er = om_obj_link_del(&pb->parent, &pb->u);
+			er = knl_obj_link_del(&pb->parent, &pb->u);
 			*p_gone = (BOOL)( er >= E_OK );
 		} else {
 			/* the name replaced, in raw: the new name is in the object now */
@@ -3765,7 +3751,7 @@ LOCAL ER of_rename_steps( ONODE *pa, ONODE *pb, BOOL had, CONST TS_UUID *dir, UB
 	}
 	if ( er >= E_OK && moved ) {
 		if ( pa->kind == K_DIR ) {
-			er = om_obj_link_del(&pa->parent, &pa->u);
+			er = knl_obj_link_del(&pa->parent, &pa->u);
 		} else {
 			INT	r = knl_objal_del(&pa->parent, &pa->u, NULL, (BOOL)( pa->kind == K_FILE || pa->kind == K_FIFO ));
 
@@ -3812,11 +3798,11 @@ LOCAL ER of_link_do( T_MOUNT *m, CONST char *from, CONST char *to )
 		if ( knl_objal_find(&a.parent, &a.u, raw) ) same = FALSE;
 	}
 	if ( same ) {
-		er = om_obj_link_add(&dir.u, &a.u);
+		er = knl_obj_link_add(&dir.u, &a.u);
 		if ( er >= E_OK ) er = knl_objal_own(&dir.u, &a.u);	/* shown by its own name there again */
 	} else if ( a.kind == K_DIR ) {
 		Kfree(name);
-		om_box_unlock(&dir.u);
+		knl_obj_box_unlock(&dir.u);
 		return EX_PERM;			/* a box has one name, as a directory does */
 	} else {
 		/* a second name: the object stays one, the name kept with it (objalias.c) */
@@ -3834,7 +3820,7 @@ LOCAL ER of_link_do( T_MOUNT *m, CONST char *from, CONST char *to )
 	}
 	Kfree(name);
 	box_forget(&dir.u);
-	om_box_unlock(&dir.u);
+	knl_obj_box_unlock(&dir.u);
 	return ( er < E_OK ) ? fx(er) : EX_OK;
 }
 
@@ -3864,13 +3850,13 @@ LOCAL ER of_symlink_do( T_MOUNT *m, CONST char *target, CONST char *path )
 	}
 	if ( !may(&dir.u, OB_OP_WRITE) ) {
 		Kfree(name);
-		om_box_unlock(&dir.u);
+		knl_obj_box_unlock(&dir.u);
 		return EX_ACCES;
 	}
 	er = xf_symlink(name, (CONST UB *)target, &dir.u, &u);
 	Kfree(name);
 	box_forget(&dir.u);
-	om_box_unlock(&dir.u);
+	knl_obj_box_unlock(&dir.u);
 	return ( er < E_OK ) ? fx(er) : EX_OK;
 }
 
@@ -3900,14 +3886,14 @@ LOCAL ER of_mkfifo( T_MOUNT *m, CONST char *path, UINT mode )
 	}
 	if ( !may(&dir.u, OB_OP_WRITE) ) {
 		Kfree(name);
-		om_box_unlock(&dir.u);
+		knl_obj_box_unlock(&dir.u);
 		return EX_ACCES;
 	}
 	er = xf_mkfifo(name, &dir.u, &u);
 	if ( er >= E_OK ) er = mode_put(&u, K_FIFO, mode);
 	Kfree(name);
 	box_forget(&dir.u);
-	om_box_unlock(&dir.u);
+	knl_obj_box_unlock(&dir.u);
 	return ( er < E_OK ) ? fx(er) : EX_OK;
 }
 
@@ -3937,7 +3923,7 @@ LOCAL INT of_readlink( T_MOUNT *m, CONST char *path, char *buf, INT max )
  * its mode): into its protection, and a file's x bits into its metadata
  * as well, as the exec of it reads them -- "tessronos.exec" written when
  * one is set, taken out when none is (design 7.2). A program object's
- * own stays as it is. Both under the object's lock (om_obj_lock), the
+ * own stays as it is. Both under the object's lock (knl_obj_lock), the
  * protection read and written back and the mark set as the metadata has
  * it then (xf_exec writes nothing, and opens no key that keeps writers
  * out, when it is so already), so that two chmods at once leave the
@@ -3949,11 +3935,11 @@ LOCAL ER mode_put( CONST TS_UUID *u, UB kind, UINT mode )
 	T_OBPRT	*prt;
 	ER	er;
 
-	er = om_obj_lock(u);
+	er = knl_obj_lock(u);
 	if ( er < E_OK ) return er;
 	prt = knl_ob_prt_get(u);
 	if ( prt == NULL ) {
-		om_obj_unlock(u);
+		knl_obj_unlock(u);
 		return E_NOMEM;
 	}
 	prt->mode = ( prt->mode & ~0777U ) | ( mode & 0777 );
@@ -3962,7 +3948,7 @@ LOCAL ER mode_put( CONST TS_UUID *u, UB kind, UINT mode )
 	if ( er >= E_OK && kind == K_FILE ) {
 		er = xf_exec(u, ( mode & 0111 ) != 0);
 	}
-	om_obj_unlock(u);
+	knl_obj_unlock(u);
 	return er;
 }
 
@@ -4065,10 +4051,10 @@ LOCAL ER of_fsync( T_FILE *f )
 	}
 	if ( of->n.kind == K_DOC ) {
 		/* a document: its copy put back now, as the close would */
-		er = om_obj_lock(&of->n.u);
+		er = knl_obj_lock(&of->n.u);
 		if ( er < E_OK ) return fx(er);
 		er = doc_commit(of);
-		om_obj_unlock(&of->n.u);
+		knl_obj_unlock(&of->n.u);
 		if ( er < EX_OK ) return er;
 	}
 	if ( of->n.kind == K_DIR ) {
@@ -4145,7 +4131,7 @@ LOCAL ER of_name_of( T_FILE *f, char *path, INT max )
  * goes when its last name does. They are read and written through a key
  * of the attributes alone (OB_OP_ATRRD, OB_OP_ATRWR), so the object's
  * rights decide who may, and a change is read, made and written back
- * under the object's lock (om_obj_lock), as chmod's is. Another
+ * under the object's lock (knl_obj_lock), as chmod's is. Another
  * namespace has no place here: setting a name of it is EX_NOTSUP, reading
  * or taking one out EX_NODATA, as Linux's file systems without it answer.
  */
@@ -4342,11 +4328,11 @@ LOCAL INT xa_put( CONST TS_UUID *u, INT op, CONST char *name, CONST UB *buf, INT
 	ID	kid;
 	ER	er;
 
-	er = om_obj_lock(u);
+	er = knl_obj_lock(u);
 	if ( er < E_OK ) return fx(er);
 	kid = ob_opn_obj(u, OB_OP_ATRRD | OB_OP_ATRWR);
 	if ( kid < E_OK ) {
-		om_obj_unlock(u);
+		knl_obj_unlock(u);
 		return fk(kid);
 	}
 	len = knl_ob_atr_all(kid, 0, &j, NULL);
@@ -4427,7 +4413,7 @@ LOCAL INT xa_put( CONST TS_UUID *u, INT op, CONST char *name, CONST UB *buf, INT
 	}
     out:
 	ob_cls_obj(kid);
-	om_obj_unlock(u);
+	knl_obj_unlock(u);
 	if ( j != NULL ) Kfree(j);
 	if ( obj != NULL ) Kfree(obj);
 	if ( nw != NULL ) Kfree(nw);
@@ -4611,7 +4597,7 @@ LOCAL ER of_open_uuid( T_MOUNT *m, CONST void *arg, UINT oflags, T_FILE *f )
 	f->size = rec_size(&nd.u, nd.rec);
 	of->counted = open_add(&nd.u);
 	f->obj = of;
-	f->ino = ino_of(&nd.u);
+	f->ino = knl_objfs_ino(&nd.u);
 	f->offset = 0;
 	return EX_OK;
 }
@@ -4779,7 +4765,7 @@ LOCAL BOOL devdir_same( CONST TS_UUID *want, INT nw )
 
 /*
  * dev's links made the devices there are. The devices are listed under
- * dev's lock (om_box_lock), the one knl_objfs_dev_link changes dev under,
+ * dev's lock (knl_obj_box_lock), the one knl_objfs_dev_link changes dev under,
  * so that a list made before a device came is never set after the link
  * to it was added. The list comes from the device objects' table in
  * memory and is made in a moment; what takes long is reading, changing
@@ -4796,7 +4782,7 @@ LOCAL void devdir_sync( CONST TS_UUID *dev )
 	BOOL	wrote;
 	ER	er;
 
-	if ( om_box_lock(dev) < E_OK ) {
+	if ( knl_obj_box_lock(dev) < E_OK ) {
 		return;
 	}
 	if ( devdir_list(&want, &nw, &room) ) {
@@ -4804,7 +4790,7 @@ LOCAL void devdir_sync( CONST TS_UUID *dev )
 		if ( !devdir_known || s0 != devdir_ser || !devdir_same(want, nw) ) {
 			/* known and in step but for the list: dev's record has to be written */
 			wrote = ( devdir_known && s0 == devdir_ser );
-			er = om_obj_links_set(dev, want, nw);
+			er = knl_obj_links_set(dev, want, nw);
 			s1 = knl_ob_chg_serial(dev);
 			devdir_known = ( er >= E_OK && s1 == s0 + ( wrote ? DEVDIR_WRITE : 0 ) );
 			if ( devdir_known ) {
@@ -4818,7 +4804,7 @@ LOCAL void devdir_sync( CONST TS_UUID *dev )
 			box_forget(dev);
 		}
 	}
-	om_box_unlock(dev);
+	knl_obj_box_unlock(dev);
 	if ( want != NULL ) Kfree(want);
 }
 
@@ -4885,7 +4871,7 @@ LOCAL BOOL devdir_have_put( CONST TS_UUID *u, BOOL in )
 /*
  * The device object u linked in dev (in) or its link taken out, at once
  * and by the caller itself, as the kernel with the system's rights
- * (om_obj_link_sys): the slave of a pseudo terminal is in dev when the
+ * (knl_obj_link_sys): the slave of a pseudo terminal is in dev when the
  * opening of the master returns, as Linux's devpts makes the node as the
  * master is opened, and leaves it as the terminal goes. devdir_task's
  * rounds come to the same links, so that whichever is last changes
@@ -4905,20 +4891,20 @@ EXPORT ER knl_objfs_dev_link( CONST TS_UUID *u, BOOL in )
 	if ( !uuid_of(SYSDEF_DEV, &dev) ) {
 		return E_NOEXS;
 	}
-	er = om_box_lock(&dev);
+	er = knl_obj_box_lock(&dev);
 	if ( er < E_OK ) {
 		return er;
 	}
 	s0 = knl_ob_chg_serial(&dev);
 	step = ( devdir_known && s0 == devdir_ser );
-	er = om_obj_link_sys(&dev, u, in);
+	er = knl_obj_link_sys(&dev, u, in);
 	s1 = knl_ob_chg_serial(&dev);
 	if ( step && er >= E_OK && s1 == s0 + ( ( er > E_OK ) ? DEVDIR_WRITE : 0 ) && devdir_have_put(u, in) ) {
 		devdir_ser = s1;
 	} else {
 		devdir_known = FALSE;
 	}
-	om_box_unlock(&dev);
+	knl_obj_box_unlock(&dev);
 	if ( er > E_OK ) {
 		box_forget(&dev);
 	}

@@ -49,6 +49,7 @@
 #include <ts/hid.h>
 #include <ts/wm.h>
 #include <ts/keymap.h>
+#include <ts/bytes.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
@@ -268,11 +269,6 @@ static void say( CONST char *fmt, ... )
 	va_end(ap);
 	strncat(s, "\n", sizeof(s) - strlen(s) - 1);
 	DLOG(APP, (CONST UB *)s);
-}
-
-static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(*a)) == 0 );
 }
 
 /* ---------------------------------------------------------------- the settings */
@@ -850,15 +846,15 @@ static void panel_event( UI *u, CONST T_OBNTM *m )
 
 static void event( CONST T_OBNTM *m )
 {
-	if ( g_panels && same_uuid(&m->uuid, &g_top.pnl) ) {
+	if ( g_panels && ts_uuid_same(&m->uuid, &g_top.pnl) ) {
 		panel_event(&g_top, m);
 		return;
 	}
-	if ( g_panels && same_uuid(&m->uuid, &g_bot.pnl) ) {
+	if ( g_panels && ts_uuid_same(&m->uuid, &g_bot.pnl) ) {
 		panel_event(&g_bot, m);
 		return;
 	}
-	if ( !same_uuid(&m->uuid, &g_win) ) return;
+	if ( !ts_uuid_same(&m->uuid, &g_win) ) return;
 	switch ( m->event ) {
 	case OB_E_CLOSE:
 	case OB_E_DELETE:

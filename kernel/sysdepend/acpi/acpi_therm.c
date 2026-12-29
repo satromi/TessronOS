@@ -74,8 +74,8 @@
 #include "sysdepend.h"
 #include "acpi.h"
 #include "acpica/tsacpi_os.h"
-
-IMPORT ER	knl_cpu_x64_temp( INT *p_deg );		/* cpuclk.c */
+#include "sysdepend/cpu/cpu_ext.h"
+#include "sysdepend/x64/pcpm.h"
 
 #define MSR_PLATFORM_INFO	0x0ce
 #define MSR_PERF_STATUS		0x198
@@ -131,10 +131,6 @@ LOCAL UD rd_if( UW msr )
 #define DEBOUNCE_S	2		/* PL1 not set again within */
 #define PL1_WINDOW_US	1000000ULL	/* the time window of a limit below the most */
 #define PL_SANE_UW	1000000000ULL	/* more is not a power the processor can take */
-
-IMPORT INT	knl_cpuidle_text( char *t );	/* kernel/sysdepend/x64/cpuidle.c */
-IMPORT INT	knl_cpuidle_wake_text( char *t );
-IMPORT INT	knl_hwp_text( char *t );	/* kernel/sysdepend/x64/hwp.c */
 
 LOCAL BOOL	dptf_on = FALSE;	/* "thermdptf=1" turns it on */
 LOCAL void	*ec_dev = NULL;

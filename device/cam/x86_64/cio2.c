@@ -78,12 +78,11 @@
 #include <ts/pcie.h>
 #include <ts/cam.h>
 #include "sysdepend/sysdepend.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "../../../kernel/sysdepend/acpi/acpi.h"
 #include "../cam_isp.h"
 #include "camx.h"
-
-IMPORT void	knl_int_count_at( UINT intno, volatile UW *cnt );	/* kernel/tkernel/inttarget.c */
+#include "tkernel/tk_ext.h"
 
 #define CIO2_DEVICE		0x9d32
 #define CIO2_MMIO_SIZE		0x10000

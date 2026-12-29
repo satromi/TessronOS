@@ -58,6 +58,8 @@
 #include <ts/dt.h>
 #include <ts/sysdef.h>
 #include <ts/tray.h>
+#include <ts/bytes.h>
+#include "wmlayer.h"
 #include <ts/dlog.h>
 
 #define SLOT_PUT	1
@@ -93,29 +95,6 @@ LOCAL TRAY	*tr = NULL;			/* the tray the call works on, under the lock */
 LOCAL INT	tr_max = TR_LEVELS_DEFAULT;	/* levels kept by a tray whose person set none yet: the last set */
 #define LEVELS(t)	( ( (t)->max > 0 ) ? (t)->max : tr_max )
 LOCAL ID	tr_rp_sem = 0, tr_rp_tsk = 0;	/* the task that closes those on tr_dead */
-
-/* ---------------------------------------------------------------- bytes */
-
-LOCAL void wr32( UB *p, UW v )
-{
-	p[0] = (UB)v;  p[1] = (UB)( v >> 8 );  p[2] = (UB)( v >> 16 );  p[3] = (UB)( v >> 24 );
-}
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
-LOCAL void wr64( UB *p, UD v )
-{
-	wr32(p, (UW)v);
-	wr32(p + 4, (UW)( v >> 32 ));
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ( (UD)rd32(p + 4) << 32 );
-}
 
 /*
  * Text written to a buffer that grows: doubled as it fills. A buffer that
@@ -225,32 +204,13 @@ LOCAL void unlock( void )
 	(void)tk_unl_mtx(tr_mtx);
 }
 
-LOCAL BOOL uuid_same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	CONST UB *x = (CONST UB *)a, *y = (CONST UB *)b;
-	INT	i;
-
-	for ( i = 0; i < (INT)sizeof(TS_UUID); i++ ) {
-		if ( x[i] != y[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
-LOCAL BOOL uuid_zero( CONST TS_UUID *u )
-{
-	TS_UUID	z;
-
-	knl_memset(&z, 0, sizeof(z));
-	return uuid_same(u, &z);
-}
-
 /* A tray's key closed, a user's object deleted, its memory given back: a task of the kernel's only */
 LOCAL void tray_free( TRAY *t )
 {
 	if ( t->key > 0 ) {
 		(void)ob_cls_obj(t->key);
 	}
-	if ( t->sid != OB_SES_SYSTEM && !uuid_zero(&t->uuid) ) {
+	if ( t->sid != OB_SES_SYSTEM && !ts_uuid_is_zero(&t->uuid) ) {
 		(void)ob_del_obj(&t->uuid);
 	}
 	if ( t->lv != NULL ) Kfree(t->lv);
@@ -456,8 +416,8 @@ LOCAL ER tray_get( ID sid, BOOL make )
 		return E_NOEXS;
 	}
 	t = ( sid < tr_cap ) ? tr_tab[sid] : NULL;
-	if ( t != NULL && sid != OB_SES_SYSTEM && !uuid_same(&t->ses, &su) ) {
-		if ( uuid_zero(&t->ses) ) {
+	if ( t != NULL && sid != OB_SES_SYSTEM && !ts_uuid_same(&t->ses, &su) ) {
+		if ( ts_uuid_is_zero(&t->ses) ) {
 			t->ses = su;		/* made before the session had a UUID (no clock then) */
 		} else {
 			retire(sid);		/* another session of the same number */
@@ -532,10 +492,10 @@ LOCAL ER read_head( INT slot, HEAD *h )
 
 	er = ob_rea_rec(tr->key, slot, 0, b, HEAD_FIX, &asz);
 	if ( er < E_OK ) return er;
-	if ( asz < HEAD_FIX || rd32(b) != TR_MAGIC || rd32(b + 16) > NAME_BIG ) return E_NOEXS;
-	h->nrec = (INT)rd32(b + 4);
-	h->time = (D)rd64(b + 8);
-	h->namelen = (INT)rd32(b + 16);
+	if ( asz < HEAD_FIX || ts_get_le32(b) != TR_MAGIC || ts_get_le32(b + 16) > NAME_BIG ) return E_NOEXS;
+	h->nrec = (INT)ts_get_le32(b + 4);
+	h->time = (D)ts_get_le64(b + 8);
+	h->namelen = (INT)ts_get_le32(b + 16);
 	h->ents = HEAD_FIX + h->namelen;
 	return E_OK;
 }
@@ -607,7 +567,7 @@ LOCAL ER set_info( INT slot, INFO *s )
 	for ( i = 0; i < s->nrec; i++ ) {
 		er = read_ent(slot, &h, i, ent);
 		if ( er < E_OK ) return er;
-		s->kinds |= 1U << rd32(ent);
+		s->kinds |= 1U << ts_get_le32(ent);
 	}
 	return E_OK;
 }
@@ -709,7 +669,7 @@ LOCAL ER write_set( INT to, INT from, CONST T_TRREC *recs, INT n, CONST UB *name
 	total = ents + (SZ)( old + n ) * ENT_SIZE;
 	for ( i = 0; i < old && er >= E_OK; i++ ) {
 		er = read_ent(from, &h, i, ent);
-		total += (SZ)rd64(ent + 24);
+		total += (SZ)ts_get_le64(ent + 24);
 	}
 	for ( i = 0; i < n && er >= E_OK; i++ ) {
 		if ( recs[i].size < 0 || ( recs[i].size > 0 && recs[i].data == NULL ) ) {
@@ -726,10 +686,10 @@ LOCAL ER write_set( INT to, INT from, CONST T_TRREC *recs, INT n, CONST UB *name
 		return er;
 	}
 	(void)dt_gettime(&now);
-	wr32(b, TR_MAGIC);
-	wr32(b + 4, (UW)( old + n ));
-	wr64(b + 8, (UD)now);
-	wr32(b + 16, (UW)nlen);
+	ts_put_le32(b, TR_MAGIC);
+	ts_put_le32(b + 4, (UW)( old + n ));
+	ts_put_le64(b + 8, (UD)now);
+	ts_put_le32(b + 16, (UW)nlen);
 	if ( nlen > 0 ) knl_memcpy(b + HEAD_FIX, nm, nlen);
 	off = ents + (SZ)( old + n ) * ENT_SIZE;
 	for ( i = 0; i < old && er >= E_OK; i++ ) {
@@ -737,23 +697,23 @@ LOCAL ER write_set( INT to, INT from, CONST T_TRREC *recs, INT n, CONST UB *name
 		SZ	size;
 
 		er = read_ent(from, &h, i, ent);
-		size = (SZ)rd64(ent + 24);
+		size = (SZ)ts_get_le64(ent + 24);
 		knl_memcpy(e, ent, ENT_SIZE);
-		wr64(e + 16, (UD)off);
+		ts_put_le64(e + 16, (UD)off);
 		if ( er >= E_OK && size > 0 ) {
-			er = ob_rea_rec(tr->key, from, (D)rd64(ent + 16), b + off, size, &asz);
+			er = ob_rea_rec(tr->key, from, (D)ts_get_le64(ent + 16), b + off, size, &asz);
 		}
 		off += size;
 	}
 	for ( i = 0; i < n && er >= E_OK; i++ ) {
 		UB	*e = b + ents + (SZ)( old + i ) * ENT_SIZE;
 
-		wr32(e, recs[i].kind);
-		wr32(e + 4, recs[i].rt);
-		wr32(e + 8, recs[i].sub);
-		wr32(e + 12, 0);
-		wr64(e + 16, (UD)off);
-		wr64(e + 24, (UD)recs[i].size);
+		ts_put_le32(e, recs[i].kind);
+		ts_put_le32(e + 4, recs[i].rt);
+		ts_put_le32(e + 8, recs[i].sub);
+		ts_put_le32(e + 12, 0);
+		ts_put_le64(e + 16, (UD)off);
+		ts_put_le64(e + 24, (UD)recs[i].size);
 		if ( recs[i].size > 0 ) {
 			knl_memcpy(b + off, recs[i].data, recs[i].size);
 		}
@@ -902,7 +862,7 @@ EXPORT ER knl_tray_uuid( ID sid, TS_UUID *p_uuid )
 	lock();
 	t = ( sid < tr_cap ) ? tr_tab[sid] : NULL;
 	/* one of another session of the same number is not this session's */
-	if ( t != NULL && ( sid == OB_SES_SYSTEM || uuid_zero(&t->ses) || uuid_same(&t->ses, &su) ) ) {
+	if ( t != NULL && ( sid == OB_SES_SYSTEM || ts_uuid_is_zero(&t->ses) || ts_uuid_same(&t->ses, &su) ) ) {
 		*p_uuid = t->uuid;
 		er = E_OK;
 	}
@@ -1114,10 +1074,10 @@ EXPORT ER tr_ref_rec( INT level, INT rec, T_TRINF *inf )
 		er = read_ent(slot, &h, rec, ent);
 	}
 	if ( er >= E_OK ) {
-		inf->kind = rd32(ent);
-		inf->rt = rd32(ent + 4);
-		inf->sub = rd32(ent + 8);
-		inf->size = (SZ)rd64(ent + 24);
+		inf->kind = ts_get_le32(ent);
+		inf->rt = ts_get_le32(ent + 4);
+		inf->sub = ts_get_le32(ent + 8);
+		inf->size = (SZ)ts_get_le64(ent + 24);
 	}
 	unlock();
 	return er;
@@ -1141,10 +1101,10 @@ EXPORT ER tr_rea_rec( INT level, INT rec, void *buf, SZ size, SZ *p_asize )
 		er = read_ent(slot, &h, rec, ent);
 	}
 	if ( er >= E_OK ) {
-		have = (SZ)rd64(ent + 24);
+		have = (SZ)ts_get_le64(ent + 24);
 		if ( p_asize != NULL ) *p_asize = have;
 		if ( buf != NULL && size > 0 && have > 0 ) {
-			er = ob_rea_rec(tr->key, slot, (D)rd64(ent + 16), buf,
+			er = ob_rea_rec(tr->key, slot, (D)ts_get_le64(ent + 16), buf,
 					( size < have ) ? size : have, &asz);
 		}
 	}

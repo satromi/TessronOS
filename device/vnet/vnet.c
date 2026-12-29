@@ -31,7 +31,8 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/net.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
+#include "../net/netsel.h"
 #ifdef X64
 #include "../virtio/vio_pci.h"
 #endif

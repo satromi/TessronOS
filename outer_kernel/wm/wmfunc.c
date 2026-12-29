@@ -33,6 +33,7 @@
 #include <ts/ob.h>
 #include <ts/wm.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/proc.h>
 #include <ts/time.h>
 #include <ts/shc.h>
@@ -113,16 +114,6 @@ LOCAL BOOL fn_ready( void )
 	return TRUE;
 }
 
-LOCAL BOOL uuid_same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
-
-LOCAL BOOL uuid_zero( CONST TS_UUID *a )
-{
-	return (BOOL)( a->d.hi == 0 && a->d.lo == 0 );
-}
-
 LOCAL INT s_len( CONST UB *s, INT max )
 {
 	INT	n = 0;
@@ -167,7 +158,7 @@ LOCAL FNWIN *win_of( INT wid, CONST TS_UUID *win )
 	FNWIN	*w;
 
 	for ( w = fn_list; w != NULL; w = w->next ) {
-		if ( w->wid == wid && uuid_same(&w->win, win) ) {
+		if ( w->wid == wid && ts_uuid_same(&w->win, win) ) {
 			return w;
 		}
 	}
@@ -256,7 +247,7 @@ LOCAL void label_of( CONST TS_UUID *prog, CONST UB *code, UB *out, INT max )
 	UB	c[OB_FN_CODE_MAX];
 
 	text_put(out, max, code, s_len(code, OB_FN_CODE_MAX));
-	if ( uuid_zero(prog) || ( key = ob_opn_obj(prog, OB_OP_ATRRD) ) <= 0 ) {
+	if ( ts_uuid_is_zero(prog) || ( key = ob_opn_obj(prog, OB_OP_ATRRD) ) <= 0 ) {
 		return;
 	}
 	if ( ob_get_atv(key, (CONST UB *)"tessronos.program.functions", NULL, 0, &asz) >= E_OK
@@ -288,7 +279,7 @@ LOCAL void say_gone( CONST FNGONE *g, CONST char *tail )
 	UB	msg[OB_FN_NAME_MAX * 2 + 64];
 	INT	n = 0, i, l;
 
-	if ( uuid_zero(&g->prog) ) {
+	if ( ts_uuid_is_zero(&g->prog) ) {
 		text_put(name, sizeof(name), g->name, s_len(g->name, OB_FN_NAME_MAX));
 	} else {
 		label_of(&g->prog, g->code, name, sizeof(name));
@@ -364,7 +355,7 @@ LOCAL UW serial_of( CONST TS_UUID *content )
 	ID		key;
 	UW		s = 0;
 
-	if ( uuid_zero(content) || ( key = ob_opn_obj(content, OB_OP_READ) ) <= 0 ) {
+	if ( ts_uuid_is_zero(content) || ( key = ob_opn_obj(content, OB_OP_READ) ) <= 0 ) {
 		return 0;
 	}
 	if ( ob_rea_rec(key, SHC_R_HEAD, 0, &h, sizeof(h), &asz) >= E_OK && asz == (SZ)sizeof(h)
@@ -477,8 +468,8 @@ EXPORT ER knl_wmfunc_make( INT wid, CONST UB *code, CONST TS_UUID *prog, ID by, 
 			continue;
 		}
 		if ( code_same(c->c.code, code)
-		  && ( ( prog != NULL && uuid_same(&c->c.prog, prog) )
-		    || ( prog == NULL && uuid_zero(&c->c.prog) && c->forpid == forpid ) ) ) {
+		  && ( ( prog != NULL && ts_uuid_same(&c->c.prog, prog) )
+		    || ( prog == NULL && ts_uuid_is_zero(&c->c.prog) && c->forpid == forpid ) ) ) {
 			er = E_BUSY;		/* the same function there has not ended */
 			goto out;
 		}
@@ -573,9 +564,9 @@ LOCAL BOOL grants( ID pid, CONST TS_UUID *prog, CONST TS_UUID *uuid, UINT what )
 			if ( k->c.state == OB_FN_WAIT ) {
 				/* waiting: its window alone, to whoever may take it */
 				if ( ( what & WM_FN_GRANT_TAKE ) == 0 || ( what & WM_FN_GRANT_WIN ) == 0 ) continue;
-				if ( uuid_zero(&k->c.prog) ? ( k->forpid != pid )
-				   : ( prog == NULL || !uuid_same(&k->c.prog, prog) ) ) continue;
-				if ( uuid == NULL || uuid_same(uuid, &w->win) ) return TRUE;
+				if ( ts_uuid_is_zero(&k->c.prog) ? ( k->forpid != pid )
+				   : ( prog == NULL || !ts_uuid_same(&k->c.prog, prog) ) ) continue;
+				if ( uuid == NULL || ts_uuid_same(uuid, &w->win) ) return TRUE;
 				continue;
 			}
 			if ( k->c.pid != pid ) {
@@ -584,23 +575,23 @@ LOCAL BOOL grants( ID pid, CONST TS_UUID *prog, CONST TS_UUID *uuid, UINT what )
 			if ( uuid == NULL ) {
 				return TRUE;
 			}
-			if ( ( what & ( WM_FN_GRANT_WIN | WM_FN_GRANT_SUB ) ) != 0 && uuid_same(uuid, &w->win) ) {
+			if ( ( what & ( WM_FN_GRANT_WIN | WM_FN_GRANT_SUB ) ) != 0 && ts_uuid_same(uuid, &w->win) ) {
 				return TRUE;
 			}
-			if ( ( what & WM_FN_GRANT_CONTENT ) != 0 && !uuid_zero(&k->content)
-			  && uuid_same(uuid, &k->content) ) {
+			if ( ( what & WM_FN_GRANT_CONTENT ) != 0 && !ts_uuid_is_zero(&k->content)
+			  && ts_uuid_same(uuid, &k->content) ) {
 				return TRUE;
 			}
-			if ( ( what & WM_FN_GRANT_REQQ ) != 0 && !uuid_zero(&k->reqq) && uuid_same(uuid, &k->reqq) ) {
+			if ( ( what & WM_FN_GRANT_REQQ ) != 0 && !ts_uuid_is_zero(&k->reqq) && ts_uuid_same(uuid, &k->reqq) ) {
 				return TRUE;
 			}
 			for ( j = 0; j < k->nmore; j++ ) {
 				CONST TS_UUID	*m = &k->more[j * 2];
 
-				if ( ( what & WM_FN_GRANT_CONTENT ) != 0 && !uuid_zero(&m[0]) && uuid_same(uuid, &m[0]) ) {
+				if ( ( what & WM_FN_GRANT_CONTENT ) != 0 && !ts_uuid_is_zero(&m[0]) && ts_uuid_same(uuid, &m[0]) ) {
 					return TRUE;
 				}
-				if ( ( what & WM_FN_GRANT_REQQ ) != 0 && !uuid_zero(&m[1]) && uuid_same(uuid, &m[1]) ) {
+				if ( ( what & WM_FN_GRANT_REQQ ) != 0 && !ts_uuid_is_zero(&m[1]) && ts_uuid_same(uuid, &m[1]) ) {
 					return TRUE;
 				}
 			}
@@ -619,7 +610,7 @@ EXPORT BOOL knl_wmfunc_granted( CONST TS_UUID *uuid, UINT what )
 		return FALSE;
 	}
 	if ( ( what & WM_FN_GRANT_TAKE ) != 0 ) {
-		has_prog = (BOOL)( knl_prc_uuid(pid, &proc, &prog) >= E_OK && !uuid_zero(&prog) );
+		has_prog = (BOOL)( knl_prc_uuid(pid, &proc, &prog) >= E_OK && !ts_uuid_is_zero(&prog) );
 	}
 	LOCK();
 	yes = grants(pid, has_prog ? &prog : NULL, uuid, what);
@@ -670,8 +661,8 @@ EXPORT BOOL knl_wmfunc_busy( INT wid, CONST TS_UUID *prog, CONST UB *code, ID pi
 		FNCALL	*k = &w->call[i];
 
 		busy = (BOOL)( k->used && code_same(k->c.code, code)
-			    && ( ( prog != NULL && uuid_same(&k->c.prog, prog) )
-			      || ( prog == NULL && uuid_zero(&k->c.prog) && k->forpid == pid ) ) );
+			    && ( ( prog != NULL && ts_uuid_same(&k->c.prog, prog) )
+			      || ( prog == NULL && ts_uuid_is_zero(&k->c.prog) && k->forpid == pid ) ) );
 	}
 	UNLOCK();
 	return busy;
@@ -820,7 +811,7 @@ LOCAL ER call_write( INT wid, CONST TS_UUID *win, ID me, CONST void *buf, SZ siz
 	if ( s.op != OB_FN_TAKE && s.op != OB_FN_STEP && s.op != OB_FN_END ) {
 		return E_PAR;
 	}
-	has_prog = (BOOL)( me > 0 && knl_prc_uuid(me, &proc, &prog) >= E_OK && !uuid_zero(&prog) );
+	has_prog = (BOOL)( me > 0 && knl_prc_uuid(me, &proc, &prog) >= E_OK && !ts_uuid_is_zero(&prog) );
 	has_ct = ( s.op == OB_FN_TAKE ) ? knl_wmobj_content_of(wid, &ct) : FALSE;
 	LOCK();
 	w = win_of(wid, win);
@@ -830,8 +821,8 @@ LOCAL ER call_write( INT wid, CONST TS_UUID *win, ID me, CONST void *buf, SZ siz
 	} else if ( s.op == OB_FN_TAKE ) {
 		if ( k->c.state == OB_FN_RUN ) {
 			er = ( k->c.pid == me ) ? E_OK : E_BUSY;
-		} else if ( me <= 0 || ( uuid_zero(&k->c.prog) ? ( k->forpid != me )
-					  : ( !has_prog || !uuid_same(&k->c.prog, &prog) ) ) ) {
+		} else if ( me <= 0 || ( ts_uuid_is_zero(&k->c.prog) ? ( k->forpid != me )
+					  : ( !has_prog || !ts_uuid_same(&k->c.prog, &prog) ) ) ) {
 			er = E_OACV;		/* neither the program that declared it nor the item's process */
 		} else {
 			k->c.state = OB_FN_RUN;
@@ -927,7 +918,7 @@ EXPORT void knl_wmfunc_prc_end( ID pid )
 				if ( k->c.state == OB_FN_RUN && k->c.pid == pid ) {
 					call_off(w, k, &gone[n++]);
 					touched = TRUE;
-				} else if ( k->c.state == OB_FN_WAIT && uuid_zero(&k->c.prog) && k->forpid == pid ) {
+				} else if ( k->c.state == OB_FN_WAIT && ts_uuid_is_zero(&k->c.prog) && k->forpid == pid ) {
 					call_off(w, k, NULL);	/* an item's call nobody can take now */
 					touched = TRUE;
 				}

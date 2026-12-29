@@ -66,6 +66,17 @@
 #define CT_COL_DAYBG	"#e8f4ff"	/* a day's link: its ground */
 #define CT_COL_DAYFR	"#b0c0d0"	/* and its frame */
 
+/* Whether the bytes at s (n of them left) begin with w */
+static __inline__ BOOL ct_at_is( CONST UB *s, INT n, CONST char *w )
+{
+	INT	i;
+
+	for ( i = 0; w[i] != 0; i++ ) {
+		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
+	}
+	return TRUE;
+}
+
 /* ---------------------------------------------------------------- text out */
 
 typedef struct {

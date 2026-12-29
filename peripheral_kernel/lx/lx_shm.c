@@ -46,14 +46,9 @@
  */
 
 #include "lx/lx.h"
+#include "obj/obj.h"
 #include <ts/fs.h>
 #include <ts/proc.h>
-
-IMPORT INT  knl_obmem_kref_new( UD size );
-IMPORT void knl_obmem_kref_drop( INT h );
-IMPORT ER   knl_obmem_kref_map( INT h, ID pid, BOOL write, UBINT *p_va );
-IMPORT ER   knl_obmem_kref_unmap( INT h, ID pid );
-IMPORT ER   knl_obmem_kref_rw( INT h, UD off, void *buf, SZ n, BOOL in );
 
 #define LPROT_WRITE	0x2
 

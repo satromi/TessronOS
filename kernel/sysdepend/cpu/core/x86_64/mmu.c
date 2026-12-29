@@ -35,8 +35,9 @@
 #include "kernel.h"
 #include <tm/tmonitor.h>
 #include "../../../sysdepend.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "../../cpu_ext.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include <tk/smem.h>
 
 EXPORT UD	knl_pt_l0_k_pa;			/* the kernel's PML4 */

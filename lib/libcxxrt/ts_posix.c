@@ -28,6 +28,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include "cxxrt_int.h"
 
 #ifndef AT_FDCWD
 #define AT_FDCWD		-100
@@ -39,9 +40,7 @@
 #define AT_SYMLINK_NOFOLLOW	0x100
 #endif
 
-extern int	_open( const char *path, int flags, ... );
-extern int	_stat( const char *path, struct stat *st );
-extern int	_unlink( const char *path );
+/* The file layer's calls (include/ts/fs.h, whose names are also the C library's: declared here instead) */
 extern int	fs_rmdir( const char *path );
 extern int	fs_sync( void );
 extern int	fs_fsync( int fd );
@@ -59,9 +58,6 @@ int creat( const char *path, mode_t mode )
 	(void)mode;
 	return _open(path, O_WRONLY | O_CREAT | O_TRUNC);
 }
-
-extern int	ts_memfd_is( int fd );
-extern int	ts_memfd_dup( int fd );
 
 /* Only a memory object's descriptor (memfd_create) can be duplicated */
 int dup( int fd )

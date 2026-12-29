@@ -29,6 +29,7 @@
 #include <ts/time.h>
 #include <ts/hid.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/sysdef.h>
 
 /* ---------------------------------------------------------------- metadata */
@@ -77,14 +78,6 @@ LOCAL void json_str( CONST char *j, CONST char *key, char *out, INT max )
 	out[n] = 0;
 }
 
-LOCAL INT hexv( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 EXPORT ER ui_uuid( CONST char *s, TS_UUID *u )
 {
 	INT	i = 0, k = 0, h, l;
@@ -94,8 +87,8 @@ EXPORT ER ui_uuid( CONST char *s, TS_UUID *u )
 			i++;
 			continue;
 		}
-		h = hexv(s[i]);
-		l = ( h >= 0 ) ? hexv(s[i + 1]) : -1;
+		h = ts_hexval(s[i]);
+		l = ( h >= 0 ) ? ts_hexval(s[i + 1]) : -1;
 		if ( l < 0 ) return E_PAR;
 		u->b[k++] = (UB)( h * 16 + l );
 		i += 2;

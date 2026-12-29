@@ -99,4 +99,8 @@ IMPORT UD	knl_igt_ggtt_pte( UD off );
 /* Lines for KERNEL.TXT: the ranges taken */
 IMPORT void	knl_igt_ggtt_report( void );
 
+/* The whole table kept and put back over a sleep of the machine */
+IMPORT void	knl_igt_ggtt_pm_save( void );
+IMPORT void	knl_igt_ggtt_pm_restore( void );
+
 #endif /* _SYSDEPEND_X64_IGT_GGTT_H_ */

@@ -64,9 +64,6 @@
 #define PCM_CHUNK	16384
 #define PCM_BUFSZ	65536
 
-/* What tacl_net.c does for a job of TH_J_FETCH */
-IMPORT int tn_fetch( const TH_JOBREQ *q, volatile int *stop, int *status, char **head, unsigned char **body, long *blen );
-
 typedef struct job {
 	struct job	*next;
 	int		id;

@@ -108,4 +108,17 @@ IMPORT BOOL	knl_acpi_reset( void );
 /* The ACPI interpreter (ACPICA, built apart and linked in) and what the kernel gives it */
 #include "acpica/tsacpi_os.h"
 
+/* acpi_os.c: set as the machine turns off or starts again: nothing else runs */
+IMPORT BOOL	knl_acpi_os_alone;
+
+/* acpi_os.c: the power button comes from a button array device, not from the fixed event */
+IMPORT void	knl_acpi_power_button_array( void );
+
+/* acpi_power.c: the namespace's power devices made objects; the power button pressed */
+IMPORT void	knl_acpi_power_start( void );
+IMPORT BOOL	knl_acpi_power_pressed( BOOL array );
+
+/* acpi_therm.c: the thermal zones watched */
+IMPORT void	knl_acpi_therm_start( void );
+
 #endif /* _SYSDEPEND_ACPI_ACPI_ */

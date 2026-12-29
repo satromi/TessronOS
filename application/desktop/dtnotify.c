@@ -49,6 +49,7 @@
 #include <ts/ob.h>
 #include <ts/tad.h>
 #include <ts/sysnote.h>
+#include <ts/bytes.h>
 #include "desktop.h"
 #include <ts/dlog.h>
 
@@ -559,14 +560,6 @@ LOCAL void words_free( NOTE *n )
 
 LOCAL BOOL sys_req( CONST T_DTREQ *rq, ID asker, ID *p_sid );
 
-LOCAL BOOL uuid_zero( CONST TS_UUID *u )
-{
-	TS_UUID	z;
-
-	knl_memset(&z, 0, sizeof(z));
-	return (BOOL)( ts_uuid_cmp(u, &z) == 0 );
-}
-
 /* What a request says, into a notice: E_NOMEM when its words cannot be kept */
 LOCAL ER take( NOTE *n, CONST T_DTREQ *rq, ID asker )
 {
@@ -587,7 +580,7 @@ LOCAL ER take( NOTE *n, CONST T_DTREQ *rq, ID asker )
 	n->ses = knl_ses_of(0);		/* the session the request came from (the desktop works for it) */
 	if ( n->ses < 0 ) n->ses = OB_SES_SYSTEM;
 	n->sys = sys_req(rq, asker, NULL);
-	n->has_obj = (BOOL)( n->sys && !uuid_zero(&rq->target) );
+	n->has_obj = (BOOL)( n->sys && !ts_uuid_is_zero(&rq->target) );
 	n->obj = rq->target;
 	if ( asker > 0 && knl_prc_uuid(asker, &n->asker_u, NULL) < E_OK ) {
 		knl_memset(&n->asker_u, 0, sizeof(n->asker_u));	/* ended already: it goes at the first look */
@@ -821,7 +814,7 @@ LOCAL BOOL sys_req( CONST T_DTREQ *rq, ID asker, ID *p_sid )
 	INT	i;
 	BOOL	yes = FALSE;
 
-	if ( asker != 0 || rq->recno <= SN_ID_BASE || !uuid_zero(&rq->reply) ) {
+	if ( asker != 0 || rq->recno <= SN_ID_BASE || !ts_uuid_is_zero(&rq->reply) ) {
 		return FALSE;
 	}
 	ISpinLock(&sn_ids_lock, &im);
@@ -1207,12 +1200,29 @@ EXPORT void dt_sysnote_start( void )
  * What the task left, let go as 強制終了 starts the desktop again
  * (desktop.h): the task is deleted and its keys closed by then
  * (knl_ob_tsk_end), but the channel it made stays until it is deleted,
- * and the desktop started again makes a new one with a new task.
+ * and the desktop started again makes a new one with a new task. The
+ * notices shown and those waiting go as well: their windows and panels
+ * are closed already, and only this file's variables point at what they
+ * say.
  */
 EXPORT void dt_sysnote_release( void )
 {
+	INT	i;
+
 	sn_chan_drop();
 	sn_tid = 0;
+	for ( i = 0; i < SN_PEND; i++ ) {
+		if ( sn_pend[i].text != NULL ) Kfree(sn_pend[i].text);
+		sn_pend[i].text = NULL;
+		sn_pend[i].seq = 0;
+	}
+	for ( i = 0; i < nnote; i++ ) {
+		words_free(notes[i]);
+		Kfree(notes[i]);
+	}
+	if ( notes != NULL ) Kfree(notes);
+	notes = NULL;
+	nnote = noteroom = 0;
 }
 
 /* The window of the i-th notice from the top, 0 when there is none (the tests) */

@@ -67,13 +67,16 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/pcie.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/sysdepend.h"
 #include <ts/ob.h>
-#include "obj/obj.h"
+#include "../../devhook.h"
+#include "../../../lib/libjson/oj_put.h"
 #include "igt.h"
 #include "igt12.h"
 #include <ts/dlog.h>
+#include "sysdepend/x64/boot_ext.h"
+#include "igt_irq.h"
 
 #define SEQ_IDLE_MS	20		/* the number written, and no word of idle: over all the same */
 #define DIRECT_MS	500		/* a job run before the common layer has it */
@@ -85,8 +88,6 @@ EXPORT void knl_igt_irq_display( void (*fn)( UW master ) )
 {
 	knl_igt.display_irq = fn;
 }
-
-IMPORT void knl_bootlog_soon( void );	/* bootlog.c: the record files written again soon */
 
 /* The display's half of the hashing of compressed surfaces, when its driver has one */
 IMPORT void knl_idisp_hash_mode( void ) __attribute__((weak));
@@ -1217,7 +1218,7 @@ EXPORT UW igt_test_emit( INT eng, BOOL first, UD start, UB *ring, UW tail, UW hw
 
 /*
  * What the GPU is and how it does, as "key value" lines for record 1 of
- * the GPU's device object ("gpu0", device/gpu/gpu_obj.c, made by the
+ * the GPU's device object ("gpu0", peripheral_kernel/dev/gpu_obj.c, made by the
  * common layer): made again and handed over, which tells the change,
  * when the start-up has gone through a step
  */
@@ -1282,7 +1283,7 @@ LOCAL void obj_state( CONST char *state )
 {
 	if ( state != NULL ) gob.state = state;
 	obj_text();
-	knl_gpu_obj_detail(gob.text, gob.len);
+	knl_dev_gpu_detail(gob.text, gob.len);
 }
 
 /* ---------------------------------------------------------------- start-up */
@@ -1498,10 +1499,6 @@ LOCAL ER bring_up( void )
  * is. S3 loses the GT: it comes back as in bring_up, on the memory it has
  * (the contexts' images, the page tables, the status pages).
  */
-IMPORT void	igt_pm_again( void );			/* igt_pm.c */
-IMPORT void	knl_igt_ggtt_pm_save( void );		/* kernel/sysdepend/x64/igt_ggtt.c */
-IMPORT void	knl_igt_ggtt_pm_restore( void );
-
 LOCAL BOOL	igt_pm_up = FALSE;
 
 LOCAL ER igt_pm_suspend( void *arg, INT how )

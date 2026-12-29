@@ -42,6 +42,7 @@
 #include <ts/tvvop.h>
 #include "../dtask.h"
 #include <ts/tvwork.h>
+#include <ts/tvwin.h>
 
 /* The words of the next request and the last answer, as long as they are (dtask.h) */
 static DTASK	g_dq;
@@ -63,45 +64,6 @@ static UB *rec_read( CONST TS_UUID *u, INT recno, INT *p_len )
 	return buf;
 }
 
-static ER vol_of( CONST TS_UUID *obj, TS_UUID *p_vol, void *arg )
-{
-	return ob_ref_vid(obj, p_vol, NULL);
-}
-
-/*
- * Record 0 of an object written whole, its links first made to say on
- * which volume their objects are, as seen from the object's (design 8.3),
- * as the desktop does when it saves
- */
-static ER rec_write( CONST TS_UUID *u, CONST UB *data, INT len )
-{
-	TS_UUID	hv, mine;
-	UB	*fixed = NULL;
-	INT	changed = 0;
-	ID	k;
-	ER	er;
-
-	if ( ob_ref_vid(u, &hv, &mine) >= E_OK
-	  && ( fixed = malloc((size_t)tad_lnk_vol_room(data, (SZ)len)) ) != NULL ) {
-		SZ	n = tad_lnk_vol_fix(data, (SZ)len, fixed, &hv, &mine, vol_of, NULL, &changed);
-
-		if ( changed > 0 ) {
-			data = fixed;
-			len = (INT)n;
-		}
-	}
-	k = ob_opn_obj(u, OB_OP_R | OB_OP_W);
-	if ( k <= 0 ) {
-		free(fixed);
-		return (ER)k;
-	}
-	/* replaced in one change: a cut in the power leaves the old record or the new one */
-	er = ob_rpl_rec(k, 0, data, (SZ)len);
-	ob_cls_obj(k);
-	free(fixed);
-	return er;
-}
-
 UB *name_of( CONST TS_UUID *u )
 {
 	UB	*nm = ui_obj_name(u);
@@ -111,22 +73,7 @@ UB *name_of( CONST TS_UUID *u )
 
 INT meta_of( CONST TS_UUID *u )
 {
-	UB	*m = NULL;
-	INT	n;
-	ID	k = ob_opn_obj(u, OB_OP_ATRRD);
-
-	/* the metadata whole, in memory of its own: the last one read let go */
-	if ( g_meta != g_meta_none ) free(g_meta);
-	g_meta = g_meta_none;
-	if ( k <= 0 ) return 0;
-	n = ob_atr_read(k, 0, &m);
-	ob_cls_obj(k);
-	if ( n <= 0 ) {
-		free(m);
-		return 0;
-	}
-	g_meta = (char *)m;
-	return n;
+	return tv_meta_read(u, &g_meta, g_meta_none);
 }
 
 void new_vobjid( TS_UUID *u )
@@ -1867,7 +1814,7 @@ static ER save_write( TV_WORK *w )
 		else (void)ct_more(b.p, 0);
 		return E_ABORT;
 	}
-	er = rec_write(&g_obj, b.p, b.n);
+	er = tv_rec_write(&g_obj, b.p, b.n);
 	if ( x != NULL ) free(x);
 	else (void)ct_more(b.p, 0);
 	return er;
@@ -2452,30 +2399,10 @@ static void clip_free( void )
 	g_clip_w = g_clip_h = 0;
 }
 
-/*
- * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
- * said it takes, again while a set put in meanwhile makes it more
- */
-T_TRSTSV *tray_stsv( void )
-{
-	T_TRSTSV	*s;
-	ER		n = tr_get_stsv(NULL, 0), got;
-
-	while ( n > 0 ) {
-		s = malloc((size_t)n);
-		if ( s == NULL ) return NULL;
-		got = tr_get_stsv(s, n);
-		if ( got >= E_OK && got <= n ) return s;
-		free(s);
-		n = got;
-	}
-	return NULL;
-}
-
 /* The set in hand: its time and name (malloc'd, when p_name is given), FALSE when the tray is empty */
 static BOOL hand_set( D *p_time, UB **p_name, UINT *p_kinds )
 {
-	T_TRSTSV *s = tray_stsv();
+	T_TRSTSV *s = tv_tray_stsv();
 	BOOL	yes = FALSE;
 
 	if ( p_name != NULL ) *p_name = NULL;
@@ -2495,32 +2422,6 @@ BOOL tray_has( void )
 	UINT	k = 0;
 
 	return (BOOL)( hand_set(&t, NULL, &k) && ( k & ( 1U << TR_TAD ) ) != 0 );
-}
-
-void tray_menu( ID mid )
-{
-	TS_UUID		td;
-	T_TRSTSV	*s = tray_stsv();
-	UB		*rows;
-	INT		i, at = 0, room = 0;
-
-	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
-		/* the rows one after another, each with its terminator: the list whole (stride 0) */
-		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
-		rows = malloc((size_t)room + 1);
-		if ( rows != NULL ) {
-			for ( i = 1; i <= s->nlevel; i++ ) {
-				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
-					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
-			}
-			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
-			free(rows);
-		}
-		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
-		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
-	}
-	free(s);
 }
 
 static UB *dup_str( CONST UB *s, INT n )

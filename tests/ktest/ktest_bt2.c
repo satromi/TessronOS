@@ -35,14 +35,6 @@
 
 #define LIST_MAX	1024
 
-LOCAL BOOL same_name( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; a[i] != 0 && a[i] == b[i]; i++ ) ;
-	return (BOOL)( a[i] == b[i] );
-}
-
 /* Whether an object of a kind is in the name manager's list of that kind */
 LOCAL BOOL listed( UINT type, CONST TS_UUID *u )
 {
@@ -294,10 +286,10 @@ LOCAL INT links_of( CONST char *id, TS_UUID *ids, INT max )
 	SZ	size = 0;
 	INT	n;
 
-	if ( ts_str_to_uuid(id, &u) < E_OK || ( rec = om_obj_record(&u, 0, &size) ) == NULL ) {
+	if ( ts_str_to_uuid(id, &u) < E_OK || ( rec = knl_obj_record(&u, 0, &size) ) == NULL ) {
 		return -1;
 	}
-	n = om_store_links(rec, size, ids, max);
+	n = knl_obj_links(rec, size, ids, max);
 	Kfree(rec);
 	return n;
 }
@@ -347,7 +339,7 @@ LOCAL void test_programs( void )
 	if ( n < 0 ) KT_SKIP("no program box in the store");
 	KT_ASSERT(n > 0);
 	for ( i = 0; i < n && i < 32; i++ ) {
-		meta = om_obj_meta(&ids[i], &size);
+		meta = knl_obj_meta(&ids[i], &size);
 		KT_ASSERT(meta != NULL);
 		if ( meta == NULL ) continue;
 		KT_ASSERT(js_parse(meta, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK

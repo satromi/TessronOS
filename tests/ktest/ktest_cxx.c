@@ -25,10 +25,9 @@
 #include "ktest.h"
 #include <ts/proc.h>
 #include <ts/fs.h>
-
-IMPORT UD knl_pf_free_count( INT zone );
+#include "tkernel/pfalloc.h"
 #if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
+#include "network/netbsd/rumpglue.h"
 #endif
 
 /*

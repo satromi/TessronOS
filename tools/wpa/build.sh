@@ -4,10 +4,10 @@
 # 09-network.md 9.6, 9.6.9): the supplicant's state machine of the 4-way and group key
 # handshakes, SAE (src/common/sae.c, dragonfly.c) and the protection of management frames,
 # taken from wpa_supplicant 2.11 as NetBSD 11.0 carries it (src.tgz, external/bsd/wpa/dist),
-# with its cryptography from Mbed TLS (lib/mbedtls, the configuration of device/net/wifi/wpa/
+# with its cryptography from Mbed TLS (lib/mbedtls, the configuration of peripheral_kernel/network/wifi/wpa/
 # ts_wpa_mbedtls_config.h) through wpa_supplicant's layer for Mbed TLS (crypto_mbedtls.c,
 # which wpa_supplicant 2.11 does not carry: taken from OpenWrt's patch of hostapd, below),
-# built as the kernel is built with TessronOS's glue (device/net/wifi/wpa/), into one object
+# built as the kernel is built with TessronOS's glue (peripheral_kernel/network/wifi/wpa/), into one object
 # the kernel links:
 #
 #   ARCH=x86_64 (the default)	~/tessronos-wpa-x64/wpasupp.o (x86_64-elf, no floating point,
@@ -19,7 +19,7 @@
 #
 # The rest of wpa_supplicant is not used: its layer for the BSDs talks to net80211 through
 # routing sockets and BPF, its event loop through select, its configuration through files.
-# The Wi-Fi manager (device/net/wifi/wifi.c) does what those did, through the rump
+# The Wi-Fi manager (peripheral_kernel/network/wifi/wifi.c) does what those did, through the rump
 # kernel's entry points (rumpcomp/wifi/tswifi_if.c), and the glue gives the state machine its
 # callbacks, its timers, the time, random bytes and a place to print. The sources are not
 # changed. Only the glue's functions (knl_wpa_*) stay global; the rest is made local, so that
@@ -67,7 +67,7 @@ NB_URL=${NB_URL:-https://cdn.netbsd.org/pub/NetBSD/NetBSD-$NB_VER/source/sets/sr
 DL=${NBDL:-$HOME/netbsd/dl}
 WSRC=${WPASRC:-$HOME/netbsd/wpa-$NB_VER}
 D=$WSRC/dist/src
-GLUE=$TOP/device/net/wifi/wpa
+GLUE=$TOP/peripheral_kernel/network/wifi/wpa
 WORK=$OUT/work
 MBED=$TOP/lib/mbedtls
 
@@ -260,15 +260,15 @@ mod_test() {
 	"$T/modtest"
 }
 # The access point's side of the Wi-Fi simulator (WIFI_SIM=1, docs/design/09-network.md 9.6.12):
-# hostapd's authenticator (src/ap) with its glue (device/net/wifi/sim/wsap_glue.c) and a copy of
+# hostapd's authenticator (src/ap) with its glue (peripheral_kernel/network/wifi/sim/wsap_glue.c) and a copy of
 # the station's sources, glue and Mbed TLS of its own, into $OUT/wpaap.o (OUT is to be another
 # place than the station's). Only the knl_wsap_ names stay global; what the copy of the station's
 # glue calls of the Wi-Fi manager (knl_wifi_*) is renamed to the access point's at the compilation,
 # so that nothing of the two meets
 ap_build() {
 	SRCS="$SRCS ap/wpa_auth.c ap/wpa_auth_ie.c ap/pmksa_cache_auth.c"
-	AP_GLUE=$TOP/device/net/wifi/sim/wsap_glue.c
-	AP_FLAGS="-I$TOP/device/net/wifi/sim -include $TOP/device/net/wifi/sim/wsap_compat.h -Dknl_wifi_say=knl_wsap_say -Dknl_wifi_ms=knl_wsap_ms
+	AP_GLUE=$TOP/peripheral_kernel/network/wifi/sim/wsap_glue.c
+	AP_FLAGS="-I$TOP/peripheral_kernel/network/wifi/sim -include $TOP/peripheral_kernel/network/wifi/sim/wsap_compat.h -Dknl_wifi_say=knl_wsap_say -Dknl_wifi_ms=knl_wsap_ms
 	 -Dknl_wifi_random=knl_wsap_random -Dknl_wifi_halt=knl_wsap_halt
 	 -Dknl_wifi_eapol_tx=wsap_sta_eapol_tx -Dknl_wifi_setkey=wsap_sta_setkey
 	 -Dknl_wifi_delkey=wsap_sta_delkey -Dknl_wifi_deauth=wsap_sta_deauth"

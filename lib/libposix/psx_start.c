@@ -75,6 +75,7 @@ static int	psx_take_tty, psx_set_ctty;
 
 extern int	main( int, char **, char ** );
 extern void	__psx_on_stack( void *sp, void (*fn)( void * ), void *arg );
+/* a program may define its name for a start without one (weak: NULL when it does not) */
 extern const char __psx_default_name[] __attribute__((weak));
 
 PSXFD		__psx_fd[PSX_FD_MAX];

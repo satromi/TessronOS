@@ -7,10 +7,10 @@
 #   - rump カーネルに NetBSD の sdhc・sdmmc・bwfm・net80211 を入れたもの
 #     (tools/netbsd/build.sh の WIFI=1、~/tessronos-netbsd-wifi/rumpnet.o。bwfm.c は
 #     tools/netbsd/patches の当てを当てた写しで翻訳し、当てを変えれば作り直す)
-#   - そのハイパーコール(wifi_user_rpi5.c)と、基板の設定の文章を読む部分(wifi_nvram.c)
-#   - Wi-Fi の管理(device/net/wifi/wifi.c)、WPA2 の鍵の交換(tools/wpa/build.sh の
+#   - SDIO のホスト(device/net/wifi/wifi_sdio.c)とハイパーコール(wifi_user_rpi5.c)、基板の設定の文章を読む部分(wifi_nvram.c)
+#   - Wi-Fi の管理(peripheral_kernel/network/wifi/wifi.c)、WPA2 の鍵の交換(tools/wpa/build.sh の
 #     ARCH=aarch64、~/tessronos-wpa-arm/wpasupp.o)、カードの選択(device/net/netsel.c)と
-#     アダプタの管理(device/net/netadp.c)。ボードの Ethernet(Pi 5 は eth_rp1.c、QEMU は
+#     アダプタの管理(peripheral_kernel/dev/netadp.c)。ボードの Ethernet(Pi 5 は eth_rp1.c、QEMU は
 #     vnet.c)の net_* は knl_eth_* の名前で翻訳し、netsel.c が Wi-Fi と選ぶ
 #   - ファームウェア、CLM、基板の設定(文章の実身)、Wi-Fi の設定の実身と、それらを結ぶ
 #     システム箱(tools/rpi5/wifi/fw.sh、mkobj.py)
@@ -53,8 +53,8 @@ $(OBSD_OBJ): $(TOP)/tools/openbsd/build.sh $(wildcard $(TOP)/device/net/wifi/obs
 	     $(wildcard $(TOP)/tools/openbsd/patches/*.patch)
 	@echo 'OBSD $@'
 	@ARCH=aarch64 OUT=$(patsubst %/,%,$(dir $(OBSD_OBJ))) MARCH=$(ARCH_MARCH) $(SHARED_X) bash $(TOP)/tools/openbsd/build.sh all
-SRCS += device/net/wifi/obsd/obsd_user.c
-WIFI5_OBJS := $(OBJDIR)/device/net/wifi/obsd/obsd_user.o
+SRCS += peripheral_kernel/network/wifi/obsd_user.c
+WIFI5_OBJS := $(OBJDIR)/peripheral_kernel/network/wifi/obsd_user.o
 endif
 ifeq ($(WIFI_SIM),1)
 include $(TOP)/build_make/wifisim.mk
@@ -73,22 +73,22 @@ endif
 $(NETBSD_OBJ): $(wildcard $(TOP)/peripheral_kernel/network/netbsd/rumpcomp/wifi/*.c) \
 	       $(wildcard $(TOP)/tools/netbsd/patches/*.patch)
 endif
-SRCS += peripheral_kernel/network/netbsd/wifi_user_rpi5.c
-WIFI5_OBJS += $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_user_rpi5.o
+SRCS += peripheral_kernel/network/netbsd/wifi_user_rpi5.c device/net/wifi/wifi_sdio.c
+WIFI5_OBJS += $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_user_rpi5.o $(OBJDIR)/device/net/wifi/wifi_sdio.o
 endif
 SRCS += peripheral_kernel/network/netbsd/wifi_nvram.c \
 	device/net/netsel.c \
-	device/net/netadp.c \
-	device/net/wifi/wifi.c
+	peripheral_kernel/dev/netadp.c \
+	peripheral_kernel/network/wifi/wifi.c
 WIFI5_OBJS += $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_nvram.o \
 	$(OBJDIR)/device/net/netsel.o \
-	$(OBJDIR)/device/net/netadp.o \
-	$(OBJDIR)/device/net/wifi/wifi.o
+	$(OBJDIR)/peripheral_kernel/dev/netadp.o \
+	$(OBJDIR)/peripheral_kernel/network/wifi/wifi.o
 $(WIFI5_OBJS): CFLAGS += -DUSE_WIFI=1 -DUSE_NETSEL=1 $(if $(filter obsd,$(WIFI_NET80211)),-DWIFI_OBSD=1)
 $(WIFI5_OBJS): $(TOP)/build_make/wifi_arm.mk
 $(WIFI_ETH_OBJ): CFLAGS += -Dnet_get_mac=knl_eth_get_mac -Dnet_send=knl_eth_send \
 	-Dnet_recv=knl_eth_recv -Dnet_stat=knl_eth_stat
-# WPA2 の鍵の交換(wpa_supplicant の一部と device/net/wifi/wpa/ の受け)
+# WPA2 の鍵の交換(wpa_supplicant の一部と peripheral_kernel/network/wifi/wpa/ の受け)
 # 鍵の交換の置き場(WPA_MODE、build_make/wpamode.mk)。既定の kernel はカーネルの中の wpa_supplicant
 include $(TOP)/build_make/wpamode.mk
 ifeq ($(WPA_MODE),kernel)
@@ -98,8 +98,8 @@ else
 WPA_OBJ ?= $(HOME)/tessronos-wpa-arm/wpasupp.o
 endif
 EXTRA_OBJS += $(WPA_OBJ)
-$(WPA_OBJ): $(TOP)/tools/wpa/build.sh $(wildcard $(TOP)/device/net/wifi/wpa/*.[ch]) \
-	    $(wildcard $(TOP)/device/net/wifi/wpa/include/*.h $(TOP)/device/net/wifi/wpa/include/*/*.h)
+$(WPA_OBJ): $(TOP)/tools/wpa/build.sh $(wildcard $(TOP)/peripheral_kernel/network/wifi/wpa/*.[ch]) \
+	    $(wildcard $(TOP)/peripheral_kernel/network/wifi/wpa/include/*.h $(TOP)/peripheral_kernel/network/wifi/wpa/include/*/*.h)
 	@echo 'WPA $@'
 	@ARCH=aarch64 MARCH=$(ARCH_MARCH) OUT=$(patsubst %/,%,$(dir $(WPA_OBJ))) $(SHARED_X) bash $(TOP)/tools/wpa/build.sh all
 endif

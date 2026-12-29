@@ -33,6 +33,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <ts/bytes.h>
 
 #define SEG_BUCKETS	1024
 
@@ -296,7 +297,7 @@ static INT chars_width( const UW *c, INT n, INT px, INT gap )
 	INT	k = 0, i;
 
 	if ( n <= 0 ) return 0;
-	for ( i = 0; i < n && k < (INT)sizeof(buf) - 5; i++ ) k += ms_utf8_enc(c[i], buf + k);
+	for ( i = 0; i < n && k < (INT)sizeof(buf) - 5; i++ ) k += ts_utf8_put(buf + k, c[i]);
 	buf[k] = 0;
 	return dp_text_width(buf, px) + gap * n;
 }
@@ -308,7 +309,7 @@ static INT text_line( INT gid, const UW *c, INT n, INT x, INT y, INT w, INT px, 
 	INT	k = 0, i, taken = 0;
 
 	for ( i = 0; i < n && k < (INT)sizeof(buf) - 5; i++ ) {
-		INT	m = ms_utf8_enc(c[i], buf + k);
+		INT	m = ts_utf8_put(buf + k, c[i]);
 
 		buf[k + m] = 0;
 		if ( i > 0 && dp_text_width(buf, px) + gap * i > w ) break;
@@ -322,7 +323,7 @@ static INT text_line( INT gid, const UW *c, INT n, INT x, INT y, INT w, INT px, 
 
 		for ( i = 0; i < taken; i++ ) {
 			UB	one[5];
-			INT	m = ms_utf8_enc(c[i], one);
+			INT	m = ts_utf8_put(one, c[i]);
 
 			one[m] = 0;
 			cx += dp_text(gid, cx, y + px, one, col, px) + gap;

@@ -23,6 +23,7 @@
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
+#include "tkernel/task.h"
 #include "lx/lx.h"
 #ifdef LX_TRACE
 #include <tm/tmonitor.h>
@@ -85,9 +86,6 @@ LOCAL UD set_lx( UD t )
 	}
 	return s;
 }
-
-IMPORT TCB	knl_tcb_table[];
-IMPORT BOOL	knl_prc_ufault( UBINT va, UD esr );	/* sysman/proc.c */
 
 LOCAL void lk( LXPRC *lp )	{ tk_loc_mtx(lp->mtx, TMO_FEVR); }
 LOCAL void ulk( LXPRC *lp )	{ tk_unl_mtx(lp->mtx); }

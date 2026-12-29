@@ -62,12 +62,10 @@
 #include <ts/disp.h>
 #include "gt911.h"
 #include <ts/dlog.h>
+#include "../usb/usb_ext.h"
+#include "../devhook.h"
 
-IMPORT INT	knl_hid_mt_attach( CONST UB *name, INT xmax, INT ymax );
-IMPORT ER	knl_hid_mt_size( INT hd, INT diag10 );
-IMPORT void	knl_hid_mt_contact( INT hd, INT id, INT x, INT y );
-IMPORT void	knl_hid_mt_sync( INT hd );
-IMPORT void	knl_obinput_sync( void ) __attribute__((weak));
+/* weak, both: a build without the object layer or without a display driver has the panel all the same */
 IMPORT ER	ts_disp_ref( T_DISPSPEC *spec ) __attribute__((weak));
 
 #define GT_FIRST	2		/* controllers the table starts with; it doubles when full */
@@ -369,7 +367,7 @@ EXPORT INT knl_gt911_attach( CONST T_GT911CONF *c )
 		return E_LIMIT;
 	}
 	(void)tk_sta_tsk(t, 0);
-	if ( knl_obinput_sync != NULL ) knl_obinput_sync();	/* its object, when the object layer is up already */
+	knl_dev_input_sync();	/* its object, when the object layer is up already */
 	DLOG(SYS, (UB *)"TessronOS: %s: Goodix GT%s (firmware %04x, configuration %d) on %s at %02x, %d by %d%s%s%s, "
 		  "%d contacts, INT %s, %s %d%s\n",
 		  g->name, g->i.id, g->i.fw, g->i.cfg_ver, c->bus->name, g->i.addr, g->i.x_max, g->i.y_max,

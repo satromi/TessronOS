@@ -42,6 +42,7 @@
 #include <ts/tray.h>
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 #include "cs_dic.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
@@ -228,7 +229,7 @@ LOCAL void status( CONST char *s )
 
 LOCAL INT one( UINT cp, char *s )
 {
-	INT	n = cs_utf8_put(cp, s);
+	INT	n = ts_utf8_put((UB *)s, cp);
 
 	s[n] = 0;
 	return n;
@@ -579,7 +580,7 @@ LOCAL void to_kata( CONST UB *s, INT n, char *o, INT max )
 		m = cs_utf8_next(s + i, &c);
 		if ( m <= 0 ) break;
 		if ( c >= 0x3041 && c <= 0x3096 ) c += 0x60;
-		k += cs_utf8_put(c, o + k);
+		k += ts_utf8_put((UB *)o + k, c);
 		i += m;
 	}
 	o[k] = 0;
@@ -1253,7 +1254,7 @@ LOCAL void save_found( BOOL all )
 	to = all ? f->n : ( ( f->top + cols * rows < f->n ) ? f->top + cols * rows : f->n );
 	s = malloc((size_t)( to - from ) * 4 + 1);
 	if ( s == NULL ) return;
-	for ( i = from; i < to; i++ ) k += cs_utf8_put(f->cp[i], s + k);
+	for ( i = from; i < to; i++ ) k += ts_utf8_put((UB *)s + k, f->cp[i]);
 	s[k] = 0;
 	{
 		/* a text of the characters, a paragraph of them */

@@ -47,8 +47,7 @@
 #include "../../peripheral_kernel/obj/obj.h"
 #include "../../application/archive/arc_arg.h"
 #include <stdlib.h>
-
-IMPORT CONST UB kt_bk_png[], kt_bk_png_end[];
+#include "ktest_bkdata.h"
 
 #define SAMPLE		"01a0d8c4-52a8-7d42-8c6f-4a2e9b7d3fa1"
 #define SAMPLE_NOBJ	33
@@ -501,6 +500,8 @@ LOCAL void same_meta( CONST TS_UUID *a, CONST TS_UUID *b )
 	static CONST char *keys[] = { "name", "backgroundColor" };
 	static CONST char *times[3][2] = { { "makeDate", "ctime" }, { "updateDate", "mtime" }, { "accessDate", "atime" } };
 	char	va[128], vb[128];
+	UINT	sa, sb;
+	BOOL	ok;
 
 	KT_ASSERT(ma != NULL && mb != NULL);
 	if ( ma != NULL && mb != NULL ) {
@@ -514,8 +515,12 @@ LOCAL void same_meta( CONST TS_UUID *a, CONST TS_UUID *b )
 		for ( i = 0; i < 3; i++ ) {
 			meta_str(ma, na, times[i][0], va, sizeof(va));
 			meta_str(mb, nb, times[i][1], vb, sizeof(vb));
-			KT_ASSERT(va[0] != 0 && bpk_iso_stime(va) == bpk_iso_stime(vb));
-			if ( bpk_iso_stime(va) != bpk_iso_stime(vb) ) tm_printf((UB *)"%s: %s / %s\n", times[i][0], va, vb);
+			sa = bpk_iso_stime(va);
+			sb = bpk_iso_stime(vb);
+			/* the packing read the first, which moves its time of access on after the book took it */
+			ok = (BOOL)( va[0] != 0 && vb[0] != 0 && ( ( i == 2 ) ? sb <= sa && sa - sb < 60 : sa == sb ) );
+			KT_ASSERT(ok);
+			if ( !ok ) tm_printf((UB *)"%s: %s / %s\n", times[i][0], va, vb);
 		}
 		KT_ASSERT(has(mb, nb, "\"width\":500"));
 		KT_ASSERT(has(mb, nb, "\"height\":300"));
@@ -1387,8 +1392,8 @@ LOCAL INT apps_of( CONST TS_UUID *u, UB (*ids)[OM_APP_ID], UB *dflt )
 {
 	INT	n;
 
-	for ( n = 0; n < APPS_MAX && om_store_app_id(u, n, ids[n], OM_APP_ID) > 0; n++ ) ;
-	if ( om_store_default_app(u, dflt, OM_APP_ID) <= 0 ) dflt[0] = 0;
+	for ( n = 0; n < APPS_MAX && knl_obj_app_id(u, n, ids[n], OM_APP_ID) > 0; n++ ) ;
+	if ( knl_obj_default_app(u, dflt, OM_APP_ID) <= 0 ) dflt[0] = 0;
 	return n;
 }
 
@@ -1569,7 +1574,7 @@ LOCAL void test_apps( void )
 			KT_ASSERT(opens_with(&back[1], "basic-text-editor", 2));
 			KT_ASSERT(opens_with(&back[2], "basic-calc-editor", 4));
 			mk[0] = 0;
-			(void)om_store_app_id(&back[2], 3, mk, sizeof(mk));
+			(void)knl_obj_app_id(&back[2], 3, mk, sizeof(mk));
 			KT_ASSERT(same((CONST char *)mk, "basic-calc-editor"));	/* put after those its records name */
 		}
 		(void)ob_del_obj(&av);

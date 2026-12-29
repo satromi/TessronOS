@@ -40,7 +40,7 @@
 #include <ts/tadview.h>
 #include "../../peripheral_kernel/obj/obj.h"
 #include "../../outer_kernel/wm/wmobj.h"
-#include "sysman/space.h"
+#include "tkernel/space.h"
 #include <ts/om.h>
 #include <ts/fn.h>
 #include "../../application/desktop/desktop.h"
@@ -2941,7 +2941,7 @@ LOCAL void test_plugin( void )
 	base = pp->base[0];
 	KT_ASSERT(ts_uuid_cmp(&base, &brought) != 0);		/* a copy, not what the person has */
 	KT_ASSERT_ER(ob_ref_obj(&base, &r), E_OK);
-	rec = om_obj_record(&base, 0, &size);
+	rec = knl_obj_record(&base, 0, &size);
 	KT_ASSERT(rec != NULL && has(rec, (INT)size, "<p>base</p>"));
 	if ( rec != NULL ) Kfree(rec);
 	key = ob_opn_obj(&base, OB_OP_R);
@@ -3030,7 +3030,7 @@ LOCAL void test_plugin( void )
 		KT_ASSERT(pp != NULL);
 		if ( pp != NULL ) {
 			SZ	msz = 0;
-			UB	*mt = om_obj_meta(&pp->uuid, &msz);
+			UB	*mt = knl_obj_meta(&pp->uuid, &msz);
 
 			/* the metadata the install wrote holds them whole */
 			KT_ASSERT(mt != NULL);
@@ -3141,9 +3141,9 @@ LOCAL void test_sysres( void )
 
 	if ( fs_open("/boot/HELLO.ELF", O_RDONLY) < 0 ) KT_SKIP("no file system");
 	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_FONT_BOX, &box), E_OK);
-	buf = om_obj_record(&box, 0, &size);
+	buf = knl_obj_record(&box, 0, &size);
 	KT_ASSERT(buf != NULL);
-	before = ( buf != NULL ) ? om_store_links(buf, size, ids, 40) : 0;
+	before = ( buf != NULL ) ? knl_obj_links(buf, size, ids, 40) : 0;
 	if ( buf != NULL ) Kfree(buf);
 	if ( before == 0 ) KT_SKIP("no face on the disk");
 
@@ -3319,7 +3319,7 @@ LOCAL void test_box_links( void )
  * protection read and written back, and the mark of its exec), the file
  * closed as the POSIX programs close it (xf_refresh: record 0 and
  * "tessronos.file" made again), the metadata read and written back whole
- * (om_obj_meta_put), and record 0 saved by the store (om_store_save).
+ * (knl_obj_meta_put), and record 0 saved by the store (om_store_save).
  * None of them may put the count back to what it was when it read the
  * metadata, and the writes of record 0 wait for each other instead of
  * being refused (E_BUSY).
@@ -3370,7 +3370,7 @@ LOCAL void rc_chmod( INT stacd, void *exinf )
 	(void)stacd;
 	(void)exinf;
 	while ( !rc.stop ) {
-		er = om_obj_lock(&rc.u);
+		er = knl_obj_lock(&rc.u);
 		if ( er >= E_OK ) {
 			p = knl_ob_prt_get(&rc.u);
 			if ( p == NULL ) {
@@ -3381,7 +3381,7 @@ LOCAL void rc_chmod( INT stacd, void *exinf )
 				Kfree(p);
 			}
 			if ( er >= E_OK ) er = xf_exec(&rc.u, (BOOL)( k & 1 ));
-			om_obj_unlock(&rc.u);
+			knl_obj_unlock(&rc.u);
 		}
 		if ( er == E_BUSY ) rc.put_busy++;
 		else if ( er < E_OK ) rc_bad(&rc.chmod_bad, &rc.chmod_er, er);
@@ -3407,12 +3407,12 @@ LOCAL void rc_close( INT stacd, void *exinf )
 		else if ( er < E_OK ) rc_bad(&rc.close_bad, &rc.close_er, er);
 		rc.close_n++;
 		/* under the file's lock, as the changes of a file are made (a key that writes keeps out xf's) */
-		er = om_obj_lock(&rc.u);
+		er = knl_obj_lock(&rc.u);
 		if ( er >= E_OK ) {
-			m = om_obj_meta(&rc.u, &n);
-			er = ( m != NULL ) ? om_obj_meta_put(&rc.u, m, n) : E_NOEXS;
+			m = knl_obj_meta(&rc.u, &n);
+			er = ( m != NULL ) ? knl_obj_meta_put(&rc.u, m, n) : E_NOEXS;
 			if ( m != NULL ) Kfree(m);
-			om_obj_unlock(&rc.u);
+			knl_obj_unlock(&rc.u);
 		}
 		if ( er < E_OK ) rc_bad(&rc.meta_bad, &rc.meta_er, er);
 		rc.meta_n++;
@@ -3490,7 +3490,7 @@ LOCAL void rc_run( CONST char *vol, BOOL *p_counts )
 	KT_ASSERT_ER(ob_apd_rec(key, OB_RT_SYSDATA, 0, &recno), E_OK);
 	KT_ASSERT_ER(ob_wri_rec(key, 1, 0, body, s_len(body), &asz), E_OK);
 	ob_cls_obj(key);
-	*p_counts = om_store_counts(&rc.u);
+	*p_counts = knl_obj_counts(&rc.u);
 	/* held once, so that it is never garbage while the links come and go */
 	KT_ASSERT_ER(ob_lnk_obj(&rc.u), E_OK);
 
@@ -3554,9 +3554,9 @@ LOCAL void test_refcnt_race_native( void )
 /* ---------------------------------------------------------------- a record read whole while it is replaced */
 
 /*
- * A record read whole (om_obj_record, as om_store_get reads it) while
+ * A record read whole (knl_obj_record, as om_store_get reads it) while
  * another task replaces it again and again with records of other sizes
- * (om_obj_record_put). Each reading must be one of the records written,
+ * (knl_obj_record_put). Each reading must be one of the records written,
  * whole: not the start of one and the end of another, nor cut at the
  * size the record had when it was listed.
  */
@@ -3587,7 +3587,7 @@ LOCAL void rr_writer( INT stacd, void *exinf )
 	for ( k = 0; k < RR_ROUNDS; k++ ) {
 		CONST char *d = rr_doc[k % 3];
 
-		(void)om_obj_record_put(&rr.u, 0, OB_RT_TAD, 0, (CONST UB *)d, s_len(d));
+		(void)knl_obj_record_put(&rr.u, 0, OB_RT_TAD, 0, (CONST UB *)d, s_len(d));
 	}
 	rr.stop = 1;
 	__atomic_sub_fetch(&rr.running, 1, __ATOMIC_SEQ_CST);
@@ -3604,7 +3604,7 @@ LOCAL void rr_reader( INT stacd, void *exinf )
 	(void)exinf;
 	while ( !rr.stop ) {
 		n = 0;
-		b = om_obj_record(&rr.u, 0, &n);
+		b = knl_obj_record(&rr.u, 0, &n);
 		rr.reads++;
 		if ( b == NULL ) {
 			rr.unread++;
@@ -3637,7 +3637,7 @@ LOCAL void rr_run( CONST char *vol )
 	c.json = (CONST UB *)meta;
 	c.jsonsz = s_len(meta);
 	KT_ASSERT_ER(ob_cre_obj(&c, &rr.u), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&rr.u, 0, OB_RT_TAD, 0, (CONST UB *)rr_doc[2], s_len(rr_doc[2])), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&rr.u, 0, OB_RT_TAD, 0, (CONST UB *)rr_doc[2], s_len(rr_doc[2])), E_OK);
 
 	rr.running = 3;
 	KT_ASSERT(rc_task((FP)rr_writer) > 0);
@@ -3664,12 +3664,202 @@ LOCAL void test_record_read_race_native( void )
 	rr_run(NULL);
 }
 
+/* ---------------------------------------------------------------- an object renamed while its document is saved */
+
+/*
+ * An object renamed again and again (knl_obj_rename) while another task
+ * reads its document, saves it (om_store_save) and lets it go, and a
+ * third reads the document and the name as a drawing does, and a fourth
+ * writes where its window stands in its metadata. After each
+ * renaming, and when all is over, the name in the metadata, the one kept
+ * for drawing and the filename in record 0 are the new one: the document
+ * read before the renaming never puts the old one back.
+ */
+#define RN_ROUNDS	120
+
+typedef struct {
+	TS_UUID	u;
+	volatile INT	running;
+	volatile INT	stop;
+	INT	ren_bad, meta_old, kept_old, rec_old, saves, save_bad, draws, places, place_bad;
+	ER	ren_er, save_er, place_er;
+} RNRACE;
+
+LOCAL RNRACE	rn;
+
+LOCAL void rn_name( INT k, UB *buf )
+{
+	(void)tm_sprintf(buf, (UB *)"rename race %d", k);
+}
+
+/* Whether the bytes of text hold the word w */
+LOCAL BOOL rn_holds( CONST UB *t, SZ n, CONST UB *w )
+{
+	SZ	i, m = s_len((CONST char *)w), k;
+
+	for ( i = 0; i + m <= n; i++ ) {
+		for ( k = 0; k < m && t[i + k] == w[k]; k++ ) ;
+		if ( k == m ) return TRUE;
+	}
+	return FALSE;
+}
+
+/* The three places of the name looked at: those that do not have it counted */
+LOCAL void rn_look( INT k )
+{
+	UB	want[40], quoted[64], *b;
+	SZ	n = 0;
+
+	rn_name(k, want);
+	b = knl_obj_name_dup(&rn.u);
+	if ( b == NULL || knl_strcmp((CONST char *)b, (CONST char *)want) != 0 ) rn.meta_old++;
+	if ( b != NULL ) Kfree(b);
+	b = om_store_name_dup(&rn.u, NULL);
+	if ( b == NULL || knl_strcmp((CONST char *)b, (CONST char *)want) != 0 ) rn.kept_old++;
+	if ( b != NULL ) Kfree(b);
+	(void)tm_sprintf(quoted, (UB *)" filename=\"%s\"", want);
+	b = knl_obj_record(&rn.u, 0, &n);
+	if ( b == NULL || !rn_holds(b, n, quoted) ) rn.rec_old++;
+	if ( b != NULL ) Kfree(b);
+}
+
+LOCAL void rn_renamer( INT stacd, void *exinf )
+{
+	UB	nm[40];
+	INT	k;
+	ER	er;
+
+	(void)stacd;
+	(void)exinf;
+	for ( k = 1; k <= RN_ROUNDS; k++ ) {
+		rn_name(k, nm);
+		er = knl_obj_rename(&rn.u, nm);
+		if ( er < E_OK ) rc_bad(&rn.ren_bad, &rn.ren_er, er);
+		rn_look(k);
+		if ( k % 8 == 0 ) tk_dly_tsk(1);
+	}
+	rn.stop = 1;
+	__atomic_sub_fetch(&rn.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void rn_saver( INT stacd, void *exinf )
+{
+	INT	i;
+	ER	er;
+
+	(void)stacd;
+	(void)exinf;
+	while ( !rn.stop ) {
+		for ( i = 0; i < 2; i++ ) {
+			if ( om_store_get(&rn.u, 0) == NULL ) continue;
+			er = om_store_save(&rn.u, 0);
+			if ( er < E_OK ) rc_bad(&rn.save_bad, &rn.save_er, er);
+			rn.saves++;
+		}
+		om_store_forget(&rn.u);
+	}
+	__atomic_sub_fetch(&rn.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void rn_drawer( INT stacd, void *exinf )
+{
+	UB	nm[40];
+
+	(void)stacd;
+	(void)exinf;
+	while ( !rn.stop ) {
+		(void)om_store_get(&rn.u, 0);
+		(void)om_store_name(&rn.u, nm, (INT)sizeof(nm));
+		rn.draws++;
+	}
+	__atomic_sub_fetch(&rn.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void rn_placer( INT stacd, void *exinf )
+{
+	T_DPRECT	r;
+	ER		er;
+	INT		k;
+
+	(void)stacd;
+	(void)exinf;
+	for ( k = 0; !rn.stop; k++ ) {
+		r.left = 10 + k % 50;
+		r.top = 20;
+		r.right = r.left + 300;
+		r.bottom = 220;
+		er = om_store_set_window(&rn.u, &r);
+		if ( er < E_OK ) rc_bad(&rn.place_bad, &rn.place_er, er);
+		rn.places++;
+	}
+	__atomic_sub_fetch(&rn.running, 1, __ATOMIC_SEQ_CST);
+	tk_exd_tsk();
+}
+
+LOCAL void rn_run( CONST char *vol )
+{
+	CONST char	meta[] = "{\"name\":\"rename race 0\",\"recordCount\":0}";
+	CONST char	doc[] = "<tad version=\"1.0\" encoding=\"UTF-8\" filename=\"rename race 0\"><document><p>a</p></document></tad>";
+	T_OBCRE		c;
+	INT		t;
+
+	knl_memset(&rn, 0, sizeof(rn));
+	knl_memset(&c, 0, sizeof(c));
+	c.type = OB_T_STORAGE;
+	c.sub = OB_S_FILE;
+	c.vol = vol;
+	c.json = (CONST UB *)meta;
+	c.jsonsz = s_len(meta);
+	KT_ASSERT_ER(ob_cre_obj(&c, &rn.u), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&rn.u, 0, OB_RT_TAD, 0, (CONST UB *)doc, s_len(doc)), E_OK);
+
+	rn.running = 4;
+	KT_ASSERT(rc_task((FP)rn_saver) > 0);
+	KT_ASSERT(rc_task((FP)rn_drawer) > 0);
+	KT_ASSERT(rc_task((FP)rn_placer) > 0);
+	KT_ASSERT(rc_task((FP)rn_renamer) > 0);
+	for ( t = 0; t < 1800 && rn.running > 0; t++ ) tk_dly_tsk(100);
+	KT_ASSERT_EQ(rn.running, 0);
+	/* a document read before the last renaming, saved after it */
+	if ( om_store_get(&rn.u, 0) != NULL ) KT_ASSERT_ER(om_store_save(&rn.u, 0), E_OK);
+	rn_look(RN_ROUNDS);
+	tm_printf((UB *)"  %s: %d renamed (%d failed, %d), %d saved (%d failed, %d), %d drawn, "
+		  "%d placed (%d failed, %d); "
+		  "old name: metadata %d, kept %d, record %d\n",
+		  ( vol != NULL ) ? vol : "first volume", RN_ROUNDS, rn.ren_bad, (INT)rn.ren_er,
+		  rn.saves, rn.save_bad, (INT)rn.save_er, rn.draws,
+		  rn.places, rn.place_bad, (INT)rn.place_er, rn.meta_old, rn.kept_old, rn.rec_old);
+	KT_ASSERT(rn.saves > 0 && rn.draws > 0 && rn.places > 0);
+	KT_ASSERT_EQ(rn.place_bad, 0);
+	KT_ASSERT_EQ(rn.ren_bad, 0);
+	KT_ASSERT_EQ(rn.save_bad, 0);
+	KT_ASSERT_EQ(rn.meta_old, 0);
+	KT_ASSERT_EQ(rn.kept_old, 0);
+	KT_ASSERT_EQ(rn.rec_old, 0);
+	om_store_forget(&rn.u);
+	(void)ob_del_obj(&rn.u);
+}
+
+LOCAL void test_rename_save_race( void )
+{
+	if ( !store_up ) KT_SKIP("no store");
+	rn_run(STORE);
+}
+
+LOCAL void test_rename_save_race_native( void )
+{
+	rn_run(NULL);
+}
+
 /* ---------------------------------------------------------------- the protection under metadata written whole */
 
 /*
  * The protection (tessronos.access) written by ob_set_prt while another
  * task reads the metadata whole and writes it back through a key
- * (om_obj_meta_put, as the desktop writes a window's place), with no lock
+ * (knl_obj_meta_put, as the desktop writes a window's place), with no lock
  * of the object held. ob_set_atr keeps the members only the kernel writes
  * as the object has them; that must be what it has when the text is
  * written, not what it had when the writer read it, or the protection
@@ -3734,8 +3924,8 @@ LOCAL void pa_putter( INT stacd, void *exinf )
 	(void)stacd;
 	(void)exinf;
 	while ( !pa.stop ) {
-		m = om_obj_meta(&pa.u, &n);
-		er = ( m != NULL ) ? om_obj_meta_put(&pa.u, m, n) : E_NOEXS;
+		m = knl_obj_meta(&pa.u, &n);
+		er = ( m != NULL ) ? knl_obj_meta_put(&pa.u, m, n) : E_NOEXS;
 		if ( m != NULL ) Kfree(m);
 		if ( er < E_OK ) rc_bad(&pa.put_bad, &pa.put_er, er);
 		pa.put_n++;
@@ -4135,8 +4325,8 @@ LOCAL ER pk_object( CONST UB *bytes, SZ len, TS_UUID *p_u )
 	c.json = (CONST UB *)j;
 	c.jsonsz = (SZ)s_len(j);
 	er = ob_cre_obj(&c, p_u);
-	if ( er >= E_OK ) er = om_obj_record_put(p_u, 0, OB_RT_TAD, 0, (CONST UB *)x, (SZ)s_len(x));
-	if ( er >= E_OK ) er = om_obj_record_put(p_u, 1, OB_RT_SYSDATA, 0, bytes, len);
+	if ( er >= E_OK ) er = knl_obj_record_put(p_u, 0, OB_RT_TAD, 0, (CONST UB *)x, (SZ)s_len(x));
+	if ( er >= E_OK ) er = knl_obj_record_put(p_u, 1, OB_RT_SYSDATA, 0, bytes, len);
 	return er;
 }
 
@@ -4182,10 +4372,10 @@ LOCAL void test_package( void )
 	knl_strcpy(nm[2], us);  knl_strcat(nm[2], "_0.xtad");
 	knl_strcpy(nm[3], us);  knl_strcat(nm[3], "_1.bin");
 	knl_strcpy(nm[4], us);  knl_strcat(nm[4], ".ico");
-	data[1] = om_obj_meta(&clk, &size[1]);
-	data[2] = om_obj_record(&clk, 0, &size[2]);
-	data[3] = om_obj_record(&clk, 1, &size[3]);
-	data[4] = om_obj_icon(&clk, &size[4]);
+	data[1] = knl_obj_meta(&clk, &size[1]);
+	data[2] = knl_obj_record(&clk, 0, &size[2]);
+	data[3] = knl_obj_record(&clk, 1, &size[3]);
+	data[4] = knl_obj_icon(&clk, &size[4]);
 	KT_ASSERT(data[1] != NULL && data[2] != NULL && data[3] != NULL && data[4] != NULL);
 	if ( data[1] == NULL || data[2] == NULL || data[3] == NULL || data[4] == NULL ) goto out;
 	knl_strcpy(man, "{\"format\":1,\"program\":\"");
@@ -4224,7 +4414,7 @@ LOCAL void test_package( void )
 	(void)ob_del_obj(&pkg);
 
 	/* a record the next version does not bring, left by this one */
-	KT_ASSERT_ER(om_obj_record_put(&clk, 2, OB_RT_SYSDATA, 0, (CONST UB *)"stale", 5), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&clk, 2, OB_RT_SYSDATA, 0, (CONST UB *)"stale", 5), E_OK);
 
 	/* R1.001, in the package and in the program's metadata */
 	for ( i = 0; man[i] != 0; i++ ) {
@@ -4249,21 +4439,21 @@ LOCAL void test_package( void )
 	{
 		T_OBREC	recs[8];
 
-		KT_ASSERT_EQ(om_obj_records(&clk, recs, 8), 2);
+		KT_ASSERT_EQ(knl_obj_records(&clk, recs, 8), 2);
 	}
 
 	/* deleted: the registry does not know it, and its object is a 屑実身 */
 	KT_ASSERT_ER(dt_prog_remove(&clk), E_OK);
 	KT_ASSERT(dt_prog_find((CONST UB *)"clock") == NULL);
 	KT_ASSERT_ER(ob_ref_obj(&clk, &r), E_OK);
-	KT_ASSERT_EQ(om_store_refs(&clk), 0);
+	KT_ASSERT_EQ(knl_obj_refs(&clk), 0);
 
 	/* from the package again: new, at R1.001, and it runs */
 	KT_ASSERT_ER(dt_pkg_install(&pkg, FALSE, 0, NULL, &got, &how), E_OK);
 	KT_ASSERT_EQ((INT)how, DT_PKG_NEW);
 	pp = dt_prog_find((CONST UB *)"clock");
 	KT_ASSERT(pp != NULL && dt_ver_num(pp->version) == 1001 && !pp->builtin);
-	KT_ASSERT_EQ(om_store_refs(&clk), 1);			/* out of the 屑実身, the box's link alone */
+	KT_ASSERT_EQ(knl_obj_refs(&clk), 1);			/* out of the 屑実身, the box's link alone */
 	if ( pp != NULL ) {
 		KT_ASSERT_ER(dt_prog_run(NULL, pp, NULL), E_OK);
 		KT_ASSERT(wait_window("時計", &sp, 5000));
@@ -4320,7 +4510,7 @@ LOCAL void test_package( void )
 			d2[PK_N] = (UB *)fake;
 			s2[PK_N] = (SZ)s_len(fake);
 			rt2[PK_N] = OB_RT_SYSDATA;
-			before = om_obj_meta(&other, &bsz);
+			before = knl_obj_meta(&other, &bsz);
 			raw = pk_make(n2, d2, s2, rt2, PK_N + 1, &len);
 			KT_ASSERT(raw != NULL && before != NULL);
 			if ( raw != NULL ) {
@@ -4329,7 +4519,7 @@ LOCAL void test_package( void )
 				KT_ASSERT_ER(dt_pkg_install(&bad, TRUE, 0, NULL, &got, &how), E_ILUSE);
 				(void)ob_del_obj(&bad);
 			}
-			after = om_obj_meta(&other, &asz2);
+			after = knl_obj_meta(&other, &asz2);
 			KT_ASSERT(after != NULL && before != NULL && asz2 == bsz && pk_same(after, before, bsz));
 			pp = dt_prog_find((CONST UB *)"clock");
 			KT_ASSERT(pp != NULL && dt_ver_num(pp->version) == 1001);	/* the clock not touched either */
@@ -4602,11 +4792,11 @@ LOCAL void test_tree_pkg( void )
 	} while ( done < total && total > 0 );
 	KT_ASSERT_ER(dt_pkg_step(0, &done, &total), E_NOEXS);
 	KT_ASSERT(tp_there(TP_RUN) && tp_there(TP_BIN) && tp_there(TP_TXT));
-	KT_ASSERT_EQ(om_store_refs(&top), 1);		/* linked from "/", once */
+	KT_ASSERT_EQ(knl_obj_refs(&top), 1);		/* linked from "/", once */
 	{
 		T_OBREC	recs[8];
 
-		KT_ASSERT_EQ(om_obj_records(&top, recs, 8), 2);	/* record 0 and package.json */
+		KT_ASSERT_EQ(knl_obj_records(&top, recs, 8), 2);	/* record 0 and package.json */
 	}
 	(void)ob_del_obj(&pkg);
 
@@ -4616,7 +4806,7 @@ LOCAL void test_tree_pkg( void )
 	KT_ASSERT_EQ((INT)how, DT_PKG_UPDATED);
 	KT_ASSERT(!tp_there(TP_RUN) && !tp_there(TP_BIN));
 	KT_ASSERT(tp_there(TP_TXT) && tp_there(TP_NOTE));
-	KT_ASSERT_EQ(om_store_refs(&top), 1);
+	KT_ASSERT_EQ(knl_obj_refs(&top), 1);
 	KT_ASSERT_ER(dt_pkg_install(&pkg2, FALSE, 0, NULL, &got, &how), E_LIMIT);
 	(void)ob_del_obj(&pkg2);
 
@@ -4630,13 +4820,13 @@ LOCAL void test_tree_pkg( void )
 	{
 		static CONST char	fig[] = "<tad version=\"1.0\" encoding=\"UTF-8\">\n<figure>\n</figure>\n</tad>\n";
 
-		KT_ASSERT_ER(om_obj_record_put(&box, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 )), E_OK);
+		KT_ASSERT_ER(knl_obj_record_put(&box, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 )), E_OK);
 	}
 	KT_ASSERT_ER(dt_pkg_remove_begin(&box, 0, &left), E_OBJ);
 
 	/* deleted: what a box of the person's links to stays, the rest and the top gone */
 	(void)ts_str_to_uuid(TP_TXT, &other);
-	KT_ASSERT_ER(om_obj_link_add(&box, &other), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&box, &other), E_OK);
 	KT_ASSERT_ER(dt_pkg_remove_begin(&top, 0, &left), E_OK);
 	KT_ASSERT_EQ(left, 5);
 	do {
@@ -4645,7 +4835,7 @@ LOCAL void test_tree_pkg( void )
 	KT_ASSERT(!tp_there(TP_TOP) && !tp_there(TP_NOTE));
 	KT_ASSERT(tp_there(TP_TXT));
 	KT_ASSERT_ER(dt_pkg_remove_begin(&top, 0, &left), E_OBJ);
-	(void)om_obj_link_del(&box, &other);
+	(void)knl_obj_link_del(&box, &other);
 	(void)ob_del_obj(&other);
 	(void)ob_del_obj(&box);
 }
@@ -4670,13 +4860,6 @@ LOCAL UB *ln_make( INT n, UW start )
 	}
 	s[n * 3] = 0;
 	return s;
-}
-
-/* Whether p is how s begins */
-LOCAL BOOL ln_prefix( CONST UB *p, CONST UB *s )
-{
-	while ( *p != 0 && *p == *s ) { p++; s++; }
-	return (BOOL)( *p == 0 );
 }
 
 /* Whether the object is named want, whole, through ob_ref_nam; and the fixed form cut at a whole letter */
@@ -4727,7 +4910,7 @@ LOCAL void ln_on( CONST char *vol, UINT store )
 	KT_ASSERT(ln_named(&u, a));
 
 	/* renamed longer still */
-	KT_ASSERT_ER(om_store_rename(&u, b), E_OK);
+	KT_ASSERT_ER(knl_obj_rename(&u, b), E_OK);
 	KT_ASSERT(ln_named(&u, b));
 
 	/* listed: every object, a page at a time, until it comes */
@@ -4820,6 +5003,8 @@ EXPORT void ktest_ob( void )
 	KT_RUN(test_box_links);
 	KT_RUN(test_refcnt_race);
 	KT_RUN(test_refcnt_race_native);
+	KT_RUN(test_rename_save_race);
+	KT_RUN(test_rename_save_race_native);
 	KT_RUN(test_record_read_race);
 	KT_RUN(test_record_read_race_native);
 	KT_RUN(test_prt_atr_race);

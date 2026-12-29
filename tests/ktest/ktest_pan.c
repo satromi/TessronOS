@@ -37,7 +37,7 @@
 #else
 #include "sysdepend/cpu/core/armv8a/cpu_task.h"
 #endif
-#include "sysman/space.h"
+#include "tkernel/space.h"
 #include <ts/proc.h>
 #include <ts/fs.h>
 #include <ts/ob.h>

@@ -50,7 +50,7 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/pcie.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "igt_ggtt.h"
 
 #define GGTT_NRANGE	128

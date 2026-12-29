@@ -51,6 +51,7 @@
 #include <sys/uio.h>
 #include <poll.h>
 #include <tschan.h>
+#include "cxxrt_int.h"
 
 #define CHFD_BASE	0x3880		/* between the random sources and the memory objects */
 #define CHFD_MAX	512
@@ -72,16 +73,14 @@ typedef struct {
 static CHFD		ch[CHFD_MAX];
 static pthread_mutex_t	ch_mu = PTHREAD_MUTEX_INITIALIZER;
 
-/* the memory objects and the GPU's descriptors, when they can be carried */
+/*
+ * the memory objects and the GPU's descriptors, when they can be
+ * carried: weak, each is there only in a program that links it
+ */
 extern ID	ts_memfd_key( int fd ) __attribute__((weak));
 extern int	ts_memfd_from_key( ID key ) __attribute__((weak));
 extern ID	ts_gpu_fd_key( int fd ) __attribute__((weak));
 extern int	ts_gpu_fd_from_key( ID key ) __attribute__((weak));
-
-int	ts_chan_close( int fd );
-
-/* ts_evfd.c: a descriptor about to be closed taken out of every epoll */
-extern int	ts_evfd_forget( int fd );
 
 static CHFD *get( int fd )
 {

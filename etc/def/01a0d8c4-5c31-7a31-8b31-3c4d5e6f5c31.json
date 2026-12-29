@@ -19,7 +19,7 @@
       "id": "help-contents",
       "kind": "accessory",
       "name": "操作説明",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": true,
       "builtin": true,
       "base": []

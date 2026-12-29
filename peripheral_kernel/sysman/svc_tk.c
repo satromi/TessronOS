@@ -48,16 +48,13 @@
 #include <ts/svc.h>
 #include <ts/proc.h>
 #include <ts/dt.h>
+#include "sysman.h"
 
 #define F(fn)		((FP)(fn))
 
 #define MBF_BUF_MAX	( 16 * 1024 )	/* bytes of a process's message buffer */
 #define MBF_MSG_MAX	1024		/* bytes of one of its messages */
 #define FREEZE_TRIES	200		/* ms to wait for a task to leave another processor */
-
-IMPORT ID  knl_prc_self( ID *p_main, PRI *p_base );
-IMPORT ID  knl_prc_tk_cre( INT kind, CONST void *pk );
-IMPORT ID  knl_prc_cre_tsk( CONST T_CTSK *pk );
 
 /*
  * The calling task, and work of the kernel's done for it under the

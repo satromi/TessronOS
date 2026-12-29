@@ -52,6 +52,7 @@
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
 #include <ts/so.h>
+#include <ts/bytes.h>
 #include <ts/uuid.h>
 
 #define NTP_PORT		123
@@ -92,15 +93,10 @@ LOCAL D unix_now_ms( void )
 	return ( ( (D)t.hi << 32 ) | t.lo ) + TRON_UNIX_MS;
 }
 
-LOCAL UW be32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
-}
-
 /* An NTP time (seconds since 1900 and their fraction) as Unix time in ms */
 LOCAL D ntp_ms( CONST UB *p )
 {
-	UD	sec = be32(p), frac = be32(p + 4);
+	UD	sec = ts_get_be32(p), frac = ts_get_be32(p + 4);
 
 	return (D)( sec - NTP_UNIX_OFFSET ) * 1000 + (D)( ( frac * 1000 ) >> 32 );
 }
@@ -174,7 +170,8 @@ EXPORT ER knl_sntp_ask( CONST struct sockaddr_in *srv, D *p_off )
 			er = E_OBJ;		/* not a server's answer, or one without time */
 			break;
 		}
-		if ( be32(&pkt[40]) < NTP_UNIX_OFFSET + UNIX_2020_S || be32(&pkt[32]) < NTP_UNIX_OFFSET + UNIX_2020_S ) {
+		if ( ts_get_be32(&pkt[40]) < NTP_UNIX_OFFSET + UNIX_2020_S
+		  || ts_get_be32(&pkt[32]) < NTP_UNIX_OFFSET + UNIX_2020_S ) {
 			er = E_OBJ;
 			break;
 		}

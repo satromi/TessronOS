@@ -19,7 +19,7 @@
       "id": "tessronos-softkb",
       "kind": "accessory",
       "name": "ソフトウェアキーボード",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": true,
       "builtin": false,
       "base": []

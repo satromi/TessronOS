@@ -54,6 +54,7 @@
 #include <ts/json.h>
 #include <ts/hid.h>
 #include <ts/ui.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
@@ -106,7 +107,7 @@ typedef struct {
 } ITEM;
 
 LOCAL BKJOB	job;
-LOCAL TS_UUID	win, ch, argobj;
+LOCAL TS_UUID	argobj;
 LOCAL BOOL	argvol;		/* started on a volume */
 LOCAL UI	ui;			/* the window: the panel and its channel */
 LOCAL BOOL	shown;		/* the window is up */
@@ -276,16 +277,11 @@ LOCAL void list_objects( const TS_UUID *cab )
 
 /* ---------------------------------------------------------------- marks */
 
-LOCAL BOOL same( const TS_UUID *a, const TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 LOCAL INT pick_at( const TS_UUID *u )
 {
 	INT	i;
 
-	for ( i = 0; i < npick; i++ ) if ( same(&pick[i].uuid, u) ) return i;
+	for ( i = 0; i < npick; i++ ) if ( ts_uuid_same(&pick[i].uuid, u) ) return i;
 	return -1;
 }
 
@@ -293,7 +289,7 @@ LOCAL INT excl_at( const TS_UUID *u )
 {
 	INT	i;
 
-	for ( i = 0; i < nexcl; i++ ) if ( same(&excl[i], u) ) return i;
+	for ( i = 0; i < nexcl; i++ ) if ( ts_uuid_same(&excl[i], u) ) return i;
 	return -1;
 }
 
@@ -671,7 +667,7 @@ LOCAL void dest_undo( DEST *d )
 	static const TS_UUID zero;
 	INT	i;
 
-	if ( same(&d->m->into, &zero) ) (void)bk_first_cabinet(&cab);
+	if ( ts_uuid_same(&d->m->into, &zero) ) (void)bk_first_cabinet(&cab);
 	else cab = d->m->into;
 	for ( i = 0; i < d->nmade; i++ ) {
 		(void)bk_link_out(&cab, &d->made[i]);
@@ -833,7 +829,7 @@ LOCAL ER restore_volume( const TS_UUID *cab )
 		T_OBREF		pr;
 
 		name_of(&rt->uuid, root, sizeof(root));
-		if ( !same(&rt->parent, &zero) && ob_ref_obj(&rt->parent, &pr) >= E_OK && pr.type == OB_T_STORAGE
+		if ( !ts_uuid_same(&rt->parent, &zero) && ob_ref_obj(&rt->parent, &pr) >= E_OK && pr.type == OB_T_STORAGE
 		  && bk_link_at(&rt->parent, &rt->uuid, root, rt->hasbox ? rt->box : NULL) >= E_OK ) {
 			nback++;
 			continue;
@@ -876,7 +872,7 @@ LOCAL INT batch( const T_BKARG *a )
 			memset(&rs[n], 0, sizeof(rs[n]));
 			rs[n].uuid = ( i == 0 ) ? a->obj : BK_ARG_ROOT(a)[i - 1];
 			rs[n].parent = ( i == 0 ) ? a->objparent : BK_ARG_PARENT(a)[i - 1];
-			if ( !same(&rs[n].parent, &zero) ) rs[n].hasbox = bk_link_box(&rs[n].parent, &rs[n].uuid, rs[n].box);
+			if ( !ts_uuid_same(&rs[n].parent, &zero) ) rs[n].hasbox = bk_link_box(&rs[n].parent, &rs[n].uuid, rs[n].box);
 			n++;
 		}
 		er = save(rs, n, BK_ARG_EXCL(a), a->nexcl, &m, (const char *)a->base, a->capacity);

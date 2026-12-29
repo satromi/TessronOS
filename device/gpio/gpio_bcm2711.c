@@ -54,6 +54,8 @@
 #include <ts/gpio.h>
 #include <ts/board.h>
 #include "sysdepend.h"
+#include "gpio_ext.h"
+#include "../devhook.h"
 
 LOCAL T_SPLOCK	gpio_lock;
 
@@ -322,11 +324,9 @@ EXPORT BOOL gpio_claimed_by_kernel( UINT bank, UINT pin )
  * through the object of its bank (knl_obgpio_led); before that, while
  * the system starts, directly.
  */
-IMPORT ER knl_obgpio_led( UINT pin, BOOL on );
-
 EXPORT ER gpio_led( BOOL on )
 {
-	ER	er = knl_obgpio_led(GPIO_LED_ACT, on);
+	ER	er = knl_dev_led(GPIO_LED_ACT, on);
 
 	if ( er != E_NOEXS ) {
 		return er;

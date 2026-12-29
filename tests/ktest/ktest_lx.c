@@ -1287,7 +1287,7 @@ LOCAL void test_unlink_gone( void )
 	KT_ASSERT(gone_sh(GB "$B mv " GD "/c " GD "/b && echo moved", "moved\n"));
 	KT_ASSERT(!obj_there(&ub));
 	KT_ASSERT(obj_there(&uc));
-	KT_ASSERT_EQ(om_store_refs(&uc), 1);
+	KT_ASSERT_EQ(knl_obj_refs(&uc), 1);
 
 	/* removed while open: read through the descriptor after, gone when it is closed */
 	KT_ASSERT(gone_sh(GB "exec 3<" GD "/b; $B rm " GD "/b; [ -e " GD "/b ] || echo unnamed; $B cat <&3; exec 3<&-",
@@ -1304,12 +1304,12 @@ LOCAL void test_unlink_gone( void )
 	er = ob_cre_obj(&c, &doc);
 	KT_ASSERT_ER(er, E_OK);
 	if ( er >= E_OK ) {
-		KT_ASSERT_ER(om_obj_record_put(&doc, 0, OB_RT_TAD, 0, (CONST UB *)rec0, s_len(rec0)), E_OK);
-		KT_ASSERT_ER(om_obj_link_add(&ud, &doc), E_OK);
+		KT_ASSERT_ER(knl_obj_record_put(&doc, 0, OB_RT_TAD, 0, (CONST UB *)rec0, s_len(rec0)), E_OK);
+		KT_ASSERT_ER(knl_obj_link_add(&ud, &doc), E_OK);
 		KT_ASSERT(gone_sh(GB "$B rm " GD "/gonedoc && echo removed", "removed\n"));
 		KT_ASSERT(obj_there(&doc));
-		KT_ASSERT_EQ(om_store_refs(&doc), 0);
-		KT_ASSERT_ER(om_store_delete(&doc), E_OK);
+		KT_ASSERT_EQ(knl_obj_refs(&doc), 0);
+		KT_ASSERT_ER(knl_obj_delete(&doc), E_OK);
 		KT_ASSERT(!obj_there(&doc));
 	}
 
@@ -1551,7 +1551,7 @@ LOCAL BOOL alias_kept( CONST TS_UUID *u )
 }
 
 /*
- * A box's link taken out as the desktop takes it out (om_obj_link_del,
+ * A box's link taken out as the desktop takes it out (knl_obj_link_del,
  * the link thrown away or taken out of the box): the box's second names
  * go from the object's metadata with it
  */
@@ -1574,7 +1574,7 @@ LOCAL void test_alias_gone( void )
 	KT_ASSERT(alias_kept(&u));
 	KT_ASSERT_EQ(nlink_of("/tmp/lxag_a", NULL), 2);
 
-	KT_ASSERT_ER(om_obj_link_del(&d, &u), E_OK);
+	KT_ASSERT_ER(knl_obj_link_del(&d, &u), E_OK);
 	alias_settle();
 	KT_ASSERT(!knl_objal_find(&d, &u, (CONST UB *)"e"));
 	KT_ASSERT(!alias_kept(&u));
@@ -3516,7 +3516,7 @@ LOCAL void pw_drop_named( CONST char *name )
  * program where the box may be written, and gets EACCES where it may
  * not (lxtest ronames); the object itself stays read-only to them, so
  * a change of its name or attributes by the BTRON side, which asks the
- * object's own right (xf_rename, om_store_rename), is refused (E_OACV)
+ * object's own right (xf_rename, knl_obj_rename), is refused (E_OACV)
  */
 LOCAL void test_ronames( void )
 {
@@ -3625,7 +3625,7 @@ LOCAL void test_passwd( void )
 		}
 
 		/* the own object renamed: HOME follows */
-		KT_ASSERT_ER(om_store_rename(&own, (CONST UB *)"試験の家"), E_OK);
+		KT_ASSERT_ER(knl_obj_rename(&own, (CONST UB *)"試験の家"), E_OK);
 		KT_ASSERT(pw_wait("/etc/passwd", ":/USERS/試験の家:", TRUE));
 	}
 	if ( c != NULL ) Kfree(c);
@@ -5040,14 +5040,14 @@ LOCAL ER dc_make( CONST char *name, CONST TS_UUID *owner, UINT mode, UINT rt, CO
 		ob_cls_obj(k);
 		if ( er < E_OK ) return er;
 	}
-	er = om_obj_link_sys(&dc_box, u, TRUE);
+	er = knl_obj_link_sys(&dc_box, u, TRUE);
 	return ( er < E_OK ) ? er : E_OK;
 }
 
 /* An object made by dc_make taken away again */
 LOCAL void dc_drop( CONST TS_UUID *u )
 {
-	(void)om_obj_link_sys(&dc_box, u, FALSE);
+	(void)knl_obj_link_sys(&dc_box, u, FALSE);
 	uid_drop(u);
 }
 
@@ -5087,7 +5087,7 @@ LOCAL INT dc_refs( CONST TS_UUID *u )
 {
 	T_OBREF	r;
 
-	if ( !om_store_counts(u) ) return om_store_refs(u);
+	if ( !knl_obj_counts(u) ) return knl_obj_refs(u);
 	return ( ob_ref_obj(u, &r) >= E_OK ) ? (INT)r.refcnt : -1;
 }
 

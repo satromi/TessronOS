@@ -16,6 +16,7 @@
 
 #include "psx_int.h"
 #include <ts/ob.h>
+#include "../libts/ts_random.h"
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -118,8 +119,6 @@ void setprogname( const char *name )
 }
 
 /* ---------------------------------------------------------------- random bytes */
-
-extern ID ts_random_key( void );
 
 int getentropy( void *buf, size_t len )
 {

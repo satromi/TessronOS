@@ -1,0 +1,65 @@
+# 屑実身操作 (design 11.2.4): several 屑実身 only an administrator may delete ask for the
+# password once for all of them, and once only when the panel is put away. For tools/ui_run.py
+# with the kernel of make DESKTOP=1 UITEST=1. Keys: Ctrl+A 04 01, Delete 4C, Enter 28, Escape 29.
+waitwin 原紙箱
+mkjunk
+keep MINE
+mkjunk sys
+keep SYSA
+mkjunk sys
+keep SYSB
+mkjunk sys
+keep SYSC
+adminpanels
+want ok 0
+logmark
+open 01a0d6d1-08d6-7896-adb0-7469517f6b4b
+waitwin 屑実身操作 30
+expectsince trash: opened 屑実身操作
+# put away: the person's own goes, the system's stay, and no second panel comes
+logmark
+click 400 400
+key 04 01
+key 4C
+expectsince trash: ask panel open
+wait 600
+key 28
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+shot ta_panel
+key 29
+expectsince trash: purged
+wait 500
+refs {MINE}
+want ok -1
+refs {SYSA}
+want ok 0
+refs {SYSC}
+want ok 0
+adminpanels
+want ok 1
+# typed once: all go
+logmark
+click 400 400
+key 04 01
+key 4C
+expectsince trash: ask panel open
+wait 600
+key 28
+expectsincein 20 TessronOS desktop: panel up
+wait 300
+text ktest-login
+key 28
+expectsincein 60 trash: purged
+wait 500
+refs {SYSA}
+want ok -1
+refs {SYSB}
+want ok -1
+refs {SYSC}
+want ok -1
+adminpanels
+want ok 2
+expectsincein 20 trash: 0 objects
+wait 800
+shot ta_done

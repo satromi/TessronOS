@@ -70,7 +70,7 @@
 #include <ts/disp.h>
 #include <ts/time.h>
 #include "sysdepend/sysdepend.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include <ts/board.h>
 #include "disp_hw.h"
 #include "edid.h"
@@ -670,8 +670,6 @@ LOCAL INT two_pages( CONST T_DISPHW *node, T_DISPHW *hw )
 #define HVS_DL_SIZE	1		/* the register that holds its size in words */
 #define HVS_VER_C0	0x53
 #define HVS_VER_D0	0x54
-
-IMPORT UD	knl_fb_page2;		/* pfalloc.c */
 
 LOCAL volatile UW	*hvs_ptr[HVS_PTRS];	/* the words of the lists that hold the address */
 LOCAL INT		hvs_nptr = 0;

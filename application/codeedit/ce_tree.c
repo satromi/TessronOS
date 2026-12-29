@@ -27,6 +27,7 @@
  */
 
 #include "ce.h"
+#include <ts/bytes.h>
 #define DLOG_PRINTF	printf
 #include <ts/dlog.h>
 
@@ -49,16 +50,11 @@ LOCAL INT	rows_room = 0;
 LOCAL TS_UUID	*opened = NULL;		/* the boxes open */
 LOCAL INT	nopened = 0, opened_room = 0;
 
-LOCAL BOOL same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 LOCAL INT open_at( CONST TS_UUID *u )
 {
 	INT	i;
 
-	for ( i = 0; i < nopened; i++ ) if ( same(&opened[i], u) ) return i;
+	for ( i = 0; i < nopened; i++ ) if ( ts_uuid_same(&opened[i], u) ) return i;
 	return -1;
 }
 
@@ -133,7 +129,7 @@ LOCAL void walk( CONST TS_UUID *box, INT depth, TS_UUID *up )
 		r->box = (BOOL)( ns > 0 );
 		if ( !r->box || open_at(&ids[i]) < 0 || depth + 1 >= TREE_DEPTH_MAX ) continue;
 		/* a box that holds a link to one it is in is shown open once, not again inside itself */
-		for ( loop = FALSE, k = 0; k <= depth; k++ ) if ( same(&up[k], &ids[i]) ) loop = TRUE;
+		for ( loop = FALSE, k = 0; k <= depth; k++ ) if ( ts_uuid_same(&up[k], &ids[i]) ) loop = TRUE;
 		if ( loop ) continue;
 		r->open = TRUE;
 		walk(&ids[i], depth + 1, up);
@@ -160,7 +156,7 @@ EXPORT ER ce_tree_load( void )
 	walk(&ce_place, 0, up);
 	ce_tree_sel = -1;
 	for ( i = 0; had && i < ce_nrows; i++ ) {
-		if ( same(&ce_rows[i].u, &was) ) {
+		if ( ts_uuid_same(&ce_rows[i].u, &was) ) {
 			ce_tree_sel = i;
 			break;
 		}

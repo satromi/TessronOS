@@ -67,9 +67,6 @@
 
 #define LX_SEEK_MAX		4	/* SEEK_SET .. SEEK_END, SEEK_DATA, SEEK_HOLE */
 
-IMPORT CONST UINT knl_lx_o_directory;	/* O_DIRECTORY of the architecture (lx_sysent.c) */
-IMPORT CONST UINT knl_lx_o_nofollow;	/* O_NOFOLLOW of the architecture */
-
 /* ---------------------------------------------------------------- the table */
 
 LOCAL void lk( LXPRC *lp )	{ tk_loc_mtx(lp->mtx, TMO_FEVR); }

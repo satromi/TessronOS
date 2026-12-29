@@ -68,7 +68,10 @@
 #include <ts/blk.h>
 #include <ts/fs.h>
 #include <ts/proc.h>
+#include <ts/bytes.h>
 #include "obj.h"
+#include "tkernel/tk_ext.h"
+#include "../../lib/libtm/tm_log.h"
 #include <ts/dlog.h>
 
 #define OBD_FIRST	64		/* entries the table of the devices starts with; it doubles when full */
@@ -155,6 +158,7 @@ LOCAL BOOL dev_is_camera( CONST UB *name )
 	return (BOOL)( tk_ref_dev(name, &rd) >= E_OK && TDK_KIND(rd.devatr) == TDK_CAMERA_KIND );
 }
 
+/* device/ser/ser.c; weak: not in every build */
 IMPORT BOOL knl_ser_console( CONST UB *devnm ) __attribute__((weak));
 
 /* A serial port everyone may talk on: not the console's, which is the administrators' alone */
@@ -218,20 +222,8 @@ LOCAL ID	obd_mtx = 0;
 LOCAL BOOL	obd_loaded = FALSE;	/* the device box has been read */
 LOCAL UW	obd_serial = 0;		/* each time a device or a medium came or went */
 
-IMPORT T_OBEDGE	knl_tm_log_edge;		/* lib/libtm */
-
 #define LOCK()		tk_loc_mtx(obd_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(obd_mtx)
-
-LOCAL BOOL same_name( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; a[i] != 0 && b[i] != 0; i++ ) {
-		if ( a[i] != b[i] ) return FALSE;
-	}
-	return (BOOL)( a[i] == b[i] );
-}
 
 LOCAL BOOL is_clock( CONST TS_UUID *u )
 {
@@ -263,7 +255,7 @@ LOCAL INT ent_by_name( CONST UB *name )
 	INT	i;
 
 	for ( i = 0; i < obd_hi; i++ ) {
-		if ( OBD(i).used && same_name(OBD(i).name, name) ) return i;
+		if ( OBD(i).used && knl_ob_same_name(OBD(i).name, name) ) return i;
 	}
 	return -1;
 }
@@ -601,11 +593,6 @@ LOCAL BOOL seat_medium( CONST UB *name )
 	return (BOOL)( name != NULL && name[0] == 'u' && name[1] == 'd' );
 }
 
-LOCAL BOOL seat_zero( CONST TS_UUID *u )
-{
-	return (BOOL)( u->d.hi == 0 && u->d.lo == 0 );
-}
-
 /*
  * A device on the USB bus, as obusb.c adds it ("usb" and where it is):
  * given to a person as a medium is, so that a program opens it raw
@@ -644,7 +631,7 @@ LOCAL void seat_fill( CONST TS_UUID *user )
 	INT	i;
 
 	for ( i = 0; i < obd_hi; i++ ) {
-		if ( OBD(i).used && OBD(i).seen && seat_ent(i) && seat_zero(&OBD(i).seat) ) {
+		if ( OBD(i).used && OBD(i).seen && seat_ent(i) && ts_uuid_is_zero(&OBD(i).seat) ) {
 			OBD(i).seat = *user;
 		}
 	}
@@ -1561,7 +1548,7 @@ EXPORT BOOL knl_obdev_medium_person( CONST UB *name )
 		if ( e >= 0 ) seat = OBD(e).seat;
 		UNLOCK();
 		u = ( crd != NULL ) ? crd->user : ob_user_system;
-		free = (BOOL)( !seat_zero(&seat) && ts_uuid_cmp(&seat, &u) == 0 );
+		free = (BOOL)( !ts_uuid_is_zero(&seat) && ts_uuid_cmp(&seat, &u) == 0 );
 	}
 	return free;
 }
@@ -1592,7 +1579,7 @@ LOCAL ER obd_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 		}
 		UNLOCK();
 		if ( ops != NULL ) {
-			BOOL	seated = (BOOL)!seat_zero(&seat);
+			BOOL	seated = (BOOL)!ts_uuid_is_zero(&seat);
 
 			/* added by name: the mode it gives, and the record only x reaches */
 			prt = knl_ob_prt_new(seated ? 1 : 0, ( ops->xrec > 0 ) ? 1 : 0);
@@ -1623,7 +1610,7 @@ LOCAL ER obd_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 		medium = ( i >= 0 && !open && medium_free(name) );
 		if ( medium ) (void)seat_of(uuid, &seat);
 	}
-	prt = knl_ob_prt_new(( medium && !seat_zero(&seat) ) ? 2 : 1, 0);
+	prt = knl_ob_prt_new(( medium && !ts_uuid_is_zero(&seat) ) ? 2 : 1, 0);
 	if ( prt == NULL ) {
 		return E_NOMEM;
 	}
@@ -1647,7 +1634,7 @@ LOCAL ER obd_prot( CONST TS_UUID *uuid, T_OBPRT **p_prt )
 		prt->acl[0].kind = OB_ACE_GROUP;
 		prt->acl[0].who = ob_group_users;
 		prt->acl[0].ops = OB_OP_ATRRD;
-		if ( medium && !seat_zero(&seat) ) {
+		if ( medium && !ts_uuid_is_zero(&seat) ) {
 			prt->acl[1].kind = OB_ACE_USER;
 			prt->acl[1].who = seat;
 			prt->acl[1].ops = OB_OP_R | OB_OP_WRITE | OB_OP_ATRRD;
@@ -2380,8 +2367,6 @@ LOCAL ER obd_lrc( INT h, T_OBREC *buf, INT n, INT *p_cnt )
  * nothing when the device's driver named none of its interrupts
  */
 #define IRQ_SHOW	8
-
-IMPORT BOOL	knl_int_count_of( UINT intno, UW *p_n );	/* kernel/tkernel/inttarget.c */
 
 LOCAL INT irq_text( UB *json, INT n, INT size, CONST UB *name )
 {

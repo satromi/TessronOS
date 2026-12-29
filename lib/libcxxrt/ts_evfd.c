@@ -58,6 +58,7 @@
 #include <errno.h>
 #include <time.h>
 #include <poll.h>
+#include "cxxrt_int.h"
 #include <pthread.h>
 #include <tk/typedef.h>
 #include <tk/errno.h>
@@ -148,16 +149,6 @@ static KWAIT		*kwaits;
 static uint32_t		watch_gen;
 static ID		pool[POOL_MAX];
 static int		npool;
-
-/* ts_chan.c: the ends of streams: 1 an end (its key), 0 a descriptor that only holds a key, -1 neither */
-extern int	ts_chan_is( int fd );
-extern int	ts_chan_end( int fd, ID *p_key );
-
-/* ts_socket.c: the network sockets */
-extern int	ts_sock_so( int fd );
-extern int	ts_sock_poll( const int *fds, const short *events, short *revents, int n, int ms );
-
-int	ts_evfd_forget( int fd );
 
 static EVOBJ *get( int fd, int kind )
 {

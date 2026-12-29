@@ -25,7 +25,8 @@ TSPOSIX_CXXFLAGS := $(TSPOSIX_FLAGS) -std=gnu++20
 CXXRT_LIB  := $(CXXRT_OUT)/libcxxrt.a
 PTH_LIB    := $(CXXRT_OUT)/libpthread.a
 CXXRT_HDRS := $(wildcard $(TOP)/include/tsposix/*.h) $(wildcard $(TOP)/include/tsposix/sys/*.h) \
-	      $(wildcard $(TOP)/include/tscxx/bits/*.h) $(TOP)/include/ts/umem.h $(PTH_DIR)/pth_int.h
+	      $(wildcard $(TOP)/include/tscxx/bits/*.h) $(TOP)/include/ts/umem.h $(PTH_DIR)/pth_int.h \
+	      $(CXXRT_DIR)/cxxrt_int.h $(TOP)/lib/libts/ts_random.h
 
 CXXRT_OBJS := $(CXXRT_OUT)/cxxrt/crt_cxx.o $(CXXRT_OUT)/cxxrt/ts_start.o $(CXXRT_OUT)/cxxrt/ts_syscalls.o \
 	      $(CXXRT_OUT)/cxxrt/ts_locks.o $(CXXRT_OUT)/cxxrt/ts_mman.o $(CXXRT_OUT)/cxxrt/cxx_thread.o \

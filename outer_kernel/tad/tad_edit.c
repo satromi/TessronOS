@@ -23,7 +23,7 @@
  */
 
 #include <ts/tvport.h>
-#include "tad_local.h"
+#include "../../lib/libtad/tad_local.h"
 
 /* A node taken out of the list of its parent's children */
 LOCAL void ed_unhook( T_TADNODE *nd )

@@ -43,6 +43,17 @@ if not exist "%QEMU_DIR%\share\edk2-x86_64-code.fd" goto no_qemu
 for %%f in ("%IMG%") do set "LOG=%%~dpf"
 set "LOG=%LOG%tessronos-serial.log"
 
+rem QEMU for Windows is an x64 program. On Windows for ARM it runs under the
+rem x64 emulation of Windows and emulates the x64 CPU again, too slow to boot.
+set "ARCH=%PROCESSOR_ARCHITECTURE%"
+if defined PROCESSOR_ARCHITEW6432 set "ARCH=%PROCESSOR_ARCHITEW6432%"
+if /i "%ARCH%"=="ARM64" (
+  echo This is Windows for ARM. QEMU for Windows runs here only under emulation
+  echo and TessronOS does not get as far as its screen. Use a PC with an x64 CPU.
+  echo Press a key to start QEMU anyway, or close this window.
+  pause
+)
+
 echo Image : %IMG%
 echo Memory: %MEM%
 echo Log   : %LOG%
@@ -51,7 +62,7 @@ echo Starting QEMU. Do not close this window while TessronOS runs.
   -drive "if=pflash,format=raw,readonly=on,file=%QEMU_DIR%\share\edk2-x86_64-code.fd" ^
   -drive "file=%IMG%,format=raw" ^
   -device qemu-xhci -device usb-kbd -device usb-tablet ^
-  -nic user,model=virtio-net-pci ^
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0 ^
   -serial "file:%LOG%" %TESSRONOS_ARGS%
 if errorlevel 1 (
   echo QEMU stopped with an error. See the message above.

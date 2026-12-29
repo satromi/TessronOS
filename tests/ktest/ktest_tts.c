@@ -31,13 +31,11 @@
 #include <ts/snd.h>
 #include <ts/proc.h>
 #include <ts/fs.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
+#include "../../peripheral_kernel/obj/obj.h"
 
 #define TTS_PROG	"/boot/TTSPROG.ELF"
 #define TTS_TMO		600000		/* ms: the dictionary inflated under TCG */
-
-IMPORT INT knl_snd_tap( H *dst, INT frames );
-IMPORT INT knl_obmem_stat( UD *p_pages, UD *p_mapped, ID pid, UD *p_pid_pages );
 
 LOCAL BOOL	have_prog;
 

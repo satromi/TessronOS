@@ -1866,7 +1866,7 @@ LOCAL INT killdraw( void )
 		r.top = 0;
 		r.right = 250;
 		r.bottom = 170;
-		(void)dp_draw_tad(gid, &r, (INT)( n % 20 ), 0, (CONST UB *)kill_fig, len);
+		if ( dp_draw_tad(gid, &r, (INT)( n % 20 ), 0, (CONST UB *)kill_fig, len) < E_OK ) return 1904;
 		(void)wm_obj_flush(kw, NULL);
 	}
 	return 0;

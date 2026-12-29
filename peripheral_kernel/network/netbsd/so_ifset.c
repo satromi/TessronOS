@@ -39,8 +39,6 @@
 #include "so_nb.h"
 #include <ts/soinfo.h>
 
-IMPORT void	knl_so_netchg( void );
-
 /* ---------------------------------------------------------------- NetBSD's numbers */
 
 #define NB_AF_INET		2

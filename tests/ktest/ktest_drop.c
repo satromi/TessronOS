@@ -468,8 +468,8 @@ LOCAL void test_setup( void )
 
 		KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_FONT_BOX, &fb), E_OK);
 		KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_WALL_BOX, &wb), E_OK);
-		KT_ASSERT_ER(om_store_rename(&fb, (CONST UB *)"書体箱"), E_OK);
-		KT_ASSERT_ER(om_store_rename(&wb, (CONST UB *)"KTの壁紙"), E_OK);
+		KT_ASSERT_ER(knl_obj_rename(&fb, (CONST UB *)"書体箱"), E_OK);
+		KT_ASSERT_ER(knl_obj_rename(&wb, (CONST UB *)"KTの壁紙"), E_OK);
 	}
 	pos = log_now();
 	KT_ASSERT_ER(dt_start(), E_OK);
@@ -483,7 +483,7 @@ LOCAL void test_setup( void )
 		(void)ts_str_to_uuid(SYSDEF_WALL_BOX, &wb);
 		KT_ASSERT(kt_name_is(&fb, "書体"));
 		KT_ASSERT(kt_name_is(&wb, "KTの壁紙"));
-		(void)om_store_rename(&wb, (CONST UB *)"壁紙");
+		(void)knl_obj_rename(&wb, (CONST UB *)"壁紙");
 	}
 	for ( i = 0; i < 50; i++ ) {
 		TS_UUID	d;
@@ -764,7 +764,7 @@ LOCAL void test_xfconv( void )
 
 			if ( tad_lnk_get(d, k, &v) < E_OK ) continue;
 			made[k] = v.target;
-			rec = om_obj_record(&made[k], 1, &size);
+			rec = knl_obj_record(&made[k], 1, &size);
 			KT_ASSERT(rec != NULL && ( size == 4608 || ( size == 25 && find(rec, 25, "TessronOS FAT test file.", 0) == 0 ) ));
 			if ( rec != NULL ) Kfree(rec);
 			KT_ASSERT_EQ(links_to(d, &made[k], NULL), 1);
@@ -859,9 +859,9 @@ LOCAL void test_backup( void )
 		KT_ASSERT(p2 > 0 && ts_wai_prc(p2, &psts, 60000) >= E_OK);
 		KT_ASSERT_EQ(psts.exitcd, 0);
 		KT_ASSERT(wait_for(pos, ", roots 2 back 2", 10, NULL, 0));
-		x = om_obj_record(&cab, 0, &size);
+		x = knl_obj_record(&cab, 0, &size);
 		if ( x != NULL ) {
-			n = om_store_links(x, size, got, 8);
+			n = knl_obj_links(x, size, got, 8);
 			KT_ASSERT_EQ(count_of(x, (INT)size, "vobjleft=\"10\" vobjtop=\"10\""), 2);
 			KT_ASSERT_EQ(count_of(x, (INT)size, "vobjleft=\"10\" vobjtop=\"50\""), 2);
 			Kfree(x);
@@ -1074,7 +1074,7 @@ LOCAL T_TAD *win_rec( INT wid )
 	knl_wmobj_event(&ev);
 	(void)wait_for(pos, "saved (", 50, NULL, 0);
 	om_store_forget(&u);
-	x = om_obj_record(&u, 0, &len);
+	x = knl_obj_record(&u, 0, &len);
 	if ( x != NULL && tad_parse(x, len, NULL, &rec) < E_OK ) rec = NULL;
 	if ( x != NULL ) Kfree(x);
 	return rec;
@@ -1171,7 +1171,15 @@ LOCAL void test_place( void )
 	pid = ts_cre_prc(SVCPROG, &cprc);
 	KT_ASSERT(pid > 0);
 	if ( pid <= 0 ) goto done1;
-	tk_dly_tsk(500);			/* logged in */
+	/* logged in: checking the password takes seconds on a slow machine */
+	for ( k = 0; k < 200; k++ ) {
+		CONST T_OBCRD	*crd = knl_ob_crd_of(pid);
+
+		if ( crd != NULL && ts_uuid_cmp(&crd->user, &user) == 0 ) break;
+		tk_dly_tsk(100);
+	}
+	KT_ASSERT(k < 200);
+	tk_dly_tsk(300);
 	which[0] = &secret;
 	which[1] = &open_u;
 	for ( i = 0; i < 2; i++ ) {
@@ -1346,14 +1354,14 @@ LOCAL INT walk_root( CONST TS_UUID *root, TS_UUID *objs, INT *nref, INT max )
 			KT_ASSERT(ob_get_ico(key, NULL, 0, &asz) >= E_OK && asz > 0);
 			ob_cls_obj(key);
 		}
-		x = om_obj_record(&objs[i], 0, &len);
+		x = knl_obj_record(&objs[i], 0, &len);
 		KT_ASSERT(x != NULL);
 		if ( x == NULL ) {
 			if ( name != NULL ) Kfree(name);
 			continue;
 		}
 		KT_ASSERT(find(x, (INT)len, "<tad version=\"1.0\"", 0) >= 0 && find(x, (INT)len, "</tad>", 0) >= 0);
-		nl = om_store_links(x, len, list, 64);
+		nl = knl_obj_links(x, len, list, 64);
 		if ( nl > 64 ) nl = 64;
 		if ( i == 0 ) {
 			KT_ASSERT(name != NULL && find(name, s_len((CONST char *)name), UNP_ROOT, 0) == 0);
@@ -1626,9 +1634,9 @@ LOCAL void unpack_fat( BOOL doc )
 	}
 	tk_dly_tsk(300);
 	for ( i = -1; i < nobj; i++ ) {
-		x = om_obj_record(( i < 0 ) ? &fig : &objs[i], 0, &len);
+		x = knl_obj_record(( i < 0 ) ? &fig : &objs[i], 0, &len);
 		if ( x == NULL ) continue;
-		nl = om_store_links(x, len, list, 64);
+		nl = knl_obj_links(x, len, list, 64);
 		for ( k = 0; k < nl && k < 64; k++ ) KT_ASSERT_ER(ob_unl_obj(&list[k]), E_OK);
 		Kfree(x);
 	}
@@ -1669,7 +1677,7 @@ LOCAL INT fig_open( CONST TS_UUID *fig, CONST char *name )
 LOCAL UB *saved_rec( CONST TS_UUID *u, INT *n )
 {
 	SZ	len = 0;
-	UB	*x = om_obj_record(u, 0, &len), *b;
+	UB	*x = knl_obj_record(u, 0, &len), *b;
 
 	*n = 0;
 	if ( x == NULL ) return NULL;
@@ -2100,9 +2108,9 @@ LOCAL void test_figcopy( void )
 	KT_ASSERT(wait_for(pos, "figure: saved (0)", 100, NULL, 0));
 
 	/* the copy, the link of the record that is not Y's */
-	x = om_obj_record(&fig, 0, &len);
+	x = knl_obj_record(&fig, 0, &len);
 	KT_ASSERT(x != NULL);
-	nl = ( x != NULL ) ? om_store_links(x, len, list, 8) : 0;
+	nl = ( x != NULL ) ? knl_obj_links(x, len, list, 8) : 0;
 	if ( x != NULL ) Kfree(x);
 	KT_ASSERT_EQ(nl, 2);
 	for ( i = 0; i < nl && i < 8; i++ ) {
@@ -2126,8 +2134,8 @@ out:
 	}
 	tk_dly_tsk(300);
 	if ( have_cp ) {
-		x = om_obj_record(&cp, 0, &len);
-		nl = ( x != NULL ) ? om_store_links(x, len, list, 8) : 0;
+		x = knl_obj_record(&cp, 0, &len);
+		nl = ( x != NULL ) ? knl_obj_links(x, len, list, 8) : 0;
 		for ( i = 0; i < nl && i < 8; i++ ) (void)ob_unl_obj(&list[i]);
 		if ( x != NULL ) Kfree(x);
 		(void)ob_del_obj(&cp);

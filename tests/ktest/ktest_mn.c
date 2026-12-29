@@ -128,7 +128,7 @@ LOCAL void test_def( void )
 	if ( ob_ref_obj(&win, &r) < E_OK ) {
 		KT_SKIP("no definitions in the store");
 	}
-	rec = om_obj_record(&win, 0, &size);
+	rec = knl_obj_record(&win, 0, &size);
 	KT_ASSERT(rec != NULL);
 	for ( i = 0; rec != NULL && i + 6 < (INT)size && !menu; i++ ) {
 		menu = (BOOL)( rec[i] == '<' && rec[i + 1] == 'm' && rec[i + 2] == 'e'
@@ -137,11 +137,11 @@ LOCAL void test_def( void )
 	KT_ASSERT(menu);
 	if ( rec != NULL ) Kfree(rec);
 
-	rec = om_obj_record(&box, 0, &size);
+	rec = knl_obj_record(&box, 0, &size);
 	KT_ASSERT(rec != NULL);
 	ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * 8);
 	if ( rec != NULL && ids != NULL ) {
-		n = om_store_links(rec, size, ids, 8);
+		n = knl_obj_links(rec, size, ids, 8);
 		KT_ASSERT(n >= 2);			/* the menus and the parts */
 	}
 	if ( rec != NULL ) Kfree(rec);
@@ -277,7 +277,7 @@ LOCAL void test_many_apps( void )
 	tad_vobj_clear(v);
 	v->target = u;
 
-	KT_ASSERT_EQ(om_link_napps(v), KT_MANY_APPS);
+	KT_ASSERT_EQ(knl_obj_link_napps(v), KT_MANY_APPS);
 	n = dt_app_list(v, a, 64, &dflt);
 	KT_ASSERT_EQ(n, KT_MANY_APPS);
 	KT_ASSERT_EQ(dflt, 3);
@@ -299,8 +299,8 @@ LOCAL void test_many_apps( void )
 	KT_ASSERT_ER(mn_del_men(mid), E_OK);
 
 	/* fixed: the entry it opens with; the list is still the object's twelve */
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_OK);
-	KT_ASSERT(om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_OK);
+	KT_ASSERT(knl_obj_link_locked(v));
 	KT_ASSERT_EQ(dt_app_list(v, a, 64, NULL), KT_MANY_APPS);
 	{
 		/* the whole list, every program of it */
@@ -320,8 +320,8 @@ LOCAL void test_many_apps( void )
 		}
 		KT_ASSERT_EQ(found, KT_MANY_APPS);
 	}
-	KT_ASSERT_ER(om_link_lock(v, FALSE), E_OK);
-	KT_ASSERT(!om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, FALSE), E_OK);
+	KT_ASSERT(!knl_obj_link_locked(v));
 
 	/* a record whose link carries all twelve, as another system may have saved it */
 	k = tm_sprintf(xml, (UB *)"<tad version=\"1.0\" encoding=\"UTF-8\"><figure><link id=\"");
@@ -385,11 +385,11 @@ LOCAL void test_file_apps( void )
 	tad_vobj_init(v);
 	v->target = u;
 
-	/* every entry counted, as the places of om_store_app_id are */
-	KT_ASSERT_EQ(om_link_napps(v), 2);
-	names = om_store_apps(&u, &nn);
+	/* every entry counted, as the places of knl_obj_app_id are */
+	KT_ASSERT_EQ(knl_obj_link_napps(v), 2);
+	names = knl_obj_apps(&u, &nn);
 	KT_ASSERT(names != NULL && nn == 2 && names[0][0] == 0 && names[1][0] == 0);
-	om_apps_free(names, nn);
+	knl_obj_apps_free(names, nn);
 
 	if ( te == NULL || ce == NULL ) {
 		(void)ob_del_obj(&u);

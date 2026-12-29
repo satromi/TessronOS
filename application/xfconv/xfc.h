@@ -194,6 +194,7 @@ IMPORT BOOL xfc_cabinet( TS_UUID *u );		/* the person's cabinet (USRES) */
 IMPORT void xfc_work_size( XWIN *w, INT *p_w, INT *p_h );
 IMPORT INT  xfc_rows( XWIN *w );		/* rows the list shows */
 IMPORT void xfc_paint( XWIN *w );
+IMPORT void xfc_paint_status( XWIN *w );	/* the line at the foot alone */
 IMPORT void xfc_size_text( D v, char *out, INT max );
 
 /* Where the 仮身 of entry i is drawn, in the work area; FALSE when it is not shown */

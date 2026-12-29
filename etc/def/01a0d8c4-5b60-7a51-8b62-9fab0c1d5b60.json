@@ -19,7 +19,7 @@
       "id": "tessronos-fnconv",
       "kind": "accessory",
       "name": "文字種の変換",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": false,
       "window": false,
       "builtin": false,

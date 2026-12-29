@@ -63,6 +63,8 @@
 #include <ts/tvvop.h>
 #include "cal_tad.h"
 #include <ts/tvwork.h>
+#include <ts/tvwin.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
@@ -222,11 +224,6 @@ static void say( CONST char *s )
 	if ( g_strip ) ui_set_text(&g_ui, P_STATUS, s);
 }
 
-static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 /* ---------------------------------------------------------------- records */
 
 /* A whole record of an object, however long, 0 after it; NULL when it cannot be read */
@@ -295,46 +292,6 @@ static ER write_all( ID k, INT recno, CONST UB *data, INT len )
 	return E_OK;
 }
 
-/* Record 0 of an object written whole */
-static ER vol_of( CONST TS_UUID *obj, TS_UUID *p_vol, void *arg )
-{
-	return ob_ref_vid(obj, p_vol, NULL);
-}
-
-/*
- * Record 0 of an object written whole, its links first made to say on
- * which volume their objects are, as seen from the object's (design 8.3),
- * as the desktop does when it saves
- */
-static ER rec_write( CONST TS_UUID *u, CONST UB *data, INT len )
-{
-	TS_UUID	hv, mine;
-	UB	*fixed = NULL;
-	INT	changed = 0;
-	ID	k;
-	ER	er;
-
-	if ( ob_ref_vid(u, &hv, &mine) >= E_OK
-	  && ( fixed = malloc((size_t)tad_lnk_vol_room(data, (SZ)len)) ) != NULL ) {
-		SZ	n = tad_lnk_vol_fix(data, (SZ)len, fixed, &hv, &mine, vol_of, NULL, &changed);
-
-		if ( changed > 0 ) {
-			data = fixed;
-			len = (INT)n;
-		}
-	}
-	k = ob_opn_obj(u, OB_OP_R | OB_OP_W);
-	if ( k <= 0 ) {
-		free(fixed);
-		return (ER)k;
-	}
-	/* replaced in one change: a cut in the power leaves the old record or the new one */
-	er = ob_rpl_rec(k, 0, data, (SZ)len);
-	ob_cls_obj(k);
-	free(fixed);
-	return er;
-}
-
 /* An object's name, whole, to free: "" of its own when it cannot be read, NULL without memory */
 static UB *name_of( CONST TS_UUID *u )
 {
@@ -353,22 +310,7 @@ static BOOL name_is( CONST UB *a, CONST char *b )
 /* An object's metadata, in a buffer of this program's; its length, 0 when it cannot be read */
 static INT meta_of( CONST TS_UUID *u )
 {
-	UB	*m = NULL;
-	INT	n;
-	ID	k = ob_opn_obj(u, OB_OP_ATRRD);
-
-	/* the metadata whole, in memory of its own: the last one read let go */
-	if ( g_meta != g_meta_none ) free(g_meta);
-	g_meta = g_meta_none;
-	if ( k <= 0 ) return 0;
-	n = ob_atr_read(k, 0, &m);
-	ob_cls_obj(k);
-	if ( n <= 0 ) {
-		free(m);
-		return 0;
-	}
-	g_meta = (char *)m;
-	return n;
+	return tv_meta_read(u, &g_meta, g_meta_none);
 }
 
 /* ---------------------------------------------------------------- the programs' templates */
@@ -529,7 +471,7 @@ static void rel_give( CONST CTEL *e, CONST char *w )
 	ct_putn(&b, g_calx, e->at);
 	ct_link_edit(&b, g_calx + e->at, e->len, &set, 1);
 	ct_putn(&b, g_calx + e->at + e->len, g_caln - e->at - e->len);
-	er = b.fail ? E_NOMEM : rec_write(&g_cal, b.p, b.n);
+	er = b.fail ? E_NOMEM : tv_rec_write(&g_cal, b.p, b.n);
 	out_free(&b);
 	free(v);
 	if ( er >= E_OK ) note("relationship given");
@@ -854,7 +796,7 @@ static ER month_save( void )
 		er = E_NOMEM;
 	} else {
 		er = month_rec(&b, today_in(g_y, g_m), l, n);
-		if ( er >= E_OK ) er = rec_write(&g_month, b.p, b.n);
+		if ( er >= E_OK ) er = tv_rec_write(&g_month, b.p, b.n);
 		out_free(&b);
 		free(l);
 	}
@@ -912,7 +854,7 @@ static ER month_make( void )
 	out_open(&b, g_caln + (INT)sizeof(vrec) + 64);
 	er = ct_insert(&b, g_calx, g_caln, v.p, v.n);
 	if ( b.fail ) er = E_NOMEM;
-	if ( er >= E_OK ) er = rec_write(&g_cal, b.p, b.n);
+	if ( er >= E_OK ) er = tv_rec_write(&g_cal, b.p, b.n);
 	out_free(&b);
 	if ( er >= E_OK && !g_autoref ) er = ob_lnk_obj(&g_month);
 	if ( er < E_OK ) {
@@ -1021,7 +963,7 @@ static void undo_do( void )
 		TS_UUID	u;
 
 		if ( ct_target(s->bytes + at, s->len[i], &u) && link_add(s->bytes + at, s->len[i], &u) ) {
-			for ( k = 0; k < nwas && ( used[k] || !same_uuid(&was[k], &u) ); k++ ) ;
+			for ( k = 0; k < nwas && ( used[k] || !ts_uuid_same(&was[k], &u) ); k++ ) ;
 			if ( k < nwas ) used[k] = TRUE;
 			else if ( !g_autoref ) (void)ob_lnk_obj(&u);
 		}
@@ -1112,7 +1054,7 @@ static void settle( void )
 	while ( !g_closing && ob_rea_rec(g_port, 0, 0, &m, sizeof(m), &asz) >= E_OK ) {
 		if ( ( m.event & ( OB_E_PRESS | OB_E_RELEASE | OB_E_MOVE | OB_E_KEY | OB_E_ENTER
 				 | OB_E_LEAVE | OB_E_WHEEL ) ) != 0
-		  || ( g_strip && same_uuid(&m.uuid, &g_ui.pnl) ) ) {
+		  || ( g_strip && ts_uuid_same(&m.uuid, &g_ui.pnl) ) ) {
 			continue;		/* the strip's parts too: a key that answered the desktop reached them */
 		}
 		event(&m);
@@ -1734,31 +1676,9 @@ static void paint( void )
 
 static void work_size( void )
 {
-	T_OBWPOS	wp;
-	SZ		asz = 0;
-
-	if ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
-		g_w = wp.wright - wp.wleft;
-		g_h = wp.wbottom - wp.wtop;
-	}
+	tv_work_size(g_kw, &g_w, &g_h);
 	g_ui.w = g_w;
 	g_ui.h = g_h;			/* what a panel that asks is put in the middle of */
-}
-
-/* The number after "key": in a part's metadata, 0 when there is none */
-static INT json_int( CONST char *j, CONST char *key )
-{
-	char		k[32];
-	CONST char	*p;
-	INT		v = 0;
-
-	snprintf(k, sizeof(k), "\"%s\":", key);
-	p = strstr(j, k);
-	if ( p == NULL ) return 0;
-	p += strlen(k);
-	while ( *p == ' ' ) p++;
-	while ( *p >= '0' && *p <= '9' ) v = v * 10 + ( *p++ - '0' );
-	return v;
 }
 
 /*
@@ -1913,21 +1833,9 @@ static void resized( void )
  */
 static void fullscreen( void )
 {
-	T_DTREQ		rq;
-	T_DTANS		an;
-	T_OBWPOS	was;
-	SZ		asz = 0;
-	BOOL		read;
+	INT	on = tv_fullscreen(ask_desktop, g_kw, &g_full, &g_restore);
 
-	/* the desktop keeps where it stood, as for a double press on the window's corner */
-	read = ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &was, sizeof(was), &asz) >= E_OK );
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	if ( ask_desktop(&rq, &an, 5000) >= E_OK ) {
-		g_full = (BOOL)( ( an.flags & DT_F_FULL ) != 0 && read );
-		if ( g_full ) g_restore = was;
-		note(( an.flags & DT_F_FULL ) != 0 ? "fullscreen on" : "fullscreen off");
-	}
+	if ( on >= 0 ) note(on ? "fullscreen on" : "fullscreen off");
 	resized();
 }
 
@@ -1939,15 +1847,7 @@ static void fullscreen( void )
  */
 static BOOL full_shown( void )
 {
-	T_DTREQ	rq;
-	T_DTANS	an;
-
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	rq.flags = DT_F_ASK;
-	if ( ask_desktop(&rq, &an, 1000) < E_OK ) return g_full;
-	if ( ( an.flags & DT_F_FULL ) == 0 ) g_full = FALSE;
-	return (BOOL)( ( an.flags & DT_F_FULL ) != 0 );
+	return tv_full_shown(ask_desktop, &g_full);
 }
 
 /* ---------------------------------------------------------------- asking for a month */
@@ -2125,26 +2025,6 @@ static void dropped( void )
 	}
 }
 
-/*
- * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
- * said it takes, again while a set put in meanwhile makes it more
- */
-static T_TRSTSV *tray_stsv( void )
-{
-	T_TRSTSV	*s;
-	ER		n = tr_get_stsv(NULL, 0), got;
-
-	while ( n > 0 ) {
-		s = malloc((size_t)n);
-		if ( s == NULL ) return NULL;
-		got = tr_get_stsv(s, n);
-		if ( got >= E_OK && got <= n ) return s;
-		free(s);
-		n = got;
-	}
-	return NULL;
-}
-
 /* ---------------------------------------------------------------- the tray */
 
 /* What is taken, to the tray as a figure of links: one set, named for how many */
@@ -2213,7 +2093,7 @@ static UB *tray_frag( INT *p_len )
 /* Whether the set in hand holds a fragment to take links from */
 static BOOL tray_has_links( void )
 {
-	T_TRSTSV *s = tray_stsv();
+	T_TRSTSV *s = tv_tray_stsv();
 	BOOL	yes = FALSE;
 
 	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) {
@@ -2302,33 +2182,6 @@ static void tray_paste( BOOL take )
 	else snprintf(s, sizeof(s), "%d個の仮身を%s", put, take ? "トレーから移動しました" : "トレーから複写しました");
 	say(s);
 	g_dirty = TRUE;
-}
-
-/* The トレー row of the edit menu: a row for each level, the one in hand ticked */
-static void tray_menu( ID mid )
-{
-	TS_UUID		td;
-	T_TRSTSV	*s = tray_stsv();
-	UB		*rows;
-	INT		i, at = 0, room = 0;
-
-	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
-		/* the rows one after another, each with its terminator: the list whole (stride 0) */
-		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
-		rows = malloc((size_t)room + 1);
-		if ( rows != NULL ) {
-			for ( i = 1; i <= s->nlevel; i++ ) {
-				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
-					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
-			}
-			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
-			free(rows);
-		}
-		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
-		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
-	}
-	free(s);
 }
 
 /* ---------------------------------------------------------------- carried inside, out, sized */
@@ -2665,7 +2518,7 @@ static INT link_with( CONST TS_UUID *vobjid )
 
 	for ( i = 0; i < g_nl; i++ ) {
 		if ( ct_attr_text(g_l[i].el, g_l[i].len, "vobjid", vs, (INT)sizeof(vs)) == TS_UUID_STRLEN
-		  && ct_uuid_parse(vs, &u) && same_uuid(&u, vobjid) ) return i;
+		  && ct_uuid_parse(vs, &u) && ts_uuid_same(&u, vobjid) ) return i;
 	}
 	return -1;
 }
@@ -2718,7 +2571,7 @@ static void month_link_told( CONST TS_UUID *month, CONST TS_UUID *vobjid, CONST 
 		else b.fail = TRUE;
 		out_free(&e);
 	}
-	if ( !b.fail && rec_write(month, b.p, b.n) >= E_OK && nid != NULL && !g_autoref ) (void)ob_lnk_obj(nid);
+	if ( !b.fail && tv_rec_write(month, b.p, b.n) >= E_OK && nid != NULL && !g_autoref ) (void)ob_lnk_obj(nid);
 	free(y);
 	free(x);
 }
@@ -2739,7 +2592,7 @@ static void link_told( CONST T_DTANS *an )
 	char	s[96];
 
 	if ( n < 0 ) return;
-	if ( !g_has_month || !same_uuid(&month, &g_month) ) {
+	if ( !g_has_month || !ts_uuid_same(&month, &g_month) ) {
 		month_link_told(&month, &vid, set, n, ( an->how == DT_HOW_LINK_ADD ) ? &an->into : NULL);
 	} else if ( ( i = link_with(&vid) ) >= 0 && an->how == DT_HOW_LINK_ADD ) {
 		link_copy_put_as(i, &an->into, 0, FALSE);
@@ -2848,7 +2701,7 @@ static void save_all( void )
 {
 	ER	er = E_OK;
 
-	if ( g_calx != NULL ) er = rec_write(&g_cal, g_calx, g_caln);
+	if ( g_calx != NULL ) er = tv_rec_write(&g_cal, g_calx, g_caln);
 	if ( er >= E_OK ) er = month_save();
 	if ( er >= E_OK ) {
 		note("saved");
@@ -2947,7 +2800,7 @@ static void menu( CONST T_OBNTM *m )
 	i = ( tray_has_links() ) ? 0 : MN_GREY;
 	(void)mn_chg_atr(mid, NULL, "paste", (UINT)i);
 	(void)mn_chg_atr(mid, NULL, "moveback", (UINT)i);
-	tray_menu(mid);
+	tv_tray_menu(mid);
 	i = link_at(m->x, m->y);
 	if ( i >= 0 && vlink_of(i, &k) ) {
 		tv_vop_menu(vop(), mid, &k.l);	/* 仮身操作, 実身操作 and 実行 of the link (ts/tvvop.h) */
@@ -3170,15 +3023,15 @@ static void strip_event( CONST T_OBNTM *m )
 static void event( CONST T_OBNTM *m )
 {
 	if ( tw_print_event(&g_prn, m) ) return;	/* 印刷 answered */
-	if ( g_strip && same_uuid(&m->uuid, &g_ui.pnl) ) {
+	if ( g_strip && ts_uuid_same(&m->uuid, &g_ui.pnl) ) {
 		strip_event(m);
 		return;
 	}
-	if ( g_lport > 0 && same_uuid(&m->uuid, &g_lch) ) {
+	if ( g_lport > 0 && ts_uuid_same(&m->uuid, &g_lch) ) {
 		links_told();
 		return;
 	}
-	if ( !same_uuid(&m->uuid, &g_win) ) return;
+	if ( !ts_uuid_same(&m->uuid, &g_win) ) return;
 	switch ( m->event ) {
 	case OB_E_CLOSE:
 	case OB_E_DELETE:

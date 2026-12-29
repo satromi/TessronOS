@@ -388,7 +388,7 @@ LOCAL BOOL read_prog( CONST TS_UUID *uuid, DTPROG *p )
 	INT	tcap = 0;
 	BOOL	ok;
 
-	meta = om_obj_meta(uuid, &size);
+	meta = knl_obj_meta(uuid, &size);
 	if ( meta == NULL ) {
 		return FALSE;
 	}
@@ -523,7 +523,7 @@ LOCAL void read_box( void )
 				 * not a 屑実身: 原紙集め still shows it.
 				 */
 				for ( k = 0; k < p->nbase; k++ ) {
-					if ( om_store_refs(&p->base[k]) == 0 ) {
+					if ( knl_obj_refs(&p->base[k]) == 0 ) {
 						(void)ob_lnk_obj(&p->base[k]);
 					}
 				}
@@ -652,7 +652,7 @@ LOCAL ER plugin_install( CONST TS_UUID *dir, BOOL force, ID pid, CONST TS_UUID *
 	if ( ob_ref_obj(dir, &dr) < E_OK || ob_fnd_lnk(dir, (CONST UB *)"plugin.json", &pj) < E_OK ) {
 		return E_OBJ;
 	}
-	j = om_obj_record(&pj, 1, &size);
+	j = knl_obj_record(&pj, 1, &size);
 	if ( j == NULL || size <= 0 ) {
 		if ( j != NULL ) Kfree(j);
 		return E_OBJ;
@@ -777,7 +777,7 @@ LOCAL ER plugin_install( CONST TS_UUID *dir, BOOL force, ID pid, CONST TS_UUID *
 		Kfree(from);
 	}
 	if ( er >= E_OK ) {
-		er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? om_obj_link_add(&box, &prog)
+		er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? knl_obj_link_add(&box, &prog)
 										     : E_SYS;
 	}
 	if ( er < E_OK ) {
@@ -882,7 +882,7 @@ EXPORT UB *dt_link_app( CONST T_VOBJ *v, INT index )
 		return NULL;
 	}
 	/* the whole length is answered whatever fits: asked again in room enough */
-	n = ( index < 0 ) ? om_link_default_app(v, head, sizeof(head)) : om_link_app_id(v, index, head, sizeof(head));
+	n = ( index < 0 ) ? knl_obj_link_default_app(v, head, sizeof(head)) : knl_obj_link_app_id(v, index, head, sizeof(head));
 	if ( n <= 0 ) {
 		return NULL;
 	}
@@ -895,7 +895,7 @@ EXPORT UB *dt_link_app( CONST T_VOBJ *v, INT index )
 		knl_memcpy(s, head, (SZ)n + 1);
 		return s;
 	}
-	m = ( index < 0 ) ? om_link_default_app(v, s, n + 1) : om_link_app_id(v, index, s, n + 1);
+	m = ( index < 0 ) ? knl_obj_link_default_app(v, s, n + 1) : knl_obj_link_app_id(v, index, s, n + 1);
 	if ( m != n ) {
 		Kfree(s);		/* changed meanwhile */
 		return NULL;
@@ -958,7 +958,7 @@ LOCAL BOOL file_kind( CONST T_VOBJ *v, UB *t, INT max )
 	INT	n, i, k = 0;
 
 	t[0] = 0;
-	meta = om_obj_meta(&v->target, &size);
+	meta = knl_obj_meta(&v->target, &size);
 	if ( meta == NULL ) return FALSE;
 	if ( js_parse(meta, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
 	  && js_get(&tf, "file", &f) >= E_OK && ( name = js_dup(&f, "name") ) != NULL
@@ -984,7 +984,7 @@ LOCAL BOOL obj_type( CONST T_VOBJ *v, UB *t, INT max )
 	T_OBREC	r[2];
 
 	t[0] = 0;
-	meta = om_obj_meta(&v->target, &size);
+	meta = knl_obj_meta(&v->target, &size);
 	if ( meta != NULL ) {
 		/* the file's name whole: its extension is what follows the last dot */
 		if ( js_parse(meta, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
@@ -1001,7 +1001,7 @@ LOCAL BOOL obj_type( CONST T_VOBJ *v, UB *t, INT max )
 		if ( k > 0 ) return TRUE;
 	}
 	/* an object whose record 0 is xmlTAD */
-	n = om_obj_records(&v->target, r, 2);
+	n = knl_obj_records(&v->target, r, 2);
 	if ( n > 0 && r[0].recno == 0 && r[0].rt == OB_RT_TAD ) {
 		t[0] = 'x';
 		t[1] = 't';
@@ -1141,12 +1141,12 @@ EXPORT INT dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt )
 
 	if ( p_dflt != NULL ) *p_dflt = -1;
 	if ( v == NULL ) return 0;
-	na = om_link_napps(v);
+	na = knl_obj_link_napps(v);
 	if ( na < 0 ) na = 0;
 	if ( out == NULL ) return na + nprog;
 
 	/* the applist, each name as the system has the program */
-	names = ( na > 0 ) ? om_link_apps(v, &na) : NULL;
+	names = ( na > 0 ) ? knl_obj_link_apps(v, &na) : NULL;
 	if ( names == NULL ) na = 0;
 	for ( i = 0; i < na; i++ ) {
 		id = dt_link_app(v, i);
@@ -1166,7 +1166,7 @@ EXPORT INT dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt )
 		}
 		Kfree(id);
 	}
-	om_apps_free(names, na);
+	knl_obj_apps_free(names, na);
 
 	/*
 	 * A TACL 付箋 the link has of its own (付箋指定's この仮身だけに付ける):
@@ -1175,8 +1175,8 @@ EXPORT INT dt_app_list( CONST T_VOBJ *v, DTAPP *out, INT max, INT *p_dflt )
 	 */
 	if ( v->vapplist != NULL && v->vapplist_len > 0 && n < max ) {
 		SZ	dl = 0;
-		UB	*d = om_app_data(&v->target, v->vapplist, (CONST UB *)TACL_APP_ID, &dl);
-		UB	*od = ( d != NULL ) ? om_app_data(&v->target, NULL, (CONST UB *)TACL_APP_ID, NULL) : NULL;
+		UB	*d = knl_obj_app_data(&v->target, v->vapplist, (CONST UB *)TACL_APP_ID, &dl);
+		UB	*od = ( d != NULL ) ? knl_obj_app_data(&v->target, NULL, (CONST UB *)TACL_APP_ID, NULL) : NULL;
 		BOOL	there = FALSE;
 
 		for ( i = 0; i < n && !there; i++ ) there = same(out[i].id, TACL_APP_ID);
@@ -1314,7 +1314,7 @@ EXPORT void dt_base_box_put( CONST TS_UUID *prog, BOOL add )
 	}
 	if ( read_prog(prog, p) && p->kind == DT_PK_APP ) {
 		for ( k = 0; k < p->nbase; k++ ) {
-			er = add ? om_obj_link_add(&box, &p->base[k]) : om_obj_link_del(&box, &p->base[k]);
+			er = add ? knl_obj_link_add(&box, &p->base[k]) : knl_obj_link_del(&box, &p->base[k]);
 			DLOG(APP, (UB *)"dtprog: template %d of %s %s the 原紙箱 (%d)\n",
 				  k, p->id, add ? "linked from" : "taken out of", (INT)er);
 		}
@@ -1327,7 +1327,7 @@ EXPORT void dt_base_box_put( CONST TS_UUID *prog, BOOL add )
  * An object made by the person from a template (tmpl): made the
  * person's, and, when the template is the 原紙箱 program's own, the new
  * 原紙箱 given links to the templates the system's 原紙箱 links to now,
- * in its order and laid out as om_obj_links_set lays a box (closed,
+ * in its order and laid out as knl_obj_links_set lays a box (closed,
  * as wide as the name, LINK_GAP below the one before). A box of the
  * person's starts with what the system has, an application installed
  * later included; a ユーザ原紙 that is a 原紙箱 is copied as it is.
@@ -1387,7 +1387,7 @@ EXPORT void dt_template_made( CONST TS_UUID *tmpl, CONST TS_UUID *made )
 	INT		i, k, n = 0, all;
 	ER		er;
 
-	(void)om_store_set_maker(made);
+	(void)knl_obj_set_maker(made);
 	made_place(made);
 	if ( ts_str_to_uuid(SYSDEF_PROG_BASEBOX, &box) < E_OK
 	  || ( bb = dt_prog_of(&box) ) == NULL ) {
@@ -1397,7 +1397,7 @@ EXPORT void dt_template_made( CONST TS_UUID *tmpl, CONST TS_UUID *made )
 	if ( k == bb->nbase || !dt_base_box(&box) || ts_uuid_cmp(&box, made) == 0 ) {
 		return;
 	}
-	rec = om_obj_record(&box, 0, &size);
+	rec = knl_obj_record(&box, 0, &size);
 	if ( rec == NULL ) {
 		return;
 	}
@@ -1416,7 +1416,7 @@ EXPORT void dt_template_made( CONST TS_UUID *tmpl, CONST TS_UUID *made )
 	}
 	tad_vobj_clear(&v);
 	tad_free(doc);
-	er = ( n > 0 ) ? om_obj_links_set(made, ids, n) : E_OK;
+	er = ( n > 0 ) ? knl_obj_links_set(made, ids, n) : E_OK;
 	if ( ids != NULL ) Kfree(ids);
 	DLOG(APP, (UB *)"dtprog: new 原紙箱 given the system's %d templates (%d)\n", n, (INT)er);
 }
@@ -1918,9 +1918,9 @@ EXPORT UB *dt_prog_data( CONST DTPROG *p, CONST TS_UUID *target, CONST UB *link_
 	if ( p == NULL ) {
 		return NULL;
 	}
-	d = om_app_data(target, link_applist, p->id, p_len);
+	d = knl_obj_app_data(target, link_applist, p->id, p_len);
 	for ( i = 0; d == NULL && i < p->nalias; i++ ) {
-		d = om_app_data(target, link_applist, p->alias[i], p_len);
+		d = knl_obj_app_data(target, link_applist, p->alias[i], p_len);
 	}
 	if ( d == NULL ) {
 		*p_len = 0;
@@ -2410,7 +2410,7 @@ LOCAL ER help_contents( void )
 	TS_UUID	u;
 	INT	wid;
 
-	if ( ts_str_to_uuid(SYSDEF_HELP, &u) < E_OK || om_store_refs(&u) < 0 ) {
+	if ( ts_str_to_uuid(SYSDEF_HELP, &u) < E_OK || knl_obj_refs(&u) < 0 ) {
 		(void)wm_msg_put("操作説明の実身が見つかりません");
 		return E_NOEXS;
 	}

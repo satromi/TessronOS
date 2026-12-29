@@ -9,7 +9,7 @@
 
 /*
  *	ktest_wifikey.c
- *	The Wi-Fi's saved networks and their keys (device/net/wifi/wifi.c,
+ *	The Wi-Fi's saved networks and their keys (peripheral_kernel/network/wifi/wifi.c,
  *	design 9.6.6), as a program asks for them through wlan0 (SAVE,
  *	FORGET) and as a join uses them. Built with the Wi-Fi (WIFI=1); a
  *	machine with no card has no manager, and the requests are made here
@@ -59,19 +59,14 @@
 #include <ts/sysdef.h>
 #include "obj/obj.h"
 #include "tstdlib.h"
+#include "../../peripheral_kernel/network/wifi/wifi_ext.h"
+#include "../../peripheral_kernel/network/wifi/wpa/wpa_glue.h"
 
-IMPORT ER   knl_wifi_request( CONST T_OBCRD *crd, CONST char *line );
-IMPORT BOOL knl_wifi_present( void );
 IMPORT ER   knl_wifi_key_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len, UB *pmk );
-IMPORT INT  knl_wifi_state_text( CONST T_OBCRD *crd, UB **p_text );
 IMPORT BOOL knl_wifi_auto_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len );
 IMPORT BOOL knl_wifi_keeps_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len );
-IMPORT int knl_wpa_psk( const char *pass, int pass_len, const unsigned char *ssid,
-			int ssid_len, unsigned char *pmk );
 IMPORT INT  knl_wifi_secret_for( CONST T_OBCRD *crd, CONST UB *ssid, INT len, UB *pmk, BOOL *have_pmk,
 				 UB *pt, INT *pt_len, char *pw, INT *pw_len );
-IMPORT int knl_wpa_sae_pt( const unsigned char *ssid, int ssid_len, const char *pass, int pass_len,
-			   unsigned char *pt, int *pt_len );
 
 #define SAVED_WPA2	1		/* WPAG_SAVED_* (wpa_glue.h) */
 #define SAVED_WPA3	2

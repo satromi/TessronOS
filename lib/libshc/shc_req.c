@@ -26,6 +26,7 @@
 
 #include <ts/tvport.h>
 #include <ts/ob.h>
+#include <ts/bytes.h>
 #include <ts/proc.h>
 #include <ts/shc.h>
 
@@ -44,17 +45,6 @@ struct t_shcrq {
 	UB		*buf;		/* a request and what follows it */
 	SZ		bcap;
 };
-
-LOCAL BOOL zero_uuid( CONST TS_UUID *u )
-{
-	CONST UB	*b = (CONST UB *)u;
-	INT		i;
-
-	for ( i = 0; i < (INT)sizeof(*u); i++ ) {
-		if ( b[i] != 0 ) return FALSE;
-	}
-	return TRUE;
-}
 
 /*
  * The last seq of this process's answers in rd's ring, for a queue
@@ -100,7 +90,7 @@ LOCAL ER req_open( T_SHCRD *rd, ID qkey, T_SHCRQ **p_q )
 		if ( er >= E_OK && h == NULL ) er = E_NOEXS;
 	}
 	if ( er >= E_OK && ( h->what & SHC_W_END ) != 0 ) er = E_NOEXS;
-	if ( er >= E_OK && qkey <= 0 && zero_uuid(&h->reqq) ) er = E_NOSPT;
+	if ( er >= E_OK && qkey <= 0 && ts_uuid_is_zero(&h->reqq) ) er = E_NOSPT;
 	q = ( er >= E_OK ) ? (T_SHCRQ *)Kcalloc(1, sizeof(T_SHCRQ)) : NULL;
 	if ( er >= E_OK && q == NULL ) er = E_NOMEM;
 	if ( er < E_OK ) {

@@ -213,27 +213,6 @@ EXPORT void knl_board_set( UW kind, UW rev )
 	}
 }
 
-EXPORT BOOL knl_bootarg( CONST UB *args, CONST char *key, UB *val, INT max )
-{
-	CONST UB	*p = args;
-	INT		i, n;
-
-	while ( *p != '\0' ) {
-		while ( *p == ' ' || *p == '\t' || *p == '\n' ) p++;
-		for ( i = 0; key[i] != '\0' && p[i] == (UB)key[i]; i++ ) ;
-		if ( key[i] == '\0' && p[i] == '=' ) {
-			p += i + 1;
-			for ( n = 0; p[n] != '\0' && p[n] != ' ' && p[n] != '\t' && p[n] != '\n'; n++ ) {
-				if ( n < max - 1 ) val[n] = p[n];
-			}
-			if ( max > 0 ) val[( n < max - 1 ) ? n : max - 1] = '\0';
-			return TRUE;
-		}
-		while ( *p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' ) p++;
-	}
-	return FALSE;
-}
-
 /*
  * tessronos.console=rp1 on the command line (cmdline.txt, which the
  * firmware puts into /chosen/bootargs) asks for the console on UART0 of

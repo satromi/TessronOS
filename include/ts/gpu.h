@@ -208,7 +208,7 @@ IMPORT ER	knl_gpu_bo_ref( T_GPUBO *bo, T_GPUBOINFO *info );
 IMPORT UD	knl_gpu_bo_page( T_GPUBO *bo, UD i );
 
 /*
- * Map the BO into a process space (sysman/space.h T_SPACE) at its
+ * Map the BO into a process space (tkernel/space.h T_SPACE) at its
  * address in the shared window, uncached, readable and writable, never
  * executable. The address is chosen on the first map and kept.
  */

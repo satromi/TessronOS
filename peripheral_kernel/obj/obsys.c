@@ -88,47 +88,42 @@
 #include <ts/soinfo.h>
 #include <ts/snd.h>
 #include <ts/wm.h>
-#include <ts/xf.h>
 #include <ts/conf.h>
 #include <ts/board.h>
 #include <ts/cpuclk.h>
 #include <ts/lockup.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "obj.h"
+#include "sysdepend/cpu/cpu_ext.h"
+#include "../../device/snd/snd_ext.h"
+#include "../../lib/libtm/tm_log.h"
 
-IMPORT INT	knl_num_prc;
-IMPORT INT	knl_netadp_label( UB *t, INT max ) __attribute__((weak));	/* device/net/netadp.c */
+IMPORT INT	knl_netadp_label( UB *t, INT max ) __attribute__((weak));	/* dev/netadp.c; weak: not in every build */
+
+/* The look and the sounds, which the window layer keeps: NULL until given */
+LOCAL CONST T_SYSLOOK	*sys_look = NULL;
+
+EXPORT void knl_obsys_look_regist( CONST T_SYSLOOK *t )
+{
+	__atomic_store_n(&sys_look, t, __ATOMIC_RELEASE);
+}
+
+EXPORT CONST T_SYSLOOK *knl_obsys_look( void )
+{
+	return __atomic_load_n(&sys_look, __ATOMIC_ACQUIRE);
+}
 
 LOCAL FP	sys_power = NULL;	/* what the desktop gives to be called: (INT how) */
 LOCAL TS_UUID	sys_wall;		/* the wallpaper's object, as last laid */
 LOCAL BOOL	sys_walled = FALSE;
 LOCAL INT	sys_wall_mode = WM_WALL_FIT;
 
-/* A line "key value" added to t */
-LOCAL INT put( UB *t, INT n, INT max, CONST char *key, CONST char *val )
-{
-	n = knl_oj_put(t, n, max, key);
-	n = knl_oj_put(t, n, max, "\t");
-	n = knl_oj_put(t, n, max, val);
-	return knl_oj_put(t, n, max, "\n");
-}
-
-IMPORT void knl_snd_arm( void );		/* device/snd: told of what plays sound as it changes */
-
-LOCAL INT put_num( UB *t, INT n, INT max, CONST char *key, D v )
-{
-	n = knl_oj_put(t, n, max, key);
-	n = knl_oj_put(t, n, max, "\t");
-	n = knl_oj_put_num(t, n, max, v);
-	return knl_oj_put(t, n, max, "\n");
-}
-
 LOCAL INT put_ip( UB *t, INT n, INT max, CONST char *key, UW a )
 {
 	char	s[16];
 
 	cf_ipstr(a, s);
-	return put(t, n, max, key, s);
+	return knl_oj_put_line(t, n, max, key, s);
 }
 
 LOCAL INT hex( UB *t, INT n, INT max, UW v, INT digits )
@@ -145,9 +140,12 @@ LOCAL INT hex( UB *t, INT n, INT max, UW v, INT digits )
 	return knl_oj_put(t, n, max, s);
 }
 
-/* The system's version, R and a number, a point and three digits (make TS_VERSION=) */
+/*
+ * The system's version, R and a number, a point and three digits: the
+ * makefile gives it (make TS_VERSION=), and no other place knows it
+ */
 #ifndef TS_VERSION
-#define TS_VERSION	"R1.110"
+#error "TS_VERSION is not defined: build_make/makefile gives it to this file"
 #endif
 
 /* ---------------------------------------------------------------- the records */
@@ -261,16 +259,16 @@ LOCAL INT info_text( UB *t, INT max )
 	UD	ns = 0;
 	INT	n = 0;
 
-	n = put(t, n, max, "NAME", "TessronOS");
-	n = put(t, n, max, "VERSION", TS_VERSION);
+	n = knl_oj_put_line(t, n, max, "NAME", "TessronOS");
+	n = knl_oj_put_line(t, n, max, "VERSION", TS_VERSION);
 	n = knl_oj_put(t, n, max, "KERNEL\tmicroT-Kernel ");
 	n = knl_oj_put_num(t, n, max, VER_MAJOR);
 	n = knl_oj_put(t, n, max, ".");
 	n = knl_oj_put_num(t, n, max, VER_MINOR);
 	n = knl_oj_put(t, n, max, "\n");
-	n = put(t, n, max, "BUILD", __DATE__ " " __TIME__);
+	n = knl_oj_put_line(t, n, max, "BUILD", __DATE__ " " __TIME__);
 	/* the board as the device tree and the firmware's revision name it (board.c) */
-	n = put(t, n, max, "BOARD", ( knl_board.name != NULL ) ? knl_board.name : "unknown");
+	n = knl_oj_put_line(t, n, max, "BOARD", ( knl_board.name != NULL ) ? knl_board.name : "unknown");
 	if ( knl_board.rev != 0 ) {
 		n = knl_oj_put(t, n, max, "BOARD_REV\t");
 		n = hex(t, n, max, knl_board.rev, 6);
@@ -278,47 +276,40 @@ LOCAL INT info_text( UB *t, INT max )
 	}
 #ifdef X64
 	{
-		IMPORT void knl_cpu_brand( char *b, INT max );	/* smp.c */
-		IMPORT INT  knl_cpu_cores( INT *p_pkgs );
 		char	brand[64];
 		INT	pkgs = 0, cores = knl_cpu_cores(&pkgs);
 
 		knl_cpu_brand(brand, sizeof(brand));
-		n = put(t, n, max, "CPU", ( brand[0] != '\0' ) ? brand : "x86-64");
-		n = put_num(t, n, max, "CPUS", knl_num_prc);
-		n = put_num(t, n, max, "CPU_CORES", cores);		/* the threads of a core count once */
-		n = put_num(t, n, max, "CPU_PACKAGES", pkgs);
+		n = knl_oj_put_line(t, n, max, "CPU", ( brand[0] != '\0' ) ? brand : "x86-64");
+		n = knl_oj_put_line_num(t, n, max, "CPUS", knl_num_prc);
+		n = knl_oj_put_line_num(t, n, max, "CPU_CORES", cores);		/* the threads of a core count once */
+		n = knl_oj_put_line_num(t, n, max, "CPU_PACKAGES", pkgs);
 	}
 #elif defined(_RPI4_)
-	n = put(t, n, max, "CPU", "Arm Cortex-A72 (AArch64)");	/* BCM2711 */
-	n = put_num(t, n, max, "CPUS", knl_num_prc);
+	n = knl_oj_put_line(t, n, max, "CPU", "Arm Cortex-A72 (AArch64)");	/* BCM2711 */
+	n = knl_oj_put_line_num(t, n, max, "CPUS", knl_num_prc);
 #else
-	n = put(t, n, max, "CPU", "Arm Cortex-A76 (AArch64)");
-	n = put_num(t, n, max, "CPUS", knl_num_prc);
+	n = knl_oj_put_line(t, n, max, "CPU", "Arm Cortex-A76 (AArch64)");
+	n = knl_oj_put_line_num(t, n, max, "CPUS", knl_num_prc);
 #endif
 	n = prc_roles(t, n, max);
-	n = put_num(t, n, max, "MEMORY_MB", (D)( knl_pf_total_count(-1) >> 8 ));
-	n = put_num(t, n, max, "FREE_MB", (D)( knl_pf_free_count(-1) >> 8 ));
+	n = knl_oj_put_line_num(t, n, max, "MEMORY_MB", (D)( knl_pf_total_count(-1) >> 8 ));
+	n = knl_oj_put_line_num(t, n, max, "FREE_MB", (D)( knl_pf_free_count(-1) >> 8 ));
 	(void)ts_get_mono(&ns);
-	n = put_num(t, n, max, "UPTIME_S", (D)( ns / 1000000000ULL ));
+	n = knl_oj_put_line_num(t, n, max, "UPTIME_S", (D)( ns / 1000000000ULL ));
 	return n;
 }
 
 /* The state of the hardware, as the firmware tells it (the property tags) */
 #ifdef RPI_VCFW
-IMPORT ER knl_fw_value( UW tag, UW id, UW *p_val );	/* kernel/sysdepend/rpi/mbox.c */
+#include "sysdepend/rpi/rpi_fw.h"
 #ifdef RPI5
-IMPORT ER knl_fan_state( INT *p_level, INT *p_speed, BOOL *p_pwm );	/* kernel/sysdepend/rpi5/fan.c */
+#include "sysdepend/rpi5/fan.h"
 #endif
 #define TAG_GET_TEMPERATURE	0x00030006U
 #define TAG_GET_CLOCK_RATE	0x00030002U
 #define CLOCK_ARM		3
 #define CLOCK_V3D		5
-#endif
-#ifdef CPU_CORE_X86_64
-IMPORT ER knl_cpu_x64_clock( UW *p_mean, UW *p_most );	/* kernel/sysdepend/cpu/core/x86_64/cpuclk.c */
-IMPORT ER knl_cpu_x64_rated( UW *p_base, UW *p_most );
-IMPORT ER knl_cpu_x64_temp( INT *p_deg );
 #endif
 
 /*
@@ -348,19 +339,19 @@ LOCAL INT hw_text( UB *t, INT max )
 		n = knl_oj_put(t, n, max, ".");
 		n = knl_oj_put_num(t, n, max, ( v % 1000 ) / 100);
 		n = knl_oj_put(t, n, max, "\n");
-		n = put_num(t, n, max, "TEMPERATURE_MC", v);
+		n = knl_oj_put_line_num(t, n, max, "TEMPERATURE_MC", v);
 	} else {
-		n = put(t, n, max, "TEMPERATURE", "unknown");
+		n = knl_oj_put_line(t, n, max, "TEMPERATURE", "unknown");
 	}
 	if ( clk.hz != 0 ) {
-		n = put_num(t, n, max, "ARM_HZ", clk.hz);
+		n = knl_oj_put_line_num(t, n, max, "ARM_HZ", clk.hz);
 	} else {
-		n = put(t, n, max, "ARM_HZ", "unknown");
+		n = knl_oj_put_line(t, n, max, "ARM_HZ", "unknown");
 	}
 	if ( knl_fw_value(TAG_GET_CLOCK_RATE, CLOCK_V3D, &v) >= E_OK ) {
-		n = put_num(t, n, max, "V3D_HZ", v);
+		n = knl_oj_put_line_num(t, n, max, "V3D_HZ", v);
 	} else {
-		n = put(t, n, max, "V3D_HZ", "unknown");
+		n = knl_oj_put_line(t, n, max, "V3D_HZ", "unknown");
 	}
 #ifdef RPI5
 	{
@@ -368,10 +359,10 @@ LOCAL INT hw_text( UB *t, INT max )
 		BOOL	pwm = FALSE;
 
 		if ( knl_fan_state(&level, &speed, &pwm) >= E_OK ) {
-			n = put_num(t, n, max, "FAN_LEVEL", level);
-			n = put(t, n, max, "FAN_DRIVE", pwm ? "pwm" : "onoff");
+			n = knl_oj_put_line_num(t, n, max, "FAN_LEVEL", level);
+			n = knl_oj_put_line(t, n, max, "FAN_DRIVE", pwm ? "pwm" : "onoff");
 			if ( speed >= 0 ) {
-				n = put_num(t, n, max, "FAN_SPEED", speed);
+				n = knl_oj_put_line_num(t, n, max, "FAN_SPEED", speed);
 			}
 		}
 	}
@@ -387,44 +378,44 @@ LOCAL INT hw_text( UB *t, INT max )
 		INT	deg = 0;
 
 		if ( knl_cpu_x64_temp(&deg) >= E_OK ) {
-			n = put_num(t, n, max, "TEMPERATURE", deg);
-			n = put_num(t, n, max, "TEMPERATURE_MC", (D)deg * 1000);
+			n = knl_oj_put_line_num(t, n, max, "TEMPERATURE", deg);
+			n = knl_oj_put_line_num(t, n, max, "TEMPERATURE_MC", (D)deg * 1000);
 		} else {
-			n = put(t, n, max, "TEMPERATURE", "unknown");
+			n = knl_oj_put_line(t, n, max, "TEMPERATURE", "unknown");
 		}
-		n = put(t, n, max, "ARM_HZ", "unknown");
+		n = knl_oj_put_line(t, n, max, "ARM_HZ", "unknown");
 		if ( knl_cpu_x64_clock(&mean, &most) >= E_OK ) {
-			n = put_num(t, n, max, "CLOCK_MHZ", mean);
-			n = put_num(t, n, max, "CLOCK_MOST_MHZ", most);
+			n = knl_oj_put_line_num(t, n, max, "CLOCK_MHZ", mean);
+			n = knl_oj_put_line_num(t, n, max, "CLOCK_MOST_MHZ", most);
 		}
 		if ( knl_cpu_x64_rated(&base, &top) >= E_OK ) {
-			n = put_num(t, n, max, "BASE_MHZ", base);
-			n = put_num(t, n, max, "TURBO_MHZ", top);
+			n = knl_oj_put_line_num(t, n, max, "BASE_MHZ", base);
+			n = knl_oj_put_line_num(t, n, max, "TURBO_MHZ", top);
 		}
 	}
 #else
 	/* QEMU has no sensor and no firmware to ask */
-	n = put(t, n, max, "TEMPERATURE", "unknown");
-	n = put(t, n, max, "ARM_HZ", "unknown");
-	n = put(t, n, max, "V3D_HZ", "unknown");
+	n = knl_oj_put_line(t, n, max, "TEMPERATURE", "unknown");
+	n = knl_oj_put_line(t, n, max, "ARM_HZ", "unknown");
+	n = knl_oj_put_line(t, n, max, "V3D_HZ", "unknown");
 #endif
 	/* the processors' clock as the settings limit it (cpuclk.c), and the supply */
-	n = put_num(t, n, max, "ARM_LIMIT_MHZ", clk.limit_mhz);
+	n = knl_oj_put_line_num(t, n, max, "ARM_LIMIT_MHZ", clk.limit_mhz);
 	if ( clk.max_hz != 0 ) {
-		n = put_num(t, n, max, "ARM_MIN_HZ", clk.min_hz);
-		n = put_num(t, n, max, "ARM_MAX_HZ", clk.max_hz);
+		n = knl_oj_put_line_num(t, n, max, "ARM_MIN_HZ", clk.min_hz);
+		n = knl_oj_put_line_num(t, n, max, "ARM_MAX_HZ", clk.max_hz);
 	}
-	n = put_num(t, n, max, "ARM_HEAT_HZ", clk.heat_hz);
+	n = knl_oj_put_line_num(t, n, max, "ARM_HEAT_HZ", clk.heat_hz);
 	if ( clk.throttled != 0xFFFFFFFFU ) {
 		n = knl_oj_put(t, n, max, "THROTTLED\t0x");
 		n = hex(t, n, max, clk.throttled, 8);
 		n = knl_oj_put(t, n, max, "\n");
 	}
-	n = put(t, n, max, "UNDERVOLT", undervolt(clk.throttled));
+	n = knl_oj_put_line(t, n, max, "UNDERVOLT", undervolt(clk.throttled));
 	/* the watchdog: seconds from a stopped machine found to its reset, 0 off (lockup.c) */
 	wd = knl_wdog_get(&hw);
-	n = put_num(t, n, max, "WATCHDOG_S", wd);
-	n = put(t, n, max, "WATCHDOG_HW", hw ? "yes" : "no");
+	n = knl_oj_put_line_num(t, n, max, "WATCHDOG_S", wd);
+	n = knl_oj_put_line(t, n, max, "WATCHDOG_HW", hw ? "yes" : "no");
 	return n;
 }
 
@@ -435,13 +426,15 @@ EXPORT INT knl_obhw_text( UB *t, INT max )
 
 LOCAL INT scheme_text( UB *t, INT max )
 {
+	CONST T_SYSLOOK	*lk = knl_obsys_look();
 	INT	n = 0, i;
 
-	n = put_num(t, n, max, "SCHEME", wm_scheme());
+	if ( lk == NULL ) return 0;
+	n = knl_oj_put_line_num(t, n, max, "SCHEME", lk->scheme());
 	for ( i = 0; i < WM_SCHEME_MAX; i++ ) {
-		CONST char *nm = wm_scheme_name((UINT)i);
+		CONST char *nm = lk->scheme_name((UINT)i);
 
-		if ( nm != NULL ) n = put(t, n, max, "NAME", nm);
+		if ( nm != NULL ) n = knl_oj_put_line(t, n, max, "NAME", nm);
 	}
 	return n;
 }
@@ -452,9 +445,9 @@ LOCAL INT wall_text( UB *t, INT max )
 	INT	n = 0;
 
 	if ( sys_walled && ts_uuid_to_str(&sys_wall, us, sizeof(us)) >= E_OK ) {
-		n = put(t, n, max, "WALLPAPER", us);
+		n = knl_oj_put_line(t, n, max, "WALLPAPER", us);
 	}
-	return put_num(t, n, max, "MODE", sys_wall_mode);
+	return knl_oj_put_line_num(t, n, max, "MODE", sys_wall_mode);
 }
 
 /* A lifetime in seconds, or "infinite" */
@@ -522,7 +515,7 @@ LOCAL INT net4_more( UB *t, INT n, INT max, INT index, UW first )
 
 	if ( knl_so_links != NULL && ( k = knl_so_links(&l) ) >= 0 ) {
 		for ( i = 0; i < k; i++ ) {
-			if ( l[i].index == index ) n = put(t, n, max, "IFUP", ( l[i].flags & SO_LIF_UP ) ? "up" : "down");
+			if ( l[i].index == index ) n = knl_oj_put_line(t, n, max, "IFUP", ( l[i].flags & SO_LIF_UP ) ? "up" : "down");
 		}
 		if ( l != NULL ) Kfree(l);
 	}
@@ -557,10 +550,10 @@ LOCAL INT net6_text( UB *t, INT n, INT max )
 	INT	k, i, at, cap;
 
 	switch ( mode & SO_IP6_MODE ) {
-	case SO_IP6_OFF:	n = put(t, n, max, "IPV6", "off");	break;
-	case SO_IP6_LINK:	n = put(t, n, max, "IPV6", "none");	break;
-	case SO_IP6_FIXED:	n = put(t, n, max, "IPV6", "fixed");	break;
-	default:		n = put(t, n, max, "IPV6", ( mode & SO_IP6_TEMP ) ? "auto temp" : "auto"); break;
+	case SO_IP6_OFF:	n = knl_oj_put_line(t, n, max, "IPV6", "off");	break;
+	case SO_IP6_LINK:	n = knl_oj_put_line(t, n, max, "IPV6", "none");	break;
+	case SO_IP6_FIXED:	n = knl_oj_put_line(t, n, max, "IPV6", "fixed");	break;
+	default:		n = knl_oj_put_line(t, n, max, "IPV6", ( mode & SO_IP6_TEMP ) ? "auto temp" : "auto"); break;
 	}
 	/* every address the interface has: a list that came back full is asked for again in twice the room */
 	for ( cap = 8; ; cap *= 2 ) {
@@ -589,16 +582,16 @@ LOCAL INT net6_text( UB *t, INT n, INT max )
 		if ( l[i].flags & SO_IF6_TENTATIVE ) at += (INT)knl_strlen(knl_strcpy(s + at, " tentative"));
 		if ( l[i].flags & SO_IF6_DUPLICATED ) at += (INT)knl_strlen(knl_strcpy(s + at, " duplicated"));
 		if ( l[i].flags & SO_IF6_DEPRECATED ) at += (INT)knl_strlen(knl_strcpy(s + at, " deprecated"));
-		n = put(t, n, max, "ADDRESS6", s);
+		n = knl_oj_put_line(t, n, max, "ADDRESS6", s);
 	}
 	if ( k >= 0 && !cf_ip6zero(gw) ) {
 		cf_ip6str(gw, s);
-		n = put(t, n, max, "GATEWAY6", s);
+		n = knl_oj_put_line(t, n, max, "GATEWAY6", s);
 	}
 	/* every name server there is: the list ends where so_getdns6 answers E_NOEXS */
 	for ( i = 0; so_getdns6(i, gw) == E_OK; i++ ) {
 		cf_ip6str(gw, s);
-		n = put(t, n, max, "DNS6", s);
+		n = knl_oj_put_line(t, n, max, "DNS6", s);
 	}
 	if ( l != NULL ) Kfree(l);
 	return n;
@@ -618,14 +611,14 @@ LOCAL INT net_text( UB *t, INT max )
 		/* the card the stack uses, when the machine has several to choose from */
 		if ( k > 0 ) {
 			nm[k] = '\0';
-			n = put(t, n, max, "ADAPTER", (CONST char *)nm);
+			n = knl_oj_put_line(t, n, max, "ADAPTER", (CONST char *)nm);
 		} else {
 #if defined(RPI5)
-			n = put(t, n, max, "ADAPTER", "RP1 Gigabit Ethernet (GEM)");
+			n = knl_oj_put_line(t, n, max, "ADAPTER", "RP1 Gigabit Ethernet (GEM)");
 #elif defined(RPI4)
-			n = put(t, n, max, "ADAPTER", "BCM2711 Gigabit Ethernet (GENET)");
+			n = knl_oj_put_line(t, n, max, "ADAPTER", "BCM2711 Gigabit Ethernet (GENET)");
 #else
-			n = put(t, n, max, "ADAPTER", "virtio-net");
+			n = knl_oj_put_line(t, n, max, "ADAPTER", "virtio-net");
 #endif
 		}
 	}
@@ -633,8 +626,8 @@ LOCAL INT net_text( UB *t, INT max )
 		char	h[32];
 
 		/* the stack's host name, and the number of the card's interface (a link-local address's scope) */
-		if ( so_gethostname(h, sizeof(h)) >= E_OK ) n = put(t, n, max, "HOSTNAME", h);
-		n = put_num(t, n, max, "IFINDEX", (D)so_ifnametoindex("neta0"));
+		if ( so_gethostname(h, sizeof(h)) >= E_OK ) n = knl_oj_put_line(t, n, max, "HOSTNAME", h);
+		n = knl_oj_put_line_num(t, n, max, "IFINDEX", (D)so_ifnametoindex("neta0"));
 	}
 	if ( net_get_mac(mac) >= E_OK ) {
 		n = knl_oj_put(t, n, max, "MAC\t");
@@ -645,9 +638,9 @@ LOCAL INT net_text( UB *t, INT max )
 		n = knl_oj_put(t, n, max, "\n");
 	}
 	if ( net_stat(&st) >= E_OK ) {
-		n = put(t, n, max, "LINK", st.up ? "up" : "down");
-		n = put_num(t, n, max, "SENT", (D)st.sent);
-		n = put_num(t, n, max, "RECEIVED", (D)st.recv);
+		n = knl_oj_put_line(t, n, max, "LINK", st.up ? "up" : "down");
+		n = knl_oj_put_line_num(t, n, max, "SENT", (D)st.sent);
+		n = knl_oj_put_line_num(t, n, max, "RECEIVED", (D)st.recv);
 	}
 	if ( so_getifaddr((UW *)&a, (UW *)&m, (UW *)&g) >= E_OK ) {
 		INT	ix = so_ifnametoindex("neta0");
@@ -661,15 +654,15 @@ LOCAL INT net_text( UB *t, INT max )
 		n = put_ip(t, n, max, "GATEWAY", g);
 		n = net4_more(t, n, max, ix, a);
 		if ( so_getdns((UW *)&d) >= E_OK ) n = put_ip(t, n, max, "DNS", d);
-		n = put(t, n, max, "DHCP", so_dhcp_on() ? "on" : "off");
+		n = knl_oj_put_line(t, n, max, "DHCP", so_dhcp_on() ? "on" : "off");
 	}
 	n = net6_text(t, n, max);
 	/* the sockets of programs other than the one reading this */
-	n = put_num(t, n, max, "BUSY", so_busy(ts_get_pid()));
+	n = knl_oj_put_line_num(t, n, max, "BUSY", so_busy(ts_get_pid()));
 	{
 		D	ms = 0;
 
-		if ( so_sntp_state(&ms) >= E_OK ) n = put_num(t, n, max, "NTP_SET_S", ms / 1000);
+		if ( so_sntp_state(&ms) >= E_OK ) n = knl_oj_put_line_num(t, n, max, "NTP_SET_S", ms / 1000);
 	}
 	return n;
 }
@@ -682,12 +675,12 @@ LOCAL INT sound_text( UB *t, INT max )
 	SZ	asz = 0;
 
 	if ( dd < E_OK ) {
-		return put(t, n, max, "DEVICE", "none");
+		return knl_oj_put_line(t, n, max, "DEVICE", "none");
 	}
-	n = put(t, n, max, "DEVICE", SND_DEVNM);
+	n = knl_oj_put_line(t, n, max, "DEVICE", SND_DEVNM);
 	if ( tk_srea_dev(dd, DN_SDSTAT, &st, sizeof(st), &asz) >= E_OK ) {
-		n = put_num(t, n, max, "RATE", st.out_rate);
-		n = put_num(t, n, max, "CHANNELS", st.out_channels);
+		n = knl_oj_put_line_num(t, n, max, "RATE", st.out_rate);
+		n = knl_oj_put_line_num(t, n, max, "CHANNELS", st.out_channels);
 	}
 	tk_cls_dev(dd, 0);
 	{
@@ -708,13 +701,13 @@ LOCAL INT sound_text( UB *t, INT max )
 		}
 		if ( s == NULL || need < 0 ) {
 			if ( s != NULL ) Kfree(s);
-			return put(t, n, max, "ERROR", "no memory for the outputs");
+			return knl_oj_put_line(t, n, max, "ERROR", "no memory for the outputs");
 		}
-		n = put(t, n, max, "OUTPUT", ( SND_OUTSELV_NOW(s)[0] != 0 ) ? (CONST char *)SND_OUTSELV_NOW(s) : "none");
-		n = put(t, n, max, "SELECT", (CONST char *)s->id);
+		n = knl_oj_put_line(t, n, max, "OUTPUT", ( SND_OUTSELV_NOW(s)[0] != 0 ) ? (CONST char *)SND_OUTSELV_NOW(s) : "none");
+		n = knl_oj_put_line(t, n, max, "SELECT", (CONST char *)s->id);
 		Kfree(s);
-		n = put(t, n, max, "KEEP", knl_snd_keeping() ? "1" : "0");
-		n = put_num(t, n, max, "HW_NOTE", (D)knl_snd_note());
+		n = knl_oj_put_line(t, n, max, "KEEP", knl_snd_keeping() ? "1" : "0");
+		n = knl_oj_put_line_num(t, n, max, "HW_NOTE", (D)knl_snd_note());
 		/* every output: its id, kind, flags (SND_OF_*) and name, a line of each */
 		room = 0;
 		while ( ( need = knl_snd_outputs_v(l, room) ) > room ) {
@@ -725,13 +718,13 @@ LOCAL INT sound_text( UB *t, INT max )
 		}
 		if ( l == NULL || need < 0 ) {
 			if ( l != NULL ) Kfree(l);
-			return put(t, n, max, "ERROR", "no memory for the outputs");
+			return knl_oj_put_line(t, n, max, "ERROR", "no memory for the outputs");
 		}
 		for ( k = 0, e = SND_OUTS_FIRST(l); k < l->n; k++, e = SND_OUTV_NEXT(e) ) {
-			n = put(t, n, max, "OUT", (CONST char *)e->id);
-			n = put(t, n, max, "OUT_KIND", kind[( e->kind <= SND_BE_BT ) ? e->kind : 0]);
-			n = put_num(t, n, max, "OUT_FLAGS", (D)e->flags);
-			n = put(t, n, max, "OUT_NAME", (CONST char *)SND_OUTV_NAME(e));
+			n = knl_oj_put_line(t, n, max, "OUT", (CONST char *)e->id);
+			n = knl_oj_put_line(t, n, max, "OUT_KIND", kind[( e->kind <= SND_BE_BT ) ? e->kind : 0]);
+			n = knl_oj_put_line_num(t, n, max, "OUT_FLAGS", (D)e->flags);
+			n = knl_oj_put_line(t, n, max, "OUT_NAME", (CONST char *)SND_OUTV_NAME(e));
 		}
 		Kfree(l);
 	}
@@ -740,8 +733,7 @@ LOCAL INT sound_text( UB *t, INT max )
 
 /* ---------------------------------------------------------------- for the device manager */
 
-IMPORT UD tm_log_at( void );			/* lib/libtm: bytes ever written to the console */
-
+/* The machine's sleep (kernel/sysdepend/x64/pm.c); weak: other machines have none */
 IMPORT BOOL	knl_pm_can_sleep( void ) __attribute__((weak));
 IMPORT ER	knl_pm_sleep( CONST char *why ) __attribute__((weak));
 IMPORT void	knl_pm_policy( INT button_sleep, INT lid_sleep ) __attribute__((weak));
@@ -755,13 +747,13 @@ EXPORT INT knl_obsys_text( INT recno, UB *t, INT max )
 	{
 		INT	n, b = 0, l = 0;
 
-		n = put(t, 0, max, "CAN", ( knl_pm_can_sleep != NULL && knl_pm_can_sleep() )
+		n = knl_oj_put_line(t, 0, max, "CAN", ( knl_pm_can_sleep != NULL && knl_pm_can_sleep() )
 			? ( sys_power != NULL ? "OFF RESTART SLEEP" : "SLEEP" )
 			: ( sys_power != NULL ? "OFF RESTART" : "" ));
 		if ( knl_pm_policy_get != NULL && knl_pm_can_sleep() ) {
 			(void)knl_pm_policy_get(&b, &l);
-			n = put(t, n, max, "BUTTON_SLEEP", b ? "1" : "0");
-			n = put(t, n, max, "LID_SLEEP", l ? "1" : "0");
+			n = knl_oj_put_line(t, n, max, "BUTTON_SLEEP", b ? "1" : "0");
+			n = knl_oj_put_line(t, n, max, "LID_SLEEP", l ? "1" : "0");
 		}
 		return n;
 	}
@@ -772,7 +764,7 @@ EXPORT INT knl_obsys_text( INT recno, UB *t, INT max )
 	case OB_SYS_NET:	return net_text(t, max);
 	case OB_SYS_SOUND:	return sound_text(t, max);
 	case OB_SYS_HW:		return hw_text(t, max);
-	case OB_SYS_LOG:	return put_num(t, 0, max, "END", (D)tm_log_at());
+	case OB_SYS_LOG:	return knl_oj_put_line_num(t, 0, max, "END", (D)tm_log_at());
 	case OB_SYS_NOTE:	return knl_sysnote_text(t, max);
 	default:		return E_NOEXS;
 	}
@@ -793,6 +785,7 @@ LOCAL void first_word( CONST UB *buf, SZ size, INT nth, char *out, INT max )
 
 EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 {
+	CONST T_SYSLOOK	*lk = knl_obsys_look();
 	char	w[64];
 	ER	er;
 
@@ -834,7 +827,7 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 		/* the writer's own (design 8.7.8): kept in their look, which they must be let write */
 		er = knl_look_may();
 		if ( er < E_OK ) return er;
-		er = wm_set_scheme((UINT)cf_num(w, -1));
+		er = ( lk != NULL ) ? lk->set_scheme((UINT)cf_num(w, -1)) : E_NOSPT;
 		if ( er >= E_OK ) {
 			knl_look_keep_scheme((UINT)cf_num(w, -1));
 			knl_obsys_changed(OB_SYS_SCHEME);
@@ -851,7 +844,7 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 		if ( er < E_OK ) return er;
 		first_word(buf, size, 1, m, sizeof(m));
 		mode = cf_num(m, sys_wall_mode);
-		er = wm_load_wall_obj(&u, xf_data_rec(&u), (UINT)mode);
+		er = ( lk != NULL ) ? lk->lay_wall(&u, mode) : E_NOSPT;
 		if ( er >= E_OK ) {
 			sys_wall = u;
 			sys_walled = TRUE;
@@ -879,7 +872,8 @@ EXPORT ER knl_obsys_write( INT recno, CONST UB *buf, SZ size )
 			if ( k >= sizeof(what) / sizeof(what[0]) ) {
 				return E_PAR;
 			}
-			return wm_beep_try(k | ( ( knl_strcmp(t, "tone") == 0 ) ? WM_BEEP_TONE : 0 ));
+			if ( lk == NULL ) return E_NOSPT;
+			return lk->beep(k | ( ( knl_strcmp(t, "tone") == 0 ) ? WM_BEEP_TONE : 0 ));
 		}
 #ifdef USE_UITEST
 		/* "TESTIN 1" or "TESTIN 0": for the tests of the screen, an input that makes a tone */

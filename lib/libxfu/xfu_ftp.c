@@ -78,10 +78,18 @@ LOCAL INT t_read( void *ctx, INT h, void *buf, SZ n )
 	return k;
 }
 
+/*
+ * At most FTP_PART bytes at a call, the rest left to the next one, so
+ * that the caller can tell how far it is and be stopped while a slow
+ * connection takes them.
+ */
+#define FTP_PART	( 256 * 1024 )
+
 LOCAL INT t_write( void *ctx, INT h, CONST void *buf, SZ n )
 {
 	T_XFUFTP	*ft = ft_of(ctx);
 
+	if ( n > FTP_PART ) n = FTP_PART;
 	return ( ft->busy && h == 0 ) ? SEL(ft, sftp_write(SS(ft), buf, n), ftp_write(ft->ftp, buf, n)) : E_ID;
 }
 

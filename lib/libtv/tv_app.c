@@ -56,6 +56,7 @@
 #include <ts/fn.h>
 #include <ts/uiprn.h>
 #include <ts/tvwork.h>
+#include <ts/tvwin.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
@@ -1547,13 +1548,7 @@ ER ta_channel( void )
 
 void ta_work_size( void )
 {
-	T_OBWPOS	wp;
-	SZ		asz = 0;
-
-	if ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
-		g_w = wp.wright - wp.wleft;
-		g_h = wp.wbottom - wp.wtop;
-	}
+	tv_work_size(g_kw, &g_w, &g_h);
 	g_ui.w = g_w;
 	g_ui.h = g_h;
 }
@@ -1639,9 +1634,6 @@ ER ta_win_open( UW events )
 	return E_OK;
 }
 
-/* tv_shcq.c: the queue of requests made for g_shc, its UUID put in the header */
-IMPORT ER ta_shcq_make( void );
-
 /* The content object for g_obj's record, said in the window (design 10.11.3) */
 ER ta_shc_open( UINT kind )
 {
@@ -1716,19 +1708,7 @@ void ta_channel_close( void )
  */
 void ta_fullscreen( void )
 {
-	T_DTREQ		rq;
-	T_DTANS		an;
-	T_OBWPOS	was;
-	SZ		asz = 0;
-	BOOL		read;
-
-	read = ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &was, sizeof(was), &asz) >= E_OK );
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	if ( ask_desktop(&rq, &an, 5000) >= E_OK ) {
-		g_full = (BOOL)( ( an.flags & DT_F_FULL ) != 0 && read );
-		if ( g_full ) g_restore = was;
-	}
+	(void)tv_fullscreen(ask_desktop, g_kw, &g_full, &g_restore);
 	ta_work_size();
 	g_dirty = TRUE;
 }
@@ -1741,15 +1721,7 @@ void ta_fullscreen( void )
  */
 BOOL ta_full_shown( void )
 {
-	T_DTREQ	rq;
-	T_DTANS	an;
-
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	rq.flags = DT_F_ASK;
-	if ( ask_desktop(&rq, &an, 1000) < E_OK ) return g_full;
-	if ( ( an.flags & DT_F_FULL ) == 0 ) g_full = FALSE;
-	return (BOOL)( ( an.flags & DT_F_FULL ) != 0 );
+	return tv_full_shown(ask_desktop, &g_full);
 }
 
 /*
@@ -2073,52 +2045,11 @@ void ta_trash_open( void )
 	note(s);
 }
 
-/*
- * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
- * said it takes, again while a set put in meanwhile makes it more
- */
-static T_TRSTSV *tray_stsv( void )
-{
-	T_TRSTSV	*s;
-	ER		n = tr_get_stsv(NULL, 0), got;
-
-	while ( n > 0 ) {
-		s = malloc((size_t)n);
-		if ( s == NULL ) return NULL;
-		got = tr_get_stsv(s, n);
-		if ( got >= E_OK && got <= n ) return s;
-		free(s);
-		n = got;
-	}
-	return NULL;
-}
-
 /* ---------------------------------------------------------------- the menu */
 
 void ta_tray_menu( ID mid )
 {
-	TS_UUID		td;
-	T_TRSTSV	*s = tray_stsv();
-	UB		*rows;
-	INT		i, at = 0, room = 0;
-
-	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
-		/* the rows one after another, each with its terminator: the list whole (stride 0) */
-		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
-		rows = malloc((size_t)room + 1);
-		if ( rows != NULL ) {
-			for ( i = 1; i <= s->nlevel; i++ ) {
-				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
-					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
-			}
-			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
-			free(rows);
-		}
-		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
-		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
-	}
-	free(s);
+	tv_tray_menu(mid);
 }
 
 /* ---------------------------------------------------------------- かな漢字変換 */
@@ -2326,14 +2257,11 @@ BOOL ta_ime_key( T_DDED *e, UINT code, UINT mods )
  */
 void ta_ime_pick( T_DDED *e, INT row )
 {
-	INT	r = -1, steps;
+	INT	r;
 
 	if ( e == NULL || !ime_list || ime_kid <= 0 || row < 0 ) return;
 	if ( (UINT)row >= OB_CAND_PREV ) {
-		for ( steps = ob_cand_pages((UINT)row, ime_first, ime_total); steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
-			r = kc_hid_key(ime_kid, ( steps > 0 ) ? OB_CAND_PGDN : OB_CAND_PGUP, 0, ime_kmode, &ime_out);
-			if ( r < 0 || r == KC_NOTMINE ) break;
-		}
+		r = tv_cand_turn(ime_kid, (UINT)row, ime_first, ime_total, ime_kmode, &ime_out);
 		if ( r >= 0 && r != KC_NOTMINE ) ime_take(e, r);
 		return;
 	}

@@ -17,6 +17,8 @@
 #ifndef __TS_DISP_PC_H__
 #define __TS_DISP_PC_H__
 
+#include "../disp_hw.h"
+
 /* How a size of another shape than the panel's is laid on it */
 #define DISP_FIT_ASPECT		0	/* as large as it goes keeping its shape, black bands beside */
 #define DISP_FIT_STRETCH	1	/* over the whole panel */
@@ -107,5 +109,31 @@ IMPORT ER   knl_igfx_pipes( INT npipes, UW a_end );
 /* The panel's width (pipe A's mode), the GGTT aperture's physical address */
 IMPORT UINT knl_igfx_panel_w( void );
 IMPORT UD   knl_igfx_gmadr( void );
+
+/*
+ * disp_igfx.c: the panel dark and lit; the watermarks worked out
+ * again; the registers, 0 none; a display output of the VBT; the
+ * panel's pixel clock; a line for the record
+ */
+IMPORT void	knl_igfx_dark( BOOL dark );
+IMPORT void	knl_igfx_wm_again( void );
+IMPORT UBINT	knl_igfx_mmio( void );
+IMPORT INT	knl_igfx_vbt_child( INT i, UB *buf, INT max );
+IMPORT UD	knl_igfx_pixel_khz( void );
+IMPORT INT	knl_igfx_wm_text( char *t );
+
+/* disp_igfx_psr.c: the DC states allowed */
+IMPORT UW	knl_igfx_dc_setting( void );
+
+/* disp_igfx_aux.c: the AUX channel of a port; a transfer; the DPCD of a DisplayPort sink */
+IMPORT INT	knl_igfx_aux_ch( INT port );
+IMPORT INT	knl_igfx_aux_xfer( INT ch, CONST UB *tx, INT ntx, UB *rx, INT max );
+IMPORT INT	knl_igfx_dpcd_read( INT ch, UW addr, UB *buf, INT len );
+IMPORT INT	knl_igfx_dpcd_write( INT ch, UW addr, CONST UB *buf, INT len );
+
+/* disp_ext.c: the external displays, and around a sleep of the machine */
+IMPORT void	knl_disp_ext_start( void );
+IMPORT void	knl_disp_ext_suspend( void );
+IMPORT void	knl_disp_ext_resume( void );
 
 #endif /* __TS_DISP_PC_H__ */

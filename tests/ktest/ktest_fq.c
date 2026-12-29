@@ -68,6 +68,9 @@
 #include <ts/fquit.h>
 #include <ts/kconv.h>
 #include "../../application/desktop/desktop.h"
+#include "sysman/sysman.h"
+#include "tkernel/tk_ext.h"
+#include "../../peripheral_kernel/obj/obj.h"
 
 #define SVCPROG		"/boot/SVCPROG.ELF"
 #define SP_PAUSEWIN	25		/* as tests/uprog/svcprog.c */
@@ -1014,8 +1017,6 @@ LOCAL void test_restart( void )
  * it could not be started again; the desktop that was goes on, watched
  * as before, once its loop is let go.
  */
-IMPORT INT	knl_klock_held( ID tid );
-
 LOCAL void test_restart_held( void )
 {
 	T_FQSTAT	st;
@@ -1086,8 +1087,6 @@ LOCAL void test_restart_button( void )
 	KT_ASSERT_EQ(wm_self_check(), 0);
 }
 
-IMPORT SZ	knl_Iused( INT *p_areas );
-IMPORT INT	knl_ob_hnd_made( SZ *p_each );
 IMPORT INT	knl_ob_hnd_used( void );
 
 /* The desktop stuck with a window of the system's in front, and started again with Shift+Pause twice */
@@ -1173,7 +1172,7 @@ LOCAL void test_restart_mem( void )
 	KT_ASSERT_EQ(wm_self_check(), 0);
 }
 
-/* application/kconv/kconv.c with mozc (MOZC=1): the engine holds the request it took, unanswered */
+/* outer_kernel/kconv/kconv.c with mozc (MOZC=1): the engine holds the request it took, unanswered */
 IMPORT volatile BOOL	kc_test_hold __attribute__((weak));
 
 LOCAL void test_restart_mozc( void )

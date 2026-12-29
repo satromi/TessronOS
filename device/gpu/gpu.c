@@ -70,9 +70,10 @@
 #include <tk/smem.h>
 #include <ts/time.h>
 #include "sysdepend/sysdepend.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include "gpudev.h"
+#include "../devhook.h"
 #include <ts/dlog.h>
 
 #define GPU_TASK_PRI		9
@@ -996,7 +997,7 @@ EXPORT ER knl_gpu_register( CONST T_GPUOPS *ops, void *priv )
 	gpu_priv = priv;
 	gpu_ops = ops;
 	ISpinUnlock(&gpu_lock, &imask);
-	knl_gpu_obj_told();		/* told after it is in: a waiter that looks again finds it */
+	knl_dev_gpu_told();		/* told after it is in: a waiter that looks again finds it */
 	return E_OK;
 }
 
@@ -1012,7 +1013,7 @@ EXPORT ER knl_gpu_unregister( void )
 	gpu_ops = NULL;
 	gpu_priv = NULL;
 	ISpinUnlock(&gpu_lock, &imask);
-	knl_gpu_obj_told();
+	knl_dev_gpu_told();
 	return E_OK;
 }
 

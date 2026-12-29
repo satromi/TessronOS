@@ -65,13 +65,12 @@
 #include <ts/tsfsjrnl.h>
 #include <ts/tsfsck.h>
 #include <ts/ob.h>
+#include <ts/bytes.h>
 #include "tstdlib.h"
+#include "../../kernel/sysdepend/x64/boot_ext.h"
 #include "../desktop/desktop.h"
 #include "si_core.h"
 #include <ts/dlog.h>
-
-IMPORT unsigned char	knl_sysvol_name[];
-IMPORT unsigned char	knl_bootvol_name[];
 
 #define SECT		512
 #define BLK_SECT	TSFSBLK_SECT_PER_BLK
@@ -94,32 +93,6 @@ IMPORT unsigned char	knl_bootvol_name[];
 LOCAL CONST char * CONST stems[] = { "nvme", "sata", "sd", NULL };
 
 /* ---------------------------------------------------------------- small things */
-
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
-LOCAL UD le64( CONST UB *p )
-{
-	return (UD)le32(p) | ( (UD)le32(p + 4) << 32 );
-}
-
-LOCAL void put16( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)( v >> 8 );
-}
-
-LOCAL void put32( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)( v >> 8 ); p[2] = (UB)( v >> 16 ); p[3] = (UB)( v >> 24 );
-}
-
-LOCAL void put64( UB *p, UD v )
-{
-	put32(p, (UW)v);
-	put32(p + 4, (UW)( v >> 32 ));
-}
 
 LOCAL BOOL same_n( CONST UB *a, CONST UB *b, INT n )
 {
@@ -332,16 +305,16 @@ LOCAL void boot_disk( UB *out )
 LOCAL UB *hdr_take( ID dd, CONST UB *h, UD my, UD nsect, UW *p_nent, UW *p_entsz )
 {
 	UB	tmp[92];
-	UW	size = le32(h + 12), nent = le32(h + 80), entsz = le32(h + 84);
-	UD	elba = le64(h + 72), esect;
+	UW	size = ts_get_le32(h + 12), nent = ts_get_le32(h + 80), entsz = ts_get_le32(h + 84);
+	UD	elba = ts_get_le64(h + 72), esect;
 	UB	*ent;
 
-	if ( !same_n(h, (CONST UB *)"EFI PART", 8) || size != 92 || le64(h + 24) != my ) {
+	if ( !same_n(h, (CONST UB *)"EFI PART", 8) || size != 92 || ts_get_le64(h + 24) != my ) {
 		return NULL;
 	}
 	knl_memcpy(tmp, h, 92);
-	put32(tmp + 16, 0);
-	if ( si_crc32(0, tmp, 92) != le32(h + 16) ) {
+	ts_put_le32(tmp + 16, 0);
+	if ( si_crc32(0, tmp, 92) != ts_get_le32(h + 16) ) {
 		return NULL;
 	}
 	if ( entsz < 128 || entsz % 8 != 0 || nent == 0 || (UD)nent * entsz > 128 * 1024
@@ -353,7 +326,7 @@ LOCAL UB *hdr_take( ID dd, CONST UB *h, UD my, UD nsect, UW *p_nent, UW *p_entsz
 	if ( ent == NULL ) {
 		return NULL;
 	}
-	if ( rd(dd, elba, esect, ent) < E_OK || si_crc32(0, ent, (UD)nent * entsz) != le32(h + 88) ) {
+	if ( rd(dd, elba, esect, ent) < E_OK || si_crc32(0, ent, (UD)nent * entsz) != ts_get_le32(h + 88) ) {
 		Kfree(ent);
 		return NULL;
 	}
@@ -407,7 +380,7 @@ EXPORT ER si_disk_read( CONST char *disk, T_SIDISK *pk )
 	for ( i = 0; ent != NULL && i < nent; i++ ) {
 		UB		*e = ent + (UD)i * entsz;
 		T_SIPART	*p;
-		UD		f = le64(e + 32), l = le64(e + 40);
+		UD		f = ts_get_le64(e + 32), l = ts_get_le64(e + 40);
 
 		/* the partitions as part.c numbers them: the entries in use that lie on the disk */
 		if ( zero16(e) || l < f || l >= pk->nsect ) {
@@ -423,7 +396,7 @@ EXPORT ER si_disk_read( CONST char *disk, T_SIDISK *pk )
 		p->last = l;
 		knl_memcpy(p->type, e, 16);
 		knl_memcpy(p->uniq, e + 16, 16);
-		p->attr = le64(e + 48);
+		p->attr = ts_get_le64(e + 48);
 		p->kind = kind_of(e);
 		name_utf8(e, p->name);
 		if ( p->kind == SI_K_BASIC && rd(dd, f, 1, s) >= E_OK && same_n(s + 3, (CONST UB *)"-FVE-FS-", 8) ) {
@@ -968,8 +941,8 @@ EXPORT ER si_gpt_write( ID dd, UD nsect, CONST UB *disk_guid, CONST T_SINEWPART 
 		}
 		knl_memcpy(e, p[i].type, 16);
 		knl_memcpy(e + 16, p[i].uniq, 16);
-		put64(e + 32, p[i].first);
-		put64(e + 40, p[i].last);
+		ts_put_le64(e + 32, p[i].first);
+		ts_put_le64(e + 40, p[i].last);
 		for ( k = 0, m = 0; p[i].name != NULL && p[i].name[k] != '\0' && m < GPT_NAME_MAX; k++, m++ ) {
 			e[56 + 2 * m] = (UB)p[i].name[k];	/* the names made here are of ASCII */
 		}
@@ -981,36 +954,36 @@ EXPORT ER si_gpt_write( ID dd, UD nsect, CONST UB *disk_guid, CONST T_SINEWPART 
 	mbr[446 + 2] = 0x02;
 	mbr[446 + 4] = 0xEE;
 	mbr[446 + 5] = 0xFF; mbr[446 + 6] = 0xFF; mbr[446 + 7] = 0xFF;
-	put32(mbr + 446 + 8, 1);
-	put32(mbr + 446 + 12, ( nsect - 1 > 0xFFFFFFFFULL ) ? 0xFFFFFFFFU : (UW)( nsect - 1 ));
+	ts_put_le32(mbr + 446 + 8, 1);
+	ts_put_le32(mbr + 446 + 12, ( nsect - 1 > 0xFFFFFFFFULL ) ? 0xFFFFFFFFU : (UW)( nsect - 1 ));
 	mbr[510] = 0x55; mbr[511] = 0xAA;
 
 	knl_memset(h, 0, SECT);
 	knl_memcpy(h, "EFI PART", 8);
-	put32(h + 8, 0x00010000);
-	put32(h + 12, 92);
-	put64(h + 40, 2 + ENT_SECT);
-	put64(h + 48, lu);
+	ts_put_le32(h + 8, 0x00010000);
+	ts_put_le32(h + 12, 92);
+	ts_put_le64(h + 40, 2 + ENT_SECT);
+	ts_put_le64(h + 48, lu);
 	knl_memcpy(h + 56, disk_guid, 16);
-	put32(h + 80, ENT_N);
-	put32(h + 84, ENT_SZ);
-	put32(h + 88, ecrc);
+	ts_put_le32(h + 80, ENT_N);
+	ts_put_le32(h + 84, ENT_SZ);
+	ts_put_le32(h + 88, ecrc);
 
 	/* the backup at the end of the disk, then the table at its start */
-	put64(h + 24, nsect - 1);
-	put64(h + 32, 1);
-	put64(h + 72, back_ent);
-	put32(h + 16, 0);
-	put32(h + 16, si_crc32(0, h, 92));
+	ts_put_le64(h + 24, nsect - 1);
+	ts_put_le64(h + 32, 1);
+	ts_put_le64(h + 72, back_ent);
+	ts_put_le32(h + 16, 0);
+	ts_put_le32(h + 16, si_crc32(0, h, 92));
 	er = wr(dd, back_ent, ENT_SECT, ent);
 	if ( er >= E_OK ) er = wr(dd, nsect - 1, 1, h);
 	if ( er >= E_OK ) {
 		dev_flush(dd);
-		put64(h + 24, 1);
-		put64(h + 32, nsect - 1);
-		put64(h + 72, 2);
-		put32(h + 16, 0);
-		put32(h + 16, si_crc32(0, h, 92));
+		ts_put_le64(h + 24, 1);
+		ts_put_le64(h + 32, nsect - 1);
+		ts_put_le64(h + 72, 2);
+		ts_put_le32(h + 16, 0);
+		ts_put_le32(h + 16, si_crc32(0, h, 92));
 		er = wr(dd, 2, ENT_SECT, ent);
 	}
 	if ( er >= E_OK ) er = wr(dd, 1, 1, h);
@@ -1284,14 +1257,14 @@ LOCAL ER dir_raw( FATMK *m, INT d, CONST UB *n83, UB attr, UB cs, UW clus, UD si
 	knl_memcpy(e, n83, 11);
 	e[11] = attr;
 	e[12] = cs;
-	put16(e + 14, m->time);
-	put16(e + 16, m->date);
-	put16(e + 18, m->date);
-	put16(e + 20, (UW)( clus >> 16 ));
-	put16(e + 22, m->time);
-	put16(e + 24, m->date);
-	put16(e + 26, (UW)( clus & 0xFFFF ));
-	put32(e + 28, (UW)size);
+	ts_put_le16(e + 14, m->time);
+	ts_put_le16(e + 16, m->date);
+	ts_put_le16(e + 18, m->date);
+	ts_put_le16(e + 20, (UW)( clus >> 16 ));
+	ts_put_le16(e + 22, m->time);
+	ts_put_le16(e + 24, m->date);
+	ts_put_le16(e + 26, (UW)( clus & 0xFFFF ));
+	ts_put_le32(e + 28, (UW)size);
 	return E_OK;
 }
 
@@ -1334,7 +1307,7 @@ LOCAL ER dir_add( FATMK *m, INT d, CONST char *name, UB attr, UW clus, UD size )
 				INT	at = ( i - 1 ) * 13 + k;
 				UW	u = ( at < len ) ? (UB)name[at] : ( at == len ) ? 0x0000 : 0xFFFF;
 
-				put16(e + off[k], u);
+				ts_put_le16(e + off[k], u);
 			}
 		}
 	}
@@ -1460,8 +1433,8 @@ EXPORT ER si_fat_make( ID dd, UD first, UD last, BOOL fallback, CONST char *note
 	}
 	knl_memcpy(m.dir[0].ent, "TESSRONOS  ", 11);
 	m.dir[0].ent[11] = 0x08;
-	put16(m.dir[0].ent + 22, m.time);
-	put16(m.dir[0].ent + 24, m.date);
+	ts_put_le16(m.dir[0].ent + 22, m.time);
+	ts_put_le16(m.dir[0].ent + 24, m.date);
 	m.dir[0].nent = 1;
 
 	/* each file: its directory, its clusters, its entry */
@@ -1537,19 +1510,19 @@ EXPORT ER si_fat_make( ID dd, UD first, UD last, BOOL fallback, CONST char *note
 
 		b[0] = 0xEB; b[1] = 0x58; b[2] = 0x90;
 		knl_memcpy(b + 3, "TESSRON ", 8);
-		put16(b + 11, SECT);
+		ts_put_le16(b + 11, SECT);
 		b[13] = (UB)m.spc;
-		put16(b + 14, FAT_RSVD);
+		ts_put_le16(b + 14, FAT_RSVD);
 		b[16] = 2;
 		b[21] = 0xF8;
-		put16(b + 24, 63);
-		put16(b + 26, 255);
-		put32(b + 28, (UW)first);
-		put32(b + 32, (UW)nsect);
-		put32(b + 36, (UW)m.fatsz);
-		put32(b + 44, 2);
-		put16(b + 48, 1);
-		put16(b + 50, 6);
+		ts_put_le16(b + 24, 63);
+		ts_put_le16(b + 26, 255);
+		ts_put_le32(b + 28, (UW)first);
+		ts_put_le32(b + 32, (UW)nsect);
+		ts_put_le32(b + 36, (UW)m.fatsz);
+		ts_put_le32(b + 44, 2);
+		ts_put_le16(b + 48, 1);
+		ts_put_le16(b + 50, 6);
 		b[64] = 0x80;
 		b[66] = 0x29;
 		(void)ts_gen_uuid(&u);
@@ -1557,11 +1530,11 @@ EXPORT ER si_fat_make( ID dd, UD first, UD last, BOOL fallback, CONST char *note
 		knl_memcpy(b + 71, "TESSRONOS  ", 11);
 		knl_memcpy(b + 82, "FAT32   ", 8);
 		b[510] = 0x55; b[511] = 0xAA;
-		put32(fi, 0x41615252U);
-		put32(fi + 484, 0x61417272U);
-		put32(fi + 488, free_c);
-		put32(fi + 492, m.next);
-		put32(fi + 508, 0xAA550000U);
+		ts_put_le32(fi, 0x41615252U);
+		ts_put_le32(fi + 484, 0x61417272U);
+		ts_put_le32(fi + 488, free_c);
+		ts_put_le32(fi + 492, m.next);
+		ts_put_le32(fi + 508, 0xAA550000U);
 		knl_memcpy(bs + 6 * SECT, b, SECT);
 		knl_memcpy(bs + 7 * SECT, fi, SECT);
 		er = wr(dd, first, FAT_RSVD, bs);

@@ -64,8 +64,9 @@
  *				1.0-1: a box and a file in it), as an object of a fixed
  *				UUID (UT_TREE_PKG), made if not there
  *	  refs UUID		the object's count of references, -1 when it has gone
- *	  mkjunk [perm]		a document of the person's that nothing links to, with
- *				perm one that may not be deleted (OB_A_PERM): "ok UUID"
+ *	  mkjunk [perm|sys]	a document of the person's that nothing links to, with
+ *				perm one that may not be deleted (OB_A_PERM), with sys the
+ *				system's, which only an administrator deletes: "ok UUID"
  *	  emurom		the ROMs of the tests of BeFC and BeSFC, objects of the
  *				fixed UUIDs of a test (UT_ROM_NES, UT_ROM_SFC), made if not there
  *	  emuromx UUID NAME KB COPIER TYPE MAP  a ROM of BeSFC's of the shape of a real
@@ -204,8 +205,11 @@
 #ifdef USE_UITEST
 #include "../befc/emu_rom.h"
 #include "../backup/bk_arg.h"
+#include "../../outer_kernel/wm/wm_ext.h"
+#include "network/wifi/wifi_ext.h"
 
-IMPORT void knl_wifi_test_card( void ) __attribute__((weak));	/* device/net/wifi/wifi.c, with the Wi-Fi */
+/* Weak: a build without the Wi-Fi has none */
+#pragma weak knl_wifi_test_card
 
 #define UT_LINE		256
 #define UT_STEPS	12		/* moves a drag is made of */
@@ -423,7 +427,7 @@ LOCAL void prog_ask( CONST char *us, INT what )
 		return;
 	}
 	if ( what == 2 ) {
-		(void)tm_sprintf((UB *)t, (UB *)"ok %d\n", om_store_refs(&ut_prog_u));
+		(void)tm_sprintf((UB *)t, (UB *)"ok %d\n", knl_obj_refs(&ut_prog_u));
 		say(t);
 		return;
 	}
@@ -565,8 +569,8 @@ LOCAL void mkpkg_say( void )
 	er = ob_cre_obj(&c, &got);
 	if ( er >= E_OK ) {
 		(void)ob_lnk_obj(&u);
-		er = om_obj_record_put(&u, 0, 1, 0, (CONST UB *)note, (SZ)knl_strlen(note));
-		if ( er >= E_OK ) er = om_obj_record_put(&u, 1, 15, 0, b, (SZ)all);
+		er = knl_obj_record_put(&u, 0, 1, 0, (CONST UB *)note, (SZ)knl_strlen(note));
+		if ( er >= E_OK ) er = knl_obj_record_put(&u, 1, 15, 0, b, (SZ)all);
 	}
 	Kfree(b);
 	(void)tm_sprintf((UB *)t, (UB *)"ok %d\n", (INT)er);
@@ -647,8 +651,8 @@ LOCAL void mktree_say( void )
 	er = ob_cre_obj(&c, &got);
 	if ( er >= E_OK ) {
 		(void)ob_lnk_obj(&u);
-		er = om_obj_record_put(&u, 0, 1, 0, (CONST UB *)note, (SZ)knl_strlen(note));
-		if ( er >= E_OK ) er = om_obj_record_put(&u, 1, 15, 0, b, (SZ)all);
+		er = knl_obj_record_put(&u, 0, 1, 0, (CONST UB *)note, (SZ)knl_strlen(note));
+		if ( er >= E_OK ) er = knl_obj_record_put(&u, 1, 15, 0, b, (SZ)all);
 	}
 	Kfree(b);
 	(void)tm_sprintf((UB *)t, (UB *)"ok %d\n", (INT)er);
@@ -936,7 +940,7 @@ LOCAL BOOL link_named( CONST char *title, CONST char *name, T_DPRECT *p_box )
 	ch = w.work.bottom - w.work.top;
 	if ( dt_win_of(wid) == NULL && wm_obj_shown(wid, &shown) ) {
 		SZ	size = 0;
-		UB	*xml = om_obj_record(&shown, 0, &size);
+		UB	*xml = knl_obj_record(&shown, 0, &size);
 
 		if ( xml != NULL && tad_parse(xml, size, NULL, &own) >= E_OK && tv_fig(own, &made) >= E_OK ) {
 			fig = made;
@@ -1368,8 +1372,6 @@ LOCAL void open_obj( CONST char *us )
  * "openput": the object the last DT_RQ_LINK_PUT put on the desktop
  * opened, as a double press on its link opens it.
  */
-IMPORT TS_UUID	dt_ut_put_last;
-
 LOCAL void open_app( CONST char *s )
 {
 	T_DTREQ	*rq;
@@ -1433,7 +1435,7 @@ LOCAL void open_put_link( void )
 
 	tad_vobj_init(&v);
 	tad_vobj_init(&e);
-	if ( !dt_first_obj(&cab) || ( x = om_obj_record(&cab, 0, &n) ) == NULL ) {
+	if ( !dt_first_obj(&cab) || ( x = knl_obj_record(&cab, 0, &n) ) == NULL ) {
 		say("err no cabinet\n");
 		return;
 	}
@@ -1493,7 +1495,7 @@ LOCAL void set_apps( CONST char *s )
 		while ( line[k] != 0 && line[k] != ' ' ) k++;
 		if ( line[k] != 0 ) line[k++] = 0;
 	}
-	if ( er >= E_OK ) er = om_store_set_apps(&u, ids, ids, n, 0);
+	if ( er >= E_OK ) er = knl_obj_set_apps(&u, ids, ids, n, 0);
 	say(( er >= E_OK ) ? "ok\n" : "err not set\n");
 }
 
@@ -1654,8 +1656,6 @@ LOCAL void ut_sessions( void )
 	say("\n");
 	if ( ids != NULL ) Kfree(ids);
 }
-
-IMPORT ER dt_power_from( INT how, ID sid );	/* desktop.c, UITEST */
 
 LOCAL void ut_session( CONST char *s )
 {
@@ -1901,9 +1901,9 @@ LOCAL void last_put( void )
 }
 
 /*
- * "mkjunk [perm]": a document of the person's that nothing links to (a
+ * "mkjunk [perm|sys]": a document of the person's that nothing links to (a
  * 屑実身, for 屑実身操作), with perm one its attributes say may not be
- * deleted (OB_A_PERM): "ok UUID"
+ * deleted (OB_A_PERM), with sys one of the system's: "ok UUID"
  */
 LOCAL void mk_junk( CONST char *s )
 {
@@ -1912,6 +1912,7 @@ LOCAL void mk_junk( CONST char *s )
 	T_OBCRE	c;
 	T_OBPRT	*prt;
 	TS_UUID	u;
+	BOOL	sys = word(&s, "sys");
 	ER	er;
 
 	knl_memset(&c, 0, sizeof(c));
@@ -1919,10 +1920,10 @@ LOCAL void mk_junk( CONST char *s )
 	c.sub = OB_S_FILE;
 	c.json = (CONST UB *)js;
 	c.jsonsz = (SZ)knl_strlen(js);
-	knl_ob_make_for_person(TRUE);
+	if ( !sys ) knl_ob_make_for_person(TRUE);
 	er = ob_cre_obj(&c, &u);
-	knl_ob_make_for_person(FALSE);
-	if ( er >= E_OK ) er = om_obj_record_put(&u, 0, OB_RT_TAD, 0, (CONST UB *)rec0, (SZ)( sizeof(rec0) - 1 ));
+	if ( !sys ) knl_ob_make_for_person(FALSE);
+	if ( er >= E_OK ) er = knl_obj_record_put(&u, 0, OB_RT_TAD, 0, (CONST UB *)rec0, (SZ)( sizeof(rec0) - 1 ));
 	if ( er >= E_OK && word(&s, "perm") ) {
 		prt = knl_ob_prt_get(&u);
 		er = ( prt != NULL ) ? E_OK : E_NOMEM;
@@ -2122,8 +2123,6 @@ LOCAL void ut_stat( void )
  * The calls of processes, the takes of the process table's lock and
  * those of them that waited, since the last time they were asked for
  */
-IMPORT volatile UD	knl_svc_calls;
-IMPORT void knl_prc_lock_stat( UD *p_takes, UD *p_waits );
 LOCAL UD	ut_svc_was[3];
 
 LOCAL void svc_stat( void )
@@ -2267,8 +2266,6 @@ LOCAL volatile INT ut_open_state = 0;	/* 1 asked, 2 opened, 3 not */
  * a process's told to draw itself again (OB_E_REDRAW, as when its size
  * changes) -- for a test to compare with what a part drawn again left.
  */
-IMPORT void knl_wmobj_moved( INT wid, BOOL resized );
-
 LOCAL volatile INT ut_redraw_state = 0;	/* 1 asked, 2 done */
 
 LOCAL void redraw_focused( void )
@@ -3229,7 +3226,7 @@ read:
 /* "objects [new]": how many objects the volumes keep, or how many more than at the last count */
 LOCAL void objects_say( CONST char *s )
 {
-	INT	n = om_store_objects(NULL, 0), k = 0;
+	INT	n = knl_obj_objects(NULL, 0), k = 0;
 	char	b[24];
 
 	b[k++] = 'o';  b[k++] = 'k';  b[k++] = ' ';
@@ -3459,8 +3456,6 @@ LOCAL void kanji_up( CONST char *s )
 }
 
 /* ---------------------------------------------------------------- a line done */
-
-IMPORT ER dt_tagent_power( INT how );
 
 /* The test program's three ways of being there as the machine goes off (tests/uprog/svcprog.c) */
 LOCAL void sdn_start( void )
@@ -3824,8 +3819,6 @@ LOCAL void line( CONST char *s )
 	} else if ( word(&s, "stkuse") ) {
 		/* the deepest use of every stack, to the console (design 4.7.7) */
 #if CNF_STK_USAGE
-		IMPORT void knl_stk_usage_say( void );
-
 		knl_stk_usage_say();
 #endif
 		say("ok\n");
@@ -3833,7 +3826,6 @@ LOCAL void line( CONST char *s )
 		waits_say();
 	} else if ( word(&s, "pnstat") ) {
 		/* the panels drawn whole, and the builds that read the windows while one was drawn */
-		IMPORT volatile UW	knl_pn_draws, knl_wm_torn;
 		static UW		pn_was, torn_was;
 		char			b[48];
 		INT			k = 0;

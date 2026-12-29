@@ -19,7 +19,7 @@
       "id": "basic-calc-editor",
       "kind": "app",
       "name": "基本表計算",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": false,
       "builtin": false,
       "base": [

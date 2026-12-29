@@ -181,7 +181,6 @@ IMPORT INT  cs_symbol( CONST CDIC *d, CONST char *name, CONST char *parts, INT s
 
 /* One character out of UTF-8: its length (0 at the end) and *p_cp */
 IMPORT INT  cs_utf8_next( CONST UB *s, UINT *p_cp );
-IMPORT INT  cs_utf8_put( UINT cp, char *o );		/* bytes written, at most 4 */
 
 /* ---------------------------------------------------------------- the character sets */
 

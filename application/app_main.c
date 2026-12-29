@@ -16,7 +16,13 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
+#include <ts/tadview.h>
+#include "../outer_kernel/svc/svclayer.h"
+#ifdef USE_DESKTOP
+#include "desktop/desktop.h"
+#endif
 
+#if !USE_KTEST && !defined(USE_DESKTOP)
 LOCAL ID	sem_id;
 LOCAL ID	tskA_id, tskB_id;
 
@@ -43,16 +49,17 @@ LOCAL void tskB( INT stacd, void *exinf )
 	tk_sig_sem(sem_id, 1);
 	tk_ext_tsk();
 }
+#endif
 
 #if USE_KTEST
 IMPORT INT ktest_main( void );
 #endif
-#ifdef USE_DESKTOP
-IMPORT INT ts_desktop( void );
-#endif
 
 EXPORT INT usermain( void )
 {
+	/* a figure a process draws (dp_draw_tad) is drawn by the application for figures */
+	knl_svc_figdraw_regist(tv_fig_draw);
+
 #if USE_KTEST
 	return ktest_main();
 #elif defined(USE_DESKTOP)

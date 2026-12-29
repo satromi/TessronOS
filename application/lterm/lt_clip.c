@@ -36,6 +36,7 @@
 #include <ts/umem.h>
 #include <ts/tray.h>
 #include <ts/sysdef.h>
+#include <ts/bytes.h>
 #include <ts/dlog.h>
 
 #define NAME_MAX_B	30		/* bytes of the first line naming the tray's set */
@@ -577,31 +578,6 @@ EXPORT void lt_clip_osc52( void *arg, CONST UB *s, INT n )
 	(void)lt_tray_put(s, n);
 }
 
-/* A number of an xmlTAD's &#...; as UTF-8 at d: its bytes */
-LOCAL INT put_cp( UB *d, UW cp )
-{
-	if ( cp < 0x80 ) {
-		d[0] = (UB)cp;
-		return 1;
-	}
-	if ( cp < 0x800 ) {
-		d[0] = (UB)( 0xC0 | ( cp >> 6 ) );
-		d[1] = (UB)( 0x80 | ( cp & 0x3F ) );
-		return 2;
-	}
-	if ( cp < 0x10000 ) {
-		d[0] = (UB)( 0xE0 | ( cp >> 12 ) );
-		d[1] = (UB)( 0x80 | ( ( cp >> 6 ) & 0x3F ) );
-		d[2] = (UB)( 0x80 | ( cp & 0x3F ) );
-		return 3;
-	}
-	d[0] = (UB)( 0xF0 | ( cp >> 18 ) );
-	d[1] = (UB)( 0x80 | ( ( cp >> 12 ) & 0x3F ) );
-	d[2] = (UB)( 0x80 | ( ( cp >> 6 ) & 0x3F ) );
-	d[3] = (UB)( 0x80 | ( cp & 0x3F ) );
-	return 4;
-}
-
 LOCAL BOOL tag_is( CONST UB *s, INT k, CONST char *name )
 {
 	INT	i;
@@ -676,7 +652,7 @@ LOCAL INT tad_text( UB *s, INT n )
 				}
 				/* its UTF-8 is never longer than the reference it is read from */
 				if ( j < n && s[j] == ';' && cp > 0 && cp <= 0x10FFFF && o + 4 <= j + 1 ) {
-					o += put_cp(s + o, cp);
+					o += ts_utf8_put(s + o, cp);
 					i = j + 1;
 					continue;
 				}

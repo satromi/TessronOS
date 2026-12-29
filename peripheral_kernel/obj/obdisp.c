@@ -40,6 +40,7 @@
 #include <ts/disp.h>
 #include <ts/dispout.h>
 #include <ts/conf.h>
+#include <ts/wm.h>
 #include "obj.h"
 #include <ts/dlog.h>
 
@@ -51,9 +52,7 @@
  * A PC: what drives the screen, the sizes it offers and how a size of
  * another shape is laid on its panel come from the driver (disp_gop.c)
  */
-IMPORT CONST char *knl_disp_hw_driver( void );
-IMPORT INT knl_disp_hw_modes( UH (*m)[2], INT max );
-IMPORT INT knl_disp_hw_fit( INT fit, BOOL now );
+#include "../../device/disp/disp_ext.h"
 #define DRIVER		knl_disp_hw_driver()
 #define FIT_ASPECT	0
 #define FIT_STRETCH	1
@@ -76,14 +75,6 @@ LOCAL CONST UH	modes[][2] = {
 	{ 1366, 768 }, { 1600, 900 }, { 1920, 1080 }, { 1920, 1200 }
 };
 #endif
-
-LOCAL INT put_line( UB *t, INT n, INT max, CONST char *key, D v )
-{
-	n = knl_oj_put(t, n, max, key);
-	n = knl_oj_put(t, n, max, "\t");
-	n = knl_oj_put_num(t, n, max, v);
-	return knl_oj_put(t, n, max, "\n");
-}
 
 LOCAL INT put_size( UB *t, INT n, INT max, UINT w, UINT h )
 {
@@ -292,7 +283,7 @@ LOCAL INT outs_text( UB *t, INT n, INT max )
 	if ( er < E_OK ) {
 		return ( er == E_NOMEM ) ? E_NOMEM : n;
 	}
-	n = put_line(t, n, max, "OUTPUTS", no);
+	n = knl_oj_put_line_num(t, n, max, "OUTPUTS", no);
 	for ( i = 0; i < no && i < st.n; i++ ) {
 		if ( ts_disp_output(i, &oi) < E_OK ) break;
 		(void)tm_sprintf((UB *)key, (CONST UB *)"OUT%d", i);
@@ -441,29 +432,29 @@ LOCAL INT out_make( void *ctx, UB *t, INT max )
 	n = knl_oj_put(t, n, max, "NAME\t");
 	n = knl_oj_put(t, n, max, oi.name);
 	n = knl_oj_put(t, n, max, "\n");
-	n = put_line(t, n, max, "KIND", oi.kind);
-	n = put_line(t, n, max, "STATUS", oi.status);
-	n = put_line(t, n, max, "SCREEN", oi.screen);
+	n = knl_oj_put_line_num(t, n, max, "KIND", oi.kind);
+	n = knl_oj_put_line_num(t, n, max, "STATUS", oi.status);
+	n = knl_oj_put_line_num(t, n, max, "SCREEN", oi.screen);
 	n = knl_oj_put(t, n, max, "SIZE\t");
 	n = put_size(t, n, max, oi.mode.hdisp, oi.mode.vdisp);
 	n = knl_oj_put(t, n, max, "\n");
-	n = put_line(t, n, max, "REFRESH", oi.mode.vrefresh);
+	n = knl_oj_put_line_num(t, n, max, "REFRESH", oi.mode.vrefresh);
 	if ( oi.maker[0] != 0 ) {
 		n = knl_oj_put(t, n, max, "MAKER\t");
 		n = knl_oj_put(t, n, max, oi.maker);
 		n = knl_oj_put(t, n, max, "\nMODEL\t");
 		n = knl_oj_put(t, n, max, oi.model);
 		n = knl_oj_put(t, n, max, "\n");
-		n = put_line(t, n, max, "PRODUCT", oi.product);
+		n = knl_oj_put_line_num(t, n, max, "PRODUCT", oi.product);
 	}
 	n = knl_oj_put(t, n, max, "IDENT\t");
 	n = put_hex(t, n, max, oi.ident);
 	n = knl_oj_put(t, n, max, "\n");
-	n = put_line(t, n, max, "MM_W", oi.mm_w);
-	n = put_line(t, n, max, "MM_H", oi.mm_h);
-	n = put_line(t, n, max, "HDMI", oi.hdmi ? 1 : 0);
-	n = put_line(t, n, max, "AUDIO", oi.audio ? 1 : 0);
-	n = put_line(t, n, max, "EDID", oi.edid_len);
+	n = knl_oj_put_line_num(t, n, max, "MM_W", oi.mm_w);
+	n = knl_oj_put_line_num(t, n, max, "MM_H", oi.mm_h);
+	n = knl_oj_put_line_num(t, n, max, "HDMI", oi.hdmi ? 1 : 0);
+	n = knl_oj_put_line_num(t, n, max, "AUDIO", oi.audio ? 1 : 0);
+	n = knl_oj_put_line_num(t, n, max, "EDID", oi.edid_len);
 	n = knl_oj_put(t, n, max, "MODES\t");
 	n = put_out_modes(t, n, max, i);
 	if ( n < -1 ) {
@@ -539,7 +530,6 @@ LOCAL CONST T_OBDVOPS out_ops = {
 	out_text, out_attr, out_rea, out_wri, out_size, NULL
 };
 
-IMPORT BOOL wm_dev_conf_get( CONST char *key, char *v, INT max ) __attribute__((weak));
 LOCAL BOOL parse_size( CONST UB *b, SZ size, UINT *p_w, UINT *p_h );
 
 /*
@@ -591,7 +581,7 @@ LOCAL void out_policy_on( INT i, CONST T_DISPOUTINFO *pi, T_DISPSTATE *pst )
 	st.out[i].side = DISP_SIDE_RIGHT;
 	st.out[i].offset = 0;
 	tm_sprintf((UB *)key, (CONST UB *)"DISPLAY.%08x", oi.ident);
-	if ( wm_dev_conf_get != NULL && wm_dev_conf_get(key, v, sizeof(v)) ) {
+	if ( wm_dev_conf_get(key, v, sizeof(v)) ) {
 		UINT	w = 0, h = 0;
 		SZ	j;
 
@@ -700,11 +690,11 @@ LOCAL INT mode_text( UB *t, INT n, INT max )
 	/* the main screen's size, which is what a size written sets; the back buffer's after it */
 	n = put_size(t, n, max, ( s.main_w > 0 ) ? s.main_w : s.width, ( s.main_h > 0 ) ? s.main_h : s.height);
 	n = knl_oj_put(t, n, max, "\n");
-	n = put_line(t, n, max, "WIDTH", s.width);
-	n = put_line(t, n, max, "HEIGHT", s.height);
-	n = put_line(t, n, max, "DEPTH", s.bpp);
-	n = put_line(t, n, max, "BPP", s.fb_bpp);
-	n = put_line(t, n, max, "PITCH", s.pitch);
+	n = knl_oj_put_line_num(t, n, max, "WIDTH", s.width);
+	n = knl_oj_put_line_num(t, n, max, "HEIGHT", s.height);
+	n = knl_oj_put_line_num(t, n, max, "DEPTH", s.bpp);
+	n = knl_oj_put_line_num(t, n, max, "BPP", s.fb_bpp);
+	n = knl_oj_put_line_num(t, n, max, "PITCH", s.pitch);
 	n = knl_oj_put(t, n, max, "DRIVER\t");
 	n = knl_oj_put(t, n, max, DRIVER);
 	n = knl_oj_put(t, n, max, "\n");
@@ -730,7 +720,7 @@ LOCAL INT mode_text( UB *t, INT n, INT max )
 	}
 #endif
 	/* the scale it is drawn at, the view the windows are laid in, and the scales it can take */
-	n = put_line(t, n, max, "SCALE", ( s.scale >= 100 ) ? s.scale : 100);
+	n = knl_oj_put_line_num(t, n, max, "SCALE", ( s.scale >= 100 ) ? s.scale : 100);
 	n = knl_oj_put(t, n, max, "VIEW\t");
 	n = put_size(t, n, max, ( s.view_w > 0 ) ? s.view_w : s.width, ( s.view_h > 0 ) ? s.view_h : s.height);
 	n = knl_oj_put(t, n, max, "\nSCALES\t");
@@ -756,7 +746,7 @@ LOCAL INT mode_text( UB *t, INT n, INT max )
 	 */
 	nm = ts_disp_screens();
 	if ( nm > 1 ) {
-		n = put_line(t, n, max, "SCREENS", nm);
+		n = knl_oj_put_line_num(t, n, max, "SCREENS", nm);
 		for ( i = 0; i < nm; i++ ) {
 			T_DISPOUTINFO	oi;
 			INT		x, y, w, h, k;

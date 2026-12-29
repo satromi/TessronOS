@@ -168,18 +168,41 @@ static void told_fail( CONST TS_UUID *first, INT fail, ER why )
 	st_tell((CONST char *)l1, l2);
 }
 
+/* One object thrown away by the desktop; *p_adm: only an administrator may */
+static ER purge_one( CONST TS_UUID *u, BOOL *p_adm )
+{
+	T_DTREQ	rq;
+	T_DTANS	an;
+	ER	er;
+	char	s[48];
+
+	memset(&rq, 0, sizeof(rq));
+	rq.req = DT_RQ_PURGE;
+	rq.target = *u;
+	rq.win = g_win;
+	memset(&an, 0, sizeof(an));
+	er = ask_desktop(&rq, &an, 30 * 60 * 1000);
+	*p_adm = (BOOL)( er == E_OACV && an.how == DT_HOW_ADMIN );
+	snprintf(s, sizeof(s), *p_adm ? "purge wants an administrator (%d)" : "purge (%d)", (INT)er);
+	note(s);
+	return er;
+}
+
 /*
  * 削除: the objects taken thrown away for good, once it has been agreed
  * to. The desktop closes a window of its own showing one first; what
  * they linked to loses those links, and may itself become a 屑実身.
+ * Those the person may delete go first; for the ones left, which only an
+ * administrator may delete, the password is asked for once, and the
+ * rights given back when they are done. Asked again only when the time
+ * of the rights ran out before the last.
  */
 static void purge( void )
 {
 	TS_UUID	*ids;
-	T_DTREQ	rq;
-	T_DTANS	an;
 	UB	l1[WM_LABEL_MAX * 2];
-	INT	n = picked(&ids), i, at = 0, done = 0, fail = 0;
+	INT	n = picked(&ids), i, at = 0, done = 0, fail = 0, left, keep;
+	BOOL	adm, given = FALSE;
 	ER	er, why = E_OK;
 	TS_UUID	first;
 	char	s[48];
@@ -204,26 +227,39 @@ static void purge( void )
 		free(ids);
 		return;
 	}
-	for ( i = 0; i < n; i++ ) {
-		memset(&rq, 0, sizeof(rq));
-		rq.req = DT_RQ_PURGE;
-		rq.target = ids[i];
-		rq.win = g_win;
-		memset(&an, 0, sizeof(an));
-		er = ask_desktop(&rq, &an, 30 * 60 * 1000);	/* the administrator's password may be asked */
-		if ( er >= E_OK ) {
-			done++;
-		} else if ( er != E_ABORT ) {
-			/* the first that did not go says why; the password not given says nothing */
-			if ( fail == 0 ) {
-				why = er;
-				first = ids[i];
+	for ( left = n; left > 0; left = keep ) {
+		keep = 0;			/* those an administrator is wanted for, moved to the front */
+		for ( i = 0; i < left; i++ ) {
+			er = purge_one(&ids[i], &adm);
+			if ( er >= E_OK ) {
+				done++;
+			} else if ( adm ) {
+				ids[keep++] = ids[i];
+			} else {
+				/* the first that did not go says why */
+				if ( fail == 0 ) {
+					why = er;
+					first = ids[i];
+				}
+				fail++;
 			}
-			fail++;
 		}
-		snprintf(s, sizeof(s), "purge (%d)", (INT)er);
-		note(s);
+		if ( keep == 0 ) break;
+		er = ts_admin_ask("屑実身の削除", &g_win);
+		if ( er < E_OK ) {
+			/* the panel put away says nothing */
+			if ( er != E_ABORT ) {
+				if ( fail == 0 ) {
+					why = er;
+					first = ids[0];
+				}
+				fail += keep;
+			}
+			break;
+		}
+		given = TRUE;
 	}
+	if ( given ) (void)ob_end_adm();
 	snprintf(s, sizeof(s), "purged %d of %d", done, n);
 	note(s);
 	remake();

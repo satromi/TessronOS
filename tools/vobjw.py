@@ -3,7 +3,7 @@
 into records when the system is built.
 
 The rules are those of include/ts/vobjsz.h and tad_closed_w
-(outer_kernel/tad/tad_link.c): with a frame and the picture, at letters
+(lib/libtad/tad_link.c): with a frame and the picture, at letters
 of c pixels,
 
   closed height   c + c/4 + 2                    (19 at 14)
@@ -23,7 +23,7 @@ wide as the widest of its kind in the face (a full letter c, a letter of
 ASCII 0.95c), which is never too narrow, and a warning is printed once.
 
 New links are laid out as the system adds them to a box
-(om_obj_link_add): from PAD on the left and at the top, each one GAP
+(knl_obj_link_add): from PAD on the left and at the top, each one GAP
 below the bottom of the one before.
 """
 

@@ -73,7 +73,7 @@ typedef struct {
 #define USB_ROLE_STORAGE	3
 #define USB_ROLE_AUDIO		4
 #define USB_ROLE_CAMERA		5	/* a video class camera (include/ts/cam.h) */
-#define USB_ROLE_BT		6	/* a Bluetooth adapter (device/bt/bt.c) */
+#define USB_ROLE_BT		6	/* a Bluetooth adapter (device/bt/bt_usb.c) */
 
 /* One device in the tree */
 typedef struct {
@@ -177,7 +177,6 @@ IMPORT INT us_xfer( INT ud, UINT ep, void *data, INT len, TMO tmo );
 IMPORT ER  us_rst_dev( INT ud );
 
 /* Inside the kernel: the calls' table, and the devices a process opened closed as it ends */
-IMPORT ER   knl_uusb_init( void );
 IMPORT void knl_us_prc_end( ID pid );
 
 /* ---------------------------------------------------------------- memory */

@@ -21,9 +21,11 @@
 
 #include "psx_int.h"
 #include <ts/ob.h>
+#include <ts/bytes.h>
 #include <ts/psxid.h>
 #include <ts/sysdef.h>
 #include <ts/time.h>
+#include <ts/soapp.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <sys/resource.h>
@@ -671,12 +673,6 @@ void endusershell( void )	{ shell_at = 0; }
  * in record recno into out; -1 when the object cannot be read or has no
  * such line.
  */
-static int hex_of( char c )
-{
-	return ( c >= '0' && c <= '9' ) ? c - '0'
-	     : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
-	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
-}
 
 static int sys_uuid( TS_UUID *u )
 {
@@ -688,8 +684,8 @@ static int sys_uuid( TS_UUID *u )
 			s++;
 			continue;
 		}
-		h = hex_of(s[0]);
-		l = ( h >= 0 ) ? hex_of(s[1]) : -1;
+		h = ts_hexval(s[0]);
+		l = ( h >= 0 ) ? ts_hexval(s[1]) : -1;
 		if ( l < 0 ) return -1;
 		u->b[i++] = (UB)( h * 16 + l );
 		s += 2;
@@ -842,9 +838,6 @@ long fpathconf( int fd, int name )
  * hard limit past the system's is EINVAL. Every other resource is not
  * limited, and setting one changes nothing.
  */
-extern ER	so_getlimit( INT *p_cur, INT *p_max );
-extern ER	so_setlimit( INT cur, INT max );
-
 int getrlimit( int res, struct rlimit *r )
 {
 	INT	cur, max;

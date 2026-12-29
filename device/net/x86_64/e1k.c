@@ -51,7 +51,10 @@
 #include <ts/net.h>
 #include <ts/pcie.h>
 #include <ts/pm.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
+#include "lanpci.h"
+#include "../netsel.h"
+#include "../../dmapages.h"
 
 #define CTRL		0x0000
 #define STATUS		0x0008
@@ -199,17 +202,6 @@ LOCAL UD	n_sent, n_recv, n_drop;
 
 LOCAL UW  rd( UW o ) { return in_w(base + o); }
 LOCAL void wr( UW o, UW v ) { out_w(base + o, v); }
-
-LOCAL void *pages( UINT order, UD *p_pa )
-{
-	PFRAME	*pf = knl_alloc_pages(order, ZONE_DMA32, KAF_ZERO | KAF_DMA32);
-
-	if ( pf == NULL ) {
-		return NULL;
-	}
-	*p_pa = knl_pf_to_pa(pf);
-	return PA2VA(*p_pa);
-}
 
 LOCAL void e1k_inthdr( UINT n )
 {
@@ -802,8 +794,6 @@ LOCAL void e1k_pm_resume( void *arg, INT how )
 
 LOCAL CONST T_PMDEV	e1k_pm = { "e1k", PM_ORD_NET, e1k_pm_suspend, e1k_pm_resume, NULL };
 
-IMPORT BOOL	knl_igc_is( UH device );
-
 EXPORT INT knl_e1k_init( void )
 {
 	T_CFLG	cf;
@@ -824,10 +814,10 @@ EXPORT INT knl_e1k_init( void )
 	spt = in_ids(pci.device, spt_ids, (INT)( sizeof(spt_ids) / sizeof(spt_ids[0]) ));
 	pch = spt || in_ids(pci.device, later_ids, (INT)( sizeof(later_ids) / sizeof(later_ids[0]) ));
 
-	rx = (volatile RXD *)pages(0, &rx_pa);
-	tx = (volatile TXD *)pages(0, &tx_pa);
-	rxbuf = (UB *)pages(5, &rxbuf_pa);		/* 64 buffers of 2KB */
-	txbuf = (UB *)pages(4, &txbuf_pa);		/* 32 */
+	rx = (volatile RXD *)knl_dma_pages(0, &rx_pa);
+	tx = (volatile TXD *)knl_dma_pages(0, &tx_pa);
+	rxbuf = (UB *)knl_dma_pages(5, &rxbuf_pa);		/* 64 buffers of 2KB */
+	txbuf = (UB *)knl_dma_pages(4, &txbuf_pa);		/* 32 */
 	if ( rx == NULL || tx == NULL || rxbuf == NULL || txbuf == NULL ) {
 		return E_NOMEM;
 	}

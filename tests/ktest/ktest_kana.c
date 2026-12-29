@@ -394,7 +394,7 @@ LOCAL void test_questions( void )
 		UB	*x;
 
 		KT_ASSERT_ER(ts_str_to_uuid(TEMPLATE, &u), E_OK);
-		x = om_obj_record(&u, 0, &size);
+		x = knl_obj_record(&u, 0, &size);
 		if ( x == NULL ) {
 			tm_printf((UB *)"  no template on the system volume\n");
 		} else {

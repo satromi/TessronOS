@@ -19,7 +19,7 @@
       "id": "microscript",
       "kind": "app",
       "name": "マイクロスクリプト",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": false,
       "builtin": false,
       "peek": true,

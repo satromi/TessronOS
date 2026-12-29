@@ -28,8 +28,8 @@
 #include "sysdepend.h"
 #include "acpi.h"
 #include "acpica/tsacpi_os.h"
-
-IMPORT ER	knl_obsys_write( INT recno, CONST UB *buf, SZ size );	/* obsys.c */
+#include "../../../device/devhook.h"
+#include "sysdepend/x64/pcpm.h"
 
 EXPORT unsigned long long knl_acpi_os_rsdp( void )
 {
@@ -374,16 +374,12 @@ EXPORT void knl_acpi_os_dlog( const char *s )
 	DLOG(SYS, (UB *)"%s", s);
 }
 
-IMPORT BOOL	knl_acpi_power_pressed( BOOL array );	/* acpi_power.c */
-
 /*
  * The power button pressed: told by the fixed event or a PNP0C0C's
  * notification, or by the 5-button array of the HID event filter
  * (array, acpi_power.c). A firmware that tells of one press both ways
  * is taken once.
  */
-IMPORT BOOL	knl_pm_button( void );		/* kernel/sysdepend/x64/pm.c */
-
 LOCAL void power_button( BOOL array )
 {
 	ER	er;
@@ -395,11 +391,11 @@ LOCAL void power_button( BOOL array )
 	if ( knl_pm_button() ) return;
 	/* the desktop asks the person what to do; without its task, the machine turns off */
 	DLOG(SYS, (UB *)"acpi: the power button: the desktop asks what to do\n");
-	er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"ASK", 3);
+	er = knl_dev_power(TRUE);
 	if ( er < E_OK ) {
 		DLOG(SYS, (UB *)"acpi: the power button: nobody to ask (%d): the session ends and the machine turns off\n",
 		     (INT)er);
-		er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"OFF", 3);
+		er = knl_dev_power(FALSE);
 	}
 	if ( er < E_OK ) {
 		DLOG(SYS, (UB *)"acpi: no desktop to end the session (%d)\n", (INT)er);

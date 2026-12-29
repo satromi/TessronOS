@@ -59,4 +59,15 @@ IMPORT ER	ts_pm_register( CONST T_PMDEV *ops );
 #define ts_pm_register( ops )	( (void)(ops), (ER)E_OK )
 #endif
 
+/*
+ * The machine put to sleep, why for the record: E_NOSPT when it cannot.
+ * And what is called, in the task of the power management, as the
+ * machine is about to sleep (wait TRUE: the sleep waits for its return)
+ * or its lid was closed; NULL for nothing. Only a PC has them: whoever
+ * is compiled for the other machines too names them weak (#pragma weak)
+ * and asks whether they are there.
+ */
+IMPORT ER	knl_pm_sleep( CONST char *why );
+IMPORT void	knl_pm_lock_hook( void (*fn)( BOOL wait ) );
+
 #endif /* __TS_PM_H__ */

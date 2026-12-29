@@ -130,7 +130,9 @@ EXPORT ER vio_pci_find( UINT id, INT index, T_VIOPCI *v )
 		if ( v->common == 0 || v->notify == 0 ) {
 			return E_NOSPT;			/* only the legacy interface */
 		}
-		if ( ts_pcie_msi_alloc(&d, &v->intno) < E_OK ) {
+		/* its message, or its line on a card made without MSI-X (QEMU's vectors=0, as -nic makes it) */
+		v->irq_kind = ts_pcie_irq_alloc(&d, &v->intno, TRUE);
+		if ( v->irq_kind <= PCI_IRQ_POLL ) {
 			v->intno = 0;
 		}
 		return E_OK;
@@ -157,9 +159,9 @@ EXPORT void vio_pci_out( T_VIOPCI *v, UW off, UW val )
 	case VIO_MMIO_QUEUE_NUM:		wr16(c + CC_Q_SIZE, (UH)val); break;
 	case VIO_MMIO_QUEUE_READY:
 		if ( val != 0 ) {
-			/* every queue raises the one message, as does the configuration */
-			wr16(c + CC_Q_MSIX, ( v->intno != 0 ) ? 0 : VIO_MSI_NONE);
-			wr16(c + CC_MSIX, ( v->intno != 0 ) ? 0 : VIO_MSI_NONE);
+			/* every queue raises the one message, as does the configuration; none when it raises its line */
+			wr16(c + CC_Q_MSIX, ( v->irq_kind == PCI_IRQ_MSIX ) ? 0 : VIO_MSI_NONE);
+			wr16(c + CC_MSIX, ( v->irq_kind == PCI_IRQ_MSIX ) ? 0 : VIO_MSI_NONE);
 			if ( v->qsel < VIO_PCI_MAX_QUEUE ) {
 				v->notify_off[v->qsel] = rd16(c + CC_Q_NOFF);
 			}

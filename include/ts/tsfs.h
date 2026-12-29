@@ -331,7 +331,7 @@ IMPORT ER  ts_wri_res( ID od, INT recno, INT resno, CONST UB *ext,
 IMPORT ER  ts_del_res( ID od, INT recno, INT resno );
 
 /*
- * For the program loader (kernel/sysman/proc.c)
+ * For the program loader (peripheral_kernel/sysman/proc.c)
  */
 IMPORT ER  knl_tsfs_rec_path( ID vol, CONST TS_UUID *uuid, INT recno, UB *out, INT max );
 IMPORT INT knl_tsfs_exec_rec( ID vol, CONST TS_UUID *uuid );

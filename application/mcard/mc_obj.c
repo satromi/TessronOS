@@ -38,6 +38,7 @@
 #include <ts/txc.h>
 #include <ts/tvvop.h>
 #include <ts/tvwork.h>
+#include <ts/tvwin.h>
 #include "../dtask.h"
 
 /* The words of the next request and the last answer, as long as they are (dtask.h) */
@@ -171,22 +172,7 @@ char *name_with( CONST UB *name, CONST char *after )
 
 INT meta_of( CONST TS_UUID *u )
 {
-	UB	*m = NULL;
-	INT	n;
-	ID	k = ob_opn_obj(u, OB_OP_ATRRD);
-
-	/* the metadata whole, in memory of its own: the last one read let go */
-	if ( g_meta != g_meta_none ) free(g_meta);
-	g_meta = g_meta_none;
-	if ( k <= 0 ) return 0;
-	n = ob_atr_read(k, 0, &m);
-	ob_cls_obj(k);
-	if ( n <= 0 ) {
-		free(m);
-		return 0;
-	}
-	g_meta = (char *)m;
-	return n;
+	return tv_meta_read(u, &g_meta, g_meta_none);
 }
 
 void new_vobjid( TS_UUID *u )
@@ -1005,31 +991,11 @@ INT import_obj( CONST TS_UUID *u, INT at )
 	return r;
 }
 
-/*
- * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
- * said it takes, again while a set put in meanwhile makes it more
- */
-static T_TRSTSV *tray_stsv( void )
-{
-	T_TRSTSV	*s;
-	ER		n = tr_get_stsv(NULL, 0), got;
-
-	while ( n > 0 ) {
-		s = malloc((size_t)n);
-		if ( s == NULL ) return NULL;
-		got = tr_get_stsv(s, n);
-		if ( got >= E_OK && got <= n ) return s;
-		free(s);
-		n = got;
-	}
-	return NULL;
-}
-
 /* ---------------------------------------------------------------- the tray */
 
 static BOOL hand_kinds( UINT *p_kinds )
 {
-	T_TRSTSV *s = tray_stsv();
+	T_TRSTSV *s = tv_tray_stsv();
 	BOOL	yes = FALSE;
 
 	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) {
@@ -1045,32 +1011,6 @@ BOOL tray_has( void )
 	UINT	k = 0;
 
 	return (BOOL)( hand_kinds(&k) && ( k & ( 1U << TR_TAD ) ) != 0 );
-}
-
-void tray_menu( ID mid )
-{
-	TS_UUID		td;
-	T_TRSTSV	*s = tray_stsv();
-	UB		*rows;
-	INT		i, at = 0, room = 0;
-
-	if ( s == NULL ) return;
-	if ( ui_uuid(SYSDEF_MENU_TRAY, &td) >= E_OK ) {
-		/* the rows one after another, each with its terminator: the list whole (stride 0) */
-		for ( i = 1; i <= s->nlevel; i++ ) room += 12 + s->set[i].namelen + 1;
-		rows = malloc((size_t)room + 1);
-		if ( rows != NULL ) {
-			for ( i = 1; i <= s->nlevel; i++ ) {
-				at += snprintf((char *)rows + at, (size_t)( room + 1 - at ), "%d %s", i,
-					       (CONST char *)TR_STSV_NAME(s, i)) + 1;
-			}
-			(void)mn_set_lst(mid, &td, "tray.level", rows, 0, s->nlevel);
-			free(rows);
-		}
-		if ( s->hand > 0 ) (void)mn_chg_idx(mid, &td, "tray.level", s->hand - 1, MN_TICK);
-		(void)mn_chg_atr(mid, &td, "tray.clear", ( s->nlevel == 0 ) ? MN_GREY : 0);
-	}
-	free(s);
 }
 
 /* The xmlTAD fragment of the set in hand, read whole */

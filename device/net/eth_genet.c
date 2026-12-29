@@ -66,8 +66,9 @@
 #include <ts/dlog.h>
 #include <ts/net.h>
 #include <ts/board.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/sysdepend.h"
+#include "netsel.h"
 
 /* ---------------------------------------------------------------- registers */
 #define G_REG(off)		(GENET_BASE + (off))

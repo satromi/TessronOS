@@ -40,9 +40,8 @@
 #include <tm/tmonitor.h>
 #include <sys/sysdef.h>
 #include "../../kernel/sysdepend/acpi/acpi.h"
-
-IMPORT INT	knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name );
-IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
+#include "../usb/usb_ext.h"
+#include "ps2.h"
 
 #define DATA		0x60
 #define STATUS		0x64
@@ -59,8 +58,6 @@ IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 #define CFG_XLATE	0x40
 
 #define RING		512
-
-IMPORT UD	knl_get_mono_ns( void );
 
 LOCAL UB	ring[RING];
 LOCAL UH	ring_src[RING / 8 * 8];		/* a bit per byte: from the mouse */

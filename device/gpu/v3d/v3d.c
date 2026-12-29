@@ -65,7 +65,7 @@
 #include <tm/tmonitor.h>
 #include <sys/sysdef.h>
 #include "sysdepend/sysdepend.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "../gpudev.h"
 #include "v3d.h"
 #include "v3d_regs.h"

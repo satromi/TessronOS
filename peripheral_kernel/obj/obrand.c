@@ -13,7 +13,7 @@
  *
  *	A stream device of fixed UUID (ob_uuid_random). Record 1 read gives
  *	as many random bytes as were asked for, from the generator of the
- *	kernel (sysman/rng.c); written, the bytes are stirred into it. It
+ *	kernel (kernel/tkernel/rng.c); written, the bytes are stirred into it. It
  *	is everyone's to read and the system's and the administrators' to
  *	stir (rw-r--r--). A program keeps a key open to it and reads it
  *	whenever it needs bytes: the libraries' ts_get_random, getrandom and

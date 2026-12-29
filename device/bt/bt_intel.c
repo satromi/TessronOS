@@ -35,13 +35,10 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
-#include <ts/ob.h>
-#include <ts/uuid.h>
 #include <ts/bt.h>
 #include <ts/sysnote.h>
 #include "../usb/usbdev.h"
-#include "../../peripheral_kernel/obj/obj.h"
-#include "btint.h"
+#include "bthci.h"
 
 #define C_INTEL_RESET	0xfc01
 #define C_INTEL_VER	0xfc05
@@ -74,8 +71,6 @@
 #define FRAG_TMO	2000
 #define LOAD_TMO	5000
 #define BOOT_TMO	5000
-
-IMPORT ID knl_obfile_first_vol( void );
 
 /* How long to wait for the volume with the firmware's object, which may not be up yet */
 EXPORT INT	knl_bti_fw_wait_ms = 30000;
@@ -187,7 +182,7 @@ LOCAL BOOL fail( BTC *c, UW state, CONST char *why, CONST char *file )
 	INT	i;
 
 	DLOG(BT, (UB *)"bt: Intel firmware not loaded: %s%s%s\n", why, ( file != NULL ) ? " " : "", ( file != NULL ) ? file : "");
-	knl_btx_note(SN_ERROR, "bt.firmware", NULL, "Bluetoothのアダプタが起動しません", "Bluetoothのアダプタのファームウェアを読み込めないため、Bluetoothを使えません。", "コンピュータを再起動してください。なおらないときは、システムを更新してください。");
+	knl_bt_drv_note(SN_ERROR, "bt.firmware", "Bluetoothのアダプタが起動しません", "Bluetoothのアダプタのファームウェアを読み込めないため、Bluetoothを使えません。", "コンピュータを再起動してください。なおらないときは、システムを更新してください。");
 	c->st.state = state;
 	knl_memset(c->st.file, 0, sizeof(c->st.file));
 	for ( i = 0; file != NULL && file[i] != 0 && i < (INT)sizeof(c->st.file) - 1; i++ ) c->st.file[i] = (UB)file[i];
@@ -198,33 +193,13 @@ LOCAL BOOL fail( BTC *c, UW state, CONST char *why, CONST char *file )
 /* A file's bytes from its object into memory of its own (Kfree it); NULL when there is none */
 LOCAL UB *fw_read( CONST char *name, INT *p_n )
 {
-	TS_UUID	u;
-	UB	*b = NULL;
-	ID	key;
-	INT	i, len, waited = 0;
+	INT	i;
 	CONST char *id = NULL;
 
 	for ( i = 0; i < (INT)( sizeof(fw_objs) / sizeof(fw_objs[0]) ); i++ ) {
 		if ( knl_strcmp(fw_objs[i].name, name) == 0 ) id = fw_objs[i].uuid;
 	}
-	if ( id == NULL || ts_str_to_uuid(id, &u) < E_OK ) return NULL;
-	for ( ;; ) {
-		/* the volume may come later than the controller: the object is not looked for before it */
-		key = ( knl_obfile_first_vol() > 0 ) ? ob_opn_obj(&u, OB_OP_R) : 0;
-		if ( key > 0 || waited >= knl_bti_fw_wait_ms ) break;
-		tk_dly_tsk(500);
-		waited += 500;
-	}
-	if ( key <= 0 ) return NULL;
-	/* the record whole, however long the file is */
-	len = knl_ob_rea_all(key, 1, 0, &b, NULL);
-	(void)ob_cls_obj(key);
-	if ( len < 0 ) {
-		DLOG(BT, (UB *)"bt: a firmware's record not read (%d)\n", len);
-		return NULL;
-	}
-	*p_n = len;
-	return b;
+	return ( id != NULL ) ? knl_bt_drv_firmware(id, knl_bti_fw_wait_ms, p_n) : NULL;
 }
 
 /* One secure send on the bulk endpoint, and its answer on either; a load's end seen on the way is kept */

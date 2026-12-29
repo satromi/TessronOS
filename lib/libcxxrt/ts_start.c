@@ -28,27 +28,17 @@
 #include <ts/umem.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../libpthread/pth_cpu.h"
+#include <ts/uapp.h>
+#include "../libpthread/pth_int.h"
+#include "cxxrt_int.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
 #define PAGE	4096UL
 
-IMPORT void ts_ext_prc( INT exitcd );
-IMPORT ER   tm_putstring( CONST UB *s );
-
-/* lib/libpthread */
-typedef struct pth PTH;
-extern size_t	pth_tls_size( void );
-extern void	*pth_tls_make( void *at, PTH *owner );
-extern PTH	*pth_main( void );
-extern void	pth_init_main( void *stk_lo, void *stk_hi, void *tls );
-extern void	*__ts_call_on_stack( void *sp, void *(*fn)( void * ), void *arg );
-
 extern void	__libc_init_array( void );
 extern int	main( int argc, char **argv, char **envp );
 extern char	**environ;
-extern void	__ts_time_init( void );
 
 size_t __ts_main_stack_size __attribute__((weak)) = 8UL * 1024 * 1024;
 

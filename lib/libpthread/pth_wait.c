@@ -33,11 +33,11 @@
 #include <tk/syscall.h>
 #include <ts/time.h>
 #include <errno.h>
+#include <ts/uapp.h>
 #include "pth_int.h"
+#include "../libcxxrt/cxxrt_int.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
-
-IMPORT ER tm_putstring( CONST UB *s );	/* the monitor's console (lib/libts) */
 
 static ID	glock_id;
 
@@ -121,9 +121,6 @@ uint64_t pth_now( void )
 	(void)ts_get_mono(&ns);
 	return (uint64_t)ns;
 }
-
-/* Nanoseconds between the monotonic clock and CLOCK_REALTIME (lib/libcxxrt) */
-extern int64_t __ts_realtime_offset( void );
 
 uint64_t pth_deadline( clockid_t clk, const struct timespec *abstime )
 {

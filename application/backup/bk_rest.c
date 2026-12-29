@@ -28,6 +28,7 @@
 #include <string.h>
 #include <ts/json.h>
 #include <ts/sysdef.h>
+#include <ts/bytes.h>
 
 #define SUB_TAD		0xBAD1		/* a TAD record held as bytes */
 #define SUB_PRIV	0xBAD2		/* TessronOS's own record held */
@@ -614,11 +615,6 @@ LOCAL ER count_links( const char *xml )
 	return ( er < E_OK ) ? er : E_OK;
 }
 
-LOCAL UINT le32( const UB *p )
-{
-	return p[0] | ( p[1] << 8 ) | ( p[2] << 16 ) | ( (UINT)p[3] << 24 );
-}
-
 /*
  * Whether the metadata says the object was a root of the save, which
  * of them, and where it was linked from ("tessronos":{"backup":{...}}):
@@ -693,11 +689,11 @@ LOCAL ER finish_tf( BKJOB *j, CONV *c, BPKBUF *xml )
 		free(p);
 		return E_OBJ;
 	}
-	ml = le32(p + 4);
-	il = le32(p + 8);
-	xl = le32(p + 12);
-	nr = le32(p + 16);
-	nres = le32(p + 20);
+	ml = ts_get_le32(p + 4);
+	il = ts_get_le32(p + 8);
+	xl = ts_get_le32(p + 12);
+	nr = ts_get_le32(p + 16);
+	nres = ts_get_le32(p + 20);
 	at = PRIV_HEAD;
 	if ( (UD)at + ml + il + xl + (UD)nr * 4 > len ) {
 		free(p);
@@ -735,7 +731,7 @@ LOCAL ER finish_tf( BKJOB *j, CONV *c, BPKBUF *xml )
 		memcpy(name, p + at, nl);
 		name[nl] = 0;
 		at += nl;
-		dl = le32(p + at);
+		dl = ts_get_le32(p + at);
 		at += 4;
 		if ( at + dl > len ) break;
 		er = ob_wri_res(c->key, (const UB *)name, p + at, dl);
@@ -1080,7 +1076,7 @@ EXPORT ER bk_rest_peek( BK_SRC src, void *arg, BK_VOLHEAD *vh, char (*names)[BK_
 		if ( h[2] == 0xFF && h[3] == 0xFF ) {
 			er = read_n(src, arg, h, 4);
 			if ( er < E_OK ) return er;
-			llen = le32(h);
+			llen = ts_get_le32(h);
 		} else {
 			llen = (UINT)( h[2] | ( h[3] << 8 ) );
 		}

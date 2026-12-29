@@ -109,6 +109,8 @@ IMPORT ER	knl_pt_unmap( UD l0_pa, UBINT va, UD size );
 IMPORT UD	knl_pt_lookup( UD l0_pa, UBINT va );	/* PA of a page mapping, ~0 if none */
 IMPORT UD	knl_pt_entry( UD l0_pa, UBINT va );	/* the page's entry, 0 if none */
 IMPORT UBINT	knl_pt_next( UD l0_pa, UBINT va, UBINT end );	/* first mapped page in [va, end), or end */
+IMPORT BOOL	knl_dev_mapped( UD pa );	/* the device window shows pa now */
+IMPORT BOOL	knl_tlb_nmi( void );		/* NMI: what this processor was asked to drop, dropped; FALSE: not for that */
 
 /*
  * Copy on write (space.c, design 5.10.6): bits of a page's entry the
@@ -413,6 +415,26 @@ IMPORT void	knl_smp_init_interrupt( void );
 IMPORT void	knl_smp_start_secondaries( void );
 IMPORT void	knl_cpu_init( T_PCPU *pc );		/* this processor's GDT, TSS, IDT, GS base (smp.c) */
 
+/*
+ * smp.c: the big kernel lock, for the lockup report: its holder (a PRC
+ * ID, 0 none), where and when it was taken and how many times
+ */
+IMPORT T_SPLOCK	knl_klock;
+IMPORT volatile ID	knl_klock_holder;
+IMPORT volatile UBINT	knl_klock_pc;
+IMPORT volatile UD	knl_klock_since;
+IMPORT volatile UD	knl_klock_count;
+
+/* smp.c: the other processors stopped, and started again after a sleep of the machine */
+IMPORT INT	knl_stop_others( void );
+IMPORT BOOL	knl_smp_stop_nmi( void );
+IMPORT UD	knl_smp_wake_vector( void (*entry)( INT ) );
+IMPORT void	knl_smp_wake_others( void );
+
+/* interrupt.c: the IDT filled, and taken by this processor */
+IMPORT void	knl_idt_init( void );
+IMPORT void	knl_idt_load( void );
+
 /* Local APIC and IOAPIC (apic.c) */
 IMPORT void	knl_apic_init( void );			/* the boot processor's, and the IOAPICs */
 IMPORT void	knl_apic_cpu_init( void );		/* this processor's Local APIC */
@@ -427,10 +449,48 @@ IMPORT BOOL	knl_x2apic_on;
 #define APIC_DM_INIT	0x500
 #define APIC_DM_SIPI	0x600
 
+/* The processor's priority class and the vectors waiting (apic.c) */
+IMPORT void	knl_apic_set_tpr( UW tpr );
+IMPORT UW	knl_apic_get_tpr( void );
+IMPORT BOOL	knl_apic_pending( UINT vec );
+IMPORT BOOL	knl_apic_any_pending( void );
+
+/*
+ * The inputs of the IOAPICs (apic.c): masked, their trigger and
+ * polarity, kept over a sleep of the machine
+ */
+IMPORT void	knl_ioapic_mask( UINT gsi, BOOL mask );
+IMPORT void	knl_ioapic_mode( UINT gsi, UINT mode );
+IMPORT INT	knl_ioapic_save( UW *buf, INT max );
+IMPORT void	knl_ioapic_restore( CONST UW *buf );
+
+/*
+ * This processor's timer besides the system timer's expiry (apic.c):
+ * the lockup checks' period, the tick of the idle states
+ */
+IMPORT void	knl_apic_lk_arm( UD period );
+IMPORT void	(*knl_apic_lk_hook)( void );
+IMPORT void	knl_apic_idle_tick( UD tsc );
+IMPORT UD	knl_apic_next_event( void );
+
+/* Around a sleep of the machine (apic.c) */
+IMPORT void	knl_apic_sleep_quiet( void );
+IMPORT void	knl_apic_wake_init( void );
+
+/*
+ * The interrupts that ended an idle state, by vector, and of the
+ * timer's by their reason (apic.c)
+ */
+IMPORT volatile UW	knl_idle_irq[256];
+IMPORT volatile UW	knl_idle_tmr[3];
+
+/* cpuclk.c: the clock sampled, from this processor's timer interrupt */
+IMPORT void	knl_cpu_freq_tick( ID prcid );
+
 /* ACPI tables (kernel/sysdepend/acpi) */
 #include "../../../acpi/acpi.h"
 
-/* Finding the machine stopped (lockup.c, design 14.10) */
+/* Finding the machine stopped (lockup.c, design 4.7) */
 IMPORT void	knl_lockup_cpu_init( void );
 IMPORT void	knl_lockup_init_interrupt( void );
 IMPORT void	knl_lockup_arm( void );			/* the checks begin */

@@ -23,18 +23,9 @@
 #include <tk/tkernel.h>
 #include <tk/smem.h>
 #include <ts/img.h>
+#include <ts/bytes.h>
 
 #define BMP_MAX_SIDE	8192
-
-LOCAL UW le16( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 );
-}
-
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
 
 typedef struct {
 	INT	w, h;
@@ -56,25 +47,25 @@ LOCAL ER head_of( CONST UB *d, SZ size, BMPHEAD *b )
 		return E_PAR;
 	}
 	knl_memset(b, 0, sizeof(*b));
-	b->off = le32(d + 10);
-	hs = le32(d + 14);
+	b->off = ts_get_le32(d + 10);
+	hs = ts_get_le32(d + 14);
 	if ( hs == 12 ) {
 		/* the old head: 16-bit sizes, three-byte palette entries */
-		b->w = (INT)le16(d + 18);
-		h = (INT)(H)le16(d + 20);
-		b->bpp = (INT)le16(d + 24);
+		b->w = (INT)ts_get_le16(d + 18);
+		h = (INT)(H)ts_get_le16(d + 20);
+		b->bpp = (INT)ts_get_le16(d + 24);
 		b->palsz = 3;
 	} else if ( hs >= 40 && size >= 14 + 40 ) {
-		b->w = (INT)le32(d + 18);
-		h = (INT)le32(d + 22);
-		b->bpp = (INT)le16(d + 28);
-		b->comp = le32(d + 30);
-		b->npal = (INT)le32(d + 46);
+		b->w = (INT)ts_get_le32(d + 18);
+		h = (INT)ts_get_le32(d + 22);
+		b->bpp = (INT)ts_get_le16(d + 28);
+		b->comp = ts_get_le32(d + 30);
+		b->npal = (INT)ts_get_le32(d + 46);
 		b->palsz = 4;
 		if ( b->comp == 3 && size >= 14 + 52 ) {
-			b->mask[0] = le32(d + 54);
-			b->mask[1] = le32(d + 58);
-			b->mask[2] = le32(d + 62);
+			b->mask[0] = ts_get_le32(d + 54);
+			b->mask[1] = ts_get_le32(d + 58);
+			b->mask[2] = ts_get_le32(d + 62);
 		}
 	} else {
 		return E_NOSPT;
@@ -184,7 +175,7 @@ EXPORT ER img_bmp_decode( CONST UB *data, SZ size, UW **p_pixels, INT *p_w, INT 
 
 				c = ( (UW)e[2] << 16 ) | ( (UW)e[1] << 8 ) | e[0];
 			} else {
-				UW	v = ( b.bpp == 16 ) ? le16(row + x * 2) : le32(row + x * 4);
+				UW	v = ( b.bpp == 16 ) ? ts_get_le16(row + x * 2) : ts_get_le32(row + x * 4);
 
 				c = ( field(v, b.mask[0]) << 16 ) | ( field(v, b.mask[1]) << 8 ) | field(v, b.mask[2]);
 			}
@@ -208,13 +199,13 @@ EXPORT ER img_bmp_decode( CONST UB *data, SZ size, UW **p_pixels, INT *p_w, INT 
 LOCAL BOOL is_ico( CONST UB *d, SZ size )
 {
 	return (BOOL)( size >= 22 && d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0
-		    && le16(d + 4) > 0 );
+		    && ts_get_le16(d + 4) > 0 );
 }
 
 /* The picture of the icon to take: where it is and how long */
 LOCAL ER ico_pick( CONST UB *d, SZ size, CONST UB **p_img, SZ *p_len )
 {
-	INT	n = (INT)le16(d + 4), i, best = -1, bw = -1;
+	INT	n = (INT)ts_get_le16(d + 4), i, best = -1, bw = -1;
 
 	if ( 6 + n * 16 > size ) {
 		return E_PAR;
@@ -222,7 +213,7 @@ LOCAL ER ico_pick( CONST UB *d, SZ size, CONST UB **p_img, SZ *p_len )
 	for ( i = 0; i < n; i++ ) {
 		CONST UB *e = d + 6 + i * 16;
 		INT	w = ( e[0] == 0 ) ? 256 : e[0];
-		UW	len = le32(e + 8), off = le32(e + 12);
+		UW	len = ts_get_le32(e + 8), off = ts_get_le32(e + 12);
 
 		if ( off + len > (UW)size || len < 16 ) {
 			continue;
@@ -235,8 +226,8 @@ LOCAL ER ico_pick( CONST UB *d, SZ size, CONST UB **p_img, SZ *p_len )
 	if ( best < 0 ) {
 		return E_PAR;
 	}
-	*p_img = d + le32(d + 6 + best * 16 + 12);
-	*p_len = (SZ)le32(d + 6 + best * 16 + 8);
+	*p_img = d + ts_get_le32(d + 6 + best * 16 + 12);
+	*p_len = (SZ)ts_get_le32(d + 6 + best * 16 + 8);
 	return E_OK;
 }
 
@@ -256,11 +247,11 @@ EXPORT ER img_ico_size( CONST UB *data, SZ size, INT *p_w, INT *p_h )
 	if ( im[0] == 0x89 && im[1] == 'P' ) {
 		return img_png_size(im, len, p_w, p_h);
 	}
-	if ( le32(im) < 40 ) {
+	if ( ts_get_le32(im) < 40 ) {
 		return E_NOSPT;
 	}
-	if ( p_w != NULL ) *p_w = (INT)le32(im + 4);
-	if ( p_h != NULL ) *p_h = (INT)le32(im + 8) / 2;
+	if ( p_w != NULL ) *p_w = (INT)ts_get_le32(im + 4);
+	if ( p_h != NULL ) *p_h = (INT)ts_get_le32(im + 8) / 2;
 	return E_OK;
 }
 
@@ -283,18 +274,18 @@ EXPORT ER img_ico_decode( CONST UB *data, SZ size, UW **p_pixels, INT *p_w, INT 
 	if ( im[0] == 0x89 && im[1] == 'P' ) {
 		return img_png_decode(im, len, p_pixels, p_w, p_h);
 	}
-	if ( len < 40 || le32(im) < 40 || le32(im + 16) != 0 ) {
+	if ( len < 40 || ts_get_le32(im) < 40 || ts_get_le32(im + 16) != 0 ) {
 		return E_NOSPT;			/* only the uncompressed kind */
 	}
-	w = (INT)le32(im + 4);
-	h = (INT)le32(im + 8) / 2;
-	bpp = (INT)le16(im + 14);
+	w = (INT)ts_get_le32(im + 4);
+	h = (INT)ts_get_le32(im + 8) / 2;
+	bpp = (INT)ts_get_le16(im + 14);
 	if ( w <= 0 || h <= 0 || w > 256 || h > 256
 	  || ( bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32 ) ) {
 		return E_NOSPT;
 	}
-	npal = ( bpp <= 8 ) ? ( ( le32(im + 32) != 0 ) ? (INT)le32(im + 32) : ( 1 << bpp ) ) : 0;
-	pal = im + le32(im);
+	npal = ( bpp <= 8 ) ? ( ( ts_get_le32(im + 32) != 0 ) ? (INT)ts_get_le32(im + 32) : ( 1 << bpp ) ) : 0;
+	pal = im + ts_get_le32(im);
 	xorp = pal + npal * 4;
 	xstride = ( ( w * bpp + 31 ) / 32 ) * 4;
 	astride = ( ( w + 31 ) / 32 ) * 4;

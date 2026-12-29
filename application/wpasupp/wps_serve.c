@@ -25,13 +25,12 @@
  *	password, a PMK) are wiped when the answer is made.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
 #include "wpa_glue.h"
 #include "wpaproc.h"
-
-extern int	wps_p_xchg( unsigned char *buf, int len );
-extern int	wps_serve( const unsigned char *in, int n, unsigned char *out );
+#include "wps_int.h"
 
 static unsigned char	cbbuf[WPP_MAX] __attribute__((aligned(8)));
 

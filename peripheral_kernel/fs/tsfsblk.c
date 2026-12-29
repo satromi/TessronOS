@@ -33,12 +33,14 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/crc32c.h>
+#include <ts/bytes.h>
 #include <ts/tsfsblk.h>
 #include <ts/tsfsjrnl.h>
 #include <ts/tsfsobj.h>
 #include <ts/dt.h>
 #include <ts/blk.h>
 #include "tsfsfmt.h"
+#include "tkernel/tk_ext.h"
 #include <ts/dlog.h>
 #include <ts/sysnote.h>
 #include "tstdlib.h"
@@ -255,28 +257,7 @@ LOCAL TSFSBLKVOL *vol_slot( ID vol )
 	return __atomic_load_n(&tsfsblk_vol[vol - 1], __ATOMIC_ACQUIRE);
 }
 
-/* ---------------------------------------------------------------- little endian */
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ((UD)rd32(p + 4) << 32);
-}
-
-LOCAL void wr32( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)(v >> 8); p[2] = (UB)(v >> 16); p[3] = (UB)(v >> 24);
-}
-
-LOCAL void wr64( UB *p, UD v )
-{
-	wr32(p, (UW)v);
-	wr32(p + 4, (UW)(v >> 32));
-}
+/* ---------------------------------------------------------------- bytes */
 
 LOCAL void cpy16( UB *d, CONST UB *s )
 {
@@ -336,50 +317,50 @@ LOCAL void sb_pack( CONST T_TSFSBLK_SB *sb, UB *buf )
 
 	knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
 	for ( i = 0; i < 8; i++ ) buf[SB_MAGIC + i] = sb->magic[i];
-	wr32(buf + SB_VERSION, sb->version);
-	wr32(buf + SB_BSIZE, sb->block_size);
-	wr64(buf + SB_GEN, sb->generation);
+	ts_put_le32(buf + SB_VERSION, sb->version);
+	ts_put_le32(buf + SB_BSIZE, sb->block_size);
+	ts_put_le64(buf + SB_GEN, sb->generation);
 	cpy16(buf + SB_VOLUUID, sb->vol_uuid.b);
 	for ( i = 0; i < TSFSBLK_LABEL_MAX; i++ ) buf[SB_LABEL + i] = sb->label[i];
-	wr64(buf + SB_TOTAL, sb->total_blocks);
-	wr64(buf + SB_FREE, sb->free_blocks);
-	wr64(buf + SB_AGBLOCKS, sb->ag_blocks);
-	wr64(buf + SB_AGCOUNT, sb->ag_count);
-	wr64(buf + SB_JSTART, sb->journal_start);
-	wr64(buf + SB_JBLOCKS, sb->journal_blocks);
-	wr64(buf + SB_JSEQ, sb->journal_seq);
-	wr64(buf + SB_OBJROOT, sb->objtbl_start);
-	wr64(buf + SB_OBJNODES, sb->objtbl_blocks);
-	wr64(buf + SB_GCROOT, sb->gclist_start);
-	wr64(buf + SB_GCNODES, sb->gclist_blocks);
-	wr64(buf + SB_ORROOT, sb->orphan_start);
-	wr64(buf + SB_ORNODES, sb->orphan_blocks);
+	ts_put_le64(buf + SB_TOTAL, sb->total_blocks);
+	ts_put_le64(buf + SB_FREE, sb->free_blocks);
+	ts_put_le64(buf + SB_AGBLOCKS, sb->ag_blocks);
+	ts_put_le64(buf + SB_AGCOUNT, sb->ag_count);
+	ts_put_le64(buf + SB_JSTART, sb->journal_start);
+	ts_put_le64(buf + SB_JBLOCKS, sb->journal_blocks);
+	ts_put_le64(buf + SB_JSEQ, sb->journal_seq);
+	ts_put_le64(buf + SB_OBJROOT, sb->objtbl_start);
+	ts_put_le64(buf + SB_OBJNODES, sb->objtbl_blocks);
+	ts_put_le64(buf + SB_GCROOT, sb->gclist_start);
+	ts_put_le64(buf + SB_GCNODES, sb->gclist_blocks);
+	ts_put_le64(buf + SB_ORROOT, sb->orphan_start);
+	ts_put_le64(buf + SB_ORNODES, sb->orphan_blocks);
 	cpy16(buf + SB_ROOTUUID, sb->root_uuid.b);
 	cpy16(buf + SB_SYSUUID, sb->sysbox_uuid.b);
 	cpy16(buf + SB_DOMUUID, sb->domain_uuid.b);
-	wr64(buf + SB_COMPAT, sb->compat);
-	wr64(buf + SB_ROCOMPAT, sb->ro_compat);
-	wr64(buf + SB_INCOMPAT, sb->incompat);
-	wr32(buf + SB_STATE, sb->state);
-	wr32(buf + SB_ERRKIND, sb->err_kind);
-	wr64(buf + SB_ERRFIRST, sb->err_first);
-	wr64(buf + SB_ERRLAST, sb->err_last);
-	wr64(buf + SB_ERRBLK, sb->err_blk);
-	wr64(buf + SB_MOUNTS, sb->mount_count);
-	wr64(buf + SB_MOUNTTIME, sb->mount_time);
-	wr64(buf + SB_FSCKTIME, sb->fsck_time);
-	wr64(buf + SB_MKFSTIME, sb->mkfs_time);
+	ts_put_le64(buf + SB_COMPAT, sb->compat);
+	ts_put_le64(buf + SB_ROCOMPAT, sb->ro_compat);
+	ts_put_le64(buf + SB_INCOMPAT, sb->incompat);
+	ts_put_le32(buf + SB_STATE, sb->state);
+	ts_put_le32(buf + SB_ERRKIND, sb->err_kind);
+	ts_put_le64(buf + SB_ERRFIRST, sb->err_first);
+	ts_put_le64(buf + SB_ERRLAST, sb->err_last);
+	ts_put_le64(buf + SB_ERRBLK, sb->err_blk);
+	ts_put_le64(buf + SB_MOUNTS, sb->mount_count);
+	ts_put_le64(buf + SB_MOUNTTIME, sb->mount_time);
+	ts_put_le64(buf + SB_FSCKTIME, sb->fsck_time);
+	ts_put_le64(buf + SB_MKFSTIME, sb->mkfs_time);
 	cpy16(buf + SB_XREFUUID, sb->xref_uuid.b);
-	wr64(buf + SB_GROWTO, sb->grow_to);
-	wr64(buf + SB_CSUMROOT, sb->csum_root);
-	wr64(buf + SB_CSUMNODES, sb->csum_nodes);
-	wr64(buf + SB_REFCROOT, sb->refc_root);
-	wr64(buf + SB_REFCNODES, sb->refc_nodes);
-	wr64(buf + SB_BACKROOT, sb->back_root);
-	wr64(buf + SB_BACKNODES, sb->back_nodes);
+	ts_put_le64(buf + SB_GROWTO, sb->grow_to);
+	ts_put_le64(buf + SB_CSUMROOT, sb->csum_root);
+	ts_put_le64(buf + SB_CSUMNODES, sb->csum_nodes);
+	ts_put_le64(buf + SB_REFCROOT, sb->refc_root);
+	ts_put_le64(buf + SB_REFCNODES, sb->refc_nodes);
+	ts_put_le64(buf + SB_BACKROOT, sb->back_root);
+	ts_put_le64(buf + SB_BACKNODES, sb->back_nodes);
 	cpy16(buf + SB_USAGEUUID, sb->usage_uuid.b);
-	wr64(buf + SB_RESVBLKS, sb->resv_blocks);
-	wr32(buf + SB_CRC, ts_crc32c(buf, SB_CRC));
+	ts_put_le64(buf + SB_RESVBLKS, sb->resv_blocks);
+	ts_put_le32(buf + SB_CRC, ts_crc32c(buf, SB_CRC));
 }
 
 LOCAL ER sb_unpack( CONST UB *buf, T_TSFSBLK_SB *sb )
@@ -391,12 +372,12 @@ LOCAL ER sb_unpack( CONST UB *buf, T_TSFSBLK_SB *sb )
 		if ( buf[SB_MAGIC + i] != (UB)m[i] ) return E_OBJ;
 		sb->magic[i] = buf[SB_MAGIC + i];
 	}
-	if ( rd32(buf + SB_CRC) != ts_crc32c(buf, SB_CRC) ) {
+	if ( ts_get_le32(buf + SB_CRC) != ts_crc32c(buf, SB_CRC) ) {
 		return E_OBJ;			/* this copy is damaged */
 	}
-	sb->version       = rd32(buf + SB_VERSION);
-	sb->block_size    = rd32(buf + SB_BSIZE);
-	sb->generation    = rd64(buf + SB_GEN);
+	sb->version       = ts_get_le32(buf + SB_VERSION);
+	sb->block_size    = ts_get_le32(buf + SB_BSIZE);
+	sb->generation    = ts_get_le64(buf + SB_GEN);
 	cpy16(sb->vol_uuid.b, buf + SB_VOLUUID);
 	for ( i = 0; i < TSFSBLK_LABEL_MAX; i++ ) sb->label[i] = buf[SB_LABEL + i];
 	{
@@ -407,44 +388,44 @@ LOCAL ER sb_unpack( CONST UB *buf, T_TSFSBLK_SB *sb )
 		w = ts_label_whole(sb->label, n);
 		knl_memset(sb->label + w, 0, (INT)( TSFSBLK_LABEL_MAX - w ));
 	}
-	sb->total_blocks  = rd64(buf + SB_TOTAL);
-	sb->free_blocks   = rd64(buf + SB_FREE);
-	sb->ag_blocks     = rd64(buf + SB_AGBLOCKS);
-	sb->ag_count      = rd64(buf + SB_AGCOUNT);
-	sb->journal_start = rd64(buf + SB_JSTART);
-	sb->journal_blocks = rd64(buf + SB_JBLOCKS);
-	sb->journal_seq   = rd64(buf + SB_JSEQ);
-	sb->objtbl_start  = rd64(buf + SB_OBJROOT);
-	sb->objtbl_blocks = rd64(buf + SB_OBJNODES);
-	sb->gclist_start  = rd64(buf + SB_GCROOT);
-	sb->gclist_blocks = (UW)rd64(buf + SB_GCNODES);
-	sb->orphan_start  = rd64(buf + SB_ORROOT);
-	sb->orphan_blocks = (UW)rd64(buf + SB_ORNODES);
+	sb->total_blocks  = ts_get_le64(buf + SB_TOTAL);
+	sb->free_blocks   = ts_get_le64(buf + SB_FREE);
+	sb->ag_blocks     = ts_get_le64(buf + SB_AGBLOCKS);
+	sb->ag_count      = ts_get_le64(buf + SB_AGCOUNT);
+	sb->journal_start = ts_get_le64(buf + SB_JSTART);
+	sb->journal_blocks = ts_get_le64(buf + SB_JBLOCKS);
+	sb->journal_seq   = ts_get_le64(buf + SB_JSEQ);
+	sb->objtbl_start  = ts_get_le64(buf + SB_OBJROOT);
+	sb->objtbl_blocks = ts_get_le64(buf + SB_OBJNODES);
+	sb->gclist_start  = ts_get_le64(buf + SB_GCROOT);
+	sb->gclist_blocks = (UW)ts_get_le64(buf + SB_GCNODES);
+	sb->orphan_start  = ts_get_le64(buf + SB_ORROOT);
+	sb->orphan_blocks = (UW)ts_get_le64(buf + SB_ORNODES);
 	cpy16(sb->root_uuid.b, buf + SB_ROOTUUID);
 	cpy16(sb->sysbox_uuid.b, buf + SB_SYSUUID);
 	cpy16(sb->domain_uuid.b, buf + SB_DOMUUID);
 	cpy16(sb->xref_uuid.b, buf + SB_XREFUUID);
-	sb->compat        = rd64(buf + SB_COMPAT);
-	sb->ro_compat     = rd64(buf + SB_ROCOMPAT);
-	sb->incompat      = rd64(buf + SB_INCOMPAT);
-	sb->state         = (UW)rd32(buf + SB_STATE);
-	sb->err_kind      = (UW)rd32(buf + SB_ERRKIND);
-	sb->err_first     = rd64(buf + SB_ERRFIRST);
-	sb->err_last      = rd64(buf + SB_ERRLAST);
-	sb->err_blk       = rd64(buf + SB_ERRBLK);
-	sb->mount_count   = rd64(buf + SB_MOUNTS);
-	sb->mount_time    = rd64(buf + SB_MOUNTTIME);
-	sb->fsck_time     = rd64(buf + SB_FSCKTIME);
-	sb->mkfs_time     = rd64(buf + SB_MKFSTIME);
-	sb->grow_to       = rd64(buf + SB_GROWTO);
-	sb->csum_root     = rd64(buf + SB_CSUMROOT);
-	sb->csum_nodes    = rd64(buf + SB_CSUMNODES);
-	sb->refc_root     = rd64(buf + SB_REFCROOT);
-	sb->refc_nodes    = rd64(buf + SB_REFCNODES);
-	sb->back_root     = rd64(buf + SB_BACKROOT);
-	sb->back_nodes    = rd64(buf + SB_BACKNODES);
+	sb->compat        = ts_get_le64(buf + SB_COMPAT);
+	sb->ro_compat     = ts_get_le64(buf + SB_ROCOMPAT);
+	sb->incompat      = ts_get_le64(buf + SB_INCOMPAT);
+	sb->state         = (UW)ts_get_le32(buf + SB_STATE);
+	sb->err_kind      = (UW)ts_get_le32(buf + SB_ERRKIND);
+	sb->err_first     = ts_get_le64(buf + SB_ERRFIRST);
+	sb->err_last      = ts_get_le64(buf + SB_ERRLAST);
+	sb->err_blk       = ts_get_le64(buf + SB_ERRBLK);
+	sb->mount_count   = ts_get_le64(buf + SB_MOUNTS);
+	sb->mount_time    = ts_get_le64(buf + SB_MOUNTTIME);
+	sb->fsck_time     = ts_get_le64(buf + SB_FSCKTIME);
+	sb->mkfs_time     = ts_get_le64(buf + SB_MKFSTIME);
+	sb->grow_to       = ts_get_le64(buf + SB_GROWTO);
+	sb->csum_root     = ts_get_le64(buf + SB_CSUMROOT);
+	sb->csum_nodes    = ts_get_le64(buf + SB_CSUMNODES);
+	sb->refc_root     = ts_get_le64(buf + SB_REFCROOT);
+	sb->refc_nodes    = ts_get_le64(buf + SB_REFCNODES);
+	sb->back_root     = ts_get_le64(buf + SB_BACKROOT);
+	sb->back_nodes    = ts_get_le64(buf + SB_BACKNODES);
 	cpy16(sb->usage_uuid.b, buf + SB_USAGEUUID);
-	sb->resv_blocks   = rd64(buf + SB_RESVBLKS);
+	sb->resv_blocks   = ts_get_le64(buf + SB_RESVBLKS);
 
 	/* version 4 without FMT5 and FMT6, version 5 with FMT5 alone, version 6 with both */
 	if ( ( sb->version != TSFSBLK_VERSION && sb->version != TSFSBLK_VERSION5
@@ -605,10 +586,6 @@ LOCAL ER dev_flush( ID dd )
 #define BC_LOW_DIV	8		/* no new place while less than an eighth of it is free */
 #define BC_LEAST	256		/* blocks a volume keeps whatever the others hold */
 #define BC_SHRINK_MIN	64		/* blocks given back at least when the heap asks */
-
-IMPORT SZ knl_Ifree_bytes( void );
-IMPORT SZ knl_Iheap_bytes( void );
-IMPORT ER knl_Ishrinker_regist( SZ (*fn)( SZ want ) );
 
 LOCAL UD	bc_all = 0;		/* blocks every volume's cache holds together */
 #define BC_BUCKETS	1024
@@ -1242,14 +1219,14 @@ LOCAL void hd_seal( CONST TS_UUID *vol_uuid, UD gen, UB *buf, CONST char *magic,
 	INT	i;
 
 	for ( i = 0; i < 4; i++ ) buf[HD_MAGIC + i] = (UB)magic[i];
-	wr32(buf + HD_MAGIC + 4, 0);
-	wr64(buf + HD_BLK, blk);
+	ts_put_le32(buf + HD_MAGIC + 4, 0);
+	ts_put_le64(buf + HD_BLK, blk);
 	cpy16(buf + HD_VOLUUID, vol_uuid->b);
-	wr64(buf + HD_OWNER, owner);
-	wr64(buf + HD_GEN, gen);
-	wr32(buf + HD_CRC, 0);
+	ts_put_le64(buf + HD_OWNER, owner);
+	ts_put_le64(buf + HD_GEN, gen);
+	ts_put_le32(buf + HD_CRC, 0);
 	for ( i = HD_CRC + 4; i < TSFSBLK_HDR_SIZE; i++ ) buf[i] = 0;
-	wr32(buf + HD_CRC, ts_crc32c(buf, TSFSBLK_BLOCK_SIZE));
+	ts_put_le32(buf + HD_CRC, ts_crc32c(buf, TSFSBLK_BLOCK_SIZE));
 }
 
 LOCAL BOOL hd_good( CONST TS_UUID *vol_uuid, CONST UB *buf, CONST char *magic, UD blk )
@@ -1262,7 +1239,7 @@ LOCAL BOOL hd_good( CONST TS_UUID *vol_uuid, CONST UB *buf, CONST char *magic, U
 	for ( i = 0; i < 4; i++ ) {
 		if ( buf[HD_MAGIC + i] != (UB)magic[i] ) return FALSE;
 	}
-	if ( rd64(buf + HD_BLK) != blk ) return FALSE;		/* written somewhere else */
+	if ( ts_get_le64(buf + HD_BLK) != blk ) return FALSE;		/* written somewhere else */
 	for ( i = 0; i < 16; i++ ) {
 		if ( buf[HD_VOLUUID + i] != vol_uuid->b[i] ) return FALSE;	/* another volume's */
 	}
@@ -1271,8 +1248,8 @@ LOCAL BOOL hd_good( CONST TS_UUID *vol_uuid, CONST UB *buf, CONST char *magic, U
 		return FALSE;
 	}
 	knl_memcpy(tmp, buf, TSFSBLK_BLOCK_SIZE);
-	crc = rd32(tmp + HD_CRC);
-	wr32(tmp + HD_CRC, 0);
+	crc = ts_get_le32(tmp + HD_CRC);
+	ts_put_le32(tmp + HD_CRC, 0);
 	if ( ts_crc32c(tmp, TSFSBLK_BLOCK_SIZE) != crc ) ok = FALSE;
 	Kfree(tmp);
 	return ok;
@@ -1285,15 +1262,15 @@ LOCAL void ag_pack_as( CONST TS_UUID *vol_uuid, UD gen, UD n, CONST TSFSAG *a, U
 	INT	k;
 
 	knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
-	wr64(buf + AG_NO, n);
-	wr64(buf + AG_FIRST, a->first);
-	wr64(buf + AG_LEN, a->len);
-	wr64(buf + AG_FREE, a->free);
-	wr64(buf + AG_MAPFIRST, a->map_first);
-	wr32(buf + AG_MAPBLOCKS, a->map_blocks);
-	wr32(buf + AG_SPARE, a->spare ? 1 : 0);
+	ts_put_le64(buf + AG_NO, n);
+	ts_put_le64(buf + AG_FIRST, a->first);
+	ts_put_le64(buf + AG_LEN, a->len);
+	ts_put_le64(buf + AG_FREE, a->free);
+	ts_put_le64(buf + AG_MAPFIRST, a->map_first);
+	ts_put_le32(buf + AG_MAPBLOCKS, a->map_blocks);
+	ts_put_le32(buf + AG_SPARE, a->spare ? 1 : 0);
 	for ( k = 0; k < (INT)a->map_blocks; k++ ) {
-		wr32(buf + AG_MAPCRC + 4 * k, a->crc[k]);
+		ts_put_le32(buf + AG_MAPCRC + 4 * k, a->crc[k]);
 	}
 	hd_seal(vol_uuid, gen, buf, TSFSBLK_MAGIC_AGH, a->first, n);
 }
@@ -1311,15 +1288,15 @@ LOCAL ER ag_unpack( TSFSBLKVOL *v, UD n, CONST UB *buf )
 
 	ag_shape(v->ag_first, v->sb.ag_blocks, v->data_end, n, &want);
 	if ( !hd_good(&v->sb.vol_uuid, buf, TSFSBLK_MAGIC_AGH, want.first)
-	  || rd64(buf + AG_NO) != n || rd64(buf + AG_FIRST) != want.first
-	  || rd64(buf + AG_LEN) != want.len || rd64(buf + AG_MAPFIRST) != want.map_first
-	  || rd32(buf + AG_MAPBLOCKS) != want.map_blocks || rd64(buf + AG_FREE) > want.len ) {
+	  || ts_get_le64(buf + AG_NO) != n || ts_get_le64(buf + AG_FIRST) != want.first
+	  || ts_get_le64(buf + AG_LEN) != want.len || ts_get_le64(buf + AG_MAPFIRST) != want.map_first
+	  || ts_get_le32(buf + AG_MAPBLOCKS) != want.map_blocks || ts_get_le64(buf + AG_FREE) > want.len ) {
 		return E_OBJ;
 	}
 	*a = want;
-	a->free = rd64(buf + AG_FREE);
+	a->free = ts_get_le64(buf + AG_FREE);
 	for ( k = 0; k < (INT)a->map_blocks; k++ ) {
-		a->crc[k] = rd32(buf + AG_MAPCRC + 4 * k);
+		a->crc[k] = ts_get_le32(buf + AG_MAPCRC + 4 * k);
 	}
 	a->dirty = FALSE;
 	return E_OK;
@@ -4373,7 +4350,7 @@ EXPORT ER ts_scrub_blk( ID vol, T_TSFSSCRUB *pk )
 		pk->checked++;
 		if ( blk_read(v->dd, a->first, buf) < E_OK
 		  || !hd_good(&v->sb.vol_uuid, buf, TSFSBLK_MAGIC_AGH, a->first)
-		  || rd64(buf + AG_NO) != n || rd64(buf + AG_FIRST) != a->first ) {
+		  || ts_get_le64(buf + AG_NO) != n || ts_get_le64(buf + AG_FIRST) != a->first ) {
 			scrub_bad(pk, a->first);
 			if ( !v->rdonly ) {
 				ag_pack(v, n, buf);
@@ -4662,8 +4639,8 @@ EXPORT ER ts_blk_inspect( ID vol, T_TSFSBLKINSP *pk )
 		}
 		if ( blk_read(v->dd, a->first, buf) < E_OK
 		  || !hd_good(&v->sb.vol_uuid, buf, TSFSBLK_MAGIC_AGH, a->first)
-		  || rd64(buf + AG_NO) != n || rd64(buf + AG_FIRST) != a->first
-		  || rd64(buf + AG_LEN) != a->len || rd64(buf + AG_MAPFIRST) != a->map_first ) {
+		  || ts_get_le64(buf + AG_NO) != n || ts_get_le64(buf + AG_FIRST) != a->first
+		  || ts_get_le64(buf + AG_LEN) != a->len || ts_get_le64(buf + AG_MAPFIRST) != a->map_first ) {
 			if ( pk->head_bad++ == 0 ) pk->head_first = a->first;
 		}
 		for ( k = 0; k < a->map_blocks; k++ ) {
@@ -4730,7 +4707,7 @@ EXPORT ER ts_blk_mend( ID vol, UD *p_mended )
 		sum += a->free;
 		if ( blk_read(v->dd, a->first, buf) < E_OK
 		  || !hd_good(&v->sb.vol_uuid, buf, TSFSBLK_MAGIC_AGH, a->first)
-		  || rd64(buf + AG_NO) != n || rd64(buf + AG_FIRST) != a->first ) {
+		  || ts_get_le64(buf + AG_NO) != n || ts_get_le64(buf + AG_FIRST) != a->first ) {
 			a->dirty = TRUE;
 			mended++;
 		}

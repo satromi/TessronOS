@@ -65,14 +65,10 @@
 #include <ts/snd.h>
 #include <ts/sysdef.h>
 #include <ts/tts.h>
+#include <ts/img.h>
+#include "tts_int.h"
 #define DLOG_PRINTF	printf
 #include <ts/dlog.h>
-
-IMPORT INT ts_zlib_inflate( CONST UB *in, SZ in_len, UB *out, SZ out_len );
-
-/* The engines (tts_eng.c) */
-IMPORT INT tts_ja( const char *utf8, double speed, double pitch, double volume, short **pcm, INT *n, INT *hz );
-IMPORT INT tts_en( const char *utf8, double speed, double pitch, double volume, short **pcm, INT *n, INT *hz );
 
 #define REC_DATA	1
 #define REC_MAGIC	"TSTTS001"

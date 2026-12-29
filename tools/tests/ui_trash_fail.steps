@@ -23,7 +23,8 @@ key 28
 expectsince trash: ask panel answered yes
 # the person may not delete the one kept: the administrator's password is asked (that of the
 # person logged in, who is of the administrators' group), and the attribute still keeps it
-wait 1000
+expectsincein 20 TessronOS desktop: panel up
+wait 300
 text ktest-login
 key 28
 expectsince trash: purge (-

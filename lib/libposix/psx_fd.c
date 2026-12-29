@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <limits.h>
 
+/* The console (include/ts/uapp.h, which reads the headers whose names <poll.h> and <fcntl.h> have too) */
 IMPORT ER tm_putstring( CONST UB *s );
 
 /* ---------------------------------------------------------------- errors */

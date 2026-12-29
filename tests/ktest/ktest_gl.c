@@ -45,19 +45,18 @@
 #include <ts/wm.h>
 #include "../../device/gpu/gpudev.h"
 #include "../../device/gpu/v3d/v3d.h"
-
-IMPORT UD knl_pf_free_count( INT zone );
-IMPORT UD knl_wm_kept_pages( void );
+#include "tkernel/pfalloc.h"
 #if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
+#include "network/netbsd/rumpglue.h"
 #endif
+
+IMPORT UD knl_wm_kept_pages( void );
 
 #define GP_PROG		"/boot/GPPROG.ELF"
 #define GL_PROG		"/boot/GLPROG.ELF"
 #define GP_TMO		60000		/* ms */
 #define GL_TMO		600000		/* ms: softpipe under TCG */
 
-IMPORT BOOL knl_pt_reclaim( void );
 IMPORT UW knl_pt_kernel_tables( void );
 
 /*

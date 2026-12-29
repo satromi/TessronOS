@@ -519,8 +519,9 @@ LOCAL void test_dhcp( void )
 }
 
 /*
- * The clock set from a time server on the network (so_sntp.c): within
- * half a minute of the address, and to a time after 2020.
+ * The clock set from a time server on the network (so_sntp.c): within a
+ * minute of the address, which leaves room for an answer lost and asked
+ * for again (SNTP_RETRY_MS), and to a time after 2020.
  */
 LOCAL void test_sntp( void )
 {
@@ -532,7 +533,7 @@ LOCAL void test_sntp( void )
 	/* the time server named: the client starts if the build has not
 	   started it (CNF_NET_SNTP), or asks at once if it has */
 	(void)so_sntp_server(CNF_NTP_SERVER);
-	for ( i = 0; i < 300; i++ ) {
+	for ( i = 0; i < 600; i++ ) {
 		if ( so_sntp_state(&ms) == E_OK ) break;
 		tk_dly_tsk(100);
 	}

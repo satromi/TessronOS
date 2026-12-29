@@ -42,6 +42,7 @@
 
 #include "mc_db.h"
 #include <ts/bpk.h>
+#include <ts/bytes.h>
 
 #define RX_NODES	512		/* nodes of one pattern */
 #define RX_RANGES	256		/* ranges of all its classes */
@@ -281,14 +282,6 @@ LOCAL INT peek( RD *r )
 	return ( r->at < r->n ) ? (INT)r->p[r->at] : -1;
 }
 
-LOCAL INT hexv( UINT c )
-{
-	if ( c >= '0' && c <= '9' ) return (INT)( c - '0' );
-	if ( c >= 'a' && c <= 'f' ) return (INT)( c - 'a' + 10 );
-	if ( c >= 'A' && c <= 'F' ) return (INT)( c - 'A' + 10 );
-	return -1;
-}
-
 /* &Txxyyyy; at the place read: the letter, and the place moved past it; 0 when it is not one */
 LOCAL UINT tron_at( RD *r )
 {
@@ -298,7 +291,7 @@ LOCAL UINT tron_at( RD *r )
 	if ( r->at + 9 >= r->n + 1 || r->p[r->at] != '&' || r->at + 9 > r->n ) return 0;
 	if ( r->p[r->at + 1] != 'T' && r->p[r->at + 1] != 't' ) return 0;
 	for ( i = 0; i < 6; i++ ) {
-		v[i] = hexv(r->p[r->at + 2 + i]);
+		v[i] = ts_hexval((INT)r->p[r->at + 2 + i]);
 		if ( v[i] < 0 ) return 0;
 	}
 	if ( r->p[r->at + 8] != ';' ) return 0;

@@ -30,6 +30,7 @@
 
 #include <tk/typedef.h>
 #include <tk/errno.h>
+#include <ts/bytes.h>
 #include <ts/btbk.h>
 
 #define LINK_NEED	( BK_REC_HEAD + BK_LINK_SIZE )
@@ -41,42 +42,18 @@ LOCAL void bytes_zero( UB *d, INT n )
 	while ( n-- > 0 ) *d++ = 0;
 }
 
-LOCAL UH get16( CONST UB *p )
-{
-	return (UH)( p[0] | ( p[1] << 8 ) );
-}
-
-LOCAL UINT get32( CONST UB *p )
-{
-	return (UINT)p[0] | ( (UINT)p[1] << 8 ) | ( (UINT)p[2] << 16 ) | ( (UINT)p[3] << 24 );
-}
-
-LOCAL void put16( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
-}
-
-LOCAL void put32( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
-	p[2] = (UB)( v >> 16 );
-	p[3] = (UB)( v >> 24 );
-}
-
 LOCAL void tc_get( UH *d, CONST UB *s, INT n )
 {
 	INT	i;
 
-	for ( i = 0; i < n; i++ ) d[i] = get16(s + 2 * i);
+	for ( i = 0; i < n; i++ ) d[i] = ts_get_le16(s + 2 * i);
 }
 
 LOCAL void tc_put( UB *d, CONST UH *s, INT n )
 {
 	INT	i;
 
-	for ( i = 0; i < n; i++ ) put16(d + 2 * i, s[i]);
+	for ( i = 0; i < n; i++ ) ts_put_le16(d + 2 * i, s[i]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -87,21 +64,21 @@ EXPORT void bk_meta_get( CONST UB *m, UH *name, BK_FSTATE *st )
 	CONST UB *f = m + 2 * BK_NAME_TC;
 
 	if ( name != NULL ) tc_get(name, m, BK_NAME_TC);
-	st->f_type = get16(f + 0x00);
-	st->f_atype = get16(f + 0x02);
+	st->f_type = ts_get_le16(f + 0x00);
+	st->f_atype = ts_get_le16(f + 0x02);
 	tc_get(st->f_owner, f + 0x04, 14);
 	tc_get(st->f_group, f + 0x20, 14);
-	st->f_grpacc = get16(f + 0x3C);
-	st->f_pubacc = get16(f + 0x3E);
-	st->f_nlink = (H)get16(f + 0x40);
-	st->f_index = (H)get16(f + 0x42);
-	st->f_size = (INT)get32(f + 0x44);
-	st->f_nblk = (INT)get32(f + 0x48);
-	st->f_nrec = (INT)get32(f + 0x4C);
-	st->f_ltime = get32(f + 0x50);
-	st->f_atime = get32(f + 0x54);
-	st->f_mtime = get32(f + 0x58);
-	st->f_ctime = get32(f + 0x5C);
+	st->f_grpacc = ts_get_le16(f + 0x3C);
+	st->f_pubacc = ts_get_le16(f + 0x3E);
+	st->f_nlink = (H)ts_get_le16(f + 0x40);
+	st->f_index = (H)ts_get_le16(f + 0x42);
+	st->f_size = (INT)ts_get_le32(f + 0x44);
+	st->f_nblk = (INT)ts_get_le32(f + 0x48);
+	st->f_nrec = (INT)ts_get_le32(f + 0x4C);
+	st->f_ltime = ts_get_le32(f + 0x50);
+	st->f_atime = ts_get_le32(f + 0x54);
+	st->f_mtime = ts_get_le32(f + 0x58);
+	st->f_ctime = ts_get_le32(f + 0x5C);
 }
 
 EXPORT void bk_meta_put( UB *m, CONST UH *name, CONST BK_FSTATE *st )
@@ -109,21 +86,21 @@ EXPORT void bk_meta_put( UB *m, CONST UH *name, CONST BK_FSTATE *st )
 	UB	*f = m + 2 * BK_NAME_TC;
 
 	tc_put(m, name, BK_NAME_TC);
-	put16(f + 0x00, st->f_type);
-	put16(f + 0x02, st->f_atype);
+	ts_put_le16(f + 0x00, st->f_type);
+	ts_put_le16(f + 0x02, st->f_atype);
 	tc_put(f + 0x04, st->f_owner, 14);
 	tc_put(f + 0x20, st->f_group, 14);
-	put16(f + 0x3C, st->f_grpacc);
-	put16(f + 0x3E, st->f_pubacc);
-	put16(f + 0x40, (UH)st->f_nlink);
-	put16(f + 0x42, (UH)st->f_index);
-	put32(f + 0x44, (UINT)st->f_size);
-	put32(f + 0x48, (UINT)st->f_nblk);
-	put32(f + 0x4C, (UINT)st->f_nrec);
-	put32(f + 0x50, st->f_ltime);
-	put32(f + 0x54, st->f_atime);
-	put32(f + 0x58, st->f_mtime);
-	put32(f + 0x5C, st->f_ctime);
+	ts_put_le16(f + 0x3C, st->f_grpacc);
+	ts_put_le16(f + 0x3E, st->f_pubacc);
+	ts_put_le16(f + 0x40, (UH)st->f_nlink);
+	ts_put_le16(f + 0x42, (UH)st->f_index);
+	ts_put_le32(f + 0x44, (UINT)st->f_size);
+	ts_put_le32(f + 0x48, (UINT)st->f_nblk);
+	ts_put_le32(f + 0x4C, (UINT)st->f_nrec);
+	ts_put_le32(f + 0x50, st->f_ltime);
+	ts_put_le32(f + 0x54, st->f_atime);
+	ts_put_le32(f + 0x58, st->f_mtime);
+	ts_put_le32(f + 0x5C, st->f_ctime);
 }
 
 /* Descriptor: atr[5] objid, then F_LINK: f_ctime f_atype f_name[20]
@@ -133,12 +110,12 @@ EXPORT void bk_link_get( CONST UB *b, BK_LINKDESC *ld )
 	CONST UB *r = b + 14;
 
 	tc_get(ld->atr, b, 5);
-	ld->objid = get32(b + 10);
-	ld->f_ctime = get32(r + 0x00);
-	ld->f_atype = get16(r + 0x04);
+	ld->objid = ts_get_le32(b + 10);
+	ld->f_ctime = ts_get_le32(r + 0x00);
+	ld->f_atype = ts_get_le16(r + 0x04);
 	tc_get(ld->f_name, r + 0x06, 20);
-	ld->f_id = get16(r + 0x2E);
-	ld->rf_ctime = get32(r + 0x30);
+	ld->f_id = ts_get_le16(r + 0x2E);
+	ld->rf_ctime = ts_get_le32(r + 0x30);
 	tc_get(ld->fs_name, r + 0x34, 20);
 	tc_get(ld->fs_locat, r + 0x5C, 20);
 }
@@ -148,12 +125,12 @@ EXPORT void bk_link_put( UB *b, CONST BK_LINKDESC *ld )
 	UB	*r = b + 14;
 
 	tc_put(b, ld->atr, 5);
-	put32(b + 10, ld->objid);
-	put32(r + 0x00, ld->f_ctime);
-	put16(r + 0x04, ld->f_atype);
+	ts_put_le32(b + 10, ld->objid);
+	ts_put_le32(r + 0x00, ld->f_ctime);
+	ts_put_le16(r + 0x04, ld->f_atype);
 	tc_put(r + 0x06, ld->f_name, 20);
-	put16(r + 0x2E, ld->f_id);
-	put32(r + 0x30, ld->rf_ctime);
+	ts_put_le16(r + 0x2E, ld->f_id);
+	ts_put_le32(r + 0x30, ld->rf_ctime);
 	tc_put(r + 0x34, ld->fs_name, 20);
 	tc_put(r + 0x5C, ld->fs_locat, 20);
 }
@@ -235,8 +212,8 @@ EXPORT ER bk_rd_open( BK_RD *rd, BK_SRC src, void *arg, BK_VOLHEAD *vh )
 	for ( ;; ) {
 		er = raw_read(rd, h, 4, FALSE);
 		if ( er < E_OK ) return er;
-		id = get16(h);
-		len = get16(h + 2);
+		id = ts_get_le16(h);
+		len = ts_get_le16(h + 2);
 		if ( id == BK_SEG_INFO && len != 0xFFFF ) {
 			er = raw_skip(rd, len);
 			if ( er < E_OK ) return er;
@@ -248,19 +225,19 @@ EXPORT ER bk_rd_open( BK_RD *rd, BK_SRC src, void *arg, BK_VOLHEAD *vh )
 	er = raw_read(rd, h, 0x1C, FALSE);
 	if ( er < E_OK ) return er;
 	if ( h[1] != BK_KIND_VOL && h[1] != BK_KIND_VOL2 ) return E_OBJ;
-	vol = get16(h + 2);
+	vol = ts_get_le16(h + 2);
 	if ( rd->loose && rd->nvol == 0 ) rd->nvol = vol & 0x7FFF;
 	if ( ( vol & 0x7FFF ) != rd->nvol ) return E_OBJ;
 
 	vh->kind = h[1];
 	vh->vol = vol & 0x7FFF;
 	vh->more = ( ( vol & BK_MORE ) != 0 );
-	vh->total = get32(h + 6);
-	vh->nobj = get32(h + 10);
-	vh->src = get32(h + 14);
+	vh->total = ts_get_le32(h + 6);
+	vh->nobj = ts_get_le32(h + 10);
+	vh->src = ts_get_le32(h + 14);
 	if ( h[1] == BK_KIND_VOL2 ) {
-		vh->total |= (UD)get16(h + 18) << 32;
-		vh->src |= (UD)get16(h + 20) << 32;
+		vh->total |= (UD)ts_get_le16(h + 18) << 32;
+		vh->src |= (UD)ts_get_le16(h + 20) << 32;
 	}
 	len -= 0x1C;
 	bytes_zero((UB *)vh->memo, sizeof(vh->memo));
@@ -366,13 +343,13 @@ EXPORT INT bk_rd_object( BK_RD *rd, BK_OBJHEAD *oh, BK_FRAG **p_frag )
 	er = raw_read(rd, h, 4, TRUE);
 	if ( er == E_NOEXS ) return 0;			/* the volume's end */
 	if ( er < E_OK ) goto bad;
-	id = get16(h);
-	len = get16(h + 2);
+	id = ts_get_le16(h);
+	len = ts_get_le16(h + 2);
 	if ( id != BK_SEG ) { er = E_OBJ; goto bad; }
 	if ( len == 0xFFFF ) {
 		er = raw_read(rd, h + 4, 4, FALSE);
 		if ( er < E_OK ) goto bad;
-		llen = get32(h + 4);
+		llen = ts_get_le32(h + 4);
 	} else {
 		llen = len;
 	}
@@ -384,8 +361,8 @@ EXPORT INT bk_rd_object( BK_RD *rd, BK_OBJHEAD *oh, BK_FRAG **p_frag )
 	if ( er < E_OK ) goto bad;
 	if ( h[1] != BK_KIND_OBJ || h[0] > 1 ) { er = E_OBJ; goto bad; }
 	oh->cmp = h[0];
-	oh->seg = get16(h + 2);
-	oh->objid = get32(h + 4);
+	oh->seg = ts_get_le16(h + 2);
+	oh->objid = ts_get_le32(h + 4);
 	oh->llen = llen;
 	bk_meta_get(oh->meta, oh->name, &oh->st);
 
@@ -455,11 +432,11 @@ EXPORT INT bk_rd_record( BK_RD *rd, BK_RECHEAD *rh )
 	n = obj_read(rd, h, BK_REC_HEAD);
 	if ( n < 0 ) { er = n; goto bad; }
 	if ( n < BK_REC_HEAD ) { er = E_OBJ; goto bad; }
-	rh->recno = (INT)get32(h);
-	rh->type = get16(h + 4);
-	rh->subtype = get16(h + 6);
-	rh->offset = (INT)get32(h + 8);
-	rh->len = (INT)get32(h + 12);
+	rh->recno = (INT)ts_get_le32(h);
+	rh->type = ts_get_le16(h + 4);
+	rh->subtype = ts_get_le16(h + 6);
+	rh->offset = (INT)ts_get_le32(h + 8);
+	rh->len = (INT)ts_get_le32(h + 12);
 
 	if ( f->nrec_done < 0 ) {
 		/* loose: the first piece read of an object seen part way */
@@ -571,21 +548,21 @@ LOCAL INT wr_sink( void *arg, CONST UB *buf, INT len )
 LOCAL void head_make( BK_WR *w, UB *h, BOOL more )
 {
 	bytes_zero(h, BK_HEAD_FIXED);
-	put16(h + 0, BK_SEG_INFO);
-	put16(h + 2, 6);
-	put16(h + 4, 0);
-	put16(h + 6, 2);
-	put16(h + 8, BK_TADVER);
-	put16(h + 10, BK_SEG);
-	put16(h + 12, 0x1C + BK_MEMO_TC * 2);
+	ts_put_le16(h + 0, BK_SEG_INFO);
+	ts_put_le16(h + 2, 6);
+	ts_put_le16(h + 4, 0);
+	ts_put_le16(h + 6, 2);
+	ts_put_le16(h + 8, BK_TADVER);
+	ts_put_le16(h + 10, BK_SEG);
+	ts_put_le16(h + 12, 0x1C + BK_MEMO_TC * 2);
 	h[14] = 0;
 	h[15] = ( w->total > BK_BIG ) ? BK_KIND_VOL2 : BK_KIND_VOL;
-	put16(h + 16, w->vol | ( more ? BK_MORE : 0 ));
-	put32(h + 20, (UINT)w->total);
-	put32(h + 24, w->nobj);
-	put32(h + 28, (UINT)w->src);
-	put16(h + 32, (UH)( w->total >> 32 ));
-	put16(h + 34, (UH)( w->src >> 32 ));
+	ts_put_le16(h + 16, w->vol | ( more ? BK_MORE : 0 ));
+	ts_put_le32(h + 20, (UINT)w->total);
+	ts_put_le32(h + 24, w->nobj);
+	ts_put_le32(h + 28, (UINT)w->src);
+	ts_put_le16(h + 32, (UH)( w->total >> 32 ));
+	ts_put_le16(h + 34, (UH)( w->src >> 32 ));
 }
 
 EXPORT ER bk_wr_begin( BK_WR *w, BK_OUT out, void *arg, UD capacity )
@@ -633,11 +610,11 @@ LOCAL ER rec_head( BK_WR *w, UH type, UH subtype, INT off, INT len )
 {
 	UB	h[BK_REC_HEAD];
 
-	put32(h, (UINT)w->resume_rec);
-	put16(h + 4, type);
-	put16(h + 6, subtype);
-	put32(h + 8, (UINT)off);
-	put32(h + 12, (UINT)len);
+	ts_put_le32(h, (UINT)w->resume_rec);
+	ts_put_le16(h + 4, type);
+	ts_put_le16(h + 6, subtype);
+	ts_put_le32(h + 8, (UINT)off);
+	ts_put_le32(h + 12, (UINT)len);
 	return bk_enc_put(&w->enc, h, BK_REC_HEAD);
 }
 
@@ -708,11 +685,11 @@ EXPORT ER bk_wr_object( BK_WR *w, UINT objid, CONST UB *meta, CONST BK_OBJSRC *o
 	/* the head is written now and again when the piece is done */
 	hdrpos = w->pos;
 	bytes_zero(oh, sizeof(oh));
-	put16(oh + 0, BK_SEG);
-	put16(oh + 2, 0xFFFF);
+	ts_put_le16(oh + 0, BK_SEG);
+	ts_put_le16(oh + 2, 0xFFFF);
 	oh[8] = 1;
 	oh[9] = BK_KIND_OBJ;
-	put32(oh + 12, objid);
+	ts_put_le32(oh + 12, objid);
 	er = wr_raw(w, oh, 16);
 	if ( er < E_OK ) return er;
 	er = wr_raw(w, meta, BK_META_SIZE);
@@ -732,7 +709,7 @@ EXPORT ER bk_wr_object( BK_WR *w, UINT objid, CONST UB *meta, CONST BK_OBJSRC *o
 	er = bk_enc_flush(&w->enc);
 	if ( er < E_OK ) return er;
 
-	put32(oh + 4, (UINT)w->objbytes);
+	ts_put_le32(oh + 4, (UINT)w->objbytes);
 	if ( split ) {
 		seg = w->segno | BK_MORE;
 		w->segno++;
@@ -742,7 +719,7 @@ EXPORT ER bk_wr_object( BK_WR *w, UINT objid, CONST UB *meta, CONST BK_OBJSRC *o
 		w->resume_rec = 0;
 		w->resume_off = 0;
 	}
-	put16(oh + 10, seg);
+	ts_put_le16(oh + 10, seg);
 	er = w->out(w->arg, hdrpos, oh, 16);
 	if ( er < E_OK ) return er;
 	if ( !split ) {

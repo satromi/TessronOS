@@ -682,7 +682,7 @@ LOCAL BOOL rel_ask( DTWIN *d, T_VOBJ *io )
 	if ( text == NULL ) {
 		return FALSE;
 	}
-	n = om_store_relationship(&io->target, text, WM_LABEL_MAX);
+	n = knl_obj_get_relationship(&io->target, text, WM_LABEL_MAX);
 	if ( n < 0 ) {
 		n = 0;
 	}
@@ -727,7 +727,7 @@ LOCAL BOOL rel_ask( DTWIN *d, T_VOBJ *io )
 	if ( tad_vobj_set(io, TAD_W_REL, rel, k) < E_OK ) {
 		return FALSE;
 	}
-	om_store_set_relationship(&io->target, tags);
+	knl_obj_set_relationship(&io->target, tags);
 	return TRUE;
 }
 
@@ -747,7 +747,7 @@ LOCAL void rename_real( DTWIN *d, CONST T_VOBJ *v )
 	if ( name == NULL ) {
 		return;
 	}
-	if ( om_store_rename(&v->target, name) >= E_OK ) {
+	if ( knl_obj_rename(&v->target, name) >= E_OK ) {
 		/* a window showing it is called by the new name too */
 		if ( ( wid = wm_obj_showing_main(&v->target) ) > 0 ) {
 			wm_set_title(wid, (CONST char *)name);
@@ -775,7 +775,7 @@ LOCAL BOOL dup_ask( DTWIN *d, CONST T_VOBJ *v, TS_UUID *p_nid )
 	if ( name == NULL ) {
 		return FALSE;
 	}
-	ok = (BOOL)( om_store_copy(&v->target, name, TRUE, p_nid) >= E_OK );
+	ok = (BOOL)( knl_obj_copy(&v->target, name, TRUE, p_nid) >= E_OK );
 	Kfree(name);
 	return ok;
 }
@@ -793,11 +793,11 @@ EXPORT BOOL dt_reachable( CONST T_VOBJ *v )
  * it opens with ("defaultOpenLock" on the default entry of its own
  * applist), or opens with the one run last on its object. Fixing it
  * gives the link the applist its object has now, so that it keeps to
- * the program the object opens with at that moment (om_link_lock).
+ * the program the object opens with at that moment (knl_obj_link_lock).
  */
 EXPORT BOOL dt_app_locked( CONST T_VOBJ *v )
 {
-	return om_link_locked(v);
+	return knl_obj_link_locked(v);
 }
 
 /*
@@ -809,13 +809,13 @@ EXPORT BOOL dt_app_lockable( CONST T_VOBJ *v )
 {
 	UB	app[OM_APP_ID];
 
-	return (BOOL)( v != NULL && ( om_link_default_app(v, app, sizeof(app)) > 0 || dt_kind_prog(v) != NULL ) );
+	return (BOOL)( v != NULL && ( knl_obj_link_default_app(v, app, sizeof(app)) > 0 || dt_kind_prog(v) != NULL ) );
 }
 
 /*
  * The applist a link is to have once fixed (keep) or let go, whole
  * (Kmalloc, *p_len its length; NULL with *p_len 0: none): the object's
- * applist as om_link_lock gives it to the link. An object that names no
+ * applist as knl_obj_link_lock gives it to the link. An object that names no
  * program is fixed to what the link's own applist names, or, when that
  * names none either, to the program of its kind (dt_kind_prog), the only
  * entry; let go, such a link has no applist, and opens as its object
@@ -832,9 +832,9 @@ EXPORT ER dt_app_keep_list( T_VOBJ *v, BOOL keep, UB **p_out, SZ *p_len )
 	*p_out = NULL;
 	*p_len = 0;
 	/* the object names a program, or (fixed) the link's own applist does */
-	if ( om_store_default_app(&v->target, app, sizeof(app)) > 0
-	  || ( keep && om_link_default_app(v, app, sizeof(app)) > 0 ) ) {
-		er = om_link_lock(v, keep);
+	if ( knl_obj_default_app(&v->target, app, sizeof(app)) > 0
+	  || ( keep && knl_obj_link_default_app(v, app, sizeof(app)) > 0 ) ) {
+		er = knl_obj_link_lock(v, keep);
 		if ( er < E_OK ) return er;
 		if ( v->vapplist == NULL || v->vapplist_len <= 0 ) return E_OK;
 		o = (UB *)Kmalloc((SZ)v->vapplist_len + 1);
@@ -883,7 +883,7 @@ EXPORT ER dt_app_keep_list( T_VOBJ *v, BOOL keep, UB **p_out, SZ *p_len )
 /*
  * The applist a program carried of its link (DT_F_APPLIST), given to the
  * link the desktop makes of the request: the program it opens with is
- * then decided as for a link of the desktop's own (om_link_default_app),
+ * then decided as for a link of the desktop's own (knl_obj_link_default_app),
  * the one it keeps to when it is fixed (起動アプリの固定).
  */
 EXPORT ER dt_req_applist( CONST T_DTREQ *rq, T_VOBJ *v )
@@ -1097,7 +1097,7 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 		break;
 	case DT_RQ_NEWVER:
 		name = om_store_name_dup(&v->target, NULL);
-		if ( name == NULL || om_store_copy(&v->target, name, FALSE, &an->into) < E_OK ) {
+		if ( name == NULL || knl_obj_copy(&v->target, name, FALSE, &an->into) < E_OK ) {
 			er = E_IO;
 		}
 		if ( name != NULL ) {
@@ -1137,9 +1137,9 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 		if ( ( rq->flags & DT_F_KIND ) != 0 ) {
 			/* one offered for the object's kind: the program it opens with stays */
 		} else if ( ( rq->flags & DT_F_APPLIST ) != 0 ) {
-			(void)om_link_ran(v, app);	/* the link's applist says whether it keeps to its program */
+			(void)knl_obj_link_ran(v, app);	/* the link's applist says whether it keeps to its program */
 		} else if ( ( rq->flags & DT_F_KEEP ) == 0 ) {
-			(void)om_store_set_default_app(&v->target, app);
+			(void)knl_obj_set_default_app(&v->target, app);
 		}
 		v->frcol = v->chcol = v->tbcol = v->bgcol = TAD_COL_NONE;
 		er = dt_open_as(NULL, v, app);
@@ -1180,7 +1180,7 @@ EXPORT ER dt_proc_link_op( CONST T_DTREQ *rq, T_DTANS *an )
 		if ( same ) {
 			col = TAD_COL_NONE;
 		}
-		put = om_store_set_paper(&v->target, col);
+		put = knl_obj_set_paper(&v->target, col);
 		an->look.bgcol = col;
 		DLOG(APP, (UB *)"desktop: paper %s %06x (%d)\n", same ? "same" : "own", (UINT)( col & 0x00FFFFFFU ), (INT)put);
 		break;
@@ -1357,7 +1357,7 @@ EXPORT ER dt_save_new_of( DTWIN *ask, CONST TS_UUID *id, CONST TS_UUID *parent,
 	if ( name == NULL ) {
 		return E_ABORT;
 	}
-	er = om_store_copy(id, name, FALSE, &nid);
+	er = knl_obj_copy(id, name, FALSE, &nid);
 	if ( er >= E_OK && asfile ) {
 		/* a file again, of the name given: the object named by it without the extension */
 		ER	rn = xf_refile(&nid, name);

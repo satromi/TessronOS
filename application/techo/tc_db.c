@@ -24,6 +24,7 @@
  */
 
 #include "tc_db.h"
+#include <ts/bytes.h>
 
 /* ---------------------------------------------------------------- bytes and letters */
 
@@ -100,30 +101,6 @@ LOCAL UW u8_get( CONST UB *s, INT n, INT *p_len )
 	}
 	*p_len = k;
 	return u;
-}
-
-LOCAL INT u8_put( UB *d, UW u )
-{
-	if ( u < 0x80 ) {
-		d[0] = (UB)u;
-		return 1;
-	}
-	if ( u < 0x800 ) {
-		d[0] = (UB)( 0xC0 | ( u >> 6 ) );
-		d[1] = (UB)( 0x80 | ( u & 0x3F ) );
-		return 2;
-	}
-	if ( u < 0x10000 ) {
-		d[0] = (UB)( 0xE0 | ( u >> 12 ) );
-		d[1] = (UB)( 0x80 | ( ( u >> 6 ) & 0x3F ) );
-		d[2] = (UB)( 0x80 | ( u & 0x3F ) );
-		return 3;
-	}
-	d[0] = (UB)( 0xF0 | ( u >> 18 ) );
-	d[1] = (UB)( 0x80 | ( ( u >> 12 ) & 0x3F ) );
-	d[2] = (UB)( 0x80 | ( ( u >> 6 ) & 0x3F ) );
-	d[3] = (UB)( 0x80 | ( u & 0x3F ) );
-	return 4;
 }
 
 /*
@@ -1301,7 +1278,7 @@ LOCAL INT escape_at( CONST UB *s, INT n, UB *out, INT *p_olen )
 			u = u * ( hex ? 16 : 10 ) + (UW)v;
 		}
 		if ( k < n && s[k] == ';' && u > 0 && u < 0x110000 ) {
-			*p_olen = u8_put(out, u);
+			*p_olen = ts_utf8_put(out, u);
 			return k + 1;
 		}
 	}

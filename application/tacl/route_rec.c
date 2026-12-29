@@ -22,6 +22,7 @@
 #include <stdarg.h>
 #include "route_int.h"
 #include <ts/dtreq.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 #include "tacl_seal.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
@@ -918,18 +919,13 @@ EXPORT ER rs_insert( RSTATE *st, INT at )
  */
 #define RT_RLIM		( OB_OP_READ | OB_OP_WRITE | OB_OP_RECORD | OB_OP_EXEC )
 
-LOCAL BOOL same_user( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 /* An entry of the list for user with ops added (its ops made ops when replace); the entries after it */
 LOCAL INT ace_put( T_OBPRT *np, INT n, CONST TS_UUID *user, UINT ops, BOOL replace )
 {
 	INT	i;
 
 	for ( i = 0; i < n; i++ ) {
-		if ( np->acl[i].kind == OB_ACE_USER && same_user(&np->acl[i].who, user) ) {
+		if ( np->acl[i].kind == OB_ACE_USER && ts_uuid_same(&np->acl[i].who, user) ) {
 			np->acl[i].ops = replace ? ops : ( np->acl[i].ops | ops );
 			return n;
 		}
@@ -997,7 +993,7 @@ EXPORT ER rt_acl_user( CONST TS_UUID *route, CONST TS_UUID *user, UINT ops )
 	for ( i = 0; i < op->nacl; i++ ) {
 		CONST T_OBACE	*a = &op->acl[i];
 
-		if ( a->kind == OB_ACE_USER && same_user(&a->who, user) ) {
+		if ( a->kind == OB_ACE_USER && ts_uuid_same(&a->who, user) ) {
 			there = TRUE;
 			if ( ops == 0 ) continue;
 			np->acl[n] = *a;
@@ -1011,7 +1007,7 @@ EXPORT ER rt_acl_user( CONST TS_UUID *route, CONST TS_UUID *user, UINT ops )
 	if ( !there && ops != 0 ) n = ace_put(np, n, user, ops, TRUE);
 	if ( ops != 0 ) {
 		if ( ob_get_crd(crd) >= E_OK ) n = ace_put(np, n, &crd->user, OB_OP_EXEC, FALSE);
-		if ( !same_user(&op->owner, &nobody) ) n = ace_put(np, n, &op->owner, OB_OP_EXEC, FALSE);
+		if ( !ts_uuid_same(&op->owner, &nobody) ) n = ace_put(np, n, &op->owner, OB_OP_EXEC, FALSE);
 	}
 	np->nacl = n;
 	om = OB_PRT_RMASK(op);

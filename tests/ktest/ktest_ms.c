@@ -304,6 +304,11 @@ LOCAL void test_run( void )
 	KT_ASSERT(wid > 0);
 	gid = ( wid > 0 ) ? wm_gid(wid) : -1;
 	if ( gid >= 0 ) {
+		/* the scene is said before it is on the screen */
+		for ( i = 0; i < 50; i++ ) {
+			if ( dp_get_argb(gid, 40, 40, &px, 1, 1, 1) >= E_OK && ( px & 0xFFFFFF ) == 0xFF8080 ) break;
+			tk_dly_tsk(100);
+		}
 		KT_ASSERT_ER(dp_get_argb(gid, 40, 40, &px, 1, 1, 1), E_OK);
 		KT_ASSERT_EQ(px & 0xFFFFFF, 0xFF8080);		/* the segment's fill */
 		KT_ASSERT_ER(dp_get_argb(gid, 120, 40, &px, 1, 1, 1), E_OK);
@@ -525,16 +530,16 @@ LOCAL void test_desktop( void )
 	for ( i = 0; i < n; i++ ) if ( list[i] == pp ) found = TRUE;
 	KT_ASSERT(found);				/* its template goes in the 原紙箱 */
 
-	names = om_store_apps(&base, &n);
+	names = knl_obj_apps(&base, &n);
 	KT_ASSERT(names != NULL && n >= 2);
 	if ( names != NULL && n >= 2 ) {
 		KT_ASSERT(has(names[0], s_len((CONST char *)names[0]), "マイクロスクリプト"));
 		KT_ASSERT(has(names[1], s_len((CONST char *)names[1]), "基本図形編集"));
 	}
-	om_apps_free(names, n);
-	KT_ASSERT(om_store_app_id(&base, 1, id, sizeof(id)) > 0);
+	knl_obj_apps_free(names, n);
+	KT_ASSERT(knl_obj_app_id(&base, 1, id, sizeof(id)) > 0);
 	KT_ASSERT(has(id, s_len((CONST char *)id), "basic-figure-editor"));
-	KT_ASSERT(om_store_default_app(&base, id, sizeof(id)) > 0);
+	KT_ASSERT(knl_obj_default_app(&base, id, sizeof(id)) > 0);
 	KT_ASSERT(has(id, s_len((CONST char *)id), "microscript"));
 }
 

@@ -20,6 +20,7 @@
 #include "kernel.h"			/* T_PCPU statistics */
 #include <ts/time.h>
 #include <ts/ob.h>
+#include "tkernel/task.h"
 
 #define MAX_PRC		64		/* spinners and pinned tasks at most */
 #ifdef CPU_CORE_X86_64
@@ -651,7 +652,6 @@ LOCAL void test_wait_result( void )
 #define EX_SPIN		200000
 
 IMPORT BOOL	knl_sstk_waiting( CONST void *stack );
-IMPORT TCB	knl_tcb_table[];
 
 LOCAL volatile BOOL	ex_going;
 

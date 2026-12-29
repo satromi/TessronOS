@@ -62,6 +62,7 @@
 #include <ts/dt.h>
 #include <ts/time.h>
 #include "../obj/obj.h"
+#include "fs_int.h"
 
 #define PTY_INQ		4096		/* bytes typed and not yet read */
 #define PTY_OUTQ	16384		/* bytes written and not yet taken by the master */

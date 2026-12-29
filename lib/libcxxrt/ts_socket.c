@@ -46,20 +46,7 @@
 #include <netdb.h>
 #include <poll.h>
 #include <tschan.h>
-
-/* ts_chan.c: the ends of streams between processes (AF_UNIX) */
-extern int	ts_chan_pair( int type, int sv[2] );
-extern int	ts_chan_close( int fd );
-extern long	ts_chan_read( int fd, void *buf, size_t n, int flags );
-extern long	ts_chan_write( int fd, const void *buf, size_t n, int flags );
-extern long	ts_chan_sendmsg( int fd, const struct msghdr *msg, int flags );
-extern long	ts_chan_recvmsg( int fd, struct msghdr *msg, int flags );
-extern int	ts_chan_shutdown( int fd, int how );
-extern int	ts_chan_fcntl( int fd, int cmd, int arg );
-
-/* ts_evfd.c: poll over descriptors that are not all network sockets */
-extern int	ts_wait_fds( struct pollfd *fds, nfds_t nfds, int timeout );
-extern int	ts_evfd_is( int fd );
+#include "cxxrt_int.h"
 
 /* The stack's side (include/ts/soapp.h), with names of their own here */
 typedef struct {

@@ -15,7 +15,8 @@
  *	vio_pci.c turns each into its place in the PCI function's structures
  *	(the common configuration, the notification area, the ISR status,
  *	the device configuration). The interrupt is one MSI-X message for
- *	the configuration and every queue.
+ *	the configuration and every queue, or the function's line when it has
+ *	no MSI-X.
  */
 
 #ifndef _DEVICE_VIRTIO_VIO_PCI_H_
@@ -56,7 +57,8 @@ typedef struct {
 	UW		notify_mul;	/* its offset multiplier */
 	UBINT		isr;		/* the ISR status */
 	UBINT		device;		/* the device's configuration */
-	UINT		intno;		/* the MSI-X message, 0 none */
+	UINT		intno;		/* the interrupt, 0 none */
+	INT		irq_kind;	/* how it is raised: PCI_IRQ_MSIX, PCI_IRQ_INTX ... */
 	UH		qsel;		/* the queue selected */
 	UH		notify_off[VIO_PCI_MAX_QUEUE];
 } T_VIOPCI;
@@ -64,7 +66,7 @@ typedef struct {
 /*
  * The index'th virtio function of device type 'id' (1 network, 2 block
  * ...): its structures found, its windows and bus mastering on, its
- * MSI-X message given. E_NOEXS when there is none.
+ * interrupt given. E_NOEXS when there is none.
  */
 IMPORT ER	vio_pci_find( UINT id, INT index, T_VIOPCI *v );
 

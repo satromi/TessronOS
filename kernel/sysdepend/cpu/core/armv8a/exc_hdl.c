@@ -24,6 +24,9 @@
 #include <ts/proc.h>
 #include <ts/lockup.h>
 #include <ts/dlog.h>
+#include "tkernel/task.h"
+#include "sysman/sysman.h"
+#include "lx/lx.h"
 
 /*
  * What is said of an exception goes to the UART at once, without the
@@ -98,8 +101,6 @@ EXPORT void knl_stack_broken( TCB *tcb )
  * written near it, and what each processor runs. The others are
  * stopped too, so that the machine stays as it was for a debugger.
  */
-IMPORT TCB	knl_tcb_table[];
-
 EXPORT void knl_stack_overwritten( TCB *tcb, UD *at, UD was, UB prc, UD since )
 {
 	UD	now, *p;
@@ -319,9 +320,6 @@ EXPORT void knl_kernel_fault( void *frame, UD esr, UD far )
 #define EC_IABT_EL0	0x20
 #define EC_DABT_EL0	0x24
 
-IMPORT BOOL knl_prc_ufault( UBINT va, UD esr );
-IMPORT BOOL knl_lx_fault( T_EXCFRAME *f, UD esr, UD far, INT *p_abort );	/* peripheral_kernel/lx */
-
 EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 {
 	T_EXCFRAME	*f = (T_EXCFRAME *)frame;
@@ -442,9 +440,6 @@ WEAK_FUNC EXPORT void SError_Handler( void *frame )
  * EnableInt. The first one of a number and each tenfold are said on the
  * console. The numbers 1020 to 1023 are not interrupts and are not ended.
  */
-IMPORT BOOL	knl_int_is_dev( UINT intno );	/* interrupt.c */
-IMPORT BOOL	knl_int_is_msi( UINT intno );
-
 LOCAL volatile UW	int_unhandled[N_INTVEC];
 
 /* How many interrupts of intno arrived with no handler */

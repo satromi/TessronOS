@@ -49,8 +49,11 @@
 #include <ts/sysdef.h>
 #include "../../peripheral_kernel/obj/obj.h"
 #include "lx/lx.h"
-
-IMPORT UW	knl_prc_ter_inside;
+#include "tkernel/pfalloc.h"
+#include "sysman/sysman.h"
+#if TS_NETSTACK_NETBSD
+#include "network/netbsd/rumpglue.h"
+#endif
 
 #define SVCPROG		"/boot/SVCPROG.ELF"
 #define SP_TKOWN	14		/* as tests/uprog/svcprog.c */
@@ -813,7 +816,8 @@ LOCAL void test_proc_list( void )
 	KT_ASSERT(n > 0 && t_has(t, n, "Pid:"));
 	(void)tm_sprintf(path, (CONST UB *)"/proc/%d/stat", pid);
 	n = path_text((CONST char *)path, t, max);
-	KT_ASSERT(n > 0 && t[0] >= '1' && t[0] <= '9' && t_has(t, n, ") R "));
+	/* running, or asleep between its rounds */
+	KT_ASSERT(n > 0 && t[0] >= '1' && t[0] <= '9' && ( t_has(t, n, ") R ") || t_has(t, n, ") S ") ));
 	n = path_text("/proc/uptime", t, max);
 	KT_ASSERT(n > 0 && t_has(t, n, "."));
 	n = path_text("/proc/cpuinfo", t, max);
@@ -1000,11 +1004,6 @@ LOCAL void test_parallel( void )
  * ends.
  */
 #define SP_TCHURN	39		/* as tests/uprog/svcprog.c */
-IMPORT UD	knl_pf_free_count( INT zone );
-IMPORT BOOL	knl_pt_reclaim( void );
-#if TS_NETSTACK_NETBSD
-IMPORT UD	knl_rump_pages( void );
-#endif
 
 /* Free pages, those the network stack keeps for itself counted as free */
 LOCAL UD pages_free( void )

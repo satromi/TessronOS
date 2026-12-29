@@ -61,15 +61,27 @@
 #include <ts/proc.h>
 #include <ts/dt.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/sysdef.h>
-#include <ts/tray.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "obj.h"
 #include <ts/dlog.h>
 
-/* the window layer: which windows are shown and given the input follows the active session */
-IMPORT void knl_wm_ses_switched( ID before, ID after ) __attribute__((weak));
-IMPORT void knl_wm_ses_gone( ID sid ) __attribute__((weak));
+/*
+ * The window layer: which windows are shown and given the input follows
+ * the active session, and each session has a tray. NULL until given
+ */
+LOCAL CONST T_SESWIN	*ses_win = NULL;
+
+EXPORT void knl_seswin_regist( CONST T_SESWIN *t )
+{
+	__atomic_store_n(&ses_win, t, __ATOMIC_RELEASE);
+}
+
+EXPORT CONST T_SESWIN *knl_seswin( void )
+{
+	return __atomic_load_n(&ses_win, __ATOMIC_ACQUIRE);
+}
 
 /* the subsystems that follow the person at the machine (knl_ses_hook) */
 LOCAL void ses_call( UINT ev, ID sid, ID other, CONST TS_UUID *user );
@@ -131,11 +143,6 @@ LOCAL UW ses_serial_new( void )
 
 #define LOCK()		(void)tk_loc_mtx(ses_mtx, TMO_FEVR)
 #define UNLOCK()	(void)tk_unl_mtx(ses_mtx)
-
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
 
 /* The session of number sid, NULL when there is none. Under the lock. */
 LOCAL SESSION *ses_get( ID sid )
@@ -236,10 +243,10 @@ LOCAL UB *owner_name( CONST TS_UUID *user )
 		}
 		if ( b != NULL ) Kfree(b);
 	}
-	if ( same_uuid(user, &ob_user_system) ) {
+	if ( ts_uuid_same(user, &ob_user_system) ) {
 		return name_dup((CONST UB *)"システム", 12);
 	}
-	if ( same_uuid(user, &ob_user_person) ) {
+	if ( ts_uuid_same(user, &ob_user_person) ) {
 		return name_dup((CONST UB *)"利用者", 9);
 	}
 	return name_dup((CONST UB *)"", 0);
@@ -313,7 +320,7 @@ LOCAL ER ses_ms_ready( ID sid, TS_UUID *p_u )
 		return E_NOEXS;			/* no clock yet: nothing told apart by time */
 	}
 	me = knl_ob_crd_of(ts_get_pid());
-	if ( !knl_ob_is_admin(me) && !same_uuid(&me->user, &owner) ) {
+	if ( !knl_ob_is_admin(me) && !ts_uuid_same(&me->user, &owner) ) {
 		return E_NOEXS;
 	}
 
@@ -342,7 +349,7 @@ LOCAL ER ses_ms_ready( ID sid, TS_UUID *p_u )
 		/* kept unless another made one first, or the session went meanwhile */
 		LOCK();
 		s = ses_get(sid);
-		if ( s != NULL && s->state != OB_SES_ENDING && same_uuid(&s->uuid, &su) ) {
+		if ( s != NULL && s->state != OB_SES_ENDING && ts_uuid_same(&s->uuid, &su) ) {
 			if ( knl_ob_uuid_zero(&s->ms) ) {
 				s->ms = made;
 				kept = TRUE;
@@ -375,6 +382,7 @@ LOCAL ER ses_ms_ready( ID sid, TS_UUID *p_u )
  */
 EXPORT ID knl_ses_create( CONST T_OBCRD *crd )
 {
+	CONST T_SESWIN	*win = knl_seswin();
 	T_OBCRD		*t;
 	CONST T_OBCRD	*c;
 	SESSION		*s;
@@ -387,11 +395,11 @@ EXPORT ID knl_ses_create( CONST T_OBCRD *crd )
 	if ( ses_mtx <= 0 ) {
 		return E_NOEXS;
 	}
-	if ( crd == NULL || same_uuid(&crd->user, &ob_user_system) || knl_ob_uuid_zero(&crd->user) ) {
+	if ( crd == NULL || ts_uuid_same(&crd->user, &ob_user_system) || knl_ob_uuid_zero(&crd->user) ) {
 		return E_PAR;
 	}
 	for ( g = 0; g < crd->ngrp && g < CNF_OB_MAX_GROUPS; g++ ) {
-		if ( same_uuid(&crd->grp[g], &ob_group_admin) ) {
+		if ( ts_uuid_same(&crd->grp[g], &ob_group_admin) ) {
 			admin = TRUE;
 		}
 	}
@@ -402,7 +410,7 @@ EXPORT ID knl_ses_create( CONST T_OBCRD *crd )
 	knl_memset(t, 0, sizeof(*t));
 	t->user = crd->user;
 	for ( g = 0; g < crd->ngrp && g < CNF_OB_MAX_GROUPS; g++ ) {
-		if ( !same_uuid(&crd->grp[g], &ob_group_admin) ) {
+		if ( !ts_uuid_same(&crd->grp[g], &ob_group_admin) ) {
 			t->grp[t->ngrp++] = crd->grp[g];
 		}
 	}
@@ -419,7 +427,7 @@ EXPORT ID knl_ses_create( CONST T_OBCRD *crd )
 	LOCK();
 	for ( i = 1; i < ses_cap; i++ ) {
 		s = ses_tab[i];
-		if ( s != NULL && s->state != OB_SES_ENDING && same_uuid(&s->user, &crd->user) ) {
+		if ( s != NULL && s->state != OB_SES_ENDING && ts_uuid_same(&s->user, &crd->user) ) {
 			s->crd = c;
 			s->admin = admin;
 			UNLOCK();
@@ -456,7 +464,7 @@ EXPORT ID knl_ses_create( CONST T_OBCRD *crd )
 	UNLOCK();
 
 	tell_list(&u, &user, OB_E_CHANGE);
-	(void)knl_tray_ses_made(sid);	/* its own tray (8.7.8); made when first used should this fail */
+	if ( win != NULL ) (void)win->tray_made(sid);	/* its own tray (8.7.8); made when first used should this fail */
 	(void)ses_ms_ready(sid, NULL);	/* asked for again later when it cannot be made now */
 	return sid;
 }
@@ -469,6 +477,7 @@ EXPORT ID knl_ses_create( CONST T_OBCRD *crd )
  */
 EXPORT ER knl_ses_switch( ID sid )
 {
+	CONST T_SESWIN	*win = knl_seswin();
 	SESSION	*s, *was;
 	TS_UUID	u0, u1, owner;
 	ID	before;
@@ -509,7 +518,7 @@ EXPORT ER knl_ses_switch( ID sid )
 	owner = s->user;
 	UNLOCK();
 
-	if ( knl_wm_ses_switched != NULL ) knl_wm_ses_switched(before, sid);
+	if ( win != NULL ) win->switched(before, sid);
 	ses_call(OB_SES_EV_SWITCH, sid, before, &owner);
 	tell_ses(&u0, OB_E_CHANGE);
 	tell_ses(&u1, OB_E_CHANGE);
@@ -547,6 +556,17 @@ EXPORT ER knl_ses_lock( ID sid )
 	return active ? knl_ses_switch(OB_SES_SYSTEM) : E_OK;
 }
 
+/* What the windows and the trays keep for session sid let go, as it left the table */
+LOCAL void ses_win_gone( ID sid )
+{
+	CONST T_SESWIN	*win = knl_seswin();
+
+	if ( win != NULL ) {
+		win->tray_gone(sid);
+		win->gone(sid);
+	}
+}
+
 /*
  * Session sid ending (the logout): no process joins it from then on but
  * the children of its own, and it goes from the table with the last of
@@ -555,6 +575,7 @@ EXPORT ER knl_ses_lock( ID sid )
  */
 EXPORT ER knl_ses_end( ID sid )
 {
+	CONST T_SESWIN	*win = knl_seswin();
 	SESSION	*s;
 	TS_UUID	u, user, ms;
 	BOOL	gone, active;
@@ -591,7 +612,7 @@ EXPORT ER knl_ses_end( ID sid )
 	}
 	UNLOCK();
 
-	if ( active && knl_wm_ses_switched != NULL ) knl_wm_ses_switched(sid, OB_SES_SYSTEM);
+	if ( active && win != NULL ) win->switched(sid, OB_SES_SYSTEM);
 	if ( active ) {
 		ses_call(OB_SES_EV_SWITCH, OB_SES_SYSTEM, sid, &ob_user_system);
 	}
@@ -608,8 +629,7 @@ EXPORT ER knl_ses_end( ID sid )
 		}
 	}
 	if ( gone ) {
-		knl_tray_ses_gone(sid);
-		if ( knl_wm_ses_gone != NULL ) knl_wm_ses_gone(sid);
+		ses_win_gone(sid);
 		ses_call(OB_SES_EV_GONE, sid, 0, &user);
 		tell_ses(&u, OB_E_EXIT);
 		tell_list(&u, &user, OB_E_EXIT);
@@ -748,7 +768,7 @@ EXPORT ID knl_ses_find( CONST TS_UUID *uuid )
 	}
 	LOCK();
 	for ( i = 0; i < ses_cap; i++ ) {
-		if ( ses_tab[i] != NULL && same_uuid(&ses_tab[i]->uuid, uuid) ) {
+		if ( ses_tab[i] != NULL && ts_uuid_same(&ses_tab[i]->uuid, uuid) ) {
 			sid = i;
 			break;
 		}
@@ -821,7 +841,7 @@ EXPORT ID knl_ses_of_user( CONST TS_UUID *user )
 	}
 	LOCK();
 	for ( i = 0; i < ses_cap; i++ ) {
-		if ( ses_tab[i] != NULL && ses_tab[i]->state != OB_SES_ENDING && same_uuid(&ses_tab[i]->user, user) ) {
+		if ( ses_tab[i] != NULL && ses_tab[i]->state != OB_SES_ENDING && ts_uuid_same(&ses_tab[i]->user, user) ) {
 			sid = i;
 			break;
 		}
@@ -1017,8 +1037,7 @@ EXPORT void knl_ses_leave( ID pid )
 	}
 	UNLOCK();
 	if ( gone ) {
-		knl_tray_ses_gone(v - 1);
-		if ( knl_wm_ses_gone != NULL ) knl_wm_ses_gone(v - 1);
+		ses_win_gone(v - 1);
 		ses_call(OB_SES_EV_GONE, v - 1, 0, &user);
 		tell_ses(&u, OB_E_EXIT);
 		tell_list(&u, &user, OB_E_EXIT);

@@ -19,7 +19,7 @@
       "id": "web-browser",
       "kind": "app",
       "name": "ブラウザ",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": false,
       "builtin": false,
       "base": [

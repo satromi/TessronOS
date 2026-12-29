@@ -50,7 +50,7 @@ IMPORT INT knl_ser_init( void );
 IMPORT BOOL knl_ser_console( CONST UB *devnm );
 
 /*
- * The serial ports for a process (SVC class 11, device/ser/ser_svc.c).
+ * The serial ports for a process (SVC class 11, peripheral_kernel/dev/ser_svc.c).
  * sr_lst_prt lists the ports, up to max of them into list, and gives
  * their count. sr_opn_prt opens a port by its name and gives the
  * process's number for it; what a process opened closes when it ends.

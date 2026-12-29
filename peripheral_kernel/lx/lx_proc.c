@@ -377,7 +377,6 @@ LOCAL SZ str_len( CONST char *p, SZ max )
  * is, the summer time too. FALSE when it does not fit.
  */
 #define LX_TZ_MAX	64
-IMPORT INT knl_dt_posix_tz( char *buf, INT max );	/* sysman/datetime.c */
 
 LOCAL BOOL sb_tz( SBUF *s )
 {

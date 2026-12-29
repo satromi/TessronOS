@@ -13,6 +13,7 @@
  */
 
 #include "xfu_in.h"
+#include <ts/bytes.h>
 
 /* ---------------------------------------------------------------- bytes */
 
@@ -249,14 +250,6 @@ EXPORT void xfu_uuid_str( CONST TS_UUID *u, char *out )
 	out[n] = 0;
 }
 
-LOCAL INT hexv( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 EXPORT BOOL xfu_str_uuid( CONST UB *s, TS_UUID *u )
 {
 	INT	i, n = 0, hi, lo;
@@ -265,8 +258,8 @@ EXPORT BOOL xfu_str_uuid( CONST UB *s, TS_UUID *u )
 		if ( i == 4 || i == 6 || i == 8 || i == 10 ) {
 			if ( s[n++] != '-' ) return FALSE;
 		}
-		hi = hexv(s[n]);
-		lo = ( hi >= 0 ) ? hexv(s[n + 1]) : -1;
+		hi = ts_hexval(s[n]);
+		lo = ( hi >= 0 ) ? ts_hexval(s[n + 1]) : -1;
 		if ( lo < 0 ) return FALSE;
 		u->b[i] = (UB)( ( hi << 4 ) | lo );
 		n += 2;
@@ -412,14 +405,6 @@ EXPORT D xfu_time_parse( CONST UB *s )
 
 /* ---------------------------------------------------------------- PNG */
 
-LOCAL void be32( UB *p, UINT v )
-{
-	p[0] = (UB)( v >> 24 );
-	p[1] = (UB)( v >> 16 );
-	p[2] = (UB)( v >> 8 );
-	p[3] = (UB)v;
-}
-
 EXPORT ER xfu_png_size( CONST UB *data, SZ size, INT *p_w, INT *p_h )
 {
 	if ( data == NULL || size < 24 || data[0] != 0x89 || data[1] != 'P' || data[2] != 'N'
@@ -434,12 +419,12 @@ EXPORT ER xfu_png_size( CONST UB *data, SZ size, INT *p_w, INT *p_h )
 /* A chunk: its length, its type and data (already at p + 8), its CRC */
 LOCAL SZ png_chunk( UB *p, CONST char *type, UINT len )
 {
-	be32(p, len);
+	ts_put_be32(p, len);
 	p[4] = (UB)type[0];
 	p[5] = (UB)type[1];
 	p[6] = (UB)type[2];
 	p[7] = (UB)type[3];
-	be32(p + 8 + len, xfu_crc32(0, p + 4, len + 4));
+	ts_put_be32(p + 8 + len, xfu_crc32(0, p + 4, len + 4));
 	return 12 + (SZ)len;
 }
 
@@ -472,8 +457,8 @@ EXPORT ER xfu_png_encode( CONST UINT *px, INT w, INT h, UB **p_out, SZ *p_len )
 	o[0] = 0x89;  o[1] = 'P';  o[2] = 'N';  o[3] = 'G';
 	o[4] = 0x0D;  o[5] = 0x0A;  o[6] = 0x1A;  o[7] = 0x0A;
 	at = 8;
-	be32(o + at + 8, (UINT)w);
-	be32(o + at + 12, (UINT)h);
+	ts_put_be32(o + at + 8, (UINT)w);
+	ts_put_be32(o + at + 12, (UINT)h);
 	o[at + 16] = 8;					/* bits a sample */
 	o[at + 17] = (UB)( ( bpp == 4 ) ? 6 : 2 );		/* RGBA or RGB */
 	o[at + 18] = 0;
@@ -522,7 +507,7 @@ EXPORT ER xfu_png_encode( CONST UINT *px, INT w, INT h, UB **p_out, SZ *p_len )
 		}
 		left -= n;
 	}
-	be32(z + k, ( b << 16 ) | a);
+	ts_put_be32(z + k, ( b << 16 ) | a);
 	k += 4;
 	at += png_chunk(o + at, "IDAT", (UINT)k);
 	at += png_chunk(o + at, "IEND", 0);

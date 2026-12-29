@@ -64,15 +64,14 @@
 #include <tm/tmonitor.h>
 #include <ts/disp.h>
 #include <ts/pcie.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "../disp_hw.h"
 #include "disp_pc.h"
 #include "sysdepend/x64/igt_ggtt.h"
 #include <ts/board.h>
 #include <ts/dlog.h>
-
-IMPORT ER   knl_igt_pcode_rw( UW cmd, UW in, UW *out );	/* igt_pcode.c */
-IMPORT void knl_bootlog_soon( void );			/* bootlog.c */
+#include "sysdepend/x64/pcpm.h"
+#include "sysdepend/x64/boot_ext.h"
 
 /* ---------------------------------------------------------------- registers */
 
@@ -308,9 +307,6 @@ LOCAL UD link_khz( UW ctrl1, UW ctrl2 )
 }
 
 /* ---------------------------------------------------------------- what the outputs are, for the records */
-
-IMPORT INT	knl_igfx_aux_ch( INT port );		/* disp_igfx_aux.c */
-IMPORT INT	knl_igfx_dpcd_read( INT ch, UW addr, UB *buf, INT len );
 
 #define R_DDI_BUF_CTL(p)	( 0x64000 + 0x100 * (p) )
 #define R_TRANS_DDI(t)		( 0x60400 + 0x1000 * (t) )

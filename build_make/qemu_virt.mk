@@ -11,9 +11,13 @@ IMAGE_TARGETS  :=
 # ボード依存ソース(コア依存は sources.mk の SRCS_CORE)
 SRCS += kernel/sysdepend/qemu_virt/hw_setting.c \
 	kernel/sysdepend/qemu_virt/devinit.c \
+	kernel/sysdepend/qemu_virt/pcie_rc.c \
+	device/pci/pcie.c \
+	device/pci/pcie_msi.c \
 	kernel/sysdepend/qemu_virt/rtc.c \
 	device/vblk/vblk.c 	device/sd/sdhci.c \
 	device/ser/ser.c \
+	device/ser/ser_pl011.c \
 	kernel/sysdepend/qemu_virt/rng_hw.c \
 	device/vnet/vnet.c \
 	device/net/netdev.c \
@@ -27,7 +31,6 @@ SRCS += kernel/sysdepend/qemu_virt/hw_setting.c \
 	device/usb/uac.c \
 	device/usb/uvc.c \
 	$(SRCS_BT) \
-	device/usb/uusb.c \
 	device/usb/vhc.c \
 	device/snd/snd.c \
 	device/cam/cam.c \

@@ -42,6 +42,8 @@
 #include <ts/dlog.h>
 #include <ts/net.h>
 #include "../usbdev.h"
+#include "../../net/netsel.h"
+#include <ts/bytes.h>
 
 #define CDC_CLASS_COMM		0x02
 #define CDC_CLASS_DATA		0x0a
@@ -136,14 +138,6 @@ LOCAL BOOL find_function( UB *cfg, INT len, FOUND *f )
 	return (BOOL)( f->ctrl_if >= 0 && f->data_if >= 0 && f->ep_in != NULL );
 }
 
-LOCAL INT hexval( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 /* The address, as the string names it: twelve hexadecimal digits */
 LOCAL ER read_mac( USBDEV *dev, INT idx, UB *mac )
 {
@@ -154,7 +148,7 @@ LOCAL ER read_mac( USBDEV *dev, INT idx, UB *mac )
 		return E_NOEXS;
 	}
 	for ( i = 0; i < 6; i++ ) {
-		INT	h = hexval(s[2 + i * 4]), l = hexval(s[2 + i * 4 + 2]);
+		INT	h = ts_hexval(s[2 + i * 4]), l = ts_hexval(s[2 + i * 4 + 2]);
 
 		if ( h < 0 || l < 0 ) return E_OBJ;
 		mac[i] = (UB)( ( h << 4 ) | l );

@@ -72,12 +72,9 @@
 #include "../../../kernel/sysdepend/acpi/acpi.h"
 #include "../../gpio/x86_64/gpio_pch.h"
 #include "i2c.h"
-
-IMPORT INT	knl_hid_ext_attach_dg( CONST UB *rd, INT rdlen, CONST UB *name, UB *mode, INT *p_mlen, INT *p_mrid );
-IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
-IMPORT UW	knl_usb_ms( void );
-IMPORT void	knl_obinput_sync( void );	/* obinput.c: the keyboards and pointers as objects */
-IMPORT UW	knl_hid_read_late( void );	/* hid.c: the longest an event waited for its reader, ms */
+#include "../../usb/usb_ext.h"
+#include "../../usb/usbdev.h"
+#include "../../devhook.h"
 
 #define HI_RD_MAX	4096
 #define HI_IN_MAX	256
@@ -575,7 +572,7 @@ LOCAL INT attach( T_I2CBUS *bus, UH addr, UH desc, CONST UB *name, INT period, I
 	if ( t > 0 ) tk_sta_tsk(t, 0);
 	if ( h->intno != 0 ) unmask(h);
 	if ( h->polled && pin >= 0 && pin_mode >= 0 && gctrl != NULL ) pad_arm(h, gctrl, pin, pin_mode);
-	knl_obinput_sync();			/* its object, when the object layer is up already */
+	knl_dev_input_sync();			/* its object, when the object layer is up already */
 	DLOG(SYS, (UB *)"TessronOS: %s: HID over I2C %04x:%04x on %s at %02x, report descriptor %d bytes, input %d, "
 		  "quirks %x, %s %d%s\n",
 		  name, h->vid, h->pid, bus->name, addr, h->rdesc_len, h->in_max, h->quirks,

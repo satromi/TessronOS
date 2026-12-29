@@ -17,7 +17,7 @@
  *	The simulator's station is the card: it is always there, and the
  *	frames it receives go to the Wi-Fi manager (wifi.c) as the card's
  *	do. The frames the simulated access point receives go to it
- *	(device/net/wifi/sim/wifisim_ap.c). Neither waits: both come from
+ *	(network/wifi/sim/wifisim_ap.c). Neither waits: both come from
  *	the rump kernel's soft interrupt.
  */
 
@@ -29,9 +29,8 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
-
-IMPORT void	knl_wifi_rx( CONST UB *frame, INT len );		/* wifi.c */
-IMPORT void	knl_wifisim_ap_rx( CONST UB *frame, INT len );		/* wifisim_ap.c */
+#include "network/wifi/wifi_ext.h"
+#include "wifi_user.h"
 
 /* The card the Wi-Fi manager looks for: the simulator's station */
 EXPORT BOOL knl_wifisim_present( void )

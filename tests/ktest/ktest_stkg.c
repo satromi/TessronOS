@@ -29,8 +29,8 @@
 
 #define STK_PAGE	4096
 #include <tk/smem.h>
+#include "tkernel/task.h"
 
-IMPORT TCB		knl_tcb_table[];
 IMPORT UBINT		knl_pt_l0_k_pa;
 IMPORT volatile UW	knl_stack_out_count;
 IMPORT volatile UD	knl_stack_out_addr;

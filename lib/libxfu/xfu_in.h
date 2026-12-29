@@ -136,12 +136,17 @@ typedef struct {
 	INT		madecap;		/* entries made has room for */
 	BOOL		stop;			/* the caller asked to stop */
 	BOOL		zen;			/* the text at work is made full width */
+	CONST UB	*tick_name;		/* the file whose bytes are at work, for XFU_TICK */
+	D		tick_total;		/* its size, -1 not known */
+	BOOL		tick_check;		/* read through only */
 } XFU;
 
 IMPORT ER   xfu_begin( XFU *x, CONST T_XFUTREE *t, CONST T_XFUOPT *opt );
 IMPORT void xfu_finish( XFU *x );
 IMPORT void xfu_note( XFU *x, CONST UB *name, ER er );
-IMPORT void xfu_tick( XFU *x, D bytes );
+/* The file xfu_tick tells of from here on; name stays good while its bytes are at work */
+IMPORT void xfu_tick_of( XFU *x, CONST UB *name, BOOL check, D total );
+IMPORT void xfu_tick( XFU *x, D done );
 
 /* An object made by the call noted, forgotten, and all of them thrown away again */
 IMPORT void xfu_made( XFU *x, CONST TS_UUID *u );

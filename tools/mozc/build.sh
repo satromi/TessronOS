@@ -18,7 +18,7 @@
 # symbol is made local, so its copy of the C library cannot collide with
 # the kernel's. What it needs from outside is the handful of system calls
 # newlib is built on (_sbrk, _write, _open ...), which the desktop's glue
-# supplies (application/kconv).
+# supplies (outer_kernel/kconv).
 #
 # The generated sources (*.pb.cc, the embedded dictionary) come from the
 # host build of mozc/src/btron, and the lists of what to compile from

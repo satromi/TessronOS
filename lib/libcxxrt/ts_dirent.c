@@ -20,8 +20,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include "cxxrt_int.h"
 
-/* The file layer's side (include/ts/fs.h) */
+/* The file layer's side (include/ts/fs.h, whose names are also the C library's: declared here instead) */
 typedef struct {
 	unsigned long long	ino;
 	unsigned int		mode;
@@ -30,9 +31,6 @@ typedef struct {
 } FS_DIRENT;
 
 extern int fs_open( const char *path, unsigned int oflags );
-/* A path a restricted process was refused, said on the console (ts_syscalls.c) */
-extern void ts_sbx_path_refused( const char *what, const char *path, int er );
-extern void ts_sbx_path_ends( const char *what, const char *path );
 extern int fs_close( int fd );
 extern int fs_getdents( int fd, FS_DIRENT *buf, int nent );
 

@@ -36,8 +36,9 @@
 #include <ts/proc.h>
 #include <ts/sysdef.h>
 #include <ts/conf.h>
-#include <ts/om.h>
+#include <ts/obrec.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/wm.h>
 #include "obj.h"
 #include <ts/dlog.h>
@@ -81,11 +82,6 @@ typedef struct {
 LOCAL URCACHE	ur_cache[UR_CACHE];
 LOCAL INT	ur_cache_next = 0;
 LOCAL ID	ur_cmtx = 0;
-
-LOCAL BOOL ur_same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( ts_uuid_cmp(a, b) == 0 );
-}
 
 LOCAL INT ur_slen( CONST char *s )
 {
@@ -131,7 +127,7 @@ LOCAL BOOL ur_cache_get( CONST TS_UUID *user, CONST char *kind, TS_UUID *p_u )
 	if ( ur_cmtx <= 0 ) return FALSE;
 	(void)tk_loc_mtx(ur_cmtx, TMO_FEVR);
 	for ( i = 0; i < UR_CACHE && !hit; i++ ) {
-		if ( ur_cache[i].used && ur_same(&ur_cache[i].user, user) && ur_kind_same(ur_cache[i].kind, kind) ) {
+		if ( ur_cache[i].used && ts_uuid_same(&ur_cache[i].user, user) && ur_kind_same(ur_cache[i].kind, kind) ) {
 			u = ur_cache[i].u;
 			hit = TRUE;
 			if ( ob_ref_obj(&u, &r) < E_OK || ( kind != NULL && !ur_alone(&u, user) ) ) {
@@ -153,7 +149,7 @@ LOCAL void ur_cache_put( CONST TS_UUID *user, CONST char *kind, CONST TS_UUID *u
 	if ( kind == NULL ) kind = "";
 	(void)tk_loc_mtx(ur_cmtx, TMO_FEVR);
 	for ( i = 0; i < UR_CACHE && at < 0; i++ ) {
-		if ( ur_cache[i].used && ur_same(&ur_cache[i].user, user) && ur_kind_same(ur_cache[i].kind, kind) ) {
+		if ( ur_cache[i].used && ts_uuid_same(&ur_cache[i].user, user) && ur_kind_same(ur_cache[i].kind, kind) ) {
 			at = i;
 		}
 	}
@@ -191,7 +187,7 @@ LOCAL BOOL ur_alone( CONST TS_UUID *u, CONST TS_UUID *user )
 	BOOL	yes;
 
 	if ( prt == NULL ) return FALSE;
-	yes = (BOOL)( ur_same(&prt->owner, user) && ( prt->mode & 0077 ) == 0 && prt->nacl == 0 );
+	yes = (BOOL)( ts_uuid_same(&prt->owner, user) && ( prt->mode & 0077 ) == 0 && prt->nacl == 0 );
 	Kfree(prt);
 	return yes;
 }
@@ -260,7 +256,7 @@ LOCAL BOOL ur_is_person( CONST TS_UUID *u, CONST TS_UUID *user )
 	if ( ts_uuid_to_str(user, us, sizeof(us)) < E_OK ) return FALSE;
 	prt = ur_prt(u);
 	if ( prt == NULL ) return FALSE;
-	yes = ur_same(&prt->owner, user);
+	yes = ts_uuid_same(&prt->owner, user);
 	Kfree(prt);
 	return (BOOL)( yes && ur_meta_is(u, "user", us) );
 }
@@ -476,7 +472,7 @@ LOCAL ER ur_link_set( CONST TS_UUID *box, CONST char *role, CONST TS_UUID *targe
 	}
 	er = ( n == -2 ) ? E_OBJ : ( n < 0 ) ? E_LIMIT : ur_rec0_put(box, text, n);
 	Kfree(text);
-	if ( er >= E_OK && !ur_autoref(box) && !( had && ur_same(&old, target) ) ) {
+	if ( er >= E_OK && !ur_autoref(box) && !( had && ts_uuid_same(&old, target) ) ) {
 		(void)ob_lnk_obj(target);
 		if ( had ) (void)ob_unl_obj(&old);
 	}
@@ -627,7 +623,7 @@ LOCAL ER ur_root_path( CONST TS_UUID *usres )
 	if ( !knl_sys_find(SYSROLE_ROOT, SYSDEF_ROOT, &top) || ob_ref_obj(&top, &r) < E_OK ) return E_NOEXS;
 	len = ur_rec0(&top, 0, &text, NULL);
 	if ( len < 0 ) return (ER)len;
-	has = (BOOL)( cf_link_get(text, len, SYSROLE_USRES, &u) && ur_same(&u, usres) );
+	has = (BOOL)( cf_link_get(text, len, SYSROLE_USRES, &u) && ts_uuid_same(&u, usres) );
 	Kfree(text);
 	if ( has ) return E_OK;
 	return ur_link_set(&top, SYSROLE_USRES, usres, FALSE);
@@ -682,7 +678,7 @@ LOCAL ER ur_rename( CONST TS_UUID *usres )
 	if ( knl_sys_find(SYSROLE_ROOT, SYSDEF_ROOT, &top)
 	  && ob_lst_lnk(&top, (CONST UB *)UR_NAME, other, 4, &cnt) >= E_OK ) {
 		for ( i = 0; i < cnt && i < 4; i++ ) {
-			if ( !ur_same(&other[i], usres) ) {
+			if ( !ts_uuid_same(&other[i], usres) ) {
 				DLOG(OB, (UB *)"usres: \"/\" has " UR_NAME " already: " UR_OLD_NAME " kept\n");
 				return E_OBJ;
 			}
@@ -730,7 +726,7 @@ LOCAL void ur_account( CONST TS_UUID *user, UB *name, INT max, TS_UUID *grp )
 		while ( arr >= 0 && ( e = knl_oj_next(j, len, arr, &pos) ) >= 0 ) {
 			if ( knl_oj_str(j, len, e, us, sizeof(us)) == TS_UUID_STRLEN
 			  && ts_str_to_uuid((CONST char *)us, grp) >= E_OK
-			  && !ur_same(grp, &ob_group_admin) ) {
+			  && !ts_uuid_same(grp, &ob_group_admin) ) {
 				break;
 			}
 			*grp = ob_group_users;
@@ -773,7 +769,7 @@ LOCAL BOOL ur_left_out( CONST TS_UUID *u )
 	UINT	i;
 
 	for ( i = 0; i < sizeof(ur_not_copied) / sizeof(ur_not_copied[0]); i++ ) {
-		if ( ts_str_to_uuid(ur_not_copied[i], &f) >= E_OK && ur_same(&f, u) ) return TRUE;
+		if ( ts_str_to_uuid(ur_not_copied[i], &f) >= E_OK && ts_uuid_same(&f, u) ) return TRUE;
 	}
 	return FALSE;
 }
@@ -1047,7 +1043,7 @@ LOCAL ER ur_make_person( CONST TS_UUID *user, TS_UUID *p_u )
 		(void)ob_del_obj(p_u);
 	} else if ( own >= 0 && ts_str_to_uuid(SYSDEF_DICT_BOX, &std) >= E_OK ) {
 		/* the person's dictionary is theirs now by USERS alone */
-		(void)om_obj_link_del(&std, &made[own]);
+		(void)knl_obj_link_del(&std, &made[own]);
 	}
 	DLOG(OB, (UB *)"usres: the own object of %s made from 標準, %d objects (%d)\n", us, nmade, (INT)er);
     out:
@@ -1063,7 +1059,7 @@ EXPORT ER knl_usres_ready( CONST TS_UUID *user, TS_UUID *p_uuid )
 	TS_UUID	u;
 	ER	er;
 
-	if ( user == NULL || ur_same(user, &ob_user_system) ) return E_PAR;
+	if ( user == NULL || ts_uuid_same(user, &ob_user_system) ) return E_PAR;
 	if ( ur_person(user, &u) >= E_OK ) {
 		if ( p_uuid != NULL ) *p_uuid = u;
 		return E_OK;
@@ -1118,7 +1114,7 @@ EXPORT ER knl_usres_find( CONST TS_UUID *user, CONST char *kind, UINT mode, TS_U
 	INT	len;
 	ER	er;
 
-	if ( user == NULL || p_uuid == NULL || ur_same(user, &ob_user_system) ) return E_PAR;
+	if ( user == NULL || p_uuid == NULL || ts_uuid_same(user, &ob_user_system) ) return E_PAR;
 	if ( kind != NULL && !ur_kind_ok(kind) ) return E_PAR;
 	if ( ur_cache_get(user, kind, p_uuid) ) return E_OK;
 	er = ( mode & OB_USR_MAKE ) ? knl_usres_ready(user, &person) : ur_person(user, &person);
@@ -1168,7 +1164,7 @@ EXPORT ER knl_usres_put( CONST TS_UUID *user, CONST char *kind, CONST TS_UUID *u
 	TS_UUID	person;
 	ER	er;
 
-	if ( user == NULL || uuid == NULL || ur_same(user, &ob_user_system) || !ur_kind_ok(kind) ) {
+	if ( user == NULL || uuid == NULL || ts_uuid_same(user, &ob_user_system) || !ur_kind_ok(kind) ) {
 		return E_PAR;
 	}
 	er = ur_person(user, &person);
@@ -1189,7 +1185,7 @@ LOCAL CONST TS_UUID *ur_caller( void )
 {
 	CONST T_OBCRD	*crd = knl_ob_crd_of(ts_get_pid());
 
-	if ( crd == NULL || ur_same(&crd->user, &ob_user_system) ) return NULL;
+	if ( crd == NULL || ts_uuid_same(&crd->user, &ob_user_system) ) return NULL;
 	return &crd->user;
 }
 
@@ -1344,7 +1340,7 @@ EXPORT BOOL knl_usres_sys( CONST char *role, TS_UUID *p_u )
 		if ( role[k] != ur_sys_kinds[i].role[k] ) continue;
 		pid = ts_get_pid();
 		crd = ( pid > 0 ) ? knl_ob_crd_of(pid) : knl_ses_crd(knl_ses_of(0));
-		if ( crd == NULL || ur_same(&crd->user, &ob_user_system) ) return FALSE;
+		if ( crd == NULL || ts_uuid_same(&crd->user, &ob_user_system) ) return FALSE;
 		return (BOOL)( knl_usres_find(&crd->user, ur_sys_kinds[i].kind, OB_USR_MAKE, p_u) >= E_OK );
 	}
 	return FALSE;
@@ -1438,7 +1434,7 @@ LOCAL void ur_cache_drop( CONST TS_UUID *user )
 	if ( ur_cmtx <= 0 ) return;
 	(void)tk_loc_mtx(ur_cmtx, TMO_FEVR);
 	for ( i = 0; i < UR_CACHE; i++ ) {
-		if ( ur_cache[i].used && ur_same(&ur_cache[i].user, user) ) ur_cache[i].used = FALSE;
+		if ( ur_cache[i].used && ts_uuid_same(&ur_cache[i].user, user) ) ur_cache[i].used = FALSE;
 	}
 	(void)tk_unl_mtx(ur_cmtx);
 }
@@ -1449,7 +1445,7 @@ LOCAL BOOL ur_take_one( CONST TS_UUID *u, CONST TS_UUID *user )
 	T_OBPRT	*prt = ur_prt(u);
 	BOOL	took = FALSE;
 
-	if ( prt != NULL && ur_same(&prt->owner, &ob_user_person) ) {
+	if ( prt != NULL && ts_uuid_same(&prt->owner, &ob_user_person) ) {
 		prt->owner = *user;
 		took = (BOOL)( ob_set_prt(u, prt) >= E_OK );
 	}
@@ -1605,7 +1601,7 @@ LOCAL INT ur_drop_vols( CONST TS_UUID *user )
 			if ( ts_lst_obj(vols[v], first ? NULL : &from, page, 64, &got) < E_OK || got <= 0 ) break;
 			for ( i = 0; i < got; i++ ) {
 				if ( knl_obfile_vol_of(&page[i]) != vols[v] || ( prt = ur_prt(&page[i]) ) == NULL ) continue;
-				if ( ur_same(&prt->owner, user) ) {
+				if ( ts_uuid_same(&prt->owner, user) ) {
 					if ( n >= cap ) {
 						INT	nc = ( cap > 0 ) ? cap * 2 : 64;
 						TS_UUID	*t = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)nc);
@@ -1658,8 +1654,8 @@ EXPORT INT knl_usres_drop( CONST TS_UUID *user, BOOL objs )
 {
 	INT	n = 0;
 
-	if ( user == NULL || ur_same(user, &ob_user_person) || ur_same(user, &ob_user_admin)
-	  || ur_same(user, &ob_user_system) ) {
+	if ( user == NULL || ts_uuid_same(user, &ob_user_person) || ts_uuid_same(user, &ob_user_admin)
+	  || ts_uuid_same(user, &ob_user_system) ) {
 		return E_PAR;
 	}
 	if ( ts_get_pid() > 0 ) return E_OACV;

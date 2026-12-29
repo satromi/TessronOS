@@ -27,7 +27,7 @@
 #ifndef _DEVICE_GPU_INTEL_IGT_H_
 #define _DEVICE_GPU_INTEL_IGT_H_
 
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "../gpudev.h"
 #include "sysdepend/x64/igt_ggtt.h"
 #include "igt_regs.h"
@@ -259,5 +259,8 @@ IMPORT INT	igt_compose_used( void );	/* 0 the processor, 1 the copy engine, 2 th
 
 /* ---------------------------------------------------------------- igt_vdec.c */
 IMPORT void	igt_vdec_start( void );		/* the H.264 decoder on the video engine: checked, then offered */
+
+/* igt_pm.c: after a sleep of the machine */
+IMPORT void	igt_pm_again( void );
 
 #endif /* _DEVICE_GPU_INTEL_IGT_H_ */

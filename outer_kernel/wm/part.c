@@ -44,7 +44,9 @@
 #include <ts/img.h>
 #include <ts/uuid.h>
 #include "wmobj.h"
+#include "wmlayer.h"
 #include "pdraw.h"
+#include "obj/obj.h"
 
 /* What a panel takes for itself. One place, as with a window's frame. */
 #define PN_EDGE		2		/* the line around a panel */
@@ -1652,7 +1654,7 @@ LOCAL void icon_load( CONST UB *id )
 	if ( id[0] == 0 || icon_find(id) != NULL || ts_str_to_uuid((CONST char *)id, &u) < E_OK ) {
 		return;
 	}
-	ico = om_obj_icon(&u, &size);
+	ico = knl_obj_icon(&u, &size);
 	if ( ico != NULL ) {
 		if ( img_ico_decode(ico, size, &px, &w, &h) < E_OK ) {
 			px = NULL;
@@ -1715,10 +1717,10 @@ EXPORT void knl_pn_pict_load( CONST UB *href )
 	UW		*px = NULL;
 	INT		i, w = 0, h = 0;
 
-	if ( href == NULL || href[0] == 0 || icon_find(href) != NULL || !om_obj_href(href, &u, &name) ) {
+	if ( href == NULL || href[0] == 0 || icon_find(href) != NULL || !knl_obj_href(href, &u, &name) ) {
 		return;
 	}
-	png = om_obj_res(&u, name, &size);
+	png = knl_obj_res(&u, name, &size);
 	if ( png != NULL ) {
 		if ( img_png_decode(png, size, &px, &w, &h) < E_OK ) {
 			px = NULL;
@@ -4122,8 +4124,6 @@ LOCAL BOOL pn_part_key( PANEL *p, INT pid, INT i, CONST T_WMEV *ev )
 	}
 	return FALSE;
 }
-
-IMPORT UW knl_ob_chg_serial( CONST TS_UUID *uuid );	/* peripheral_kernel/obj/obj.h */
 
 EXPORT ER knl_pn_operate( INT pid, INT i, CONST T_OBWOPE *op, CONST UB *text, INT tlen, ID by, INT *p_cmd )
 {

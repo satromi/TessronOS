@@ -111,6 +111,14 @@ IMPORT BOOL kt_name_starts( const TS_UUID *uuid, const char *pre );
  */
 IMPORT ID   kt_face( void );
 
+/*
+ * A touch screen of the tests' own (ktest_digi.c): put in, finger id
+ * put down or moved (on) or lifted at a place of the screen, taken out.
+ */
+IMPORT BOOL kt_touch_plug( void );
+IMPORT void kt_touch_at( INT id, BOOL on, INT sx, INT sy );
+IMPORT void kt_touch_unplug( void );
+
 #define KT_ASSERT(cond) \
 	do { kt.asserts++; if ( !(cond) ) kt_fail(__FILE__, __LINE__, #cond, 0, 0); } while (0)
 

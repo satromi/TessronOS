@@ -23,6 +23,7 @@
 #include <tk/typedef.h>
 #include <tk/errno.h>
 #include <ts/ob.h>
+#include "ts_random.h"
 
 static ID	rnd_key = 0;
 

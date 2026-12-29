@@ -67,6 +67,7 @@
 #include <ts/om.h>
 #include <ts/tad.h>
 #include <ts/conf.h>
+#include <ts/bytes.h>
 #include "desktop.h"
 #include "../tacl/tacl_ids.h"
 #include <ts/dlog.h>
@@ -116,16 +117,6 @@ LOCAL TS_UUID sys_def( CONST char *id )
 		knl_memset(&u, 0, sizeof(u));
 	}
 	return u;
-}
-
-LOCAL BOOL uuid_zero( CONST TS_UUID *u )
-{
-	INT	i;
-
-	for ( i = 0; i < (INT)sizeof(*u); i++ ) {
-		if ( ((CONST UB *)u)[i] != 0 ) return FALSE;
-	}
-	return TRUE;
 }
 
 /* ---------------------------------------------------------------- the declarations */
@@ -456,7 +447,7 @@ LOCAL FNSCR *scr_build( CONST TS_UUID *conf )
 
 	if ( s == NULL ) return NULL;
 	s->conf = *conf;
-	rec = om_obj_record(conf, 0, &rsz);
+	rec = knl_obj_record(conf, 0, &rsz);
 	if ( rec != NULL ) {
 		(void)sig_add(&s->sig, &s->ssz, &cap, rec, rsz);
 		if ( tad_parse(rec, rsz, NULL, &doc) >= E_OK ) nl = tad_lnk_count(doc);
@@ -484,7 +475,7 @@ LOCAL FNSCR *scr_build( CONST TS_UUID *conf )
 			continue;
 		}
 		for ( k = 0; k < s->n && ts_uuid_cmp(&s->script[k], &v.target) != 0; k++ ) ;
-		m = ( k == s->n ) ? om_obj_meta(&v.target, &msz) : NULL;	/* a script kept twice is read once */
+		m = ( k == s->n ) ? knl_obj_meta(&v.target, &msz) : NULL;	/* a script kept twice is read once */
 		if ( m != NULL && scr_decl(m, msz, &tacl, &list) ) {
 			(void)sig_add(&s->sig, &s->ssz, &cap, (CONST UB *)&v.target, sizeof(TS_UUID));
 			(void)sig_add(&s->sig, &s->ssz, &cap, list.s, (SZ)list.len);
@@ -593,7 +584,7 @@ LOCAL BOOL keep_able( CONST T_VOBJ *v )
 	ok = s_same(id, TACL_APP_ID);
 	Kfree(id);
 	if ( !ok ) return FALSE;
-	m = om_obj_meta(&v->target, &msz);
+	m = knl_obj_meta(&v->target, &msz);
 	ok = (BOOL)( m != NULL && scr_decl(m, msz, &tacl, &list) );
 	if ( m != NULL ) Kfree(m);
 	return ok;
@@ -605,7 +596,7 @@ LOCAL BOOL keep_has( CONST TS_UUID *conf, CONST TS_UUID *obj )
 	T_TAD	*doc = NULL;
 	T_VOBJ	v = { .recno = 0 };
 	SZ	rsz = 0;
-	UB	*rec = om_obj_record(conf, 0, &rsz);
+	UB	*rec = knl_obj_record(conf, 0, &rsz);
 	INT	i, n = 0;
 	BOOL	has = FALSE;
 
@@ -641,7 +632,7 @@ EXPORT ER dt_func_keep_toggle( CONST T_VOBJ *v )
 	ER	er;
 
 	if ( st < 0 || !knl_sys_find(SYSROLE_CONF_FUNC, SYSDEF_CONF_FUNC, &conf) ) return E_PAR;
-	er = ( st > 0 ) ? om_obj_link_del(&conf, &v->target) : om_obj_link_add(&conf, &v->target);
+	er = ( st > 0 ) ? knl_obj_link_del(&conf, &v->target) : knl_obj_link_add(&conf, &v->target);
 	if ( er < E_OK ) {
 		(void)wm_msg_put("機能の設定に書き込めませんでした");
 	} else {
@@ -977,13 +968,13 @@ LOCAL void win_read( INT wid, FNWIN *w )
 		got = 0;
 	}
 	(void)ob_cls_obj(k);
-	if ( got == 0 || uuid_zero(&c.content) ) {
+	if ( got == 0 || ts_uuid_is_zero(&c.content) ) {
 		return;
 	}
 	w->content = TRUE;
 	w->kind = c.kind;
 	w->cont = c.content;
-	w->reqq = (BOOL)!uuid_zero(&c.reqq);
+	w->reqq = (BOOL)!ts_uuid_is_zero(&c.reqq);
 	/* the selection as the header says it now: a menu's grey, not an answer to rely on */
 	k = ob_opn_obj(&c.content, OB_OP_R);
 	if ( k > 0 ) {
@@ -1726,7 +1717,7 @@ LOCAL BOOL win_content( INT wid, T_OBWCONT *c )
 	}
 	er = ob_rea_rec(k, OB_WR_CONTENT, 0, c, sizeof(*c), &got);
 	(void)ob_cls_obj(k);
-	return (BOOL)( er >= E_OK && got >= (SZ)sizeof(*c) && !uuid_zero(&c->content) );
+	return (BOOL)( er >= E_OK && got >= (SZ)sizeof(*c) && !ts_uuid_is_zero(&c->content) );
 }
 
 #if USE_KTEST
@@ -1885,7 +1876,7 @@ LOCAL void objs_start( FNCALL *c )
 				o->ckey = 0;
 				continue;
 			}
-			if ( changes && !uuid_zero(&ct.reqq) ) {
+			if ( changes && !ts_uuid_is_zero(&ct.reqq) ) {
 				o->qkey = ob_opn_obj(&ct.reqq, OB_OP_WRITE | OB_O_NOWAIT);
 				if ( o->qkey <= 0 ) o->qkey = 0;
 			}

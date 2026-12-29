@@ -102,9 +102,9 @@ IMPORT INT knl_pcie_init( void );
 IMPORT INT knl_pcie_scan( UD mmio_base, UD mmio_size );
 
 /*
- * A board whose configuration space is not one flat window provides
- * these two and defines PCIE_CFG_BOARD; the walk then reaches every
- * function through them.
+ * How the machine reaches the configuration space of a function: every
+ * read and write goes through these two, which the machine provides
+ * (device/pci/ecam.h has them for a flat window).
  */
 IMPORT UW   knl_pcie_cfg_in( UINT bus, UINT dev, UINT fn, UINT off, INT width );
 IMPORT void knl_pcie_cfg_out( UINT bus, UINT dev, UINT fn, UINT off,
@@ -139,6 +139,9 @@ IMPORT void ts_pcie_cfg_write( UINT bus, UINT dev, UINT fn, UINT off,
  * send them.
  */
 IMPORT ER  ts_pcie_msi_alloc( CONST T_PCIDEV *dev, UINT *p_intno );
+
+/* A message to a number of its own, for a host whose functions send theirs straight to the processors */
+IMPORT ER  knl_pcie_msg_direct( UINT *p_intno, UD *p_addr, UW *p_data );
 
 #ifdef __x86_64__
 /* The same through the plain message capability (MSI), for a function that has no MSI-X (ts_pcie_irq_alloc tries it) */
@@ -204,7 +207,6 @@ typedef struct {
 IMPORT INT  knl_pcie_domain_add( T_PCIDOMAIN *g );
 IMPORT BOOL knl_pcie_is_domain_host( CONST T_PCIDEV *dev );
 IMPORT ER   knl_pcie_msix_at( CONST T_PCIDEV *dev, UINT index, UINT *p_intno );
-IMPORT ER   knl_pcie_msg_direct( UINT *p_intno, UD *p_addr, UW *p_data );
 IMPORT void ts_pcie_irq_sync( CONST T_PCIDEV *dev );
 #ifdef USE_KTEST
 IMPORT void knl_pcie_hide( UINT bus, UINT dev, UINT fn );

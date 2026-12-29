@@ -178,31 +178,6 @@ LOCAL INT tv_slot( CONST TS_UUID *id, INT recno )
 	return free;
 }
 
-/* Everything the store has read, given back */
-LOCAL void tv_store_empty( void )
-{
-	INT	i;
-
-	for ( i = 0; i < OPEN_MAX; i++ ) {
-		if ( !tv_open_tab[i].used ) {
-			continue;
-		}
-		if ( tv_open_tab[i].doc != NULL ) {
-			tad_free(tv_open_tab[i].doc);
-		}
-		if ( tv_open_tab[i].xml != NULL ) {
-			Kfree(tv_open_tab[i].xml);
-		}
-		if ( tv_open_tab[i].name != NULL ) {
-			Kfree(tv_open_tab[i].name);
-		}
-		tv_open_tab[i].name = NULL;
-		tv_open_tab[i].used = FALSE;
-		tv_open_tab[i].doc = NULL;
-		tv_open_tab[i].xml = NULL;
-	}
-}
-
 LOCAL void uuid_path( CONST T_VOBJ *v, CONST char *tail, INT recno, char *out )
 {
 	char	id[40];
@@ -275,7 +250,7 @@ LOCAL INT tv_name_of( CONST T_VOBJ *v, UB *buf, INT max, void *arg )
 			while ( j < (INT)size && meta[j] != '"' ) {
 				j++;		/* past the colon and the space */
 			}
-			nm = om_json_unquote(meta, j, size, &nl);	/* whole, its escapes undone */
+			nm = knl_obj_json_unquote(meta, j, size, &nl);	/* whole, its escapes undone */
 			break;
 		}
 	}

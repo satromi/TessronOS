@@ -9,7 +9,8 @@
 
 /*
  *	devinit.c (x64 PC)
- *	Device initialization hooks called by the kernel start-up sequence.
+ *	The drivers of a PC, in the places kernel/sysinit/startup.c has for
+ *	them.
  */
 
 #include <sys/machine.h>
@@ -25,50 +26,32 @@
 #include <ts/pcie.h>
 #include <ts/usb.h>
 #include <ts/disp.h>
-#include <ts/dp.h>
-#include <ts/wm.h>
 #include <ts/hid.h>
 #include <ts/snd.h>
 #include <ts/cam.h>
 #include <ts/ser.h>
-#include <ts/so.h>
-#include <ts/ob.h>
 #include <ts/gpu.h>
 #include "sysdepend.h"
+#include "startup.h"
 #include "../acpi/acpi.h"
 #include "vmd.h"
-
-IMPORT INT	knl_nvme_init( void );		/* device/nvme/nvme.c */
-IMPORT void	knl_nvme_report( void );	/* device/nvme/nvme.c */
-IMPORT void	knl_nvme_shutdown( void );	/* device/nvme/nvme.c */
-IMPORT ER	knl_ps2_init( void );		/* device/ps2/ps2.c */
-IMPORT INT	knl_ahci_init( void );		/* device/ahci/ahci.c */
-IMPORT INT	knl_sd_init( void );		/* device/sd/sdhci.c */
-IMPORT INT	knl_e1k_init( void );		/* device/net/x86_64/e1k.c */
-IMPORT INT	knl_re_init( void );		/* device/net/x86_64/re.c */
-IMPORT INT	knl_rge_init( void );		/* device/net/x86_64/rge.c */
-IMPORT INT	knl_igc_init( void );		/* device/net/x86_64/igc.c */
-IMPORT void	knl_acpi_power_start( void );	/* kernel/sysdepend/acpi/acpi_power.c */
-IMPORT void	knl_acpi_therm_start( void );	/* kernel/sysdepend/acpi/acpi_therm.c */
-IMPORT void	knl_cpu_pm_start( void );	/* cpuidle.c */
-IMPORT void	knl_pm_init( void );		/* pm.c */
-IMPORT INT	knl_dwi2c_init( void );		/* device/i2c/x86_64/dw_i2c.c */
-IMPORT INT	knl_hidi2c_init( void );	/* device/i2c/x86_64/hid_i2c.c */
-IMPORT INT	knl_cio2_init( void );		/* device/cam/x86_64/cio2.c */
-IMPORT BOOL	knl_bootdisk_find( CONST T_BOOTINFO *bi, TMO tmo );	/* bootdisk.c */
-IMPORT void	knl_bootlog_start( void );	/* bootlog.c */
-IMPORT void	knl_bootlog_final( CONST char *why );	/* bootlog.c */
-IMPORT void	knl_bootlog_unmount( void );		/* bootlog.c */
-IMPORT void	knl_vtd_init( BOOL keep );	/* vtd.c */
-IMPORT unsigned char	knl_bootvol_name[];
-IMPORT unsigned char	knl_logvol_name[];
+#include "../../../device/nvme/nvme.h"
+#include "../../../device/ps2/ps2.h"
+#include "../../../device/ahci/ahci.h"
+#include <ts/blk.h>
+#include "../../../device/net/x86_64/lanpci.h"
+#include "pcpm.h"
+#include "../../../device/i2c/x86_64/i2c.h"
+#include "../../../device/cam/x86_64/camx.h"
+#include "boot_ext.h"
+#include "vtd.h"
 
 EXPORT unsigned long long	knl_pcie_ecam_pa = 0;
 
 /*
  * The bus as the firmware left it: the configuration space of segment 0
  * from the MCFG table, its functions' windows where the firmware put
- * them (PCIE_KEEP_FW_BARS)
+ * them (device/pci/x86_64/pcie_pc.c)
  */
 EXPORT INT knl_pcie_init( void )
 {
@@ -113,14 +96,14 @@ LOCAL BOOL setting( CONST char *w )
 }
 
 /*
- * From the initial task: register device drivers here. Each step is
- * named in the band at the top of the screen (knl_fbcon_stage), so that
- * where a machine without a serial port stopped can be read off it.
+ * The drivers up to the screen. Each step is named in the band at the top
+ * of the screen (knl_fbcon_stage), so that where a machine without a
+ * serial port stopped can be read off it.
  */
-EXPORT ER knl_start_device( void )
-{
-	INT	card;
+LOCAL INT	card;		/* > 0: the network has a card */
 
+LOCAL void to_screen( void )
+{
 	knl_fbcon_stage("PCI Express");
 	knl_pcie_init();	/* the PCI Express bus (design 10.4) */
 	knl_vmd_init(setting("vmd=off"));	/* the disks behind an Intel VMD among its functions (06-device 6.2.2) */
@@ -151,10 +134,11 @@ EXPORT ER knl_start_device( void )
 	card = knl_netdev_init();	/* and the same card as the device "neta" */
 	knl_fbcon_stage("screen, drawing, windows");
 	knl_disp_init();	/* the screen (design 16.5) */
-	knl_fbcon_stage("drawing");
-	knl_dp_init();	/* and drawing on it (design 16.4) */
-	knl_fbcon_stage("windows");
-	knl_wm_init();	/* and windows (design 16.5.5) */
+}
+
+/* And after the windows */
+LOCAL void devices( void )
+{
 	knl_fbcon_stage("windows: done");
 	knl_fbcon_stage("GPU");
 	(void)knl_igt_init();	/* Intel's render and copy engines (docs/design/13-gpu.md 13.11) */
@@ -175,49 +159,27 @@ EXPORT ER knl_start_device( void )
 	if ( card <= 0 ) {
 		card = knl_netdev_init();	/* no card on the bus: a USB LAN adapter, when there is one */
 	}
-	knl_fbcon_stage("network");
-	so_main();		/* the protocol stack on top of it (design 12.6) */
+}
 
-	/*
-	 * File management and the mount table (design 12.2.3): /boot is the
-	 * EFI system partition of the disk started from, and only of it
-	 */
-	knl_fbcon_stage("the disk started from");
-	if ( fs_main() >= E_OK ) {
-		fs_regist(&knl_fimp_fat);
-		fs_regist(&knl_fimp_exfat);
-		fs_regist(&knl_fimp_ntfs);
-		if ( knl_bootdisk_find(knl_bootinfo, 15000) ) {
-			/* the records' partition TSLOG of the same disk, a copy of the records for Windows */
-			if ( knl_logvol_name[0] != '\0'
-			  && fs_attach("fatfs", (CONST char *)knl_logvol_name, "/tslog", 0) < E_OK ) {
-				knl_logvol_name[0] = '\0';
-			}
-			if ( fs_attach("fatfs", (CONST char *)knl_bootvol_name, "/boot", 0) >= E_OK ) {
-				knl_bootlog_start();	/* the console and the devices to files there */
-			}
-		}
-	}
+/*
+ * /boot is the EFI system partition of the disk started from, and only of
+ * it; the records' partition TSLOG of the same disk holds a copy of the
+ * records for Windows
+ */
+LOCAL BOOL vol_find( void )
+{
+	return knl_bootdisk_find(knl_bootinfo, 15000);
+}
 
-	knl_rng_init();		/* random source and UUID v7 (design 11.4) */
-	knl_fbcon_stage("processes, objects");
-	knl_proc_init();	/* process management (design 9.4) */
-	knl_ob_init();		/* real objects of every kind (design 18) */
+LOCAL void after_obj( void )
+{
 	knl_acpi_power_start();	/* the batteries, the adapter, the lid, the power button as objects */
 	knl_cpu_pm_start();	/* the idle states and HWP, applied by each processor (03-platform 3.10.14) */
 	knl_acpi_therm_start();	/* the record of what holds the processors down, and the DPTF passive table (Intel, not a virtual machine) */
 	knl_pm_init();		/* sleep: which way the firmware offers (03-platform 3.10.11) */
-	knl_wmobj_init();	/* and windows among them (design 18.13) */
-	knl_fs_posix_mounts();	/* "/", /dev and /tmp for the POSIX programs (design 5.8.1) */
-	knl_fbcon_stage("the first program");
-	knl_start_init(CNF_INIT_PATH);	/* the first program, when there is one */
-	return E_OK;
 }
 
 #if USE_SHUTDOWN
-/* the Wi-Fi manager's (device/net/wifi/wifi.c); weak: a build without the Wi-Fi has none */
-IMPORT void	knl_wifi_shutdown( void ) __attribute__((weak));
-
 /* The power management capability, and in its control and status register (PMCSR, at +4) */
 #define PCI_CAP_PM		0x01
 #define PMCSR_PME_EN		0x0100
@@ -254,33 +216,60 @@ LOCAL void pci_wake_off( void )
 }
 
 /*
- * Before the machine goes off or starts again (the file systems were
- * written out by whoever turned it off, the desktop before usermain
- * returns): \_TTS(5) first, while every device still works (the
- * firmware is told of the transition before anything stops); the
- * network joined left (its access point told, so that it drops the
- * station at once); no PCI function left able to wake the machine; what
- * the last step will do said, and the NVMe controllers' counts; then the
- * records written last, while the disks still work, so that they hold
- * all of the above, and the volumes they are on unmounted, so that the
- * next start need not look them over. The NVMe controllers are shut down after that, the
- * last writing done: their caches flushed and the shutdown told, so that
- * the power going off is not one they count as unsafe.
+ * The machine going off or starting again: \_TTS(5) first, while every
+ * device still works (the firmware is told of the transition before
+ * anything stops). After the network is left, no PCI function is left
+ * able to wake the machine; what the last step will do is said, and the
+ * NVMe controllers' counts. The records are written last, while the disks
+ * still work, so that they hold all of the above, and the volumes they
+ * are on unmounted, so that the next start need not look them over. The
+ * NVMe controllers are shut down after that, the last writing done: their
+ * caches flushed and the shutdown told, so that the power going off is
+ * not one they count as unsafe.
  */
-EXPORT ER knl_finish_device( void )
+LOCAL void off_first( void )
 {
 	(void)knl_acpica_tts(5);
-	if ( knl_wifi_shutdown != NULL ) knl_wifi_shutdown();
+}
+
+LOCAL void off_devices( void )
+{
 	pci_wake_off();
 	knl_acpica_off_plan();
 	knl_nvme_report();
-	knl_fs_finish("/boot", "/tslog");	/* the records of this go there, last */
+}
+
+LOCAL void off_records( void )
+{
 	knl_bootlog_final("goes off or starts again");
 	knl_bootlog_unmount();
-	knl_fs_finish(NULL, NULL);		/* those two, when there are no records */
-	knl_nvme_shutdown();
-	return E_OK;
 }
 #endif /* USE_SHUTDOWN */
+
+EXPORT CONST T_STARTUP	knl_startup = {
+	.tell		= knl_fbcon_stage,
+	.name		= {
+		[SU_DRAW]	= "drawing",
+		[SU_WINDOW]	= "windows",
+		[SU_NET]	= "network",
+		[SU_FS]		= "the disk started from",
+		[SU_PROC]	= "processes, objects",
+		[SU_INIT]	= "the first program",
+	},
+	.to_screen	= to_screen,
+	.devices	= devices,
+	.after_obj	= after_obj,
+	.vol_find	= vol_find,
+	.log_vol	= knl_logvol_name,
+	.boot_vol	= { (CONST char *)knl_bootvol_name },
+	.boot_mounted	= knl_bootlog_start,	/* the console and the devices to files there */
+#if USE_SHUTDOWN
+	.off_first	= off_first,
+	.off_wifi	= TRUE,
+	.off_devices	= off_devices,
+	.off_records	= off_records,
+	.off_last	= knl_nvme_shutdown,
+#endif
+};
 
 #endif /* X64 */

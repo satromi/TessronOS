@@ -22,14 +22,10 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/img.h>
+#include <ts/bytes.h>
 
 #define GIF_MAX_SIDE	8192
 #define LZW_MAX		4096		/* codes of 12 bits */
-
-LOCAL UW le16( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 );
-}
 
 typedef struct {
 	CONST UB *d;
@@ -50,8 +46,8 @@ LOCAL ER gif_head( GIF *g )
 	  || ( d[4] != '7' && d[4] != '9' ) || d[5] != 'a' ) {
 		return E_PAR;
 	}
-	g->w = (INT)le16(d + 6);
-	g->h = (INT)le16(d + 8);
+	g->w = (INT)ts_get_le16(d + 6);
+	g->h = (INT)ts_get_le16(d + 8);
 	if ( g->w <= 0 || g->h <= 0 || g->w > GIF_MAX_SIDE || g->h > GIF_MAX_SIDE ) {
 		return E_NOSPT;
 	}
@@ -292,10 +288,10 @@ EXPORT ER img_gif_decode( CONST UB *data, SZ size, UW **p_pixels, INT *p_w, INT 
 		}
 
 		/* the first picture */
-		fx = (INT)le16(data + g->at);
-		fy = (INT)le16(data + g->at + 2);
-		fw = (INT)le16(data + g->at + 4);
-		fh = (INT)le16(data + g->at + 6);
+		fx = (INT)ts_get_le16(data + g->at);
+		fy = (INT)ts_get_le16(data + g->at + 2);
+		fw = (INT)ts_get_le16(data + g->at + 4);
+		fh = (INT)ts_get_le16(data + g->at + 6);
 		inter = (BOOL)( ( data[g->at + 8] & 0x40 ) != 0 );
 		pal = g->gct;
 		npal = g->ngct;

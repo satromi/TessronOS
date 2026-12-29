@@ -20,7 +20,7 @@
       "id": "rtmedia",
       "kind": "utility",
       "name": "実時間メディア",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": false,
       "builtin": false,
       "base": []

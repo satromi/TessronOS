@@ -27,18 +27,17 @@
 #include "kernel.h"
 #include "ktest.h"
 #include "sysdepend/sysdepend.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include <ts/gpuapp.h>
 #include "../../device/gpu/gpudev.h"
+#include "dev/gpu_ext.h"
 #include "../../device/gpu/v3d/v3d.h"
 #include "../../device/gpu/v3d/v3d_regs.h"
-
-IMPORT BOOL knl_pt_reclaim( void );
 #if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
+#include "network/netbsd/rumpglue.h"
 #endif
 
 /*

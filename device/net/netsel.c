@@ -46,6 +46,7 @@
 #include <tk/tkernel.h>
 #include <ts/net.h>
 #include "netsel.h"
+#include "../devhook.h"
 
 #ifndef X64
 /* The board's Ethernet in the place of the PC's first card; no Intel card, no USB adapter */
@@ -65,40 +66,21 @@
 #define knl_cdcnet_stat(s)	E_NOEXS
 #endif
 
-IMPORT ER	knl_vnet_get_mac( UB *mac );
-IMPORT ER	knl_vnet_send( CONST void *frame, SZ len );
-IMPORT INT	knl_vnet_recv( void *frame, SZ size, TMO tmout );
-IMPORT ER	knl_vnet_stat( T_NETSTAT *st );
-#ifdef X64
-IMPORT ER	knl_e1k_get_mac( UB *mac );
-IMPORT ER	knl_e1k_send( CONST void *frame, SZ len );
-IMPORT INT	knl_e1k_recv( void *frame, SZ size, TMO tmout );
-IMPORT ER	knl_e1k_stat( T_NETSTAT *st );
-IMPORT BOOL	knl_e1k_told( void );
-IMPORT BOOL	knl_cdcnet_present( void );
-IMPORT ER	knl_cdcnet_get_mac( UB *mac );
-IMPORT ER	knl_cdcnet_send( CONST void *frame, SZ len );
-IMPORT INT	knl_cdcnet_recv( void *frame, SZ size, TMO tmout );
-IMPORT ER	knl_cdcnet_stat( T_NETSTAT *st );
-#endif
-
-#if USE_WIFI
-IMPORT BOOL	knl_wifi_present( void );
-IMPORT ER	knl_wifi_get_mac( UB *mac );
-IMPORT ER	knl_wifi_send( CONST void *frame, SZ len );
-IMPORT INT	knl_wifi_recv( void *frame, SZ size, TMO tmout );
-IMPORT ER	knl_wifi_stat( T_NETSTAT *st );
-#endif
-
 #define SLICE_MS	200		/* a reader's wait with no limit, a slice at a time */
 
 LOCAL volatile INT	chosen = -1;	/* the manager's choice, NETSEL_*; -1 none yet */
 LOCAL BOOL		mgr_started = FALSE;
 LOCAL CONST T_NETDRV	*drv[NETSEL_N];	/* the cards that registered themselves */
+LOCAL CONST T_NETDRV	*wifi = NULL;	/* the Wi-Fi */
 
 EXPORT void knl_netsel_add( INT c, CONST T_NETDRV *d )
 {
 	if ( c >= 0 && c < NETSEL_N ) drv[c] = d;
+}
+
+EXPORT void knl_netsel_wifi( CONST T_NETDRV *w )
+{
+	__atomic_store_n(&wifi, w, __ATOMIC_RELEASE);
 }
 
 EXPORT CONST T_NETDRV *knl_netsel_drv( INT c )
@@ -114,6 +96,13 @@ LOCAL BOOL drv_there( INT c )
 	return drv[c] != NULL && drv[c]->get_mac(drv[c]->ctx, m) >= E_OK;
 }
 
+LOCAL BOOL wifi_there( void )
+{
+	UB	m[NET_MAC_LEN];
+
+	return wifi != NULL && wifi->get_mac(wifi->ctx, m) >= E_OK;
+}
+
 /* The first card there is: what is used before the manager has chosen */
 EXPORT INT knl_netsel_first( void )
 {
@@ -126,9 +115,7 @@ EXPORT INT knl_netsel_first( void )
 	if ( drv_there(NETSEL_IGC) ) return NETSEL_IGC;
 	if ( knl_cdcnet_present() ) return NETSEL_CDC;
 	if ( drv_there(NETSEL_USBV) ) return NETSEL_USBV;
-#if USE_WIFI
-	if ( knl_wifi_present() ) return NETSEL_WIFI;
-#endif
+	if ( wifi_there() ) return NETSEL_WIFI;
 	return NETSEL_CDC;
 }
 
@@ -156,9 +143,7 @@ EXPORT ER knl_netsel_mac( INT c, UB *mac )
 	case NETSEL_VNET:	return knl_vnet_get_mac(mac);
 	case NETSEL_E1K:	return knl_e1k_get_mac(mac);
 	case NETSEL_CDC:	return knl_cdcnet_present() ? knl_cdcnet_get_mac(mac) : E_NOEXS;
-#if USE_WIFI
-	case NETSEL_WIFI:	return knl_wifi_get_mac(mac);
-#endif
+	case NETSEL_WIFI:	return ( wifi != NULL ) ? wifi->get_mac(wifi->ctx, mac) : E_NOEXS;
 	default:		return ( c >= 0 && c < NETSEL_N && drv[c] != NULL )
 					? drv[c]->get_mac(drv[c]->ctx, mac) : E_NOEXS;
 	}
@@ -170,9 +155,7 @@ EXPORT ER knl_netsel_stat( INT c, T_NETSTAT *st )
 	case NETSEL_VNET:	return knl_vnet_stat(st);
 	case NETSEL_E1K:	return knl_e1k_stat(st);
 	case NETSEL_CDC:	return knl_cdcnet_present() ? knl_cdcnet_stat(st) : E_NOEXS;
-#if USE_WIFI
-	case NETSEL_WIFI:	return knl_wifi_stat(st);
-#endif
+	case NETSEL_WIFI:	return ( wifi != NULL ) ? wifi->stat(wifi->ctx, st) : E_NOEXS;
 	default:		return ( c >= 0 && c < NETSEL_N && drv[c] != NULL )
 					? drv[c]->stat(drv[c]->ctx, st) : E_NOEXS;
 	}
@@ -199,7 +182,7 @@ EXPORT ER net_get_mac( UB *mac )
 	if ( !mgr_started ) {
 		/* the first to ask is the start-up's (knl_netdev_init): the manager starts behind it */
 		mgr_started = TRUE;
-		knl_netadp_start();
+		knl_dev_net_start();
 	}
 	return knl_netsel_mac(card(), mac);
 }
@@ -212,9 +195,7 @@ EXPORT ER net_send( CONST void *frame, SZ len )
 	switch ( c ) {
 	case NETSEL_VNET:	return knl_vnet_send(frame, len);
 	case NETSEL_E1K:	return knl_e1k_send(frame, len);
-#if USE_WIFI
-	case NETSEL_WIFI:	return knl_wifi_send(frame, len);
-#endif
+	case NETSEL_WIFI:	return ( wifi != NULL ) ? wifi->send(wifi->ctx, frame, len) : E_NOEXS;
 	default:		return knl_cdcnet_send(frame, len);
 	}
 }
@@ -225,9 +206,7 @@ LOCAL INT recv_on( INT c, void *frame, SZ size, TMO tmout )
 	switch ( c ) {
 	case NETSEL_VNET:	return knl_vnet_recv(frame, size, tmout);
 	case NETSEL_E1K:	return knl_e1k_recv(frame, size, tmout);
-#if USE_WIFI
-	case NETSEL_WIFI:	return knl_wifi_recv(frame, size, tmout);
-#endif
+	case NETSEL_WIFI:	return ( wifi != NULL ) ? wifi->recv(wifi->ctx, frame, size, tmout) : E_NOEXS;
 	default:		return knl_cdcnet_recv(frame, size, tmout);
 	}
 }

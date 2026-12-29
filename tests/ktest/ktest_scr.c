@@ -392,9 +392,9 @@ LOCAL void test_save( void )
 	KT_ASSERT(name != NULL && find(name, (INT)nl, "画面印刷の試験 <1>") == 0);
 	if ( name != NULL ) Kfree(name);
 	/* it opens in 基本図形編集 */
-	KT_ASSERT(om_store_default_app(&u, app, sizeof(app)) > 0
+	KT_ASSERT(knl_obj_default_app(&u, app, sizeof(app)) > 0
 		  && find(app, s_len((CONST char *)app), "basic-figure-editor") == 0);
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL);
 	if ( rec != NULL ) {
 		(void)ts_uuid_to_str(&u, us, sizeof(us));
@@ -500,9 +500,9 @@ LOCAL void test_tray( void )
 			       " right=\"8\" bottom=\"8\" href=\"");
 		k = cat(x, k, us);
 		k = cat(x, k, "_0_3.png\"/></figure></tad>");
-		KT_ASSERT_ER(om_obj_record_put(&fo, 0, OB_RT_TAD, 0, x, (SZ)k), E_OK);
+		KT_ASSERT_ER(knl_obj_record_put(&fo, 0, OB_RT_TAD, 0, x, (SZ)k), E_OK);
 	}
-	r0 = om_obj_record(&fo, 0, &n0);
+	r0 = knl_obj_record(&fo, 0, &n0);
 	if ( r0 != NULL ) {
 		(void)tad_parse(r0, n0, NULL, &rec);
 		Kfree(r0);

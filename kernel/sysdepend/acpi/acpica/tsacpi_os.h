@@ -106,6 +106,8 @@ extern int	knl_acpica_s3_prep( unsigned long long vector );
 extern int	knl_acpica_s3_enter( void );
 extern void	knl_acpica_s3_leave_prep( void );
 extern void	knl_acpica_s3_leave( void );
+/* The SoundWire controllers there are, the devices below them in *devs, and the first one's path */
+extern int	knl_acpica_sdw( int *devs, char *path, int max );
 /* Whether a device present (_STA) has the hardware or compatible ID */
 extern int	knl_acpica_has_hid( const char *hid );
 /* The index-th present device with the hardware or compatible ID, NULL when there is none */

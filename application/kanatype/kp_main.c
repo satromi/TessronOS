@@ -46,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ts/ui.h>
+#include <tk/syscall.h>
 #include <ts/sysdef.h>
 #include <ts/json.h>
 #include <ts/obatr.h>
@@ -53,12 +54,12 @@
 #include <ts/hid.h>
 #include <ts/uuid.h>
 #include <ts/kbmap.h>
+#include <ts/tvwin.h>
+#include <ts/bytes.h>
 #include "kp_eng.h"
 #include "../dtask.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
-
-IMPORT ER tk_get_otm( SYSTIM *pk_tim );
 
 #define TICK_MS		20
 #define FRAME_W		16
@@ -260,11 +261,6 @@ static UINT rnd( void )
 	return v;
 }
 
-static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 static CONST char *key_name( UINT u )
 {
 	CONST char	*s = kb_key_name(u);
@@ -350,22 +346,7 @@ static ER res_write( CONST char *name, CONST UB *json, INT len )
 
 static INT meta_of( CONST TS_UUID *u )
 {
-	UB	*m = NULL;
-	INT	n;
-	ID	k = ob_opn_obj(u, OB_OP_ATRRD);
-
-	/* the metadata whole, in memory of its own: the last one read let go */
-	if ( g_meta != g_meta_none ) free(g_meta);
-	g_meta = g_meta_none;
-	if ( k <= 0 ) return 0;
-	n = ob_atr_read(k, 0, &m);
-	ob_cls_obj(k);
-	if ( n <= 0 ) {
-		free(m);
-		return 0;
-	}
-	g_meta = (char *)m;
-	return n;
+	return tv_meta_read(u, &g_meta, g_meta_none);
 }
 
 /* The paper the object asks for: window.backgroundColor, "#rrggbb" */
@@ -994,13 +975,7 @@ static void paint( void )
 
 static void work_size( void )
 {
-	T_OBWPOS	wp;
-	SZ		asz = 0;
-
-	if ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
-		g_w = wp.wright - wp.wleft;
-		g_h = wp.wbottom - wp.wtop;
-	}
+	tv_work_size(g_kw, &g_w, &g_h);
 	g_ui.w = g_w;
 	g_ui.h = g_h;
 }
@@ -1119,21 +1094,9 @@ static ER ask_desktop( T_DTREQ *rq, T_DTANS *an, INT wait_ms )
 /* 全画面表示: the size of the screen above the message line, or back where it stood */
 static void fullscreen( void )
 {
-	T_DTREQ		rq;
-	T_DTANS		an;
-	T_OBWPOS	was;
-	SZ		asz = 0;
-	BOOL		read;
+	INT	on = tv_fullscreen(ask_desktop, g_kw, &g_full, &g_restore);
 
-	/* the desktop keeps where it stood, as for a double press on the window's corner */
-	read = ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &was, sizeof(was), &asz) >= E_OK );
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	if ( ask_desktop(&rq, &an, 5000) >= E_OK ) {
-		g_full = (BOOL)( ( an.flags & DT_F_FULL ) != 0 && read );
-		if ( g_full ) g_restore = was;
-		note(( an.flags & DT_F_FULL ) != 0 ? "fullscreen on" : "fullscreen off");
-	}
+	if ( on >= 0 ) note(on ? "fullscreen on" : "fullscreen off");
 	resized();
 }
 
@@ -1145,15 +1108,7 @@ static void fullscreen( void )
  */
 static BOOL full_shown( void )
 {
-	T_DTREQ	rq;
-	T_DTANS	an;
-
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	rq.flags = DT_F_ASK;
-	if ( ask_desktop(&rq, &an, 1000) < E_OK ) return g_full;
-	if ( ( an.flags & DT_F_FULL ) == 0 ) g_full = FALSE;
-	return (BOOL)( ( an.flags & DT_F_FULL ) != 0 );
+	return tv_full_shown(ask_desktop, &g_full);
 }
 
 /* 背景色変更: asked of the desktop, which keeps it as the object's paper */
@@ -1700,7 +1655,7 @@ static void key( CONST T_OBNTM *m )
 
 static void event( CONST T_OBNTM *m )
 {
-	if ( !same_uuid(&m->uuid, &g_win) ) return;
+	if ( !ts_uuid_same(&m->uuid, &g_win) ) return;
 	switch ( m->event ) {
 	case OB_E_CLOSE:
 	case OB_E_DELETE:

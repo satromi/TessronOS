@@ -25,8 +25,9 @@
 #include <ts/tsfs.h>
 #include <ts/tsfsobj.h>
 #include <ts/tsfsck.h>
-#include <ts/om.h>
+#include <ts/obrec.h>
 #include <ts/sysdef.h>
+#include <ts/bytes.h>
 #include "obj.h"
 #include <ts/dlog.h>
 #include <ts/sysnote.h>
@@ -462,13 +463,6 @@ EXPORT ER knl_obfile_real( CONST TS_UUID *in, ID *p_vol, TS_UUID *p_real )
 	return E_OK;
 }
 
-/* A hexadecimal digit's value, or -1 */
-LOCAL INT al_hex( UB c )
-{
-	return ( c >= '0' && c <= '9' ) ? c - '0' : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
-	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
-}
-
 /* A UUID written at p (36 letters, 8-4-4-4-12), or FALSE */
 LOCAL BOOL al_text( CONST UB *p, TS_UUID *u )
 {
@@ -480,8 +474,8 @@ LOCAL BOOL al_text( CONST UB *p, TS_UUID *u )
 			i++;
 			continue;
 		}
-		hi = al_hex(p[i]);
-		lo = al_hex(p[i + 1]);
+		hi = ts_hexval(p[i]);
+		lo = ts_hexval(p[i + 1]);
 		if ( hi < 0 || lo < 0 ) return FALSE;
 		u->b[k++] = (UB)( ( hi << 4 ) | lo );
 		i += 2;
@@ -522,8 +516,8 @@ LOCAL INT al_swap( OBFVOL *v, UB *b, SZ n, BOOL to )
 		return 0;
 	}
 	for ( i = 0; i + 36 <= n; i++ ) {
-		if ( al_hex(b[i]) < 0 || ( i > 0 && ( al_hex(b[i - 1]) >= 0 || b[i - 1] == '-' ) )
-		  || ( i + 36 < n && ( al_hex(b[i + 36]) >= 0 || b[i + 36] == '-' ) ) || !al_text(b + i, &u) ) {
+		if ( ts_hexval(b[i]) < 0 || ( i > 0 && ( ts_hexval(b[i - 1]) >= 0 || b[i - 1] == '-' ) )
+		  || ( i + 36 < n && ( ts_hexval(b[i + 36]) >= 0 || b[i + 36] == '-' ) ) || !al_text(b + i, &u) ) {
 			continue;
 		}
 		LOCK();
@@ -560,16 +554,6 @@ LOCAL OBFVOL *al_vol_of_hnd( CONST OBFHND *o )
 	}
 	UNLOCK();
 	return r;
-}
-
-LOCAL BOOL same_path( CONST UB *a, CONST char *b )
-{
-	INT	i;
-
-	for ( i = 0; a[i] != 0 && b[i] != 0; i++ ) {
-		if ( a[i] != (UB)b[i] ) return FALSE;
-	}
-	return (BOOL)( a[i] == 0 && b[i] == 0 );
 }
 
 /* ---------------------------------------------------------------- protection domains */
@@ -804,7 +788,7 @@ LOCAL ER attach_vol( CONST char *path, UINT flags )
 			if ( !e->used && v == NULL ) v = e;
 			continue;
 		}
-		if ( same_path(e->path, path) ) {
+		if ( knl_ob_same_name(e->path, (CONST UB *)path) ) {
 			er = E_OK + 1;		/* attached meanwhile */
 		} else if ( !knl_ob_uuid_zero(&inf->vuuid) && ts_uuid_cmp(&e->vuuid, &inf->vuuid) == 0 ) {
 			er = E_OBJ;		/* the same volume, through another device */
@@ -841,7 +825,7 @@ LOCAL ER attach_vol( CONST char *path, UINT flags )
 		} else {
 			v->foreign = foreign;
 			/* this machine's own attached again where it was */
-			v->sys = (BOOL)( sysbox && !foreign && same_path(obf_syspath, path) );
+			v->sys = (BOOL)( sysbox && !foreign && knl_ob_same_name(obf_syspath, (CONST UB *)path) );
 		}
 		v->al = v->foreign ? alt.al : NULL;
 		v->al_n = v->foreign ? alt.al_n : 0;
@@ -900,7 +884,7 @@ LOCAL OBFVOL *vent_by_path( CONST char *path )
 	for ( i = 0; path != NULL && i < obf_nvol; i++ ) {
 		OBFVOL	*v = obf_vol[i];
 
-		if ( v->used && !v->gone && same_path(v->path, path) ) {
+		if ( v->used && !v->gone && knl_ob_same_name(v->path, (CONST UB *)path) ) {
 			return v;
 		}
 	}
@@ -1198,7 +1182,7 @@ LOCAL BOOL path_on_dev( CONST UB *path, CONST UB *devnm )
 	CONST char	*dir = FS_MEDIA_DIR;
 	INT		i, k;
 
-	if ( same_path(path, (CONST char *)devnm) ) {
+	if ( knl_ob_same_name(path, devnm) ) {
 		return TRUE;
 	}
 	for ( i = 0; dir[i] != 0; i++ ) {
@@ -1957,7 +1941,7 @@ LOCAL ER obf_create( CONST T_OBCRE *c, CONST T_OBPRT *prt, TS_UUID *p_uuid )
 	for ( i = 0; len == 0 && obf_default_json[i] != 0; i++ ) ;
 	/* the name quoted as JSON quotes it, however long, and room for it in the metadata */
 	if ( c->name != NULL ) {
-		q = om_json_quote_dup(c->name, -1, &qn);
+		q = knl_obj_json_quote_dup(c->name, -1, &qn);
 		if ( q == NULL ) {
 			return E_NOMEM;
 		}

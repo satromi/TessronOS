@@ -27,7 +27,13 @@
  *	sizes and CRC are 0: the stream is compressed as one.
  */
 
+/* The headers' CONST is const here: what these functions are given is const */
+#ifndef CHK_TKERNEL_CONST
+#define CHK_TKERNEL_CONST	(1)
+#endif
+
 #include <ts/bpk.h>
+#include <ts/bytes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -42,30 +48,6 @@
 #define COL_BLACK	0x10000000U
 #define COL_WHITE	0x10FFFFFFU
 
-LOCAL void wr16( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
-}
-
-LOCAL void wr32( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
-	p[2] = (UB)( v >> 16 );
-	p[3] = (UB)( v >> 24 );
-}
-
-LOCAL UINT rd16( const UB *p )
-{
-	return (UINT)p[0] | ( (UINT)p[1] << 8 );
-}
-
-LOCAL UINT rd32( const UB *p )
-{
-	return rd16(p) | ( rd16(p + 2) << 16 );
-}
-
 /* A UTF-8 text as max TRON characters at p, the rest 0 */
 LOCAL void put_tc( UB *p, const char *s, INT max )
 {
@@ -77,7 +59,7 @@ LOCAL void put_tc( UB *p, const char *s, INT max )
 		return;
 	}
 	if ( s != NULL ) bpk_utf8_tron(s, t, max);
-	for ( i = 0; i < max; i++ ) wr16(p + 2 * i, t[i]);
+	for ( i = 0; i < max; i++ ) ts_put_le16(p + 2 * i, t[i]);
 	free(t);
 }
 
@@ -106,21 +88,21 @@ EXPORT INT bpk_exec_put( UB *out, const BPKAPPL *a, const INT *win, UINT bg, BOO
 
 	if ( sv != NULL ) dlen += 50 * 4;
 	memset(out, 0, BPK_EXECHEAD + dlen);
-	wr16(out + 8, CHSZ_FUSEN);
-	wr32(out + 10, COL_BLACK);
-	wr32(out + 14, COL_BLACK);
-	wr32(out + 18, COL_WHITE);
-	wr16(out + 22, 4);
-	for ( i = 0; i < 3; i++ ) wr16(out + EX_APPL + 2 * i, a->appl[i]);
+	ts_put_le16(out + 8, CHSZ_FUSEN);
+	ts_put_le32(out + 10, COL_BLACK);
+	ts_put_le32(out + 14, COL_BLACK);
+	ts_put_le32(out + 18, COL_WHITE);
+	ts_put_le16(out + 22, 4);
+	for ( i = 0; i < 3; i++ ) ts_put_le16(out + EX_APPL + 2 * i, a->appl[i]);
 	put_tc(out + EX_NAME, a->name, 16);
 	put_tc(out + EX_TYPE, a->kind, 16);
-	wr16(out + EX_DLEN, dlen);
+	ts_put_le16(out + EX_DLEN, dlen);
 	if ( win != NULL ) {
-		for ( i = 0; i < 4; i++ ) wr16(d + 4 + 2 * i, (UINT)win[i]);
+		for ( i = 0; i < 4; i++ ) ts_put_le16(d + 4 + 2 * i, (UINT)win[i]);
 	}
-	if ( hasbg && a->bgoff != 0 && a->bgoff + 4 <= dlen ) wr32(d + a->bgoff, bg);
+	if ( hasbg && a->bgoff != 0 && a->bgoff + 4 <= dlen ) ts_put_le32(d + a->bgoff, bg);
 	if ( sv != NULL ) {
-		for ( i = 0; i < 50; i++ ) wr32(d + dlen - 200 + 4 * i, (UINT)sv[i]);
+		for ( i = 0; i < 50; i++ ) ts_put_le32(d + dlen - 200 + 4 * i, (UINT)sv[i]);
 	}
 	return (INT)( BPK_EXECHEAD + dlen );
 }
@@ -136,10 +118,10 @@ EXPORT void bpk_link_put( UB *out, UINT fid, UINT attr, UINT rel, const UH *appl
 
 	memset(out, 0, BPK_LINKREC);
 	put_tc(out + LK_FS_NAME, "TessronOS", 20);
-	wr16(out + LK_F_ID, fid);
-	wr16(out + LK_ATR, attr);
-	wr16(out + LK_ATR + 2, rel);
-	for ( i = 0; i < 3; i++ ) wr16(out + LK_ATR + 4 + 2 * i, appl != NULL ? appl[i] : 0);
+	ts_put_le16(out + LK_F_ID, fid);
+	ts_put_le16(out + LK_ATR, attr);
+	ts_put_le16(out + LK_ATR + 2, rel);
+	for ( i = 0; i < 3; i++ ) ts_put_le16(out + LK_ATR + 4 + 2 * i, appl != NULL ? appl[i] : 0);
 }
 
 /* ---------------------------------------------------------------- the archive */
@@ -148,9 +130,9 @@ EXPORT BOOL bpk_is_archive( const UB *raw, UINT len )
 {
 	UINT	pos = 0;
 
-	if ( raw == NULL || len < 2 || rd16(raw) != TS_INFO ) return FALSE;
+	if ( raw == NULL || len < 2 || ts_get_le16(raw) != TS_INFO ) return FALSE;
 	while ( pos + 4 <= len ) {
-		UINT	w = rd16(raw + pos), l;
+		UINT	w = ts_get_le16(raw + pos), l;
 
 		if ( w <= TC_SPEC ) {
 			pos += 2;
@@ -158,16 +140,17 @@ EXPORT BOOL bpk_is_archive( const UB *raw, UINT len )
 		}
 		pos += 2;
 		if ( w == TS_EXT ) continue;
-		l = rd16(raw + pos);
+		l = ts_get_le16(raw + pos);
 		pos += 2;
 		if ( l == TS_LONG ) {
 			if ( pos + 4 > len ) return FALSE;
-			l = rd32(raw + pos);
+			l = ts_get_le32(raw + pos);
 			pos += 4;
 		}
 		if ( l > len - pos ) return FALSE;
-		if ( w == TS_DFUSEN && l >= DF_DATA + BPK_GLOBALHEAD && rd16(raw + pos + DF_APPL) == BPK_APPL_HI
-		  && rd16(raw + pos + DF_APPL + 2) == BPK_APPL_ARCHIVE && rd16(raw + pos + DF_APPL + 4) == BPK_APPL_HI ) {
+		if ( w == TS_DFUSEN && l >= DF_DATA + BPK_GLOBALHEAD && ts_get_le16(raw + pos + DF_APPL) == BPK_APPL_HI
+		  && ts_get_le16(raw + pos + DF_APPL + 2) == BPK_APPL_ARCHIVE
+		  && ts_get_le16(raw + pos + DF_APPL + 4) == BPK_APPL_HI ) {
 			return TRUE;
 		}
 		pos += l;
@@ -182,14 +165,14 @@ LOCAL void put_ext( UB *p, const BPKWRITE *w )
 	INT		i;
 
 	memset(p, 0, EXT_SIZE);
-	wr16(p, 1);
-	wr16(p + 2, EXT_SIZE - EXT_LINK);
+	ts_put_le16(p, 1);
+	ts_put_le16(p + 2, EXT_SIZE - EXT_LINK);
 	bpk_link_put(p + EXT_LINK, (UINT)r->head.origid, w->rootattr, 0, w->rootappl);
-	for ( i = 0; i < 4; i++ ) wr16(p + EXT_VOBJ + 2 * i, (UINT)w->rootview[i]);
-	wr16(p + EXT_VOBJ + 8, (UINT)( w->rootview[3] - w->rootview[1] ));
-	wr16(p + EXT_VOBJ + 10, w->rootchsz);
-	for ( i = 0; i < 4; i++ ) wr32(p + EXT_VOBJ + 12 + 4 * i, w->rootcol[i]);
-	wr32(p + EXT_VOBJ + 28, 0);
+	for ( i = 0; i < 4; i++ ) ts_put_le16(p + EXT_VOBJ + 2 * i, (UINT)w->rootview[i]);
+	ts_put_le16(p + EXT_VOBJ + 8, (UINT)( w->rootview[3] - w->rootview[1] ));
+	ts_put_le16(p + EXT_VOBJ + 10, w->rootchsz);
+	for ( i = 0; i < 4; i++ ) ts_put_le32(p + EXT_VOBJ + 12 + 4 * i, w->rootcol[i]);
+	ts_put_le32(p + EXT_VOBJ + 28, 0);
 }
 
 EXPORT ER bpk_write( const BPKWRITE *w, UB **p_out, UINT *p_len, BPKWSTAT *st, char *err, INT errmax )
@@ -246,9 +229,9 @@ EXPORT ER bpk_write( const BPKWRITE *w, UB **p_out, UINT *p_len, BPKWSTAT *st, c
 		for ( r = 0; r < o->nrec; r++ ) {
 			const BPKREC	*q = &o->rec[r];
 
-			wr16(plain + pos + RH_TYPE, q->type);
-			wr16(plain + pos + RH_SUBTYPE, q->sub);
-			wr32(plain + pos + RH_SIZE, q->size);
+			ts_put_le16(plain + pos + RH_TYPE, q->type);
+			ts_put_le16(plain + pos + RH_SUBTYPE, q->sub);
+			ts_put_le32(plain + pos + RH_SIZE, q->size);
 			pos += BPK_RECHEAD;
 			if ( q->size != 0 ) memcpy(plain + pos, q->data, q->size);
 			pos += q->size;
@@ -310,37 +293,37 @@ EXPORT ER bpk_write( const BPKWRITE *w, UB **p_out, UINT *p_len, BPKWSTAT *st, c
 		view[3] = 24;
 	}
 	pos = 0;
-	wr16(out + pos, TS_INFO);
-	wr16(out + pos + 2, 6);
-	wr16(out + pos + 4, 0);
-	wr16(out + pos + 6, 2);
-	wr16(out + pos + 8, TAD_VERSION);
+	ts_put_le16(out + pos, TS_INFO);
+	ts_put_le16(out + pos + 2, 6);
+	ts_put_le16(out + pos + 4, 0);
+	ts_put_le16(out + pos + 6, 2);
+	ts_put_le16(out + pos + 8, TAD_VERSION);
 	pos += 10;
-	wr16(out + pos, TS_FIG);
-	wr16(out + pos + 2, 24);
+	ts_put_le16(out + pos, TS_FIG);
+	ts_put_le16(out + pos + 2, 24);
 	for ( i = 0; i < 4; i++ ) {
-		wr16(out + pos + 4 + 2 * i, (UINT)view[i]);
-		wr16(out + pos + 12 + 2 * i, (UINT)view[i]);
+		ts_put_le16(out + pos + 4 + 2 * i, (UINT)view[i]);
+		ts_put_le16(out + pos + 12 + 2 * i, (UINT)view[i]);
 	}
-	wr16(out + pos + 20, (UINT)-120 & 0xFFFF);		/* 120 to the inch */
-	wr16(out + pos + 22, (UINT)-120 & 0xFFFF);
+	ts_put_le16(out + pos + 20, (UINT)-120 & 0xFFFF);		/* 120 to the inch */
+	ts_put_le16(out + pos + 22, (UINT)-120 & 0xFFFF);
 	pos += 28;
-	wr16(out + pos, TS_DFUSEN);
-	wr16(out + pos + 2, TS_LONG);
-	wr32(out + pos + 4, fusen);
+	ts_put_le16(out + pos, TS_DFUSEN);
+	ts_put_le16(out + pos + 2, TS_LONG);
+	ts_put_le32(out + pos + 4, fusen);
 	pos += 8;
 	d = out + pos;
-	for ( i = 0; i < 4; i++ ) wr16(d + DF_VIEW + 2 * i, (UINT)view[i]);
-	wr16(d + DF_CHSZ, w->hasroot ? w->rootchsz : 0);
-	wr32(d + DF_FRCOL, w->hasroot ? w->rootcol[0] : COL_BLACK);
-	wr32(d + DF_CHCOL, w->hasroot ? w->rootcol[1] : COL_BLACK);
-	wr32(d + DF_TBCOL, w->hasroot ? w->rootcol[2] : COL_WHITE);
-	wr16(d + DF_PICT, 0);
-	wr16(d + DF_APPL, BPK_APPL_HI);
-	wr16(d + DF_APPL + 2, BPK_APPL_ARCHIVE);
-	wr16(d + DF_APPL + 4, BPK_APPL_HI);
+	for ( i = 0; i < 4; i++ ) ts_put_le16(d + DF_VIEW + 2 * i, (UINT)view[i]);
+	ts_put_le16(d + DF_CHSZ, w->hasroot ? w->rootchsz : 0);
+	ts_put_le32(d + DF_FRCOL, w->hasroot ? w->rootcol[0] : COL_BLACK);
+	ts_put_le32(d + DF_CHCOL, w->hasroot ? w->rootcol[1] : COL_BLACK);
+	ts_put_le32(d + DF_TBCOL, w->hasroot ? w->rootcol[2] : COL_WHITE);
+	ts_put_le16(d + DF_PICT, 0);
+	ts_put_le16(d + DF_APPL, BPK_APPL_HI);
+	ts_put_le16(d + DF_APPL + 2, BPK_APPL_ARCHIVE);
+	ts_put_le16(d + DF_APPL + 4, BPK_APPL_HI);
 	put_tc(d + DF_NAME, w->name, 16);
-	wr32(d + DF_DLEN, BPK_GLOBALHEAD + compsize);
+	ts_put_le32(d + DF_DLEN, BPK_GLOBALHEAD + compsize);
 	g = d + DF_DATA;
 	memset(&gh, 0, sizeof(gh));
 	gh.headtype = GH_TYPE_BOOK;
@@ -357,8 +340,8 @@ EXPORT ER bpk_write( const BPKWRITE *w, UB **p_out, UINT *p_len, BPKWSTAT *st, c
 	memcpy(g + BPK_GLOBALHEAD, packed, compsize);
 	free(packed);
 	pos += fusen;
-	wr16(out + pos, TS_FIGEND);
-	wr16(out + pos + 2, 0);
+	ts_put_le16(out + pos, TS_FIGEND);
+	ts_put_le16(out + pos + 2, 0);
 
 	*p_out = out;
 	*p_len = total;

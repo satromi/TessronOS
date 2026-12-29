@@ -18,6 +18,7 @@
 
 #include <tk/typedef.h>
 #include <tk/errno.h>
+#include <ts/bytes.h>
 #include <ts/json.h>
 
 #define JS_DEPTH	32		/* nesting js_parse accepts */
@@ -509,14 +510,6 @@ LOCAL BOOL apl_word( CONST UB *s, INT n, CONST char *w )
 	return (BOOL)( i == n && w[i] == 0 );
 }
 
-LOCAL INT apl_hex( INT c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 LOCAL BOOL apl_blank( INT c )
 {
 	return (BOOL)( c == ' ' || c == '\t' || c == '\n' || c == '\r' );
@@ -561,7 +554,7 @@ LOCAL INT apl_c( CONST APLRD *r, INT at, INT *p_next )
 	} else if ( k >= 2 && r->t[at + 1] == '#' ) {
 		hex = (BOOL)( r->t[at + 2] == 'x' || r->t[at + 2] == 'X' );
 		for ( j = at + ( hex ? 3 : 2 ); j < i; j++ ) {
-			d = hex ? apl_hex(r->t[j]) : ( r->t[j] >= '0' && r->t[j] <= '9' ) ? r->t[j] - '0' : -1;
+			d = hex ? ts_hexval(r->t[j]) : ( r->t[j] >= '0' && r->t[j] <= '9' ) ? r->t[j] - '0' : -1;
 			if ( d < 0 ) return c;
 			v = v * ( hex ? 16 : 10 ) + d;
 			if ( v > 0x10FFFF ) return c;
@@ -735,7 +728,7 @@ LOCAL INT apl_sc( CONST APLRD *r, INT at, INT *p_next )
 	case 'f':	return 0x0C;
 	case 'u':
 		for ( i = 0; i < 4; i++ ) {
-			d = apl_hex(apl_c(r, n, &n));
+			d = ts_hexval(apl_c(r, n, &n));
 			if ( d < 0 ) return -1;
 			v = v * 16 + d;
 		}

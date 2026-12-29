@@ -20,7 +20,7 @@ CFLAGS_TARGET  :=
 IMAGE_TARGETS  := $(OUTDIR)/esp/EFI/BOOT/BOOTX64.EFI $(OUTDIR)/esp/tessronos.elf
 
 # AArch64 の命令で書いた共通部のファイルは、x86-64 では建てない
-SRCS := $(filter-out device/gpu/v3d/v3d_mmu.c outer_kernel/wm/compose_simd.c peripheral_kernel/libc/setjmp.S,$(SRCS)) \
+SRCS := $(filter-out device/gpu/v3d/v3d_mmu.c lib/libcompose/compose_simd.c peripheral_kernel/libc/setjmp.S,$(SRCS)) \
 	peripheral_kernel/libc/x86_64/setjmp.S
 # Arm の機器だけの試験(デバイスツリー、SD のホストコントローラ、V3D の表)は建てない。
 # ktest_main.c が飛ばしたと言う
@@ -37,10 +37,15 @@ SRCS += kernel/sysdepend/x64/hw_setting.c \
 	kernel/sysdepend/x64/pm.c \
 	kernel/sysdepend/x64/devinit.c \
 	kernel/sysdepend/x64/rtc.c \
+	peripheral_kernel/sysman/rtclocal.c \
+	device/pci/pcie.c \
+	device/pci/pcie_msi.c \
+	device/pci/x86_64/pcie_pc.c \
 	kernel/sysdepend/x64/rng_hw.c \
 	kernel/sysdepend/x64/fbcon.c \
 	kernel/sysdepend/x64/bootdisk.c \
 	kernel/sysdepend/x64/bootlog.c \
+	peripheral_kernel/dev/bootlogfs.c \
 	kernel/sysdepend/x64/gfxdump.c \
 	kernel/sysdepend/x64/igt_ggtt.c \
 	kernel/sysdepend/x64/igt_pcode.c \
@@ -53,7 +58,7 @@ SRCS += kernel/sysdepend/x64/hw_setting.c \
 	kernel/sysdepend/acpi/acpi_therm.c \
 	kernel/sysdepend/x64/cpuidle.c \
 	kernel/sysdepend/x64/hwp.c \
-	outer_kernel/wm/x86_64/compose_simd.c \
+	lib/libcompose/x86_64/compose_simd.c \
 	device/disp/disp_gop.c \
 	device/disp/x86_64/disp_igfx.c \
 	device/disp/x86_64/disp_igfx_aux.c \
@@ -76,11 +81,12 @@ SRCS += kernel/sysdepend/x64/hw_setting.c \
 	device/ahci/ahci.c \
 	device/i2c/x86_64/dw_i2c.c \
 	device/i2c/x86_64/hid_i2c.c \
-	device/ser/x86_64/ser.c \
+	device/ser/ser.c \
+	device/ser/x86_64/ser_16550.c \
 	device/virtio/vio_pci.c \
 	device/vnet/vnet.c \
 	device/net/netsel.c \
-	device/net/netadp.c \
+	peripheral_kernel/dev/netadp.c \
 	device/net/x86_64/e1k.c \
 	device/net/x86_64/lanpci.c \
 	device/net/x86_64/re.c \
@@ -97,7 +103,6 @@ SRCS += kernel/sysdepend/x64/hw_setting.c \
 	device/usb/uac.c \
 	device/usb/uvc.c \
 	$(SRCS_BT) \
-	device/usb/uusb.c \
 	device/usb/x86_64/cdcnet.c \
 	device/usb/x86_64/usbven.c \
 	device/usb/x86_64/xhci_pc.c \
@@ -167,7 +172,7 @@ qemu-x64: $(EXE_FILE).elf $(IMAGE_TARGETS)
 	"$(QEMU)" $(QEMU_FLAGS) $(X64_ESP_DRIVE) -serial stdio
 
 # 窓の合成の内側のループ(SSE と AVX2)だけは SIMD のレジスタを使ってよい(TA_FPU の合成のタスクが呼ぶ)
-$(OBJDIR)/outer_kernel/wm/x86_64/compose_simd.o: CFLAGS = $(filter-out -mgeneral-regs-only,$(CFLAGS_COMMON) \
+$(OBJDIR)/lib/libcompose/x86_64/compose_simd.o: CFLAGS = $(filter-out -mgeneral-regs-only,$(CFLAGS_COMMON) \
 	$(CFLAGS_TARGET) -D$(TARGET) -DLOAD_PA_VALUE=$(LOAD_PA))
 
 # PC のネットワークのカードは virtio-net か USB の LAN のアダプタ(device/net/netsel.c が選ぶ)。
@@ -196,7 +201,7 @@ NETBSD_BUILD := $(TOP)/tools/x64/netbsd/build.sh
 # (WIFI_NET80211=nbsd)は除いた(NetBSD の 802.11 の層は Raspberry Pi 5 の bwfm で使う)
 WIFI ?= 1
 export WIFI
-NETSEL_OBJS := $(OBJDIR)/device/net/netsel.o $(OBJDIR)/device/net/netadp.o
+NETSEL_OBJS := $(OBJDIR)/device/net/netsel.o $(OBJDIR)/peripheral_kernel/dev/netadp.o
 $(NETSEL_OBJS): $(TOP)/build_make/x64.mk
 WIFI_NET80211 ?= obsd
 ifneq ($(WIFI_NET80211),obsd)
@@ -223,9 +228,9 @@ $(OBSD_OBJ): $(TOP)/tools/openbsd/build.sh $(wildcard $(TOP)/device/net/wifi/obs
 	     $(wildcard $(TOP)/tools/openbsd/patches/*.patch)
 	@echo 'OBSD $@'
 	@OUT=$(patsubst %/,%,$(dir $(OBSD_OBJ))) MARCH=$(ARCH_MARCH) $(SHARED_X) bash $(TOP)/tools/openbsd/build.sh all
-SRCS += device/net/wifi/obsd/obsd_user.c
-$(OBJDIR)/device/net/wifi/wifi.o $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_user.o \
-$(OBJDIR)/device/net/wifi/obsd/obsd_user.o: CFLAGS += -DWIFI_OBSD=1
+SRCS += peripheral_kernel/network/wifi/obsd_user.c
+$(OBJDIR)/peripheral_kernel/network/wifi/wifi.o $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_user.o $(OBJDIR)/device/net/wifi/wifi_pci.o \
+$(OBJDIR)/peripheral_kernel/network/wifi/obsd_user.o: CFLAGS += -DWIFI_OBSD=1
 # KTEST=1 では、層が立つもの(ロック、眠り、タイムアウト、タスク、mbuf と DMA、暗号)のテスト(群 obsdwifi)。
 # Wi-Fi のシミュレータ(WIFI_SIM=1)の層には DMA が無いので入れない
 ifeq ($(KTEST)$(WIFI_SIM),10)
@@ -233,20 +238,20 @@ SRCS += tests/ktest/ktest_obsdwifi.c
 $(OBJDIR)/tests/ktest/ktest_main.o: CFLAGS += -DKT_OBSDWIFI=1
 endif
 $(NETSEL_OBJS): CFLAGS += -DUSE_WIFI=1
-SRCS += device/net/wifi/wifi.c
+SRCS += peripheral_kernel/network/wifi/wifi.c
 ifeq ($(WIFI_SIM),1)
 include $(TOP)/build_make/wifisim.mk
 else
-SRCS += peripheral_kernel/network/netbsd/wifi_user.c
+SRCS += peripheral_kernel/network/netbsd/wifi_user.c device/net/wifi/wifi_pci.c
 endif
-$(OBJDIR)/device/net/wifi/wifi.o: CFLAGS += -DUSE_WIFI=1
+$(OBJDIR)/peripheral_kernel/network/wifi/wifi.o: CFLAGS += -DUSE_WIFI=1
 # 鍵の交換の置き場(WPA_MODE、build_make/wpamode.mk)。既定の kernel はカーネルの中の wpa_supplicant
 include $(TOP)/build_make/wpamode.mk
 ifeq ($(WPA_MODE),kernel)
 WPA_OBJ ?= $(HOME)/tessronos-wpa-x64/wpasupp.o
 EXTRA_OBJS += $(WPA_OBJ)
-$(WPA_OBJ): $(TOP)/tools/wpa/build.sh $(wildcard $(TOP)/device/net/wifi/wpa/*.[ch]) \
-	    $(wildcard $(TOP)/device/net/wifi/wpa/include/*.h $(TOP)/device/net/wifi/wpa/include/*/*.h)
+$(WPA_OBJ): $(TOP)/tools/wpa/build.sh $(wildcard $(TOP)/peripheral_kernel/network/wifi/wpa/*.[ch]) \
+	    $(wildcard $(TOP)/peripheral_kernel/network/wifi/wpa/include/*.h $(TOP)/peripheral_kernel/network/wifi/wpa/include/*/*.h)
 	@echo 'WPA $@'
 	@OUT=$(patsubst %/,%,$(dir $(WPA_OBJ))) $(SHARED_X) bash $(TOP)/tools/wpa/build.sh all
 endif

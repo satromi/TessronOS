@@ -45,7 +45,9 @@
 #include <ts/time.h>
 #include <ts/gpio.h>
 #include <ts/board.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
+#include "sysdepend/rpi/rpi_fw.h"
+#include "netsel.h"
 
 /* ---------------------------------------------------------------- registers */
 #define GEM_NCR		(RP1_ETH_BASE + 0x000)	/* control */
@@ -962,8 +964,6 @@ LOCAL void mac_read( void )
  * first.
  */
 #define TAG_BOARD_MAC		0x00010003U
-
-IMPORT ER knl_mbox_property( UW *buf );
 
 LOCAL ER board_mac( UB *mac )
 {

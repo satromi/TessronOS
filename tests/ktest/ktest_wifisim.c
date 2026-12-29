@@ -91,11 +91,9 @@
 #include <ts/conf.h>
 #include "obj/obj.h"
 #include "tstdlib.h"
-#include "../../device/net/wifi/sim/wifisim.h"
+#include "../../peripheral_kernel/network/wifi/sim/wifisim.h"
+#include "../../peripheral_kernel/network/wifi/wifi_ext.h"
 
-IMPORT ER   knl_wifi_request( CONST T_OBCRD *crd, CONST char *line );
-IMPORT INT  knl_wifi_state_text( CONST T_OBCRD *crd, UB **p_text );
-IMPORT BOOL knl_wifi_connected( void );
 IMPORT void knl_wifi_shutdown( void );
 IMPORT ER   knl_so_nb_ifaddr( UW addr, UW mask, UW gw, BOOL dhcp );
 IMPORT void knl_so_dhcp_forget( void );

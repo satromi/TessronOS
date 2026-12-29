@@ -32,6 +32,7 @@
 #define __USBDEV_H__
 
 #include <ts/usb.h>
+#include "usb_ext.h"
 
 /* ---------------------------------------------------------------- limits */
 
@@ -357,12 +358,10 @@ IMPORT UD   knl_usb_bus_pa( UD bus );
 /* ---------------------------------------------------------------- usbman.c */
 
 /*
- * The manager's lock: a mutex that passes its waiters' priority on to its
- * holder (TA_INHERIT). knl_usb_trylock takes it only when it is free;
- * knl_usb_held says whether the calling task holds it.
+ * The manager's lock (knl_usb_lock, usb_ext.h): knl_usb_trylock takes it
+ * only when it is free; knl_usb_held says whether the calling task holds
+ * it.
  */
-IMPORT void knl_usb_lock( void );
-IMPORT void knl_usb_unlock( void );
 IMPORT BOOL knl_usb_trylock( void );
 IMPORT BOOL knl_usb_held( void );
 /* Whether the calling task is the manager's */
@@ -468,17 +467,30 @@ IMPORT ER   knl_uac_attach( USBDEV *dev );
 IMPORT void knl_uac_detach( USBDEV *dev );
 IMPORT void knl_uac_notify( void );
 
-/* ---------------------------------------------------------------- uusb.c */
+/* ---------------------------------------------------------------- the devices the processes open */
+/*
+ * Whoever opens devices for the processes (SVC class 12). Registered
+ * once, before the manager is started; every entry is there.
+ *
+ *	init	the manager starts
+ *	detach	a device opened (USBDEV.user) goes, with the manager's lock held
+ *	active	a stream is open: the controllers are served often
+ */
+typedef struct {
+	ER	(*init)( void );
+	void	(*detach)( USBDEV *dev );
+	BOOL	(*active)( void );
+} T_USBPRC;
+
+IMPORT void knl_usb_prc_hook( CONST T_USBPRC *h );
 IMPORT USBDEV *knl_usb_dev_of( INT handle );	/* with the manager's lock held */
-IMPORT void knl_uusb_detach( USBDEV *dev );
-IMPORT BOOL knl_uusb_active( void );
 IMPORT ER   knl_usb_reset_device( USBDEV *dev );
 IMPORT ER   knl_usb_dev_suspend( USBDEV *dev, BOOL wake );	/* usbman.c, with the lock held */
 IMPORT ER   knl_usb_dev_resume( USBDEV *dev );		/* usbman.c, with the lock held */
 IMPORT INT  knl_usb_pm_text( char *t );			/* usbman.c: the suspends, for the records */	/* usbcore.c, with the lock held */
 
 /* ---------------------------------------------------------------- uvc.c */
-IMPORT BOOL knl_bt_match( USBDEV *dev );	/* ../bt/bt.c */
+IMPORT BOOL knl_bt_match( USBDEV *dev );	/* ../bt/bt_usb.c */
 IMPORT ER   knl_bt_attach( USBDEV *dev );
 IMPORT void knl_bt_detach( USBDEV *dev );
 IMPORT BOOL knl_uvc_match( USBDEV *dev );
@@ -486,5 +498,17 @@ IMPORT ER   knl_uvc_attach( USBDEV *dev );
 IMPORT void knl_uvc_detach( USBDEV *dev );
 IMPORT void knl_uvc_notify( void );
 IMPORT BOOL knl_uvc_active( void );
+
+/* ---------------------------------------------------------------- xhci.c */
+IMPORT void	knl_xhci_port_say( USBHC *hc, INT p, BOOL conn );
+IMPORT ER	knl_xhci_quiesce( UBINT regs, UD size, UD mmio );
+
+/* ---------------------------------------------------------------- x86_64/cdcnet.c, x86_64/usbven.c */
+IMPORT BOOL	knl_cdcnet_match( USBDEV *dev );
+IMPORT ER	knl_cdcnet_attach( USBDEV *dev );
+IMPORT void	knl_cdcnet_detach( USBDEV *dev );
+IMPORT BOOL	knl_usbven_match( USBDEV *dev );
+IMPORT ER	knl_usbven_attach( USBDEV *dev );
+IMPORT void	knl_usbven_detach( USBDEV *dev );
 
 #endif /* __USBDEV_H__ */

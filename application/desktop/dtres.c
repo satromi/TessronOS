@@ -36,6 +36,7 @@
 #include <ts/dtreq.h>
 #include <ts/part.h>
 #include <ts/conf.h>
+#include <ts/bytes.h>
 #include "desktop.h"
 #include <ts/dlog.h>
 
@@ -136,11 +137,6 @@ LOCAL BOOL box_pick( CONST char *id, CONST char **names, TS_UUID *p_uuid )
 		}
 	}
 	return FALSE;
-}
-
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( ts_uuid_cmp(a, b) == 0 );
 }
 
 /* ---------------------------------------------------------------- what the desktop asks */
@@ -294,7 +290,7 @@ LOCAL INT faces_of( CONST TS_UUID *u, FACES *t )
 
 	t->f = NULL;
 	t->n = t->cap = 0;
-	raw = om_obj_meta(u, &size);
+	raw = knl_obj_meta(u, &size);
 	if ( raw != NULL ) {
 		if ( js_parse(raw, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &v) >= E_OK
 		  && js_get(&v, "font", &list) >= E_OK && js_get(&list, "faces", &v) >= E_OK ) {
@@ -303,7 +299,7 @@ LOCAL INT faces_of( CONST TS_UUID *u, FACES *t )
 		Kfree(raw);
 	}
 	size = 0;
-	raw = om_obj_res(u, (CONST UB *)DT_FONT_RES, &size);
+	raw = knl_obj_res(u, (CONST UB *)DT_FONT_RES, &size);
 	if ( raw != NULL ) {
 		if ( js_parse(raw, (INT)size, &root) >= E_OK && js_get(&root, "faces", &list) >= E_OK ) {
 			faces_over(&list, t);
@@ -392,7 +388,7 @@ LOCAL ER faces_put( CONST TS_UUID *u, CONST FACESET *fs, INT n )
 		at = bput(b, at, max, "}");
 	}
 	at = bput(b, at, max, "]}");
-	er = om_obj_res_put(u, (CONST UB *)DT_FONT_RES, b, (SZ)at);
+	er = knl_obj_res_put(u, (CONST UB *)DT_FONT_RES, b, (SZ)at);
 	Kfree(b);
 	return er;
 }
@@ -473,7 +469,7 @@ LOCAL BOOL in_list( CONST TS_UUID *u, CONST TS_UUID *ids, INT n )
 	INT	i;
 
 	for ( i = 0; i < n; i++ ) {
-		if ( same_uuid(u, &ids[i]) ) return TRUE;
+		if ( ts_uuid_same(u, &ids[i]) ) return TRUE;
 	}
 	return FALSE;
 }
@@ -507,7 +503,7 @@ EXPORT INT dt_res_faces( void )
 		return 0;
 	}
 	for ( i = 0; i < n; i++ ) {
-		BOOL	this_sys = (BOOL)( have_sys && same_uuid(&ids[i], &sys) );
+		BOOL	this_sys = (BOOL)( have_sys && ts_uuid_same(&ids[i], &sys) );
 
 		nf = faces_of(&ids[i], &ft);
 		fs = ft.f;
@@ -576,7 +572,7 @@ LOCAL void faces_off( CONST TS_UUID *u )
 	for ( k = 0; k < dt_nfaces; k++ ) {
 		T_FNREG	r;
 
-		if ( same_uuid(&dt_faces[k].obj, u) && fn_get_reg(dt_faces[k].fid, &r) >= E_OK ) {
+		if ( ts_uuid_same(&dt_faces[k].obj, u) && fn_get_reg(dt_faces[k].fid, &r) >= E_OK ) {
 			r.use = FN_USE_OFF;
 			(void)fn_set_reg(dt_faces[k].fid, &r);
 		}
@@ -639,14 +635,14 @@ LOCAL void same_out( CONST TS_UUID *u, ID fid )
 		return;
 	}
 	for ( k = 0; k < dt_nfaces; k++ ) {
-		if ( same_uuid(&dt_faces[k].obj, u) || dt_faces[k].fid == fn_system()
+		if ( ts_uuid_same(&dt_faces[k].obj, u) || dt_faces[k].fid == fn_system()
 		  || fn_get_reg(dt_faces[k].fid, &q) < E_OK || q.use == FN_USE_OFF
 		  || fn_family(dt_faces[k].fid, other, sizeof(other)) <= 0
 		  || !same_name(fam, other) || ( q.attr & FN_FA_LOOK ) != ( r.attr & FN_FA_LOOK ) ) {
 			continue;
 		}
 		gone = dt_faces[k].obj;
-		(void)om_obj_link_del(&box, &gone);
+		(void)knl_obj_link_del(&box, &gone);
 		faces_off(&gone);
 		(void)del_font_obj(&gone);
 		DLOG(APP, (UB *)"desktop: font replaced\n");
@@ -663,7 +659,7 @@ LOCAL INT faces_now( CONST TS_UUID *u, FACES *t )
 		T_FNREG	r;
 		FACESET	*f;
 
-		if ( !same_uuid(&dt_faces[k].obj, u) || fn_get_reg(dt_faces[k].fid, &r) < E_OK ) {
+		if ( !ts_uuid_same(&dt_faces[k].obj, u) || fn_get_reg(dt_faces[k].fid, &r) < E_OK ) {
 			continue;
 		}
 		f = face_in(t, dt_faces[k].index);
@@ -873,7 +869,7 @@ EXPORT ER dt_font_req( CONST T_DTREQ *rq, T_DTANS *an )
 			break;
 		}
 		er = face_set(&u, index, dt_rq_word(rq, DT_TAIL_TEXT, NULL));
-		if ( er >= E_OK ) er = om_obj_link_add(&box, &u);
+		if ( er >= E_OK ) er = knl_obj_link_add(&box, &u);
 		if ( er < E_OK ) {
 			(void)del_font_obj(&u);
 			Kfree(rn);
@@ -899,7 +895,7 @@ EXPORT ER dt_font_req( CONST T_DTREQ *rq, T_DTANS *an )
 		FACES	ft;
 		FACESET	*f;
 
-		if ( ( rq->flags & DT_F_FONT_OFF ) != 0 && system_obj(&sysu) && same_uuid(&sysu, &rq->target)
+		if ( ( rq->flags & DT_F_FONT_OFF ) != 0 && system_obj(&sysu) && ts_uuid_same(&sysu, &rq->target)
 		  && index == 0 ) {
 			return E_RONLY;
 		}
@@ -916,10 +912,10 @@ EXPORT ER dt_font_req( CONST T_DTREQ *rq, T_DTANS *an )
 		break;
 	}
 	case DT_RQ_FONT_DEL:
-		if ( system_obj(&sysu) && same_uuid(&sysu, &rq->target) ) {
+		if ( system_obj(&sysu) && ts_uuid_same(&sysu, &rq->target) ) {
 			return E_RONLY;
 		}
-		er = om_obj_link_del(&box, &rq->target);
+		er = knl_obj_link_del(&box, &rq->target);
 		if ( er >= E_OK ) {
 			faces_off(&rq->target);
 			er = del_font_obj(&rq->target);

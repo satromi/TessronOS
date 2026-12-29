@@ -362,6 +362,21 @@ IMPORT ER knl_alarmhandler_initialize( void );
 IMPORT ER knl_subsystem_initialize( void );
 
 /*
+ * The name of each kind of object (objname.c)
+ */
+IMPORT ER	knl_task_getname(ID id, UB **name);
+IMPORT ER	knl_semaphore_getname(ID id, UB **name);
+IMPORT ER	knl_eventflag_getname(ID id, UB **name);
+IMPORT ER	knl_mailbox_getname(ID id, UB **name);
+IMPORT ER	knl_messagebuffer_getname(ID id, UB **name);
+IMPORT ER	knl_rendezvous_getname(ID id, UB **name);
+IMPORT ER	knl_mutex_getname(ID id, UB **name);
+IMPORT ER	knl_memorypool_getname(ID id, UB **name);
+IMPORT ER	knl_fix_memorypool_getname(ID id, UB **name);
+IMPORT ER	knl_cyclichandler_getname(ID id, UB **name);
+IMPORT ER	knl_alarmhandler_getname(ID id, UB **name);
+
+/*
  * Kernel-object initialization (each object) (tkinit.c)
  */
 IMPORT ER knl_init_object(void);
@@ -455,7 +470,7 @@ IMPORT ER knl_define_inthdr( INT intno, ATR intatr, FP inthdr );
 IMPORT void knl_return_inthdr(void);
 
 /*
- * Device Driver Startup / Finalization (devinit.c)
+ * Device Driver Startup / Finalization (devinit.c, sysinit/startup.c)
  */
 IMPORT ER knl_init_device( void );
 IMPORT ER knl_start_device( void );

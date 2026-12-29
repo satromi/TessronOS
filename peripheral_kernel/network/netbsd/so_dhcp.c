@@ -53,6 +53,7 @@
 #include "netlog.h"			/* the lines timed */
 #include <ts/net.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/sysdef.h>
 #include <ts/sysnote.h>
 #include "tstdlib.h"
@@ -273,11 +274,6 @@ LOCAL INT make_msg( UB *m, UW xid, INT type, UW ciaddr, UW want, UW server, UH s
 	return ( at < 300 ) ? 300 : at;		/* the size BOOTP relays expect at least */
 }
 
-LOCAL UW get32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
-}
-
 LOCAL BOOL same_bytes( CONST void *a, CONST void *b, INT n )
 {
 	CONST UB	*p = (CONST UB *)a, *q = (CONST UB *)b;
@@ -312,9 +308,9 @@ LOCAL BOOL read_msg( CONST UB *m, INT len, UW xid, LEASE *l )
 		case OPT_MASK:		if ( olen >= 4 ) knl_memcpy(&l->mask, m + at, 4); break;
 		case OPT_ROUTER:	if ( olen >= 4 ) knl_memcpy(&l->router, m + at, 4); break;
 		case OPT_SERVER:	if ( olen >= 4 ) knl_memcpy(&l->server, m + at, 4); break;
-		case OPT_LEASE:		if ( olen >= 4 ) l->lease = get32(m + at); break;
-		case OPT_T1:		if ( olen >= 4 ) l->t1 = get32(m + at); break;
-		case OPT_T2:		if ( olen >= 4 ) l->t2 = get32(m + at); break;
+		case OPT_LEASE:		if ( olen >= 4 ) l->lease = ts_get_be32(m + at); break;
+		case OPT_T1:		if ( olen >= 4 ) l->t1 = ts_get_be32(m + at); break;
+		case OPT_T2:		if ( olen >= 4 ) l->t2 = ts_get_be32(m + at); break;
 		case OPT_MESSAGE:
 			for ( n = 0; n < olen && n < (INT)sizeof(l->msg) - 1; n++ ) {
 				l->msg[n] = ( m[at + n] >= 0x20 && m[at + n] < 0x7f ) ? (char)m[at + n] : '?';
@@ -459,9 +455,6 @@ LOCAL void net_drop( CONST NETKEY *k )
 
 /* ---------------------------------------------------------------- the exchange */
 
-/* A frame past the stack to the card in use (neta_user.c); 0 when it went into the ring */
-IMPORT int	knl_neta_send_frame( CONST void *frame, UD len );
-
 LOCAL UW sum16( UW sum, CONST UB *p, INT n )
 {
 	INT	i;
@@ -481,12 +474,6 @@ LOCAL UH fold( UW sum )
 		sum = ( sum & 0xffff ) + ( sum >> 16 );
 	}
 	return (UH)~sum;
-}
-
-LOCAL void put16( UB *p, UW v )
-{
-	p[0] = (UB)( v >> 8 );
-	p[1] = (UB)v;
 }
 
 /*
@@ -514,27 +501,27 @@ LOCAL INT broadcast( CONST UB *m, INT len, UW from )
 	}
 	knl_memset(f, 0xff, 6);				/* to all */
 	knl_memcpy(f + 6, dhcp_mac, NET_MAC_LEN);
-	put16(f + 12, 0x0800);				/* IPv4 */
+	ts_put_be16(f + 12, 0x0800);				/* IPv4 */
 	ip[0] = 0x45;					/* version 4, a header of 20 bytes */
 	ip[1] = 0;
-	put16(ip + 2, 20 + 8 + (UW)len);
-	put16(ip + 4, ++ip_id);
-	put16(ip + 6, 0);
+	ts_put_be16(ip + 2, 20 + 8 + (UW)len);
+	ts_put_be16(ip + 4, ++ip_id);
+	ts_put_be16(ip + 6, 0);
 	ip[8] = 64;					/* TTL */
 	ip[9] = 17;					/* UDP */
-	put16(ip + 10, 0);
+	ts_put_be16(ip + 10, 0);
 	knl_memcpy(ip + 12, &from, 4);
 	knl_memset(ip + 16, 0xff, 4);
-	put16(ip + 10, fold(sum16(0, ip, 20)));
-	put16(udp, PORT_CLIENT);
-	put16(udp + 2, PORT_SERVER);
-	put16(udp + 4, 8 + (UW)len);
-	put16(udp + 6, 0);
+	ts_put_be16(ip + 10, fold(sum16(0, ip, 20)));
+	ts_put_be16(udp, PORT_CLIENT);
+	ts_put_be16(udp + 2, PORT_SERVER);
+	ts_put_be16(udp + 4, 8 + (UW)len);
+	ts_put_be16(udp + 6, 0);
 	knl_memcpy(udp + 8, m, (SZ)len);
 	/* the pseudo header: the addresses, the protocol and the UDP length */
 	sum = sum16(0, ip + 12, 8) + 17 + 8 + (UW)len;
 	sum = fold(sum16(sum, udp, 8 + len));
-	put16(udp + 6, ( sum == 0 ) ? 0xffff : sum);
+	ts_put_be16(udp + 6, ( sum == 0 ) ? 0xffff : sum);
 	return ( knl_neta_send_frame(f, (UD)( 14 + 20 + 8 + len )) == 0 ) ? len : E_IO;
 }
 

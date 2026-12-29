@@ -65,6 +65,7 @@
 #include <ts/part.h>
 #include <ts/conf.h>
 #include "../../outer_kernel/wm/wmobj.h"
+#include "../../device/usb/usb_ext.h"
 
 #define RUN_TMO		60000
 #define SK_TITLE	"ソフトウェアキーボード"
@@ -149,16 +150,6 @@ LOCAL INT s_len( CONST char *s )
 
 	while ( s[n] != 0 ) n++;
 	return n;
-}
-
-LOCAL ID port_open( TS_UUID *u )
-{
-	T_OBCRE	c;
-
-	knl_memset(&c, 0, sizeof(c));
-	c.type = OB_T_CHANNEL;
-	if ( ob_cre_obj(&c, u) < E_OK ) return E_SYS;
-	return ob_opn_obj(u, OB_OP_READ | OB_OP_WRITE | OB_O_NOWAIT);
 }
 
 LOCAL ER win_make( CONST char *json, TS_UUID *u, ID *p_key, INT *p_wid )
@@ -707,10 +698,6 @@ out:
 	(void)ob_del_obj(&tw);
 }
 
-IMPORT BOOL kt_touch_plug( void );
-IMPORT void kt_touch_at( INT id, BOOL on, INT sx, INT sy );
-IMPORT void kt_touch_unplug( void );
-
 /* A finger held down this long: what came to window want counted, and when the first came, ms */
 LOCAL INT finger_typed( INT ms, INT want, UINT code, INT *p_first, INT *p_up )
 {
@@ -1230,10 +1217,6 @@ out:
 }
 
 /* ---------------------------------------------------------------- the layouts apart */
-
-IMPORT INT  knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name );
-IMPORT void knl_hid_ext_detach( INT hd );
-IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
 
 LOCAL CONST TRAT	tr_l43 = { 2538, 1215 };	/* D's place (0x07): e in Dvorak, d in QWERTY */
 

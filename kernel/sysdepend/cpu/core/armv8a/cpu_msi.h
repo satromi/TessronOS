@@ -10,7 +10,7 @@
 /*
  *	cpu_msi.h
  *	Where a PCI Express function sends its message interrupts (ARMv8-A
- *	core with a GICv2m frame). peripheral_kernel/sysman/pcie.c writes
+ *	core with a GICv2m frame). device/pci/pcie_msi.c writes
  *	the address and the data given here into an entry of the
  *	function's table; how the entry is found and written is the same
  *	on every machine.

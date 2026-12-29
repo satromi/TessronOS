@@ -19,7 +19,7 @@
 #ifndef _DEVICE_GPU_INTEL_IGT_RPLAN_H_
 #define _DEVICE_GPU_INTEL_IGT_RPLAN_H_
 
-#include "../../../outer_kernel/wm/compose.h"
+#include "../../../lib/libcompose/compose.h"
 #include "mesa/igt_cp_shaders.h"
 
 #define IGT_RD_MAX	2048		/* rectangles of a part */

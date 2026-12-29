@@ -45,6 +45,7 @@
 #include <ts/sysdef.h>
 #include "../../peripheral_kernel/obj/obj.h"
 #include "../../outer_kernel/wm/wmobj.h"
+#include <ts/so.h>
 
 #define LOG_MAX		( 128 * 1024 )
 #define SF_BYTES	( (UD)34816 * 1024 )	/* the superfloppy's size */
@@ -390,9 +391,9 @@ LOCAL void drop( CONST TS_UUID *u, INT depth )
 	INT	n = 0, i;
 	ER	er;
 
-	rec = om_obj_record(u, 0, &size);
+	rec = knl_obj_record(u, 0, &size);
 	if ( rec != NULL ) {
-		n = om_store_links(rec, size, ids, 16);
+		n = knl_obj_links(rec, size, ids, 16);
 		Kfree(rec);
 	}
 	er = ob_del_obj(u);
@@ -410,9 +411,9 @@ LOCAL void drop_box( CONST TS_UUID *box )
 {
 	TS_UUID	home;
 
-	if ( ts_str_to_uuid(SYSDEF_CABINET, &home) >= E_OK ) (void)om_obj_link_del(&home, box);
+	if ( ts_str_to_uuid(SYSDEF_CABINET, &home) >= E_OK ) (void)knl_obj_link_del(&home, box);
 	/* the accessory puts a box of its own in the person's cabinet (USRES_K_CABINET) */
-	if ( knl_usres_find(kt_person(), USRES_K_CABINET, OB_USR_FIND, &home) >= E_OK ) (void)om_obj_link_del(&home, box);
+	if ( knl_usres_find(kt_person(), USRES_K_CABINET, OB_USR_FIND, &home) >= E_OK ) (void)knl_obj_link_del(&home, box);
 	drop(box, 4);
 }
 
@@ -666,13 +667,13 @@ LOCAL void test_disk( void )
 	KT_ASSERT(answer_panel("実身への変換"));
 	KT_ASSERT(wait_for(pos, "xfconv: imported 2 of 2 objects 2 box ", 300, line, sizeof(line)));
 	if ( uuid_after(line, "", &box) ) {
-		rec = om_obj_record(&box, 0, &size);
-		n = ( rec != NULL ) ? om_store_links(rec, size, ids, 4) : -1;
+		rec = knl_obj_record(&box, 0, &size);
+		n = ( rec != NULL ) ? knl_obj_links(rec, size, ids, 4) : -1;
 		KT_ASSERT(rec != NULL && find(rec, (INT)size, "<figure>", 0) >= 0);
 		if ( rec != NULL ) Kfree(rec);
 		KT_ASSERT_EQ(n, 2);
 		for ( k = 0; k < n && k < 4; k++ ) {
-			rec = om_obj_record(&ids[k], 1, &size);
+			rec = knl_obj_record(&ids[k], 1, &size);
 			KT_ASSERT(rec != NULL && ( size == 4608 || ( size == 25 && bytes_cmp(rec, "TessronOS FAT test file.\n", 25) == 0 ) ));
 			if ( rec != NULL ) Kfree(rec);
 		}
@@ -692,14 +693,14 @@ LOCAL void test_disk( void )
 	KT_ASSERT(have_sub && uuid_after(line, "box ", &box));
 	if ( have_sub ) {
 		KT_ASSERT_EQ(refs(&sub_obj), 1);
-		rec = om_obj_record(&sub_obj, 0, &size);
-		n = ( rec != NULL ) ? om_store_links(rec, size, ids, 4) : -1;
+		rec = knl_obj_record(&sub_obj, 0, &size);
+		n = ( rec != NULL ) ? knl_obj_links(rec, size, ids, 4) : -1;
 		KT_ASSERT(rec != NULL && find(rec, (INT)size, "<figure>", 0) >= 0);
 		if ( rec != NULL ) Kfree(rec);
 		KT_ASSERT_EQ(n, 1);
 		if ( n == 1 ) {
 			inner = ids[0];
-			rec = om_obj_record(&inner, 1, &size);
+			rec = knl_obj_record(&inner, 1, &size);
 			KT_ASSERT(rec != NULL && size == 11 && bytes_cmp(rec, "inner file\n", 11) == 0);
 			if ( rec != NULL ) Kfree(rec);
 		}
@@ -838,7 +839,7 @@ LOCAL BOOL conf_obj( TS_UUID *p_u )
 	if ( ts_str_to_uuid(SYSDEF_XFCONV_BOX, &home) < E_OK
 	  || ob_lst_lnk(&home, NULL, ids, 64, &n) < E_OK ) return FALSE;
 	for ( i = 0; i < n && i < 64 && !hit; i++ ) {
-		meta = om_obj_meta(&ids[i], &size);
+		meta = knl_obj_meta(&ids[i], &size);
 		if ( meta != NULL && find(meta, (INT)size, "\"connections\":true", 0) >= 0 ) {
 			*p_u = ids[i];
 			hit = TRUE;
@@ -859,8 +860,8 @@ LOCAL void conf_drop( void )
 	/* the link of the person's own object counts as the box's does: taken out before it is thrown away */
 	has_own = (BOOL)( knl_usres_find(kt_person(), NULL, OB_USR_FIND, &own) >= E_OK );
 	for ( i = 0; i < 8 && conf_obj(&u); i++ ) {
-		(void)om_obj_link_del(&home, &u);
-		if ( has_own ) (void)om_obj_link_del(&own, &u);
+		(void)knl_obj_link_del(&home, &u);
+		if ( has_own ) (void)knl_obj_link_del(&own, &u);
 		drop(&u, 0);
 	}
 }
@@ -887,7 +888,7 @@ LOCAL void test_conf( void )
 
 	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_XFCONV_BOX, &home), E_OK);
 	conf_drop();
-	meta = om_obj_meta(&home, &size);
+	meta = knl_obj_meta(&home, &size);
 	KT_ASSERT(meta != NULL);
 	if ( meta == NULL ) return;
 	at = find(meta, (INT)size, "\"tessronos\"", 0);
@@ -898,7 +899,7 @@ LOCAL void test_conf( void )
 		knl_memcpy(nm, meta, at + 1);
 		knl_memcpy(nm + at + 1, old, ol);
 		knl_memcpy(nm + at + 1 + ol, meta + at + 1, (INT)size - at - 1);
-		KT_ASSERT_ER(om_obj_meta_put(&home, nm, size + (SZ)ol), E_OK);
+		KT_ASSERT_ER(knl_obj_meta_put(&home, nm, size + (SZ)ol), E_OK);
 		Kfree(nm);
 	}
 	Kfree(meta);
@@ -908,7 +909,7 @@ LOCAL void test_conf( void )
 	if ( pid > 0 && wid > 0 ) finish(pid, &win);
 
 	/* gone from the box, everything else of its metadata as it was */
-	meta = om_obj_meta(&home, &size);
+	meta = knl_obj_meta(&home, &size);
 	KT_ASSERT(meta != NULL && find(meta, (INT)size, "\"xfconv\"", 0) < 0
 		  && find(meta, (INT)size, "ktsecret", 0) < 0 && find(meta, (INT)size, "\"access\"", 0) >= 0);
 	if ( meta != NULL ) Kfree(meta);
@@ -916,7 +917,7 @@ LOCAL void test_conf( void )
 	/* in the person's own object, with the password asked to be kept, read and written by its owner alone */
 	KT_ASSERT(conf_obj(&u));
 	if ( !conf_obj(&u) ) return;
-	rec = om_obj_record(&u, 1, &size);
+	rec = knl_obj_record(&u, 1, &size);
 	KT_ASSERT(rec != NULL && find(rec, (INT)size, "\"host\":\"10.9.8.7\"", 0) >= 0
 		  && find(rec, (INT)size, "\"port\":2121", 0) >= 0 && find(rec, (INT)size, "\"pass\":\"ktsecret\"", 0) >= 0);
 	if ( rec != NULL ) Kfree(rec);
@@ -939,9 +940,6 @@ LOCAL void test_conf( void )
 #ifdef KT_FTP_PORT
 #define STR2(x)	#x
 #define STR(x)	STR2(x)
-
-IMPORT ER  so_dhcp_start( void );
-IMPORT ER  so_getifaddr( UW *p_addr, UW *p_mask, UW *p_gw );
 
 /* An address had, as a program could not get one without the administrator's password */
 LOCAL void kt_net_up( void )
@@ -1040,7 +1038,7 @@ LOCAL void test_sftp( void )
 	KT_ASSERT(answer_panel("実身への変換"));
 	KT_ASSERT(wait_for(pos, "xfconv: imported 1 of 1 objects ", 300, line, sizeof(line)));
 	KT_ASSERT(uuid_after(line, "first ", &u) && uuid_after(line, "box ", &box));
-	rec = om_obj_record(&u, 1, &size);
+	rec = knl_obj_record(&u, 1, &size);
 	KT_ASSERT(rec != NULL && size == 24 && bytes_cmp(rec, "TessronOS FTP test file\n", 24) == 0);
 	if ( rec != NULL ) Kfree(rec);
 
@@ -1051,7 +1049,7 @@ LOCAL void test_sftp( void )
 	KT_ASSERT(wait_for(pos, ").TXT 24", 100, NULL, 0));
 
 	KT_ASSERT(conf_obj(&conf));
-	meta = om_obj_record(&conf, 1, &size);
+	meta = knl_obj_record(&conf, 1, &size);
 	KT_ASSERT(meta != NULL && find(meta, (INT)size, "\"hostkey\":\"", 0) >= 0
 		  && find(meta, (INT)size, "\"pass\"", 0) < 0);
 	if ( meta != NULL ) Kfree(meta);
@@ -1123,7 +1121,7 @@ LOCAL void test_ftp( void )
 	KT_ASSERT(answer_panel("実身への変換"));
 	KT_ASSERT(wait_for(pos, "xfconv: imported 1 of 1 objects ", 300, line, sizeof(line)));
 	KT_ASSERT(uuid_after(line, "first ", &u) && uuid_after(line, "box ", &box));
-	rec = om_obj_record(&u, 1, &size);
+	rec = knl_obj_record(&u, 1, &size);
 	KT_ASSERT(rec != NULL && size == 24 && bytes_cmp(rec, "TessronOS FTP test file\n", 24) == 0);
 	if ( rec != NULL ) Kfree(rec);
 
@@ -1139,7 +1137,7 @@ LOCAL void test_ftp( void )
 
 	/* kept in ファイル変換の箱, the person's (the program object is the system's): the host, not the password */
 	KT_ASSERT(conf_obj(&conf));
-	meta = om_obj_record(&conf, 1, &size);
+	meta = knl_obj_record(&conf, 1, &size);
 	KT_ASSERT(meta != NULL && find(meta, (INT)size, "\"host\":\"10.0.2.2\"", 0) >= 0
 		  && find(meta, (INT)size, "\"pass\"", 0) < 0);
 	if ( meta != NULL ) Kfree(meta);
@@ -1185,10 +1183,10 @@ LOCAL void test_ftp( void )
 			KT_ASSERT(answer_panel("実身への変換"));
 			KT_ASSERT(wait_for(pos, "xfconv: imported 1 of 1 objects ", 300, line, sizeof(line)));
 			KT_ASSERT(uuid_after(line, "first ", &u) && uuid_after(line, "box ", &box));
-			rec = om_obj_record(&u, 1, &size);
+			rec = knl_obj_record(&u, 1, &size);
 			KT_ASSERT(rec != NULL && size == 24 && bytes_cmp(rec, "TessronOS FTP test file\n", 24) == 0);
 			if ( rec != NULL ) Kfree(rec);
-			meta = om_obj_record(&conf, 1, &size);
+			meta = knl_obj_record(&conf, 1, &size);
 			KT_ASSERT(meta != NULL && find(meta, (INT)size, "\"data\":\"active\"", 0) >= 0);
 			if ( meta != NULL ) Kfree(meta);
 			pos = log_now();

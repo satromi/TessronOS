@@ -54,21 +54,15 @@
 #include <ts/disp.h>
 #include <ts/dispout.h>
 #include "sysdepend.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "../disp_hw.h"
 #include "disp_pc.h"
 #include "sysdepend/x64/igt_ggtt.h"
 #include "sysdepend/acpi/acpica/tsacpi_os.h"
 #include <ts/dlog.h>
 #include <ts/ob.h>
-#include <ts/sysnote.h>
-
-IMPORT UBINT	knl_igfx_mmio( void );					/* disp_igfx.c */
-IMPORT INT	knl_igfx_vbt_child( INT i, UB *buf, INT max );		/* disp_igfx.c */
-IMPORT void	knl_igfx_psr_hold( BOOL hold, CONST char *what );	/* disp_igfx_psr.c */
-IMPORT INT	knl_igfx_aux_xfer( INT ch, CONST UB *tx, INT ntx, UB *rx, INT max );	/* disp_igfx_aux.c */
-IMPORT INT	knl_igfx_dpcd_read( INT ch, UW addr, UB *buf, INT len );
-IMPORT INT	knl_igfx_dpcd_write( INT ch, UW addr, CONST UB *buf, INT len );
+#include "../../devhook.h"
+#include "../../gpu/intel/igt_irq.h"
 
 #define EXT_POLL_MS		10000
 
@@ -1689,7 +1683,7 @@ LOCAL ER out_commit( void *ctx, CONST T_DISPMODE *m, T_DISPHW *hw )
 	if ( er < E_OK ) {
 		knl_igfx_psr_hold(FALSE, "pipe B");
 		DLOG(DISP, (UB *)"ext: %s: not lit (%d): the panel's buffer, watermarks and SAGV put back\n", x->name, (INT)er);
-		knl_sys_note(SN_ERROR, "disp.output", NULL, &ob_uuid_display, "外部ディスプレイを使えません",
+		knl_dev_note(SN_ERROR, "disp.output", DN_DISPLAY, "外部ディスプレイを使えません",
 			     "外部ディスプレイに表示できませんでした。\n"
 			     "ケーブルを挿し直すか、システム環境設定の〈画面サイズ／色数〉で解像度を下げてください。");
 		return er;
@@ -1724,8 +1718,6 @@ LOCAL ER out_commit( void *ctx, CONST T_DISPMODE *m, T_DISPHW *hw )
 #define HP_LONG(port)		( 2U << ( 8 * ( (port) - 1 ) ) )
 #define HP_SHORT(port)		( 1U << ( 8 * ( (port) - 1 ) ) )
 #define HP_STATUS(port)		( 3U << ( 8 * ( (port) - 1 ) ) )
-
-IMPORT void	knl_igt_irq_display( void (*fn)( UW master ) );	/* igt.c */
 
 LOCAL ID	ext_tsk = 0;
 LOCAL UW	ext_hp_seen = 0;		/* the hot plug status bits latched by the interrupt, for the task */

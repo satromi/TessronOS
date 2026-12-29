@@ -23,7 +23,7 @@
 #include <sys/machine.h>
 #include "kernel.h"
 #include "sysdepend/sysdepend.h"
-#include "pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include <tk/smem.h>
 
 /*

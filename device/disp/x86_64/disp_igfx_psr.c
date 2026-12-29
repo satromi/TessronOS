@@ -90,14 +90,9 @@
 #include "disp_pc.h"
 #include <ts/board.h>
 #include <ts/dlog.h>
-
-IMPORT ID	knl_obfile_first_vol( void );
-IMPORT INT	knl_igfx_aux_ch( INT port );			/* disp_igfx_aux.c */
-IMPORT INT	knl_igfx_dpcd_read( INT ch, UW addr, UB *buf, INT len );
-IMPORT INT	knl_igfx_dpcd_write( INT ch, UW addr, CONST UB *buf, INT len );
-IMPORT UBINT	knl_igfx_mmio( void );				/* disp_igfx.c */
-IMPORT UD	knl_igfx_pixel_khz( void );
-IMPORT void	(*knl_fbcon_wake)( void );			/* kernel/sysdepend/x64/fbcon.c */
+#include "../../devhook.h"
+#include "sysdepend/x64/boot_ext.h"
+#include <ts/bytes.h>
 
 /* ---------------------------------------------------------------- registers */
 
@@ -279,11 +274,6 @@ LOCAL void wr( UW off, UW v )
 	*(volatile UW *)( mm + off ) = v;
 }
 
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
 LOCAL UD now_ns( void )
 {
 	return knl_get_mono_ns();
@@ -305,11 +295,11 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 	INT		hver, max, psize, num, i, rem;
 	UW		off, fsize;
 
-	if ( n < 128 || le32(b + 4) * 4 != 128 ) {
+	if ( n < 128 || ts_get_le32(b + 4) * 4 != 128 ) {
 		DLOG(DISP, (UB *)"igfx: psr: the DMC's CSS header is not 128 bytes\n");
 		return FALSE;
 	}
-	dmc_ver = le32(b + 0x58);
+	dmc_ver = ts_get_le32(b + 0x58);
 	p = b + 128;
 	rem = n - 128;
 	if ( rem < 16 ) return FALSE;
@@ -320,7 +310,7 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 		DLOG(DISP, (UB *)"igfx: psr: the DMC's package header (version %d, %d words) not taken\n", hver, p[0]);
 		return FALSE;
 	}
-	num = (INT)le32(p + 12);
+	num = (INT)ts_get_le32(p + 12);
 	if ( num > max ) num = max;
 	e = NULL;
 	for ( i = 0; i < num; i++ ) {
@@ -335,7 +325,7 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 		DLOG(DISP, (UB *)"igfx: psr: the DMC's package has no program for any stepping (%d entries)\n", num);
 		return FALSE;
 	}
-	off = le32(e + 4) * 4;
+	off = ts_get_le32(e + 4) * 4;
 	if ( off > (UW)( rem - psize ) || rem - psize - (INT)off < 128 ) return FALSE;
 	h = p + psize + off;
 	rem = n - (INT)( h - b );
@@ -343,27 +333,27 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 		DLOG(DISP, (UB *)"igfx: psr: the DMC header of version %d, %d bytes, not taken\n", h[5], h[4]);
 		return FALSE;
 	}
-	dmc_mn = (INT)le32(h + 20);
+	dmc_mn = (INT)ts_get_le32(h + 20);
 	if ( dmc_mn > DMC_MAX_MMIO ) {
 		DLOG(DISP, (UB *)"igfx: psr: the DMC header has %d register writes\n", dmc_mn);
 		return FALSE;
 	}
 	for ( i = 0; i < dmc_mn; i++ ) {
-		dmc_ma[i] = le32(h + 24 + 4 * i);
-		dmc_md[i] = le32(h + 56 + 4 * i);
+		dmc_ma[i] = ts_get_le32(h + 24 + 4 * i);
+		dmc_md[i] = ts_get_le32(h + 56 + 4 * i);
 		if ( dmc_ma[i] < DMC_MMIO_FIRST || dmc_ma[i] > DMC_MMIO_LAST ) {
 			DLOG(DISP, (UB *)"igfx: psr: the DMC header writes %x, outside the DMC's range\n", dmc_ma[i]);
 			return FALSE;
 		}
 	}
-	fsize = le32(h + 12) * 4;
+	fsize = ts_get_le32(h + 12) * 4;
 	if ( (INT)fsize > rem - 128 || fsize > DMC_MAX_BYTES || fsize == 0 ) {
 		DLOG(DISP, (UB *)"igfx: psr: the DMC program of %d bytes not taken\n", (INT)fsize);
 		return FALSE;
 	}
 	dmc_pay = (UW *)Kmalloc(fsize);
 	if ( dmc_pay == NULL ) return FALSE;
-	for ( i = 0; i < (INT)( fsize / 4 ); i++ ) dmc_pay[i] = le32(h + 128 + 4 * i);
+	for ( i = 0; i < (INT)( fsize / 4 ); i++ ) dmc_pay[i] = ts_get_le32(h + 128 + 4 * i);
 	dmc_dw = (INT)( fsize / 4 );
 	return TRUE;
 }
@@ -371,33 +361,22 @@ LOCAL BOOL dmc_parse( CONST UB *b, INT n )
 /* The file from its object (record 1), once the system volume is there; FALSE when there is none */
 LOCAL BOOL dmc_read( void )
 {
-	TS_UUID	u;
 	UB	*b;
-	SZ	asz = 0;
-	ID	key = 0;
-	INT	waited = 0;
+	INT	len;
 	BOOL	ok;
 
-	if ( ts_str_to_uuid(SYSDEF_FW_DMC_KBL, &u) < E_OK ) return FALSE;
-	for ( ;; ) {
-		key = ( knl_obfile_first_vol() > 0 ) ? ob_opn_obj(&u, OB_OP_R) : 0;
-		if ( key > 0 || waited >= FILE_WAIT_MS ) break;
-		tk_dly_tsk(500);
-		waited += 500;
-	}
-	if ( key <= 0 ) {
+	len = knl_dev_fw_read(SYSDEF_FW_DMC_KBL, FILE_WAIT_MS, &b);
+	if ( len == E_NOEXS ) {
 		DLOG(DISP, (UB *)"igfx: psr: no object %s (kbl_dmc_ver1_04.bin): PSR and the DC states not used\n",
 			  SYSDEF_FW_DMC_KBL);
 		return FALSE;
 	}
-	b = (UB *)Kmalloc(DMC_FILE_MAX);
-	ok = ( b != NULL && ob_rea_rec(key, 1, 0, b, DMC_FILE_MAX, &asz) >= E_OK );
-	(void)ob_cls_obj(key);
-	if ( ok ) ok = dmc_parse(b, (INT)asz);
-	if ( b != NULL ) Kfree(b);
+	if ( len > DMC_FILE_MAX ) len = DMC_FILE_MAX;
+	ok = ( len >= 0 ) && dmc_parse(b, len);
+	if ( len >= 0 ) Kfree(b);
 	if ( !ok ) {
 		DLOG(DISP, (UB *)"igfx: psr: kbl_dmc_ver1_04.bin (%d bytes) not taken: PSR and the DC states not used\n",
-			  (INT)asz);
+			  ( len > 0 ) ? len : 0);
 	}
 	return ok;
 }

@@ -50,6 +50,7 @@
 #include <tm/tmonitor.h>
 #include <ts/so.h>
 #include <ts/soinfo.h>
+#include <ts/bytes.h>
 
 /* The stack's answers; absent (lwIP) they are not there, and there is nothing to show */
 IMPORT INT	knl_so_links( T_SOLINK **p_list ) __attribute__((weak));
@@ -693,21 +694,12 @@ LOCAL void do_getneigh( NLV *v, CONST NLHDR *h )
 #define LIF_NOCHG	( SO_LIF_DEBUG | 0x0020 | SO_LIF_NOARP | SO_LIF_PROMISC | SO_LIF_ALLMULTI \
 			| SO_LIF_MULTICAST | 0x8000 )
 
+/* so_api.c of the NetBSD stack; weak, as those above */
 IMPORT INT	knl_so_errno( void ) __attribute__((weak));
 
 LOCAL INT alen_of( INT family )
 {
 	return ( family == AF_INET ) ? 4 : 16;
-}
-
-LOCAL BOOL same( CONST UB *a, CONST UB *b, INT n )
-{
-	INT	i;
-
-	for ( i = 0; i < n; i++ ) {
-		if ( a[i] != b[i] ) return FALSE;
-	}
-	return TRUE;
 }
 
 /* Whether the bits of a (n bytes) after the first plen are all 0 */
@@ -755,7 +747,7 @@ LOCAL T_SOIFADDR *addr_find( T_SOIFADDR *a, INT n, INT index, INT family, CONST 
 	INT	i;
 
 	for ( i = 0; i < n; i++ ) {
-		if ( a[i].index == index && a[i].family == family && same(a[i].addr, addr, alen_of(family)) ) {
+		if ( a[i].index == index && a[i].family == family && knl_lx_same(a[i].addr, addr, alen_of(family)) ) {
 			return &a[i];
 		}
 	}
@@ -891,7 +883,7 @@ LOCAL BOOL route_find( CONST T_SOROUTE *want, T_SOROUTE *p )
 	if ( nl < 0 ) nl = 0;
 	n = routes_of(want->family, &r);
 	for ( i = 0; i < n; i++ ) {
-		if ( r[i].plen != want->plen || !same(r[i].dst, want->dst, alen_of(want->family)) ) continue;
+		if ( r[i].plen != want->plen || !knl_lx_same(r[i].dst, want->dst, alen_of(want->family)) ) continue;
 		if ( ( r[i].flags & ( SO_RT_LOCAL | SO_RT_BROADCAST ) ) != 0 ) continue;
 		if ( route_table(&r[i], link_at(l, nl, r[i].index)) != RT_TABLE_MAIN ) continue;
 		*p = r[i];
@@ -923,7 +915,7 @@ LOCAL BINT route_set( INT op, CONST T_SOROUTE *r, BOOL replace )
 	if ( op == SO_RTOP_DEL ) {
 		if ( !there ) return -LX_ESRCH;
 		if ( ( r->flags & SO_RT_GATEWAY ) != 0
-		  && ( ( old.flags & SO_RT_GATEWAY ) == 0 || !same(old.gw, r->gw, alen) ) ) return -LX_ESRCH;
+		  && ( ( old.flags & SO_RT_GATEWAY ) == 0 || !knl_lx_same(old.gw, r->gw, alen) ) ) return -LX_ESRCH;
 		if ( r->index != 0 && old.index != r->index ) return -LX_ESRCH;
 		return chg_err(knl_so_route_chg(SO_RTOP_DEL, &old));
 	}
@@ -1608,7 +1600,7 @@ LOCAL BINT if4_set( UD cmd, CONST T_SOLINK *k, CONST UB *r )
 		if ( na[0] == 0 && na[1] == 0 && na[2] == 0 && na[3] == 0 ) {
 			return has ? addr_drop(k->index, AF_INET, f.addr) : 0;
 		}
-		if ( has && same(f.addr, na, 4) ) return 0;
+		if ( has && knl_lx_same(f.addr, na, 4) ) return 0;
 		plen = abc_len(na);
 		if ( plen < 0 ) return -LX_EINVAL;
 		if ( k->flags & SO_LIF_POINTOPOINT ) plen = 32;
@@ -1626,7 +1618,7 @@ LOCAL BINT if4_set( UD cmd, CONST T_SOLINK *k, CONST UB *r )
 		brd_of(f.addr, f.plen, ob);
 		brd_of(f.addr, plen, b);
 		return addr_set(k->index, AF_INET, f.addr, plen,
-				( f.hasbrd && !same(f.brd, ob, 4) ) ? f.brd : ( k->flags & SO_LIF_BROADCAST ) ? b : NULL,
+				( f.hasbrd && !knl_lx_same(f.brd, ob, 4) ) ? f.brd : ( k->flags & SO_LIF_BROADCAST ) ? b : NULL,
 				0, 0, TRUE);
 	  default:					/* SIOCSIFBRDADDR */
 		if ( !has ) return -LX_EADDRNOTAVAIL;
@@ -1941,17 +1933,12 @@ LOCAL INT put_line( UB *t, INT n, INT max, CONST UB *line )
 	return knl_oj_put(t, n, max, (CONST char *)line);
 }
 
-/* 4 bytes of an address as Linux prints them: the 32 bit word as it lies, in hex */
-LOCAL UW le32( CONST UB *a )
-{
-	return (UW)a[0] | ( (UW)a[1] << 8 ) | ( (UW)a[2] << 16 ) | ( (UW)a[3] << 24 );
-}
-
-/* An address of a socket, IPv4 (8 digits) or IPv6 (32) */
+/* An address of a socket, IPv4 (8 digits) or IPv6 (32), as Linux prints it: each 32 bit word as it lies, in hex */
 LOCAL INT put_addr( UB *s, INT family, CONST UB *a, UINT port )
 {
-	if ( family == AF_INET ) return tm_sprintf(s, (UB *)"%08X:%04X", le32(a), port);
-	return tm_sprintf(s, (UB *)"%08X%08X%08X%08X:%04X", le32(a), le32(a + 4), le32(a + 8), le32(a + 12), port);
+	if ( family == AF_INET ) return tm_sprintf(s, (UB *)"%08X:%04X", ts_get_le32(a), port);
+	return tm_sprintf(s, (UB *)"%08X%08X%08X%08X:%04X", ts_get_le32(a), ts_get_le32(a + 4),
+			  ts_get_le32(a + 8), ts_get_le32(a + 12), port);
 }
 
 /* An IPv6 address as 32 lower case digits */
@@ -2016,9 +2003,9 @@ LOCAL INT route_text( UB *t, INT max )
 		k = link_at(l, nl, r[i].index);
 		if ( k == NULL || route_table(&r[i], k) != RT_TABLE_MAIN ) continue;
 		mask4(r[i].plen, m);
-		tm_sprintf(s, (UB *)"%s\t%08X\t%08X\t%04X\t%d\t%u\t%d\t%08X\t%d\t%u\t%u", k->name, le32(r[i].dst),
-			   ( r[i].flags & SO_RT_GATEWAY ) ? le32(r[i].gw) : 0, rtf_linux(&r[i]), 0, r[i].use, 0,
-			   le32(m), (INT)r[i].mtu, 0, 0);
+		tm_sprintf(s, (UB *)"%s\t%08X\t%08X\t%04X\t%d\t%u\t%d\t%08X\t%d\t%u\t%u", k->name, ts_get_le32(r[i].dst),
+			   ( r[i].flags & SO_RT_GATEWAY ) ? ts_get_le32(r[i].gw) : 0, rtf_linux(&r[i]), 0, r[i].use, 0,
+			   ts_get_le32(m), (INT)r[i].mtu, 0, 0);
 		{
 			UB	p[LINE];
 
@@ -2254,8 +2241,8 @@ LOCAL void diag_inet( NLV *v, CONST NLHDR *h )
 		m.dport = p[i].conn ? be16(p[i].fport) : 0;
 		knl_memcpy(m.src, p[i].laddr, (SZ)alen);
 		if ( p[i].conn ) knl_memcpy(m.dst, p[i].faddr, (SZ)alen);
-		if ( !dump && ( !same((CONST UB *)&m.sport, id, 4) || !same(m.src, id + 4, alen)
-				|| !same(m.dst, id + 20, alen) ) ) continue;
+		if ( !dump && ( !knl_lx_same((CONST UB *)&m.sport, id, 4) || !knl_lx_same(m.src, id + 4, alen)
+				|| !knl_lx_same(m.dst, id + 20, alen) ) ) continue;
 		pcb_who(&p[i], &ino, &uid, &backlog);
 		m.cookie[0] = ( ino != 0 ) ? (UW)ino : 0x80000000U | (UW)( ( p[i].s >= 0 ) ? p[i].s : i );
 		if ( st == 10 ) {			/* LISTEN: the connections waiting, and how many may */

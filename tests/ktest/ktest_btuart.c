@@ -29,7 +29,7 @@
 #include <ts/bt.h>
 #include "ktest.h"
 #include "../../device/usb/usbdev.h"
-#include "../../device/bt/btint.h"
+#include "../../peripheral_kernel/bt/btint.h"
 #include "../../device/bt/bt_bcm.h"
 
 LOCAL BOOL same( CONST void *a, CONST void *b, INT n )
@@ -297,7 +297,7 @@ LOCAL ER fk_speed( BTC *c, UW baud )
 	return E_OK;
 }
 
-LOCAL CONST BTTRANS	fk_tr = { fk_cmd, fk_acl, NULL, NULL, NULL, NULL };
+LOCAL CONST BTTRANS	fk_tr = { fk_cmd, fk_acl, NULL, NULL, NULL, NULL, NULL };
 
 /* A controller with only what the start uses: the ring and its semaphore */
 LOCAL BTC *fk_new( void )

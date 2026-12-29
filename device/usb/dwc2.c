@@ -74,8 +74,7 @@
 #include "sysdepend.h"
 #include "usbdev.h"
 #include "../../kernel/sysdepend/rpi/rpi_fw.h"
-
-IMPORT BOOL knl_bootarg( CONST UB *args, CONST char *key, UB *val, INT max );
+#include <ts/board.h>
 
 #ifndef CNF_DWC2
 #define CNF_DWC2	1
@@ -592,8 +591,6 @@ LOCAL void dw_port_power( USBHC *hc, INT port )
  * (knl_klock_hold): a task stopped holding it would leave the channel
  * running.
  */
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
-
 typedef struct {
 	BOOL	locked;		/* the lock taken here, for a caller without it */
 	BOOL	away;		/* waited for outside the lock: asked without it */

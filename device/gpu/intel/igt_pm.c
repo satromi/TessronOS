@@ -84,10 +84,12 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/sysdepend.h"
 #include "igt.h"
 #include <ts/dlog.h>
+#include "sysdepend/x64/pcpm.h"
+#include "sysdepend/cpu/cpu_ext.h"
 
 #define FW_ACK_US	50000		/* forcewake acknowledged within */
 #define IDLE_US		10000		/* nobody near the registers this long: parked */
@@ -98,7 +100,6 @@
 #define PM_EVENTS	( PM_RP_UP_THRESHOLD | PM_RP_DOWN_THRESHOLD )
 
 /* The power controller's mailbox (kernel/sysdepend/x64/igt_pcode.c) */
-IMPORT ER	knl_igt_pcode_rw( UW cmd, UW in, UW *out );
 #define PCODE_WRITE_MIN_FREQ_TABLE	0x08	/* the ring's frequency for each of the GT's */
 #define PCODE_DYNAMIC_DUTY_CYCLE	0x1a	/* 15:8 the efficient frequency, units of 50 MHz */
 
@@ -116,8 +117,6 @@ LOCAL BOOL		rc6_bad;	/* the saved context found corrupted: told by the task */
 #define MSR_PKG_POWER_LIMIT	0x610	/* PL1 14:0 (on 15), PL2 46:32 (on 47) */
 #define MSR_PKG_ENERGY_STATUS	0x611
 #define MSR_PP1_ENERGY_STATUS	0x641	/* the GT's plane */
-IMPORT ER	knl_cpu_x64_temp( INT *p_deg );
-IMPORT ER	knl_cpu_x64_clock( UW *p_mean, UW *p_most );
 
 /*
  * Whether the package's registers can be read: an Intel processor not

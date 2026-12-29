@@ -97,7 +97,7 @@ LOCAL INT acc_read( ACCENT **p_e, INT *p_lines )
 		return 0;
 	}
 	if ( acc_obj(&u) ) {
-		text = om_obj_record(&u, 1, &size);
+		text = knl_obj_record(&u, 1, &size);
 	}
 	if ( text != NULL ) {
 		CONST UB	*val, *w;
@@ -169,7 +169,7 @@ LOCAL ER acc_write( CONST ACCENT *e, INT n )
 		at = acc_put(b, at, max, (CONST char *)e[i].p->id);
 		at = acc_put(b, at, max, e[i].show ? "\tshow\n" : "\thide\n");
 	}
-	er = om_obj_record_put(&u, 1, ACC_RT, 0, b, at);
+	er = knl_obj_record_put(&u, 1, ACC_RT, 0, b, at);
 	Kfree(b);
 	return er;
 }

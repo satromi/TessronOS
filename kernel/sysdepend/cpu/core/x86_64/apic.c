@@ -33,6 +33,7 @@
 #include <kernel.h>
 #include <tm/tmonitor.h>
 #include "../../../sysdepend.h"
+#include "../../cpu_ext.h"
 #include "cpu_msi.h"
 
 EXPORT BOOL	knl_x2apic_on = FALSE;
@@ -187,7 +188,7 @@ EXPORT void	(*knl_apic_lk_hook)( void ) = NULL;
  */
 EXPORT volatile UW	knl_idle_irq[256];
 EXPORT volatile UW	knl_idle_tmr[3];
-IMPORT void	knl_cpu_freq_tick( ID prcid );
+
 LOCAL UD dl_nearer( UD a, UD b )
 {
 	return ( a == 0 ) ? b : ( b == 0 || a < b ) ? a : b;

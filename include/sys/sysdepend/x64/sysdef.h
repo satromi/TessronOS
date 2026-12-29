@@ -24,13 +24,12 @@
  * PCI Express: the configuration space is one flat window, where the
  * MCFG table says (devinit.c sets knl_pcie_ecam_pa); the firmware gave
  * every function its windows and every bridge its buses, and the kernel
- * keeps them (sysman/pcie.c)
+ * keeps them (device/pci/x86_64/pcie_pc.c)
  */
 #ifndef _in_asm_source_
 extern unsigned long long	knl_pcie_ecam_pa;
 #endif
 #define PCIE_ECAM_PA		knl_pcie_ecam_pa
 #define PCIE_ECAM_BASE		DEV_BASE(knl_pcie_ecam_pa)
-#define PCIE_KEEP_FW_BARS	1
 
 #endif /* __SYS_SYSDEF_DEPEND_H__ */

@@ -35,6 +35,7 @@
 #include <ts/keymap.h>
 #include <ts/kconv.h>
 #include <ts/conf.h>
+#include <ts/bytes.h>
 
 /* ---------------------------------------------------------------- the letters */
 
@@ -351,14 +352,6 @@ EXPORT INT km_map_text( char *buf, INT max )
 	return k;
 }
 
-LOCAL INT hexval( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	return -1;
-}
-
 EXPORT void km_map_parse( CONST char *s )
 {
 	UB	f[KM_MAP_ALL], t[KM_MAP_ALL];
@@ -366,7 +359,7 @@ EXPORT void km_map_parse( CONST char *s )
 
 	/* every pair the line has: a key given twice is given what it is given last */
 	while ( s != NULL && *s != 0 && n < KM_MAP_ALL ) {
-		for ( i = 0; i < 4; i++ ) d[i] = hexval(s[i]);
+		for ( i = 0; i < 4; i++ ) d[i] = ts_hexval(s[i]);
 		if ( d[0] < 0 || d[1] < 0 || d[2] < 0 || d[3] < 0 ) {
 			break;
 		}

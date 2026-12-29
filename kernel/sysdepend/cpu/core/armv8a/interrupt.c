@@ -19,6 +19,7 @@
 #include <kernel.h>
 #include "../../../sysdepend.h"
 #include "cpu_msi.h"
+#include "tkernel/tk_ext.h"
 
 /*
  * Interrupt vector tables (indexed by GIC interrupt ID)
@@ -31,7 +32,6 @@ Noinit(EXPORT FP knl_hll_inthdr_tbl[N_INTVEC]);
  * random source the interrupt's time and number (rng.c) first: the
  * handlers themselves are kept here.
  */
-IMPORT void knl_rng_irq( UINT intno );
 Noinit(LOCAL FP rng_hdr_tbl[N_INTVEC]);
 
 LOCAL void rng_inthdr( UINT intno, UW iar )

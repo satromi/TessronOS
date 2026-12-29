@@ -2,7 +2,7 @@
 # wpaproc.mk — wpa_supplicant のプロセス wpasupp(設計書 09章 9.6.11)
 #
 # WIFI=1 WPA_MODE=proc のとき、鍵の交換とその暗号(OpenSSL の libcrypto)をプロセス wpasupp で
-# 動かす。カーネルの側(device/net/wifi/wpaproc/)は x64.mk と wifi_arm.mk が結び、ここでは
+# 動かす。カーネルの側(peripheral_kernel/network/wifi/wpaproc/)は x64.mk と wifi_arm.mk が結び、ここでは
 # プログラム実身 wpasupp(SYSDEF_PROG_WPASUPP)を作ってシステムボリュームに載せる。
 #   - tools/wpa/proc.sh が、OpenSSL 3.5 の libcrypto をプログラムの旗で構成して作り、
 #     wpa_supplicant のソースと crypto_openssl.c、wpa_glue.c、wps_serve.c と合わせて
@@ -21,9 +21,10 @@ WPAP_ELF    := $(UOBJ)/wpasupp.elf
 WPAP_STAGE  := $(UOBJ)/wpapstage
 WPAP_DONE   := $(WPAP_STAGE)/.done
 WPAP_HOLD   := --hold $(WPAP_STAGE)
-WPAP_HDRS   := $(TOP)/device/net/wifi/wpaproc/wpaproc.h $(TOP)/device/net/wifi/wpa/wpa_glue.h
+WPAP_HDRS   := $(TOP)/peripheral_kernel/network/wifi/wpaproc/wpaproc.h $(TOP)/peripheral_kernel/network/wifi/wpa/wpa_glue.h \
+	       $(WPAP_DIR)/wps_int.h
 
-$(WPAP_LIB): $(TOP)/tools/wpa/proc.sh $(WPAP_HDRS) $(TOP)/device/net/wifi/wpa/wpa_glue.c $(WPAP_DIR)/wps_eap.c \
+$(WPAP_LIB): $(TOP)/tools/wpa/proc.sh $(WPAP_HDRS) $(TOP)/peripheral_kernel/network/wifi/wpa/wpa_glue.c $(WPAP_DIR)/wps_eap.c \
 	     $(WPAP_DIR)/wps_serve.c $(WPAP_DIR)/include/dirent.h
 	@echo 'WPAP $@'
 	@ARCH=$(ARCH) UFLAGS="$(ARCHFLAGS) $(UARCH_FP)" OUT=$(WPAP_OUT) $(SHARED_X) bash $(TOP)/tools/wpa/proc.sh all
@@ -32,7 +33,7 @@ $(WPAP_ELF): $(APP_HDRS) $(MS_LIBTS) $(WPAP_DIR)/wps_main.c $(WPAP_DIR)/wps_libc
 	     $(WPAP_LIB) $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
-	@$(SHARED_S) $(CC) $(MS_CFLAGS) -I$(TOP)/device/net/wifi/wpaproc -I$(WPAP_DIR)/include -o $@ $(MS_LIBTS) \
+	@$(SHARED_S) $(CC) $(MS_CFLAGS) -I$(TOP)/peripheral_kernel/network/wifi/wpaproc -I$(WPAP_DIR)/include -o $@ $(MS_LIBTS) \
 	  $(WPAP_DIR)/wps_main.c $(WPAP_DIR)/wps_libc.c $(WPAP_LIB) -lc -lgcc
 
 $(WPAP_DONE): $(WPAP_ELF) $(WPAP_DIR)/def/$(WPAP_UUID).json $(WPAP_DIR)/def/$(WPAP_UUID)_0.xtad

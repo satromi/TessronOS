@@ -61,11 +61,13 @@
 #include <tm/tmonitor.h>
 #include <ts/disp.h>
 #include <ts/time.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "disp_hw.h"
+#include "disp_hold.h"
+#include "disp_ext.h"
 #include <ts/dlog.h>
 #include <ts/ob.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
 
 LOCAL T_DISPSPEC	disp_spec;
 
@@ -389,7 +391,8 @@ LOCAL void whole_of( RECTS *l )
 /*
  * Whoever drew on the screen before the driver (the x64 screen console)
  * is told once, before the first pixels are sent or the size is first
- * changed, so that it goes on telling the start-up until then
+ * changed, so that it goes on telling the start-up until then. Weak:
+ * only the x64's driver (disp_gop.c) has one to tell.
  */
 IMPORT void knl_disp_hw_taken( void ) __attribute__((weak));
 LOCAL BOOL		disp_taken = FALSE;
@@ -1434,13 +1437,39 @@ EXPORT ER ts_disp_flip( BOOL on )
  * start or while it runs): the hardware first, then a back buffer of the
  * new size, then whoever keeps the size told. The window manager's lock
  * is held from before the old back buffer goes until the windows are
- * laid again for the new one (knl_wm_screen_changing, _changed, _kept).
+ * laid again for the new one (T_DISPHOOK: changing, changed, kept).
  * The new size shows its first page; with two pages, the other is sent
  * the whole screen by the next send.
  */
-IMPORT void knl_wm_screen_changing( void ) __attribute__((weak));
-IMPORT void knl_wm_screen_kept( void ) __attribute__((weak));
-IMPORT void knl_wm_screen_changed( void ) __attribute__((weak));
+LOCAL CONST T_DISPHOOK	*disp_hook = NULL;	/* never changed once put in */
+
+EXPORT void knl_disp_hook( CONST T_DISPHOOK *h )
+{
+	__atomic_store_n(&disp_hook, h, __ATOMIC_RELEASE);
+}
+
+LOCAL void tell_changing( void )
+{
+	CONST T_DISPHOOK	*h = __atomic_load_n(&disp_hook, __ATOMIC_ACQUIRE);
+
+	if ( h != NULL ) h->changing();
+}
+
+LOCAL void tell_kept( void )
+{
+	CONST T_DISPHOOK	*h = __atomic_load_n(&disp_hook, __ATOMIC_ACQUIRE);
+
+	if ( h != NULL ) h->kept();
+}
+
+LOCAL void tell_changed( void )
+{
+	CONST T_DISPHOOK	*h = __atomic_load_n(&disp_hook, __ATOMIC_ACQUIRE);
+
+	if ( h != NULL ) h->changed();
+}
+
+/* weak, both: a build without USB or further outputs has none of them */
 IMPORT void knl_hid_screen_changed( void ) __attribute__((weak));
 IMPORT void knl_disp_out_main_changed( void ) __attribute__((weak));	/* dispout.c: outputs that mirror the main screen made again */
 
@@ -1652,7 +1681,7 @@ EXPORT ER ts_disp_setmode( UINT w, UINT h )
 		return E_OK;
 	}
 	/* nothing builds the screen in the back buffer while it is replaced */
-	if ( knl_wm_screen_changing != NULL ) knl_wm_screen_changing();
+	tell_changing();
 	tk_loc_mtx(disp_mtxid, TMO_FEVR);
 	settle();
 	taken();
@@ -1661,7 +1690,7 @@ EXPORT ER ts_disp_setmode( UINT w, UINT h )
 	was = disp_hw;
 	if ( knl_disp_hw_setmode(&hw, w, h) <= 0 ) {
 		tk_unl_mtx(disp_mtxid);
-		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
+		tell_kept();
 		return E_NOSPT;
 	}
 	er = lay_locked(&hw, TRUE);
@@ -1669,13 +1698,13 @@ EXPORT ER ts_disp_setmode( UINT w, UINT h )
 		hw = was;
 		(void)knl_disp_hw_setmode(&hw, was.width, was.height);
 		tk_unl_mtx(disp_mtxid);
-		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
+		tell_kept();
 		return er;
 	}
 	tk_unl_mtx(disp_mtxid);
 	DLOG(DISP, (UB *)"TessronOS: display now %d x %d%s\n", (INT)hw.width, (INT)hw.height,
 		  disp_flipping ? ", two pages" : "");
-	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
+	tell_changed();
 	if ( knl_hid_screen_changed != NULL ) knl_hid_screen_changed();
 	/* an output that mirrors the main screen: its mode chosen again for the new size, and put on again */
 	if ( knl_disp_out_main_changed != NULL ) knl_disp_out_main_changed();
@@ -1795,7 +1824,7 @@ EXPORT INT knl_disp_out_attach( CONST T_DISPHW *hw, INT side, INT offset )
 	if ( !disp_found ) {
 		return E_NOEXS;
 	}
-	if ( knl_wm_screen_changing != NULL ) knl_wm_screen_changing();
+	tell_changing();
 	tk_loc_mtx(disp_mtxid, TMO_FEVR);
 	settle();
 	was_take();
@@ -1808,13 +1837,13 @@ EXPORT INT knl_disp_out_attach( CONST T_DISPHW *hw, INT side, INT offset )
 	}
 	if ( er < E_OK ) {
 		tk_unl_mtx(disp_mtxid);
-		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
+		tell_kept();
 		return er;
 	}
 	screen = disp_nout;
 	out_tell(screen, "added");
 	tk_unl_mtx(disp_mtxid);
-	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
+	tell_changed();
 	if ( knl_hid_screen_changed != NULL ) knl_hid_screen_changed();
 	return screen;
 }
@@ -1828,11 +1857,11 @@ EXPORT ER knl_disp_out_detach( INT screen )
 	if ( !disp_found ) {
 		return E_NOEXS;
 	}
-	if ( knl_wm_screen_changing != NULL ) knl_wm_screen_changing();
+	tell_changing();
 	tk_loc_mtx(disp_mtxid, TMO_FEVR);
 	if ( screen < 1 || screen > disp_nout ) {
 		tk_unl_mtx(disp_mtxid);
-		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
+		tell_kept();
 		return E_NOEXS;
 	}
 	settle();
@@ -1857,13 +1886,13 @@ EXPORT ER knl_disp_out_detach( INT screen )
 			outs_place(disp_hw.width, disp_hw.height, &w, &h, &mx, &my);
 		}
 		tk_unl_mtx(disp_mtxid);
-		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
+		tell_kept();
 		return er;
 	}
 	DLOG(DISP, (UB *)"disp: screen %d taken away: the back buffer is %d x %d\n",
 		  screen, (INT)disp_spec.width, (INT)disp_spec.height);
 	tk_unl_mtx(disp_mtxid);
-	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
+	tell_changed();
 	if ( knl_hid_screen_changed != NULL ) knl_hid_screen_changed();
 	return E_OK;
 }
@@ -1889,7 +1918,7 @@ EXPORT ER ts_disp_setscale( UINT scale )
 	if ( scale_for(scale, disp_spec.width, disp_spec.height) != scale ) {
 		return E_NOSPT;			/* the view would be too small */
 	}
-	if ( knl_wm_screen_changing != NULL ) knl_wm_screen_changing();
+	tell_changing();
 	tk_loc_mtx(disp_mtxid, TMO_FEVR);
 	was_take();
 	was = disp_spec.scale;
@@ -1897,12 +1926,12 @@ EXPORT ER ts_disp_setscale( UINT scale )
 	view_set();
 	tk_unl_mtx(disp_mtxid);
 	if ( disp_spec.scale == was ) {
-		if ( knl_wm_screen_kept != NULL ) knl_wm_screen_kept();
+		tell_kept();
 		return E_OK;
 	}
 	DLOG(DISP, (UB *)"TessronOS: display drawn at %d%%, a view of %d x %d\n", (INT)disp_spec.scale,
 		  (INT)disp_spec.view_w, (INT)disp_spec.view_h);
-	if ( knl_wm_screen_changed != NULL ) knl_wm_screen_changed();
+	tell_changed();
 	if ( knl_hid_screen_changed != NULL ) knl_hid_screen_changed();
 	return E_OK;
 }
@@ -2135,6 +2164,7 @@ bad:
  * put beside it before anything is drawn. One that cannot be sent to is
  * said and left out.
  */
+/* weak: a driver with one output has none */
 IMPORT INT knl_disp_hw_more( INT i, UINT main_w, UINT main_h, T_DISPHW *hw, INT *p_side, INT *p_offset )
 	__attribute__((weak));
 
@@ -2159,7 +2189,7 @@ LOCAL void outs_found( void )
 		if ( er < E_OK ) {
 			DLOG(DISP, (UB *)"disp: a further screen of %d x %d, %d bpp, via %s, cannot be used (%d)\n",
 				  (INT)hw.width, (INT)hw.height, (INT)hw.bpp, ( hw.via != NULL ) ? hw.via : "?", (INT)er);
-			knl_sys_note(SN_ERROR, "disp.output", NULL, &ob_uuid_display, "外部ディスプレイを使えません",
+			knl_dev_note(SN_ERROR, "disp.output", DN_DISPLAY, "外部ディスプレイを使えません",
 				     "外部ディスプレイに表示できませんでした。\n"
 				     "ケーブルを挿し直すか、システム環境設定の〈画面サイズ／色数〉で解像度を下げてください。");
 		}
@@ -2168,7 +2198,7 @@ LOCAL void outs_found( void )
 	if ( n > 0 && lay_locked(&disp_hw, FALSE) < E_OK ) {
 		disp_nout = 0;
 		DLOG(DISP, (UB *)"disp: no room for a back buffer round %d screens: the main one only\n", n + 1);
-		knl_sys_note(SN_ERROR, "disp.memory", NULL, &ob_uuid_display, "増設した画面を使えません",
+		knl_dev_note(SN_ERROR, "disp.memory", DN_DISPLAY, "増設した画面を使えません",
 			     "メモリが足りないため、増設した画面を使えません。いまは主な画面だけに表示しています。\n"
 			     "システム環境設定の〈画面サイズ／色数〉で、解像度を下げてください。");
 	}

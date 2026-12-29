@@ -94,7 +94,7 @@ LOCAL void test_dic( void )
 	SZ	size = 0;
 
 	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_DICT_CHAR, &u), E_OK);
-	dic_rec = om_obj_record(&u, 1, &size);
+	dic_rec = knl_obj_record(&u, 1, &size);
 	if ( dic_rec == NULL ) KT_SKIP("no dictionary object of 文字検索");
 	KT_ASSERT_ER(cd_open(&dic, dic_rec, size), E_OK);
 	tm_printf((UB *)"  %d characters, %d elements, sources %x, %d bytes\n", dic.n, dic.nelem, dic.src, (INT)size);

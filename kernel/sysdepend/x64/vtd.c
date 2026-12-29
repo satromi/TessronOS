@@ -55,8 +55,7 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include "../acpi/acpi.h"
-
-IMPORT CONST void	*knl_acpi_table( CONST char *sig, INT index );	/* acpi.c */
+#include "vtd.h"
 
 /* The registers of a remapping unit */
 #define R_VER		0x00
@@ -450,7 +449,7 @@ EXPORT void knl_vtd_faults( CONST char *why )
 }
 
 #if USE_KTEST
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 
 /* How many remapping units the table names */
 EXPORT INT knl_vtd_count( void )

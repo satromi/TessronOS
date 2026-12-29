@@ -37,8 +37,10 @@
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
 #include "tstdlib.h"
+#include <ts/bytes.h>
 #include "rumpglue.h"
 #include "so_nb.h"
+#include "../../../lib/libtm/libtm.h"
 
 /* ---------------------------------------------------------------- NetBSD's numbers */
 
@@ -136,9 +138,6 @@ LOCAL UB		ip6_addr[16];		/* fixed: the address, its prefix length */
 LOCAL INT		ip6_plen = 0;
 LOCAL UB		ip6_gw[16];		/* fixed: the default router, all zero none */
 LOCAL UB		ns6_fixed[2][16];	/* IPv6 name servers the settings name */
-
-/* The programs told that the network's configuration changed (so_prc.c, so_netwait) */
-IMPORT void	knl_so_netchg( void );
 
 /* ---------------------------------------------------------------- errors */
 
@@ -471,8 +470,6 @@ LOCAL ER so_grow( INT b )
 	}
 	return E_OK;
 }
-
-IMPORT ER	ts_get_mono( UD *p_ns );
 
 /*
  * The two limits (include/ts/so.h, design 9.2.2). The last
@@ -1735,14 +1732,6 @@ LOCAL BOOL ip4_parse( CONST char *s, UW *p_addr )
 	return TRUE;
 }
 
-LOCAL INT hex_val( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 /*
  * A numeric IPv6 address (RFC 4291 2.2: groups, "::", an IPv4 address
  * at the end), and after '%' the zone of a link-local one: an
@@ -1778,7 +1767,7 @@ LOCAL BOOL ip6_parse( CONST char *s, UB *a, UINT *p_scope )
 			break;
 		}
 		v = 0;
-		for ( n = 0; ( d = hex_val(s[i]) ) >= 0; n++, i++ ) {
+		for ( n = 0; ( d = ts_hexval(s[i]) ) >= 0; n++, i++ ) {
 			if ( n == 4 ) return FALSE;
 			v = v * 16 + (UW)d;
 		}
@@ -2754,14 +2743,6 @@ LOCAL BOOL zero16( CONST UB *a )
 	return ( i == 16 );
 }
 
-LOCAL BOOL same16( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; i < 16 && a[i] == b[i]; i++ ) ;
-	return ( i == 16 );
-}
-
 /* The router the IPv6 default route goes through: the settings' when fixed, else the routers' own */
 EXPORT BOOL knl_so_gw6( UB *gw )
 {
@@ -2803,7 +2784,7 @@ EXPORT ER so_setdns6( INT n, CONST UB *addr )
 	if ( n < 0 || n > 1 ) {
 		return E_PAR;
 	}
-	if ( addr == NULL ? zero16(ns6_fixed[n]) : same16(addr, ns6_fixed[n]) ) {
+	if ( addr == NULL ? zero16(ns6_fixed[n]) : knl_so_same16(addr, ns6_fixed[n]) ) {
 		return E_OK;
 	}
 	if ( addr == NULL ) {
@@ -2825,7 +2806,7 @@ LOCAL BOOL unicast6( CONST UB *a )
 {
 	static CONST UB	lo[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1 };
 
-	return !( zero16(a) || same16(a, lo) || a[0] == 0xff || ( a[0] == 0xfe && ( a[1] & 0xc0 ) == 0x80 ) );
+	return !( zero16(a) || knl_so_same16(a, lo) || a[0] == 0xff || ( a[0] == 0xfe && ( a[1] & 0xc0 ) == 0x80 ) );
 }
 
 /*
@@ -2857,7 +2838,7 @@ EXPORT ER so_setip6( UINT mode, CONST UB *addr, INT plen, CONST UB *gw )
 	}
 	mode = how | ( temp ? SO_IP6_TEMP : 0 );
 	if ( mode == ip6_mode && ( how != SO_IP6_FIXED
-	  || ( same16(addr, ip6_addr) && plen == ip6_plen && same16(g, ip6_gw) ) ) ) {
+	  || ( knl_so_same16(addr, ip6_addr) && plen == ip6_plen && knl_so_same16(g, ip6_gw) ) ) ) {
 		return E_OK;			/* as it is */
 	}
 
@@ -2867,7 +2848,7 @@ EXPORT ER so_setip6( UINT mode, CONST UB *addr, INT plen, CONST UB *gw )
 	}
 	if ( was == SO_IP6_FIXED ) {
 		if ( !zero16(ip6_gw) ) (void)rump_tsnet_defroute6(SO_IFNAME, NULL);
-		if ( how != SO_IP6_FIXED || !same16(addr, ip6_addr) || plen != ip6_plen ) {
+		if ( how != SO_IP6_FIXED || !knl_so_same16(addr, ip6_addr) || plen != ip6_plen ) {
 			(void)rump_tsnet_deladdr6(SO_IFNAME, ip6_addr);
 		}
 	}
@@ -3047,11 +3028,7 @@ EXPORT ER so_main( void )
 	so_started = TRUE;
 	(void)knl_so_etc_start();	/* /etc/resolv.conf and hosts (so_etc.c) */
 #ifdef USE_WG
-	{
-		IMPORT void knl_wg_start( void );
-
-		knl_wg_start();
-	}
+	knl_wg_start();
 #endif
 	if ( !knl_so_nb_card ) {
 		return E_NOEXS;		/* no card: only the loopback interface */
@@ -3117,10 +3094,6 @@ EXPORT ER so_finish( void )
  * holds it), and before a line that begins with "wifi:" or "net:" the
  * milliseconds since the start; knl_net_stamp_end lets the lock go.
  */
-IMPORT UINT	tm_out_lock( void );		/* lib/libtm/libtm.c */
-IMPORT void	tm_out_unlock( UINT intsts );
-IMPORT ER	ts_get_mono( UD *p_ns );
-
 LOCAL UINT	net_stamp_sts;
 
 LOCAL void net_stamp_now( void )

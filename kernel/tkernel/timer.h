@@ -115,6 +115,12 @@ IMPORT UD	knl_timer_irq_count;	/* Timer interrupts taken (diagnostics) */
 IMPORT UD	knl_get_mono_ns( void );	/* Monotonic clock (ns) */
 
 /*
+ * Told of each event as it fires, when set (the records of what wakes
+ * an idle processor); NULL: nobody
+ */
+IMPORT void	(*knl_timer_fire_hook)( CBACK cb, void *arg );
+
+/*
  * Register a timer event
  *	tmout: TMO (ms) / TMO_U (us); TMO_FEVR does not register the event
  *	but initializes it so that knl_timer_delete() can be called later.

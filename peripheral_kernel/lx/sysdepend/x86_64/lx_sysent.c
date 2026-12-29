@@ -20,12 +20,11 @@
 #include <ts/sbx.h>
 #include <ts/proc.h>
 #include "cpu_ufault.h"
+#include "sysdepend/cpu/cpu_ext.h"
 
 EXPORT CONST char knl_lx_platform[] = "x86_64";
 EXPORT CONST UINT knl_lx_o_directory = 0x10000;		/* O_DIRECTORY: 0200000 */
 EXPORT CONST UINT knl_lx_o_nofollow = 0x20000;		/* O_NOFOLLOW: 0400000 */
-
-IMPORT ER knl_set_tls( UBINT tp );			/* syscall.c: the FS base */
 
 #define ARCH_SET_GS	0x1001
 #define ARCH_SET_FS	0x1002

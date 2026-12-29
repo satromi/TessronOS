@@ -45,6 +45,7 @@
 #include <ts/btbk.h>
 #include <ts/vobjsz.h>
 #include <ts/ui.h>
+#include <ts/bytes.h>
 
 #define LINK_GROW	16
 #define OBJ_GROW	32
@@ -75,17 +76,12 @@ LOCAL void seterr( ARCJOB *j, const char *s, ER er )
 	snprintf(j->err, sizeof(j->err), "%s (%d)", s, (INT)er);
 }
 
-LOCAL BOOL same_uuid( const TS_UUID *a, const TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 LOCAL INT find_obj( ARCJOB *j, const TS_UUID *u )
 {
 	INT	i;
 
 	for ( i = 0; i < j->nobj; i++ ) {
-		if ( same_uuid(&j->obj[i].uuid, u) ) return i;
+		if ( ts_uuid_same(&j->obj[i].uuid, u) ) return i;
 	}
 	return -1;
 }
@@ -398,7 +394,7 @@ EXPORT ER arc_find( ARCJOB *j, const TS_UUID *archive, const TS_UUID *root )
 	j->archive = *archive;
 	j->root = *root;
 	j->err[0] = 0;
-	if ( same_uuid(archive, root) ) {
+	if ( ts_uuid_same(archive, root) ) {
 		seterr(j, "書庫の実身そのものは書籍にできません", E_PAR);
 		return E_PAR;
 	}
@@ -462,7 +458,7 @@ EXPORT ER arc_find( ARCJOB *j, const TS_UUID *archive, const TS_UUID *root )
 			T_OBREF	tr;
 			TS_UUID	t = o->target[l];
 
-			if ( same_uuid(&t, archive) || find_obj(j, &t) >= 0 ) continue;
+			if ( ts_uuid_same(&t, archive) || find_obj(j, &t) >= 0 ) continue;
 			if ( ob_ref_obj(&t, &tr) < E_OK || tr.type != OB_T_STORAGE ) continue;
 			if ( j->nobj >= BPK_FILES_MAX ) {
 				er = E_LIMIT;

@@ -36,6 +36,7 @@
 #include <ts/json.h>
 #include <ts/dt.h>
 #include <ts/proc.h>
+#include "sysman/sysman.h"
 #include <tk/smem.h>
 #include <ts/dlog.h>
 
@@ -138,8 +139,6 @@ LOCAL INT	tsfs_nvol = 0;
 LOCAL TSFSOBJ	tsfs_od[TSFS_MAX_OD];
 LOCAL ID	tsfs_mtxid = 0;		/* the two tables */
 
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
-
 /* The readers already in gone, wmtx held */
 LOCAL void readers_out( TSFSVOL *v )
 {
@@ -161,7 +160,6 @@ LOCAL void readers_out( TSFSVOL *v )
  */
 LOCAL ID	tsfs_test_pid = 0;
 LOCAL ID	tsfs_test_mtx = 0;
-IMPORT ID	ts_get_pid( void );
 
 EXPORT void knl_tsfs_test_take( ID pid, ID mtx )
 {

@@ -45,6 +45,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/crc32c.h>
+#include <ts/bytes.h>
 #include <ts/tsfsblk.h>
 #include <ts/tsfsbtree.h>
 #include <ts/tsfsjrnl.h>
@@ -52,40 +53,6 @@
 #include "tsfsfmt.h"
 
 /* The layout of a node is in tsfsfmt.h. */
-
-/* ---------------------------------------------------------------- bytes */
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UH rd16( CONST UB *p )
-{
-	return (UH)((UH)p[0] | ((UH)p[1] << 8));
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ((UD)rd32(p + 4) << 32);
-}
-
-LOCAL void wr32( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)(v >> 8);
-	p[2] = (UB)(v >> 16); p[3] = (UB)(v >> 24);
-}
-
-LOCAL void wr16( UB *p, UH v )
-{
-	p[0] = (UB)v; p[1] = (UB)(v >> 8);
-}
-
-LOCAL void wr64( UB *p, UD v )
-{
-	wr32(p, (UW)v);
-	wr32(p + 4, (UW)(v >> 32));
-}
 
 /* ---------------------------------------------------------------- roots */
 
@@ -152,7 +119,7 @@ LOCAL ER node_read( ID vol, UD blk, UB *buf )
 	if ( ts_blk_check(vol, buf, TSFSBLK_MAGIC_NODE, blk) < E_OK ) {
 		return E_IO;			/* damaged, or not a node of this volume */
 	}
-	if ( rd16(buf + OFF_NKEYS) > TSFSBT_MAX_KEYS ) {
+	if ( ts_get_le16(buf + OFF_NKEYS) > TSFSBT_MAX_KEYS ) {
 		ts_blk_error(vol, blk, TSFSBLK_ERR_TREE);
 		return E_OBJ;
 	}
@@ -162,7 +129,7 @@ LOCAL ER node_read( ID vol, UD blk, UB *buf )
 
 LOCAL ER node_write( ID vol, UD blk, UB *buf )
 {
-	ts_blk_seal(vol, buf, TSFSBLK_MAGIC_NODE, blk, rd32(buf + OFF_TREE));
+	ts_blk_seal(vol, buf, TSFSBLK_MAGIC_NODE, blk, ts_get_le32(buf + OFF_TREE));
 
 	if ( jrnl_is_on(vol) ) {
 		return ts_jrnl_write(vol, blk, buf);
@@ -174,15 +141,15 @@ LOCAL ER node_write( ID vol, UD blk, UB *buf )
 LOCAL void node_init( UB *buf, UINT type, UINT level, UINT tree )
 {
 	knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
-	wr32(buf + OFF_TREE, tree);
+	ts_put_le32(buf + OFF_TREE, tree);
 	buf[OFF_TYPE]  = (UB)type;
 	buf[OFF_LEVEL] = (UB)level;
-	wr16(buf + OFF_NKEYS, 0);
+	ts_put_le16(buf + OFF_NKEYS, 0);
 }
 
 LOCAL INT node_nkeys( CONST UB *buf )
 {
-	return (INT)rd16(buf + OFF_NKEYS);
+	return (INT)ts_get_le16(buf + OFF_NKEYS);
 }
 
 LOCAL BOOL node_is_leaf( CONST UB *buf )
@@ -246,10 +213,10 @@ LOCAL UD node_child( CONST UB *buf, CONST TS_UUID *key )
 		i++;			/* the separator itself belongs right */
 	}
 	if ( i == 0 ) {
-		return rd64(buf + OFF_CHILD0);
+		return ts_get_le64(buf + OFF_CHILD0);
 	}
 
-	return rd64(ENT_VAL(buf, i - 1));
+	return ts_get_le64(ENT_VAL(buf, i - 1));
 }
 
 /*
@@ -266,8 +233,8 @@ LOCAL void ent_insert( UB *buf, INT at, CONST TS_UUID *key, UD value )
 		knl_memcpy(ENT(buf, i), ENT(buf, i - 1), TSFSBT_ENT_SIZE);
 	}
 	key_put(buf, at, key);
-	wr64(ENT_VAL(buf, at), value);
-	wr16(buf + OFF_NKEYS, (UH)(n + 1));
+	ts_put_le64(ENT_VAL(buf, at), value);
+	ts_put_le16(buf + OFF_NKEYS, (UH)(n + 1));
 }
 
 LOCAL void ent_remove( UB *buf, INT at )
@@ -278,7 +245,7 @@ LOCAL void ent_remove( UB *buf, INT at )
 	for ( i = at; i < n - 1; i++ ) {
 		knl_memcpy(ENT(buf, i), ENT(buf, i + 1), TSFSBT_ENT_SIZE);
 	}
-	wr16(buf + OFF_NKEYS, (UH)(n - 1));
+	ts_put_le16(buf + OFF_NKEYS, (UH)(n - 1));
 }
 
 /* ---------------------------------------------------------------- the tree */
@@ -318,15 +285,15 @@ LOCAL ER leaf_split( ID vol, UD blk, UB *buf, INT at,
 		ts_free_ext(vol, rblk, 1);
 		return E_NOMEM;
 	}
-	node_init(rbuf, TSFSBT_LEAF, 0, rd32(buf + OFF_TREE));
+	node_init(rbuf, TSFSBT_LEAF, 0, ts_get_le32(buf + OFF_TREE));
 
 	knl_memcpy(ENT(rbuf, 0), ENT(buf, half), (SZ)(n - half) * TSFSBT_ENT_SIZE);
-	wr16(rbuf + OFF_NKEYS, (UH)(n - half));
-	wr16(buf  + OFF_NKEYS, (UH)half);
+	ts_put_le16(rbuf + OFF_NKEYS, (UH)(n - half));
+	ts_put_le16(buf  + OFF_NKEYS, (UH)half);
 
 	/* the new leaf takes the old one's place in the chain */
-	wr64(rbuf + OFF_NEXT, rd64(buf + OFF_NEXT));
-	wr64(buf  + OFF_NEXT, rblk);
+	ts_put_le64(rbuf + OFF_NEXT, ts_get_le64(buf + OFF_NEXT));
+	ts_put_le64(buf  + OFF_NEXT, rblk);
 
 	if ( at <= half ) {
 		ent_insert(buf, at, key, value);
@@ -372,15 +339,15 @@ LOCAL ER node_split( ID vol, UD blk, UB *buf, SPLIT *sp )
 		ts_free_ext(vol, rblk, 1);
 		return E_NOMEM;
 	}
-	node_init(rbuf, TSFSBT_NODE, buf[OFF_LEVEL], rd32(buf + OFF_TREE));
+	node_init(rbuf, TSFSBT_NODE, buf[OFF_LEVEL], ts_get_le32(buf + OFF_TREE));
 
 	key_get(buf, half, &sp->key);
-	wr64(rbuf + OFF_CHILD0, rd64(ENT_VAL(buf, half)));
+	ts_put_le64(rbuf + OFF_CHILD0, ts_get_le64(ENT_VAL(buf, half)));
 
 	knl_memcpy(ENT(rbuf, 0), ENT(buf, half + 1),
 		   (SZ)(n - half - 1) * TSFSBT_ENT_SIZE);
-	wr16(rbuf + OFF_NKEYS, (UH)(n - half - 1));
-	wr16(buf  + OFF_NKEYS, (UH)half);
+	ts_put_le16(rbuf + OFF_NKEYS, (UH)(n - half - 1));
+	ts_put_le16(buf  + OFF_NKEYS, (UH)half);
 
 	er = node_write(vol, rblk, rbuf);
 	if ( er >= E_OK ) {
@@ -528,7 +495,7 @@ EXPORT ER ts_btree_insert_t( ID vol, UINT tree, CONST TS_UUID *key, UD value )
 			return er;
 		}
 		node_init(buf, TSFSBT_NODE, (UINT)buf[OFF_LEVEL] + 1, tree);
-		wr64(buf + OFF_CHILD0, root);
+		ts_put_le64(buf + OFF_CHILD0, root);
 		ent_insert(buf, 0, &sp.key, sp.right);
 		er = node_write(vol, blk, buf);
 		Kfree(buf);
@@ -597,7 +564,7 @@ EXPORT ER ts_btree_lookup_t( ID vol, UINT tree, CONST TS_UUID *key, UD *p_value 
 	if ( er >= E_OK ) {
 		at = node_search(buf, key, &exact);
 		if ( exact ) {
-			*p_value = rd64(ENT_VAL(buf, at));
+			*p_value = ts_get_le64(ENT_VAL(buf, at));
 		} else {
 			er = E_NOEXS;
 		}
@@ -626,7 +593,7 @@ EXPORT ER ts_btree_update_t( ID vol, UINT tree, CONST TS_UUID *key, UD value )
 	if ( er >= E_OK ) {
 		at = node_search(buf, key, &exact);
 		if ( exact ) {
-			wr64(ENT_VAL(buf, at), value);
+			ts_put_le64(ENT_VAL(buf, at), value);
 			er = node_write(vol, blk, buf);
 		} else {
 			er = E_NOEXS;
@@ -659,16 +626,16 @@ LOCAL ER parent_drop( ID vol, UD parent, UD child )
 	}
 	n = node_nkeys(buf);
 
-	if ( rd64(buf + OFF_CHILD0) == child ) {
+	if ( ts_get_le64(buf + OFF_CHILD0) == child ) {
 		if ( n == 0 ) {
 			Kfree(buf);
 			return E_OBJ;		/* nothing would be left */
 		}
-		wr64(buf + OFF_CHILD0, rd64(ENT_VAL(buf, 0)));
+		ts_put_le64(buf + OFF_CHILD0, ts_get_le64(ENT_VAL(buf, 0)));
 		ent_remove(buf, 0);
 	} else {
 		for ( i = 0; i < n; i++ ) {
-			if ( rd64(ENT_VAL(buf, i)) == child ) {
+			if ( ts_get_le64(ENT_VAL(buf, i)) == child ) {
 				break;
 			}
 		}
@@ -706,12 +673,12 @@ LOCAL ER leaf_unchain( ID vol, UD first_leaf, UD blk, UD next )
 		if ( er < E_OK ) {
 			break;
 		}
-		if ( rd64(buf + OFF_NEXT) == blk ) {
-			wr64(buf + OFF_NEXT, next);
+		if ( ts_get_le64(buf + OFF_NEXT) == blk ) {
+			ts_put_le64(buf + OFF_NEXT, next);
 			er = node_write(vol, cur, buf);
 			break;
 		}
-		cur = rd64(buf + OFF_NEXT);
+		cur = ts_get_le64(buf + OFF_NEXT);
 		er = E_NOEXS;
 	}
 	Kfree(buf);
@@ -743,7 +710,7 @@ LOCAL ER leaf_leftmost( ID vol, UINT tree, UB *buf, UD *p_blk )
 			*p_blk = blk;
 			return E_OK;
 		}
-		blk = rd64(buf + OFF_CHILD0);
+		blk = ts_get_le64(buf + OFF_CHILD0);
 		if ( blk == 0 ) {
 			return E_OBJ;
 		}
@@ -824,7 +791,7 @@ EXPORT ER ts_btree_delete_t( ID vol, UINT tree, CONST TS_UUID *key )
 		return E_NOEXS;
 	}
 	ent_remove(buf, at);
-	next = rd64(buf + OFF_NEXT);
+	next = ts_get_le64(buf + OFF_NEXT);
 	left = node_nkeys(buf);
 	er = node_write(vol, blk, buf);
 	Kfree(buf);
@@ -877,7 +844,7 @@ EXPORT ER ts_btree_first_t( ID vol, UINT tree, TS_UUID *p_key, UD *p_value )
 	}
 	er = leaf_leftmost(vol, tree, buf, &blk);
 	while ( er >= E_OK && node_nkeys(buf) == 0 ) {
-		blk = rd64(buf + OFF_NEXT);	/* an emptied leaf on the way */
+		blk = ts_get_le64(buf + OFF_NEXT);	/* an emptied leaf on the way */
 		if ( blk == 0 ) {
 			er = E_NOEXS;
 			break;
@@ -886,7 +853,7 @@ EXPORT ER ts_btree_first_t( ID vol, UINT tree, TS_UUID *p_key, UD *p_value )
 	}
 	if ( er >= E_OK ) {
 		key_get(buf, 0, p_key);
-		*p_value = rd64(ENT_VAL(buf, 0));
+		*p_value = ts_get_le64(ENT_VAL(buf, 0));
 	}
 	Kfree(buf);
 
@@ -919,7 +886,7 @@ EXPORT ER ts_btree_next_t( ID vol, UINT tree, CONST TS_UUID *after,
 		at++;				/* the one after it */
 	}
 	while ( at >= node_nkeys(buf) ) {
-		blk = rd64(buf + OFF_NEXT);
+		blk = ts_get_le64(buf + OFF_NEXT);
 		if ( blk == 0 ) {
 			Kfree(buf);
 			return E_NOEXS;		/* that was the last key */
@@ -932,7 +899,7 @@ EXPORT ER ts_btree_next_t( ID vol, UINT tree, CONST TS_UUID *after,
 		at = 0;
 	}
 	key_get(buf, at, p_key);
-	*p_value = rd64(ENT_VAL(buf, at));
+	*p_value = ts_get_le64(ENT_VAL(buf, at));
 	Kfree(buf);
 
 	return E_OK;
@@ -960,7 +927,7 @@ EXPORT ER ts_btree_count_t( ID vol, UINT tree, UD *p_count )
 	}
 	for ( guard = 0; er >= E_OK && guard < 1000000; guard++ ) {
 		n += (UD)node_nkeys(buf);
-		blk = rd64(buf + OFF_NEXT);
+		blk = ts_get_le64(buf + OFF_NEXT);
 		if ( blk == 0 ) {
 			break;
 		}
@@ -992,9 +959,9 @@ LOCAL ER nodes_rec( ID vol, UD blk, void (*fn)( void *ctx, UD blk ), void *ctx, 
 	er = node_read(vol, blk, buf);
 	if ( er >= E_OK && !node_is_leaf(buf) ) {
 		n = node_nkeys(buf);
-		er = nodes_rec(vol, rd64(buf + OFF_CHILD0), fn, ctx, depth + 1);
+		er = nodes_rec(vol, ts_get_le64(buf + OFF_CHILD0), fn, ctx, depth + 1);
 		for ( i = 0; i < n && er >= E_OK; i++ ) {
-			er = nodes_rec(vol, rd64(ENT_VAL(buf, i)), fn, ctx, depth + 1);
+			er = nodes_rec(vol, ts_get_le64(ENT_VAL(buf, i)), fn, ctx, depth + 1);
 		}
 	}
 	Kfree(buf);
@@ -1035,9 +1002,9 @@ LOCAL ER drop_rec( ID vol, UD blk, UD *p_freed )
 	}
 	if ( !node_is_leaf(buf) ) {
 		n = node_nkeys(buf);
-		drop_rec(vol, rd64(buf + OFF_CHILD0), p_freed);
+		drop_rec(vol, ts_get_le64(buf + OFF_CHILD0), p_freed);
 		for ( i = 0; i < n; i++ ) {
-			drop_rec(vol, rd64(ENT_VAL(buf, i)), p_freed);
+			drop_rec(vol, ts_get_le64(ENT_VAL(buf, i)), p_freed);
 		}
 	}
 	Kfree(buf);

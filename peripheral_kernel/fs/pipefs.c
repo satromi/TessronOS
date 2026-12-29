@@ -50,6 +50,7 @@
 #include <ts/time.h>
 #include <ts/dt.h>
 #include <ts/uuid.h>
+#include "fs_int.h"
 
 #define PIPE_SIZE	( 64 * 1024 )
 #define PIPE_BUF	512
@@ -373,8 +374,6 @@ LOCAL ER pipe_ioctl( T_FILE *f, UINT cmd, void *arg )
 }
 
 /* ---------------------------------------------------------------- FIFOs */
-
-IMPORT T_MOUNT *knl_fs_pipe_mount( void );	/* fs.c */
 
 /* The FIFO of object u, made when there is none; NULL without memory. Under the lock */
 LOCAL PIPE *fifo_get( CONST TS_UUID *u )

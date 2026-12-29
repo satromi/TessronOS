@@ -19,6 +19,7 @@
 
 #include <ts/kbmap.h>
 #include <ts/json.h>
+#include <ts/bytes.h>
 
 #define Q30		( 1 << 30 )
 
@@ -664,14 +665,6 @@ LOCAL void puts_( OUT *o, CONST char *s )
 	while ( *s != 0 ) put(o, (UB)*s++);
 }
 
-LOCAL INT hexval( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 LOCAL void put_utf8( OUT *o, UINT c )
 {
 	if ( c < 0x80 ) {
@@ -739,14 +732,14 @@ LOCAL void put_string( OUT *o, CONST UB *s, INT n )
 			case 'u': {
 				INT	k, v = 0;
 
-				for ( k = 0; k < 4 && i + k < n - 1; k++ ) v = v * 16 + hexval(s[i + k]);
+				for ( k = 0; k < 4 && i + k < n - 1; k++ ) v = v * 16 + ts_hexval(s[i + k]);
 				i += 4;
 				c = (UINT)v;
 				/* a pair of surrogates is one character */
 				if ( c >= 0xD800 && c <= 0xDBFF && i + 5 < n - 1 && s[i] == '\\' && s[i + 1] == 'u' ) {
 					INT	lo = 0;
 
-					for ( k = 0; k < 4; k++ ) lo = lo * 16 + hexval(s[i + 2 + k]);
+					for ( k = 0; k < 4; k++ ) lo = lo * 16 + ts_hexval(s[i + 2 + k]);
 					if ( lo >= 0xDC00 && lo <= 0xDFFF ) {
 						c = 0x10000 + ( ( c - 0xD800 ) << 10 ) + ( (UINT)lo - 0xDC00 );
 						i += 6;

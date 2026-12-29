@@ -36,6 +36,8 @@
 #include <tm/tmonitor.h>
 #include <ts/hevc.h>
 #include "sysdepend.h"
+#include "sysdepend/rpi/rpi_dev.h"
+#include <ts/bytes.h>
 
 #ifndef CNF_HEVCTEST
 #define CNF_HEVCTEST	0
@@ -48,11 +50,6 @@
 #define TEST_DELAY_MS	20000
 
 IMPORT CONST UB	kt_hevc_jobs[], kt_hevc_jobs_end[];
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
 
 LOCAL UW fnv1a( CONST UB *p, UW n, UW h )
 {
@@ -78,13 +75,13 @@ LOCAL void test_task( INT stacd, void *exinf )
 	tm_printf((UB *)"hevctest: decoder %s, version %08x, clock %u Hz\n",
 		  info.present ? "present" : "absent", info.version, info.clock_hz);
 	if ( !info.present ) goto done;
-	if ( end - p < 24 || rd32(p) != 0x45545648U || rd32(p + 4) != 0x32305453U	/* "HVTEST02" */
-	     || rd32(p + 12) != sizeof(T_HEVCJOB) || rd32(p + 16) != sizeof(T_HEVCSLICE) ) {
+	if ( end - p < 24 || ts_get_le32(p) != 0x45545648U || ts_get_le32(p + 4) != 0x32305453U	/* "HVTEST02" */
+	     || ts_get_le32(p + 12) != sizeof(T_HEVCJOB) || ts_get_le32(p + 16) != sizeof(T_HEVCSLICE) ) {
 		tm_printf((UB *)"hevctest: the data does not fit (T_HEVCJOB %d/%d, T_HEVCSLICE %d/%d)\n",
-			  (INT)rd32(p + 12), (INT)sizeof(T_HEVCJOB), (INT)rd32(p + 16), (INT)sizeof(T_HEVCSLICE));
+			  (INT)ts_get_le32(p + 12), (INT)sizeof(T_HEVCJOB), (INT)ts_get_le32(p + 16), (INT)sizeof(T_HEVCSLICE));
 		goto done;
 	}
-	ns = rd32(p + 8);
+	ns = ts_get_le32(p + 8);
 	p += 24;
 	job = (UD *)Kmalloc(64 * 1024);
 	if ( job == NULL ) {
@@ -98,11 +95,11 @@ LOCAL void test_task( INT stacd, void *exinf )
 
 		knl_memcpy(name, p, 16);
 		name[16] = '\0';
-		c.width = rd32(p + 16);
-		c.height = rd32(p + 20);
-		c.nslots = rd32(p + 24);
-		n = rd32(p + 28);
-		c.bitdepth = rd32(p + 32);
+		c.width = ts_get_le32(p + 16);
+		c.height = ts_get_le32(p + 20);
+		c.nslots = ts_get_le32(p + 24);
+		n = ts_get_le32(p + 28);
+		c.bitdepth = ts_get_le32(p + 32);
 		p += 40;
 		all = c.width * c.height * 3 / 2 * ( c.bitdepth == 10 ? 2 : 1 );
 		er = knl_hevc_conf(&c);
@@ -112,7 +109,7 @@ LOCAL void test_task( INT stacd, void *exinf )
 		tm_printf((UB *)"hevctest: %s %ux%u, %u bits, %u slots, %u pictures: conf %d\n",
 			  name, c.width, c.height, c.bitdepth, c.nslots, n, er);
 		for ( i = 0; i < n && p < end; i++ ) {
-			UW	size = rd32(p), want = rd32(p + 4), slot = rd32(p + 8), got = 0;
+			UW	size = ts_get_le32(p), want = ts_get_le32(p + 4), slot = ts_get_le32(p + 8), got = 0;
 			SZ	asz = 0;
 
 			p += 16;

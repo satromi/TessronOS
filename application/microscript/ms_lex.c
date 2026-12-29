@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ts/bytes.h>
 
 static BOOL is_digit( UW c ) { return (BOOL)( c >= '0' && c <= '9' ); }
 static BOOL is_hex( UW c )
@@ -69,7 +70,7 @@ static MSSTR *name_of( const UW *s, INT n )
 	INT	k = 0, i;
 
 	if ( n > 12 ) n = 12;
-	for ( i = 0; i < n; i++ ) k += ms_utf8_enc(s[i], buf + k);
+	for ( i = 0; i < n; i++ ) k += ts_utf8_put(buf + k, s[i]);
 	return ms_intern((const char *)buf, k);
 }
 
@@ -324,7 +325,7 @@ ER ms_lex( const char *src, INT len, MSTOKS *out, char *err, INT errmax )
 
 		{
 			UB	u[5];
-			INT	m = ms_utf8_enc(c, u);
+			INT	m = ts_utf8_put(u, c);
 
 			u[m] = 0;
 			snprintf(err, (size_t)errmax, "字句エラー(%d行): 予期しない文字: \"%s\"", x.line, (char *)u);

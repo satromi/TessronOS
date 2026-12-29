@@ -27,7 +27,8 @@
 #include <ts/tvport.h>
 #include <ts/tad.h>
 #include <ts/tadview.h>
-#include "tad_local.h"
+#include <ts/bytes.h>
+#include "../../lib/libtad/tad_local.h"
 
 #define DOC_FIG_FIRST	16		/* figures room is made for first; doubled when full */
 #define DOC_MAX_PARA	512
@@ -93,15 +94,6 @@ LOCAL INT to_int( CONST UB *s, INT dflt )
 	return v * sign;
 }
 
-LOCAL INT hex_digit( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-
-	return -1;
-}
-
 EXPORT UW tv_colour( CONST UB *s, UW dflt )
 {
 	UW	v = 0;
@@ -111,7 +103,7 @@ EXPORT UW tv_colour( CONST UB *s, UW dflt )
 		return dflt;
 	}
 	for ( i = 1; i <= 6; i++ ) {
-		d = hex_digit(s[i]);
+		d = ts_hexval(s[i]);
 		if ( d < 0 ) {
 			return dflt;
 		}
@@ -1024,7 +1016,7 @@ LOCAL void doc_walk( DOCBUILD *b, CONST T_TADNODE *nd )
 		T_TVPARA	*p = para_now(b);
 
 		for ( i = ( k != NULL && k[0] == '0' && ( k[1] == 'x' || k[1] == 'X' ) ) ? 2 : 0;
-		      k != NULL && ( d = hex_digit(k[i]) ) >= 0; i++ ) {
+		      k != NULL && ( d = ts_hexval(k[i]) ) >= 0; i++ ) {
 			kind = kind * 16 + d;
 		}
 		if ( k == NULL ) {
@@ -2011,7 +2003,7 @@ LOCAL void lkind_read( FIGBUILD *b, CONST T_TADNODE *nd )
 		return;
 	}
 	for ( i = 0; m[i] != 0 && m[i + 1] != 0; i += 2 ) {
-		INT	hi = hex_digit(m[i]), lo = hex_digit(m[i + 1]);
+		INT	hi = ts_hexval(m[i]), lo = ts_hexval(m[i + 1]);
 
 		if ( hi < 0 || lo < 0 ) {
 			Kfree(bits);
@@ -2077,7 +2069,8 @@ EXPORT CONST UB *tv_fig_dash( CONST T_TVFIG *f, UINT type )
 LOCAL BOOL pool_room( FIGBUILD *b, INT n )
 {
 	T_TVFIG		*f = b->f;
-	T_DPPOINT	*np, *op = f->pool;
+	T_DPPOINT	*np;
+	UBINT		was = (UBINT)f->pool;	/* as a number: the block may be gone when it is used */
 	INT		m, i;
 
 	if ( f->npool + n <= b->poolmax ) {
@@ -2087,14 +2080,14 @@ LOCAL BOOL pool_room( FIGBUILD *b, INT n )
 	while ( m < f->npool + n ) {
 		m *= 2;
 	}
-	np = (T_DPPOINT *)Krealloc(op, sizeof(T_DPPOINT) * (size_t)m);
+	np = (T_DPPOINT *)Krealloc(f->pool, sizeof(T_DPPOINT) * (size_t)m);
 	if ( np == NULL ) {
 		b->er = E_NOMEM;
 		return FALSE;
 	}
 	for ( i = 0; i < f->nsh; i++ ) {
-		if ( f->sh[i].pt != NULL && op != NULL ) {
-			f->sh[i].pt = np + ( f->sh[i].pt - op );
+		if ( f->sh[i].pt != NULL && was != 0 ) {
+			f->sh[i].pt = np + ( (UBINT)f->sh[i].pt - was ) / sizeof(T_DPPOINT);
 		}
 	}
 	f->pool = np;

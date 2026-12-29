@@ -33,6 +33,7 @@
 #include <tm/tmonitor.h>
 #include <ts/dp.h>
 #include <ts/disp.h>
+#include "dp_int.h"
 #include <ts/dlog.h>
 
 #define DP_ENV_FIRST	64		/* environments the table starts with; it doubles as more open */

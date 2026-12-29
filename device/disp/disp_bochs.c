@@ -27,7 +27,7 @@
 #include <tm/tmonitor.h>
 #include <ts/disp.h>
 #include <ts/pcie.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "disp_hw.h"
 #include <ts/dlog.h>
 

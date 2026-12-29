@@ -27,6 +27,7 @@
  */
 
 #include "cs_dic.h"
+#include <ts/bytes.h>
 
 #define HEAD_SIZE	64
 #define ENT_SIZE	20
@@ -36,16 +37,6 @@
 #define MAX_ALT		12
 #define MAX_READ	48		/* bytes of a reading */
 #define MAX_TOKEN	64		/* characters of a condition */
-
-LOCAL UINT rd32( CONST UB *p )
-{
-	return (UINT)p[0] | ( (UINT)p[1] << 8 ) | ( (UINT)p[2] << 16 ) | ( (UINT)p[3] << 24 );
-}
-
-LOCAL UH rd16( CONST UB *p )
-{
-	return (UH)( p[0] | ( p[1] << 8 ) );
-}
 
 /* ---------------------------------------------------------------- the dictionary */
 
@@ -60,13 +51,13 @@ EXPORT ER cd_open( CDIC *d, CONST void *rec, SZ size )
 	for ( i = 0; i < 8; i++ ) {
 		if ( b[i] != (UB)magic[i] ) return E_OBJ;
 	}
-	n = rd32(b + 8);
-	eo = rd32(b + 12);
-	bo = rd32(b + 16);
-	bs = rd32(b + 20);
-	lo = rd32(b + 24);
-	ln = rd32(b + 28);
-	jo = rd32(b + 32);
+	n = ts_get_le32(b + 8);
+	eo = ts_get_le32(b + 12);
+	bo = ts_get_le32(b + 16);
+	bs = ts_get_le32(b + 20);
+	lo = ts_get_le32(b + 24);
+	ln = ts_get_le32(b + 28);
+	jo = ts_get_le32(b + 32);
 	if ( ( eo & 3 ) != 0 || (SZ)eo + (SZ)n * ENT_SIZE > size || (SZ)bo + (SZ)bs > size
 	  || (SZ)lo + (SZ)ln * ELEM_SIZE > size || (SZ)jo + ( 94 * 94 + 7 ) / 8 > size || n >= 65536 ) {
 		return E_OBJ;
@@ -80,7 +71,7 @@ EXPORT ER cd_open( CDIC *d, CONST void *rec, SZ size )
 	d->elem = b + lo;
 	d->nelem = (INT)ln;
 	d->jis208 = b + jo;
-	d->src = rd32(b + 36);
+	d->src = ts_get_le32(b + 36);
 	return E_OK;
 }
 
@@ -106,7 +97,7 @@ EXPORT INT cd_field( CONST CDIC *d, CONST CDENT *e, INT tag, CONST UB **p_at )
 	if ( e == NULL ) return -1;
 	at = e->data;
 	while ( at + 3 <= d->dsize && d->data[at] != 0 ) {
-		INT	len = rd16(d->data + at + 1);
+		INT	len = ts_get_le16(d->data + at + 1);
 
 		if ( at + 3 + (UINT)len > d->dsize ) break;
 		if ( d->data[at] == tag ) {
@@ -124,9 +115,9 @@ EXPORT UINT cd_elem( CONST CDIC *d, INT i, UINT *p_shown, INT *p_strokes )
 
 	if ( i < 0 || i >= d->nelem ) return 0;
 	p = d->elem + i * ELEM_SIZE;
-	if ( p_shown != NULL ) *p_shown = rd16(p + 4);
+	if ( p_shown != NULL ) *p_shown = ts_get_le16(p + 4);
 	if ( p_strokes != NULL ) *p_strokes = p[6];
-	return rd32(p);
+	return ts_get_le32(p);
 }
 
 EXPORT INT cd_strokes( CONST CDIC *d, UINT cp )
@@ -185,30 +176,6 @@ EXPORT INT cs_utf8_next( CONST UB *s, UINT *p_cp )
 		*p_cp = ( *p_cp << 6 ) | ( s[i] & 0x3F );
 	}
 	return n;
-}
-
-EXPORT INT cs_utf8_put( UINT cp, char *o )
-{
-	if ( cp < 0x80 ) {
-		o[0] = (char)cp;
-		return 1;
-	}
-	if ( cp < 0x800 ) {
-		o[0] = (char)( 0xC0 | ( cp >> 6 ) );
-		o[1] = (char)( 0x80 | ( cp & 0x3F ) );
-		return 2;
-	}
-	if ( cp < 0x10000 ) {
-		o[0] = (char)( 0xE0 | ( cp >> 12 ) );
-		o[1] = (char)( 0x80 | ( ( cp >> 6 ) & 0x3F ) );
-		o[2] = (char)( 0x80 | ( cp & 0x3F ) );
-		return 3;
-	}
-	o[0] = (char)( 0xF0 | ( cp >> 18 ) );
-	o[1] = (char)( 0x80 | ( ( cp >> 12 ) & 0x3F ) );
-	o[2] = (char)( 0x80 | ( ( cp >> 6 ) & 0x3F ) );
-	o[3] = (char)( 0x80 | ( cp & 0x3F ) );
-	return 4;
 }
 
 /*
@@ -333,7 +300,7 @@ LOCAL INT alts( CONST CDIC *d, UINT x, UINT *a )
 	a[n++] = x;
 	len = cd_field(d, cd_find(d, x), CD_T_VARS, &p);
 	for ( i = 0; i + 4 <= len && n < MAX_ALT; i += 4 ) {
-		UINT	v = rd32(p + i);
+		UINT	v = ts_get_le32(p + i);
 		INT	kind = (INT)( v >> 24 );
 
 		if ( kind >= CD_V_ITAI && kind <= CD_V_NEW ) a[n++] = v & 0xFFFFFF;
@@ -347,7 +314,7 @@ LOCAL INT count_in( CONST UB *el, INT len, UINT x )
 	INT	i;
 
 	for ( i = 0; i + 4 <= len; i += 4 ) {
-		UINT	v = rd32(el + i);
+		UINT	v = ts_get_le32(el + i);
 
 		if ( ( v >> 8 ) == x ) return (INT)( v & 0xFF );
 	}
@@ -361,7 +328,7 @@ LOCAL BOOL all_in( CONST UB *a, INT na, CONST UB *t, INT nt )
 
 	if ( na <= 0 ) return FALSE;
 	for ( i = 0; i + 4 <= na; i += 4 ) {
-		if ( count_in(t, nt, rd32(a + i) >> 8) == 0 ) return FALSE;
+		if ( count_in(t, nt, ts_get_le32(a + i) >> 8) == 0 ) return FALSE;
 	}
 	return TRUE;
 }
@@ -548,7 +515,7 @@ LOCAL INT term_of( CONST UINT *s, INT n, TERM *tm, INT room )
 		for ( i = 0; i < n && o + 4 < MAX_READ; i++ ) {
 			UINT	c = ( is_kata(s[i]) && s[i] <= 0x30F6 ) ? s[i] - 0x60 : s[i];
 
-			o += cs_utf8_put(c, (char *)tm->read + o);
+			o += ts_utf8_put(tm->read + o, c);
 		}
 		tm->nread = o;
 		return 1;
@@ -613,7 +580,7 @@ LOCAL INT less( CONST CDIC *d, UINT x, UINT y, UINT *out, INT max )
 		top = FALSE;
 	}
 	for ( i = 0; i + step <= len && n < max; i += step ) {
-		UINT	c = top ? rd32(p + i) : ( rd32(p + i) >> 8 );
+		UINT	c = top ? ts_get_le32(p + i) : ( ts_get_le32(p + i) >> 8 );
 
 		for ( k = 0; k < na && a[k] != c; k++ ) ;
 		if ( k == na ) out[n++] = c;
@@ -640,7 +607,7 @@ LOCAL BOOL meets( CONST CDIC *d, CONST CDENT *t, CONST TERM *tm, INT nt )
 			break;
 		case TM_NSTROKE:
 			for ( k = 0; k + 4 <= nel; k += 4 ) {
-				if ( cd_strokes(d, rd32(el + k) >> 8) == m->n ) break;
+				if ( cd_strokes(d, ts_get_le32(el + k) >> 8) == m->n ) break;
 			}
 			if ( k + 4 > nel ) return FALSE;
 			break;
@@ -674,11 +641,11 @@ LOCAL BOOL meets( CONST CDIC *d, CONST CDENT *t, CONST TERM *tm, INT nt )
 		if ( ntp > 0 ) {
 			/* its first level: every element one of those given */
 			for ( k = 0; k + 4 <= ntp; k += 4 ) {
-				if ( !given(d, tm, nt, rd32(tp + k), FALSE) ) return FALSE;
+				if ( !given(d, tm, nt, ts_get_le32(tp + k), FALSE) ) return FALSE;
 			}
 		} else {
 			for ( k = 0; k + 4 <= nel; k += 4 ) {
-				if ( !given(d, tm, nt, rd32(el + k) >> 8, TRUE) ) return FALSE;
+				if ( !given(d, tm, nt, ts_get_le32(el + k) >> 8, TRUE) ) return FALSE;
 			}
 		}
 	}
@@ -781,7 +748,7 @@ LOCAL INT words( CONST char *s, UB *buf, INT max, INT *p_len )
 		}
 		if ( !in ) nw++;
 		in = TRUE;
-		o += cs_utf8_put(c[i], (char *)buf + o);
+		o += ts_utf8_put(buf + o, c[i]);
 	}
 	if ( in ) buf[o++] = 0;
 	*p_len = o;

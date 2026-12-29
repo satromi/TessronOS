@@ -26,9 +26,7 @@
 #include <sys/sysdef.h>
 #include <tm/tmonitor.h>
 #include "sysdepend.h"
-
-IMPORT BOOL	knl_acpi_os_alone;	/* acpi_os.c */
-IMPORT INT	knl_stop_others( void );	/* smp.c */
+#include "sysdepend/acpi/acpi.h"
 
 EXPORT void knl_startup_hw( void )
 {

@@ -35,8 +35,8 @@
 #include <ts/tsfs.h>
 #include <ts/proc.h>
 #include <ts/time.h>
-#include "pfalloc.h"
-#include "space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include <ts/umem.h>
 #include "lx/lx.h"
 #include <ts/dlog.h>

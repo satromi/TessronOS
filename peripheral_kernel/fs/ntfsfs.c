@@ -45,6 +45,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/fs.h>
+#include <ts/bytes.h>
 #include <ts/proc.h>
 #include "fsname.h"
 #include <ts/dlog.h>
@@ -139,17 +140,6 @@ typedef struct {
 	D	cu_at;
 	char	*name;		/* the path it was opened by, "." and empty names left out (nt_name_of) */
 } NFILE;
-
-LOCAL UH rd16( CONST UB *p ) { return (UH)( p[0] | ( p[1] << 8 ) ); }
-LOCAL UW rd32( CONST UB *p ) { return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 ); }
-LOCAL UD rd64( CONST UB *p ) { return (UD)rd32(p) | ( (UD)rd32(p + 4) << 32 ); }
-LOCAL void wr16( UB *p, UH v ) { p[0] = (UB)v; p[1] = (UB)( v >> 8 ); }
-LOCAL void wr64( UB *p, UD v )
-{
-	INT	i;
-
-	for ( i = 0; i < 8; i++ ) p[i] = (UB)( v >> ( i * 8 ) );
-}
 
 /* ---------------------------------------------------------------- the medium */
 
@@ -293,7 +283,7 @@ LOCAL ER raw_read( NVOL *v, NATTR *a, UD off, UD len, UB *buf )
 /* The update sequence put back: FALSE when the block was torn */
 LOCAL BOOL fixup_apply( UB *b, UD size )
 {
-	UINT	uo = rd16(b + 4), uc = rd16(b + 6), i;
+	UINT	uo = ts_get_le16(b + 4), uc = ts_get_le16(b + 6), i;
 
 	if ( uc == 0 || uo + uc * 2 > size || (UD)( uc - 1 ) * SECT > size ) {
 		return FALSE;
@@ -301,8 +291,8 @@ LOCAL BOOL fixup_apply( UB *b, UD size )
 	for ( i = 1; i < uc; i++ ) {
 		UB	*e = b + i * SECT - 2;
 
-		if ( rd16(e) != rd16(b + uo) ) return FALSE;
-		wr16(e, rd16(b + uo + i * 2));
+		if ( ts_get_le16(e) != ts_get_le16(b + uo) ) return FALSE;
+		ts_put_le16(e, ts_get_le16(b + uo + i * 2));
 	}
 	return TRUE;
 }
@@ -310,14 +300,14 @@ LOCAL BOOL fixup_apply( UB *b, UD size )
 /* And taken out again, for writing it */
 LOCAL void fixup_undo( UB *b, UD size )
 {
-	UINT	uo = rd16(b + 4), uc = rd16(b + 6), i;
+	UINT	uo = ts_get_le16(b + 4), uc = ts_get_le16(b + 6), i;
 
 	(void)size;
 	for ( i = 1; i < uc; i++ ) {
 		UB	*e = b + i * SECT - 2;
 
-		wr16(b + uo + i * 2, rd16(e));
-		wr16(e, rd16(b + uo));
+		ts_put_le16(b + uo + i * 2, ts_get_le16(e));
+		ts_put_le16(e, ts_get_le16(b + uo));
 	}
 }
 
@@ -342,23 +332,23 @@ LOCAL ER rec_read( NVOL *v, UD ino, UB *buf )
 LOCAL UB *attr_next( NVOL *v, UB *rec, UB *at )
 {
 	UB	*end = rec + v->recsize;
-	UD	used = rd32(rec + 24);
+	UD	used = ts_get_le32(rec + 24);
 
 	if ( used <= v->recsize ) end = rec + used;
 	if ( at == NULL ) {
-		UINT	off = rd16(rec + 20);
+		UINT	off = ts_get_le16(rec + 20);
 
 		if ( off + 16 > v->recsize ) return NULL;
 		at = rec + off;
 	} else {
-		UW	l = rd32(at + 4);
+		UW	l = ts_get_le32(at + 4);
 
 		if ( l < 16 || (UD)l > (UD)( end - at ) ) return NULL;
 		at += l;
 	}
-	if ( at + 8 > end || rd32(at) == AT_END ) return NULL;
+	if ( at + 8 > end || ts_get_le32(at) == AT_END ) return NULL;
 	{
-		UW	l = rd32(at + 4);
+		UW	l = ts_get_le32(at + 4);
 
 		if ( l < 16 || (UD)l > (UD)( end - at ) ) return NULL;
 	}
@@ -371,9 +361,9 @@ LOCAL BOOL attr_name_is( CONST UB *at, CONST UH *name, INT nlen )
 
 	if ( at[9] != nlen ) return FALSE;
 	if ( nlen == 0 ) return TRUE;
-	if ( (UD)rd16(at + 10) + (UD)nlen * 2 > (UD)rd32(at + 4) ) return FALSE;
+	if ( (UD)ts_get_le16(at + 10) + (UD)nlen * 2 > (UD)ts_get_le32(at + 4) ) return FALSE;
 	for ( i = 0; i < nlen; i++ ) {
-		if ( rd16(at + rd16(at + 10) + i * 2) != name[i] ) return FALSE;
+		if ( ts_get_le16(at + ts_get_le16(at + 10) + i * 2) != name[i] ) return FALSE;
 	}
 	return TRUE;
 }
@@ -381,16 +371,16 @@ LOCAL BOOL attr_name_is( CONST UB *at, CONST UH *name, INT nlen )
 /* One extent of an attribute taken in */
 LOCAL ER attr_take( NVOL *v, UB *at, UD rec, NATTR *a, BOOL first )
 {
-	UW	alen = rd32(at + 4);
+	UW	alen = ts_get_le32(at + 4);
 
 	if ( at[8] == 0 ) {
-		UW	vl = rd32(at + 16);
-		UINT	vo = rd16(at + 20);
+		UW	vl = ts_get_le32(at + 16);
+		UINT	vo = ts_get_le16(at + 20);
 
 		if ( alen < 24 || (UD)vo + vl > alen ) return EX_IO;
 		a->resident = TRUE;
 		a->size = a->init = a->alloc = vl;
-		a->flags = rd16(at + 12);
+		a->flags = ts_get_le16(at + 12);
 		a->rec = rec;
 		a->val_off = (UINT)( ( at - v->rec2 ) + vo );
 		if ( a->value != NULL ) Kfree(a->value);
@@ -401,18 +391,18 @@ LOCAL ER attr_take( NVOL *v, UB *at, UD rec, NATTR *a, BOOL first )
 	}
 	if ( alen < 64 ) return EX_IO;
 	if ( first ) {
-		a->size = rd64(at + 48);
-		a->alloc = rd64(at + 40);
-		a->init = rd64(at + 56);
-		a->flags = rd16(at + 12);
-		a->cu_shift = rd16(at + 34);
+		a->size = ts_get_le64(at + 48);
+		a->alloc = ts_get_le64(at + 40);
+		a->init = ts_get_le64(at + 56);
+		a->flags = ts_get_le16(at + 12);
+		a->cu_shift = ts_get_le16(at + 34);
 		if ( a->init > a->size ) a->init = a->size;
 	}
 	{
-		UINT	ro = rd16(at + 32);
+		UINT	ro = ts_get_le16(at + 32);
 
 		if ( ro >= alen ) return EX_IO;
-		return runs_decode(v, a, at + ro, at + alen, rd64(at + 16));
+		return runs_decode(v, a, at + ro, at + alen, ts_get_le64(at + 16));
 	}
 }
 
@@ -431,11 +421,11 @@ LOCAL ER attr_load( NVOL *v, UD ino, UINT type, CONST UH *name, INT nlen, NATTR 
 	knl_memset(a, 0, sizeof(*a));
 	er = rec_read(v, ino, v->rec2);
 	if ( er < EX_OK ) return er;
-	if ( ( rd16(v->rec2 + 22) & REC_INUSE ) == 0 ) return EX_NOENT;
+	if ( ( ts_get_le16(v->rec2 + 22) & REC_INUSE ) == 0 ) return EX_NOENT;
 
 	/* a list, when there is one, says where every attribute is */
 	for ( at = NULL; ( at = attr_next(v, v->rec2, at) ) != NULL; ) {
-		if ( rd32(at) == AT_LIST ) {
+		if ( ts_get_le32(at) == AT_LIST ) {
 			NATTR	l;
 
 			knl_memset(&l, 0, sizeof(l));
@@ -459,7 +449,7 @@ LOCAL ER attr_load( NVOL *v, UD ino, UINT type, CONST UH *name, INT nlen, NATTR 
 	}
 	if ( list == NULL ) {
 		for ( at = NULL; ( at = attr_next(v, v->rec2, at) ) != NULL; ) {
-			if ( rd32(at) == type && attr_name_is(at, name, nlen) ) {
+			if ( ts_get_le32(at) == type && attr_name_is(at, name, nlen) ) {
 				er = attr_take(v, at, ino, a, !got);
 				if ( er < EX_OK ) {
 					attr_free(a);
@@ -476,24 +466,24 @@ LOCAL ER attr_load( NVOL *v, UD ino, UINT type, CONST UH *name, INT nlen, NATTR 
 
 		while ( o + 26 <= list_len ) {
 			UB	*e = list + o;
-			UINT	el = rd16(e + 4);
+			UINT	el = ts_get_le16(e + 4);
 
 			if ( el < 26 || o + el > list_len ) break;
-			if ( rd32(e) == type && e[6] == nlen && (UD)e[7] + (UD)nlen * 2 <= el ) {
+			if ( ts_get_le32(e) == type && e[6] == nlen && (UD)e[7] + (UD)nlen * 2 <= el ) {
 				INT	i;
 				BOOL	same = TRUE;
 
 				for ( i = 0; i < nlen; i++ ) {
-					if ( rd16(e + e[7] + i * 2) != name[i] ) same = FALSE;
+					if ( ts_get_le16(e + e[7] + i * 2) != name[i] ) same = FALSE;
 				}
 				if ( same ) {
-					UD	r = rd64(e + 16) & 0xFFFFFFFFFFFFULL;
-					UINT	id = rd16(e + 24);
+					UD	r = ts_get_le64(e + 16) & 0xFFFFFFFFFFFFULL;
+					UINT	id = ts_get_le16(e + 24);
 
 					er = rec_read(v, r, v->rec2);
 					if ( er < EX_OK ) goto fail;
 					for ( at = NULL; ( at = attr_next(v, v->rec2, at) ) != NULL; ) {
-						if ( rd32(at) == type && rd16(at + 14) == id ) {
+						if ( ts_get_le32(at) == type && ts_get_le16(at + 14) == id ) {
 							er = attr_take(v, at, r, a, !got);
 							if ( er < EX_OK ) goto fail;
 							got = TRUE;
@@ -522,7 +512,7 @@ LOCAL INT name_cmp( NVOL *v, CONST UH *a, INT an, CONST UB *b, INT bn )
 	INT	i, n = ( an < bn ) ? an : bn;
 
 	for ( i = 0; i < n; i++ ) {
-		UH	x = v->upcase[a[i]], y = v->upcase[rd16(b + i * 2)];
+		UH	x = v->upcase[a[i]], y = v->upcase[ts_get_le16(b + i * 2)];
 
 		if ( x != y ) return ( x < y ) ? -1 : 1;
 	}
@@ -538,15 +528,15 @@ LOCAL BOOL entry_ok( CONST UB *p, CONST UB *end )
 	UINT	l;
 
 	if ( p + 16 > end ) return FALSE;
-	l = rd16(p + 8);
+	l = ts_get_le16(p + 8);
 	return (BOOL)( l >= 16 && (UD)l <= (UD)( end - p ) );
 }
 
 LOCAL BOOL entry_name( CONST UB *p )
 {
-	UINT	kl = rd16(p + 10);
+	UINT	kl = ts_get_le16(p + 10);
 
-	return (BOOL)( kl >= 66 && (UD)p[16 + 64] * 2 + 66 <= kl && (UD)kl + 16 <= rd16(p + 8) );
+	return (BOOL)( kl >= 66 && (UD)p[16 + 64] * 2 + 66 <= kl && (UD)kl + 16 <= ts_get_le16(p + 8) );
 }
 
 /* The entry of a name in a list of entries; else *psub the block to go down to, or -1 */
@@ -554,22 +544,22 @@ LOCAL BOOL entries_find( NVOL *v, UB *p, UB *end, CONST UH *nm, INT n, UD *pino,
 {
 	*psub = -1;
 	while ( entry_ok(p, end) ) {
-		UINT	fl = rd16(p + 12);
-		UINT	el = rd16(p + 8);
+		UINT	fl = ts_get_le16(p + 12);
+		UINT	el = ts_get_le16(p + 8);
 
 		if ( ( fl & IE_LAST ) == 0 && entry_name(p) ) {
 			INT	c = name_cmp(v, nm, n, p + 16 + 66, p[16 + 64]);
 
 			if ( c == 0 ) {
-				*pino = rd64(p) & 0xFFFFFFFFFFFFULL;
+				*pino = ts_get_le64(p) & 0xFFFFFFFFFFFFULL;
 				return TRUE;
 			}
 			if ( c < 0 ) {
-				if ( ( fl & IE_SUB ) != 0 && el >= 24 ) *psub = (D)rd64(p + el - 8);
+				if ( ( fl & IE_SUB ) != 0 && el >= 24 ) *psub = (D)ts_get_le64(p + el - 8);
 				return FALSE;
 			}
 		} else if ( ( fl & IE_LAST ) != 0 ) {
-			if ( ( fl & IE_SUB ) != 0 && el >= 24 ) *psub = (D)rd64(p + el - 8);
+			if ( ( fl & IE_SUB ) != 0 && el >= 24 ) *psub = (D)ts_get_le64(p + el - 8);
 			return FALSE;
 		}
 		p += el;
@@ -594,8 +584,8 @@ LOCAL ER ib_read( NVOL *v, NATTR *ia, UD ibs, UD off, UB *ib, UB **pp, UB **pend
 	if ( ib[0] != 'I' || ib[1] != 'N' || ib[2] != 'D' || ib[3] != 'X' || !fixup_apply(ib, ibs) ) {
 		return EX_IO;
 	}
-	eo = rd32(ib + 24);
-	sz = rd32(ib + 28);
+	eo = ts_get_le32(ib + 24);
+	sz = ts_get_le32(ib + 28);
 	if ( 24 + eo >= ibs || sz > ibs - 24 || eo >= sz ) return EX_IO;
 	*pp = ib + 24 + eo;
 	*pend = ib + 24 + sz;
@@ -622,9 +612,9 @@ LOCAL ER dir_find( NVOL *v, UD dir, CONST UH *nm, INT n, UD *pino )
 		er = EX_IO;
 		goto out;
 	}
-	ibs = rd32(ir.value + 8);
-	eo = rd32(ir.value + 16);
-	sz = rd32(ir.value + 20);
+	ibs = ts_get_le32(ir.value + 8);
+	eo = ts_get_le32(ir.value + 16);
+	sz = ts_get_le32(ir.value + 20);
 	if ( 16 + eo >= ir.size || sz > ir.size - 16 ) {
 		er = EX_IO;
 		goto out;
@@ -708,15 +698,15 @@ LOCAL ER file_info( NVOL *v, UD ino, BOOL *pisdir, UD *pmtime )
 
 	er = rec_read(v, ino, v->rec);
 	if ( er < EX_OK ) return er;
-	if ( ( rd16(v->rec + 22) & REC_INUSE ) == 0 ) return EX_NOENT;
-	*pisdir = (BOOL)( ( rd16(v->rec + 22) & REC_DIR ) != 0 );
+	if ( ( ts_get_le16(v->rec + 22) & REC_INUSE ) == 0 ) return EX_NOENT;
+	*pisdir = (BOOL)( ( ts_get_le16(v->rec + 22) & REC_DIR ) != 0 );
 	*pmtime = 0;
 	for ( at = NULL; ( at = attr_next(v, v->rec, at) ) != NULL; ) {
-		if ( rd32(at) == AT_STDINFO && at[8] == 0 ) {
-			UINT	vo = rd16(at + 20);
+		if ( ts_get_le32(at) == AT_STDINFO && at[8] == 0 ) {
+			UINT	vo = ts_get_le16(at + 20);
 
-			if ( rd32(at + 16) >= 16 && (UD)vo + 16 <= rd32(at + 4) ) {
-				UD	ft = rd64(at + vo + 8) / 10000000ULL;
+			if ( ts_get_le32(at + 16) >= 16 && (UD)vo + 16 <= ts_get_le32(at + 4) ) {
+				UD	ft = ts_get_le64(at + vo + 8) / 10000000ULL;
 
 				*pmtime = ( ft > FT_TO_TRON ) ? ft - FT_TO_TRON : 0;
 			}
@@ -757,8 +747,8 @@ LOCAL ER log_clean( NVOL *v, BOOL *pclean )
 		blank = FALSE;
 		if ( pg[0] != 'R' || pg[1] != 'S' || pg[2] != 'T' || pg[3] != 'R' ) continue;
 		{
-			UD	sys = rd32(pg + 16);
-			UINT	ra = rd16(pg + 24);
+			UD	sys = ts_get_le32(pg + 16);
+			UINT	ra = ts_get_le16(pg + 24);
 
 			if ( sys >= 512 && sys <= 64 * 1024 && ( sys & ( sys - 1 ) ) == 0 && sys != psize ) {
 				/* the journal's own page: read it whole and start over,
@@ -783,8 +773,8 @@ LOCAL ER log_clean( NVOL *v, BOOL *pclean )
 			}
 			if ( !fixup_apply(pg, psize) || (UD)ra + 16 > psize ) continue;
 			{
-				UD	lsn = rd64(pg + ra);
-				UINT	inuse = rd16(pg + ra + 12), fl = rd16(pg + ra + 14);
+				UD	lsn = ts_get_le64(pg + ra);
+				UINT	inuse = ts_get_le16(pg + ra + 12), fl = ts_get_le16(pg + ra + 14);
 
 				if ( !any || lsn >= best_lsn ) {
 					best_lsn = lsn;
@@ -847,7 +837,7 @@ LOCAL ER safe_to_write( NVOL *v, T_MOUNT *m )
 	if ( er < EX_OK ) return er;
 	if ( a.resident && a.size >= 12 ) {
 		major = a.value[8];
-		flags = rd16(a.value + 10);
+		flags = ts_get_le16(a.value + 10);
 	}
 	attr_free(&a);
 	if ( major != 3 || ( flags & VOL_DIRTY ) != 0 ) {
@@ -901,14 +891,14 @@ LOCAL ER nt_mount( T_MOUNT *m )
 	b = v->sb;
 	er = dev_read(v, 0, b, 1);
 	if ( er < EX_OK ) goto err;
-	if ( b[3] != 'N' || b[4] != 'T' || b[5] != 'F' || b[6] != 'S' || rd16(b + 510) != 0xAA55 ) {
+	if ( b[3] != 'N' || b[4] != 'T' || b[5] != 'F' || b[6] != 'S' || ts_get_le16(b + 510) != 0xAA55 ) {
 		er = EX_INVAL;
 		goto err;
 	}
-	bps = rd16(b + 11);
+	bps = ts_get_le16(b + 11);
 	spc = b[13];
-	total = rd64(b + 40);
-	mftlcn = rd64(b + 48);
+	total = ts_get_le64(b + 40);
+	mftlcn = ts_get_le64(b + 48);
 	cpr = (B)b[64];
 	cpi = (B)b[68];
 	if ( bps != SECT ) {
@@ -948,7 +938,7 @@ LOCAL ER nt_mount( T_MOUNT *m )
 	}
 	/* the $MFT's own first extent, enough to reach any extension of its list */
 	for ( at = NULL; ( at = attr_next(v, v->rec2, at) ) != NULL; ) {
-		if ( rd32(at) == AT_DATA && at[9] == 0 ) {
+		if ( ts_get_le32(at) == AT_DATA && at[9] == 0 ) {
 			er = attr_take(v, at, 0, &v->mft, TRUE);
 			break;
 		}
@@ -973,7 +963,7 @@ LOCAL ER nt_mount( T_MOUNT *m )
 
 				if ( t != NULL ) {
 					if ( raw_read(v, &u, 0, 65536 * 2, t) >= EX_OK ) {
-						for ( i = 0; i < 65536; i++ ) v->upcase[i] = rd16(t + i * 2);
+						for ( i = 0; i < 65536; i++ ) v->upcase[i] = ts_get_le16(t + i * 2);
 					}
 					Kfree(t);
 				}
@@ -1153,13 +1143,13 @@ LOCAL ER touch_put( NVOL *v, UD ino )
 	er = rec_read(v, ino, v->rec);
 	if ( er < EX_OK ) return er;
 	for ( at = NULL; ( at = attr_next(v, v->rec, at) ) != NULL; ) {
-		if ( rd32(at) == AT_STDINFO && at[8] == 0 ) {
-			UINT	vo = rd16(at + 20);
+		if ( ts_get_le32(at) == AT_STDINFO && at[8] == 0 ) {
+			UINT	vo = ts_get_le16(at + 20);
 
-			if ( rd32(at + 16) >= 32 && (UD)vo + 32 <= rd32(at + 4) ) {
-				wr64(at + vo + 8, ft);		/* changed */
-				wr64(at + vo + 16, ft);		/* the record changed */
-				wr64(at + vo + 24, ft);		/* read */
+			if ( ts_get_le32(at + 16) >= 32 && (UD)vo + 32 <= ts_get_le32(at + 4) ) {
+				ts_put_le64(at + vo + 8, ft);		/* changed */
+				ts_put_le64(at + vo + 16, ft);		/* the record changed */
+				ts_put_le64(at + vo + 24, ft);		/* read */
 			}
 			break;
 		}
@@ -1204,7 +1194,7 @@ LOCAL INT lznt1( CONST UB *in, UD inlen, UB *out, UD outmax )
 	UD	ip = 0, op = 0;
 
 	while ( ip + 2 <= inlen && op < outmax ) {
-		UW	h = rd16(in + ip);
+		UW	h = ts_get_le16(in + ip);
 		UD	clen, cend, start = op;
 
 		if ( h == 0 ) break;
@@ -1232,7 +1222,7 @@ LOCAL INT lznt1( CONST UB *in, UD inlen, UB *out, UD outmax )
 					UINT	lb = 12, tok;
 
 					if ( ip + 2 > cend || pos == 0 ) return -1;
-					tok = rd16(in + ip);
+					tok = ts_get_le16(in + ip);
 					ip += 2;
 					{
 						UD	q;
@@ -1252,7 +1242,7 @@ LOCAL INT lznt1( CONST UB *in, UD inlen, UB *out, UD outmax )
 
 			if ( to > outmax ) to = outmax;
 			/* only when more follows; the last one's length is the caller's zeros */
-			if ( ip + 2 <= inlen && rd16(in + ip) != 0 ) {
+			if ( ip + 2 <= inlen && ts_get_le16(in + ip) != 0 ) {
 				knl_memset(out + op, 0, (SZ)( to - op ));
 				op = to;
 			}
@@ -1432,10 +1422,11 @@ LOCAL ER resident_put( NVOL *v, NFILE *n, UD off, CONST UB *src, SZ len )
 	er = rec_read(v, n->a.rec, v->rec);
 	if ( er < EX_OK ) return er;
 	for ( at = NULL; ( at = attr_next(v, v->rec, at) ) != NULL; ) {
-		if ( rd32(at) == AT_DATA && at[9] == 0 && at[8] == 0 ) {
-			UINT	vo = rd16(at + 20);
+		if ( ts_get_le32(at) == AT_DATA && at[9] == 0 && at[8] == 0 ) {
+			UINT	vo = ts_get_le16(at + 20);
 
-			if ( off + (UD)len > rd32(at + 16) || (UD)vo + rd32(at + 16) > rd32(at + 4) ) return EX_IO;
+			if ( off + (UD)len > ts_get_le32(at + 16)
+			  || (UD)vo + ts_get_le32(at + 16) > ts_get_le32(at + 4) ) return EX_IO;
 			knl_memcpy(at + vo + off, src, len);
 			break;
 		}
@@ -1587,7 +1578,7 @@ LOCAL ER list_ready( NVOL *v, NFILE *n )
 	if ( er == EX_NOENT ) return EX_OK;
 	if ( er < EX_OK ) return er;
 	if ( !n->iroot.resident || n->iroot.size < 32 ) return EX_IO;
-	n->ibs = rd32(n->iroot.value + 8);
+	n->ibs = ts_get_le32(n->iroot.value + 8);
 	er = attr_load(v, n->ino, AT_IALLOC, I30, 4, &n->ialloc);
 	if ( er == EX_NOENT ) return EX_OK;
 	if ( er < EX_OK ) return er;
@@ -1625,7 +1616,7 @@ LOCAL INT nt_getdents( T_FILE *f, T_DIRENT *buf, INT nent )
 		UD	k;
 
 		if ( blk == 0 ) {
-			UD	eo = rd32(n->iroot.value + 16), sz = rd32(n->iroot.value + 20);
+			UD	eo = ts_get_le32(n->iroot.value + 16), sz = ts_get_le32(n->iroot.value + 20);
 
 			if ( 16 + eo >= n->iroot.size || sz > n->iroot.size - 16 ) {
 				er = EX_IO;
@@ -1653,24 +1644,26 @@ LOCAL INT nt_getdents( T_FILE *f, T_DIRENT *buf, INT nent )
 			if ( er < EX_OK ) break;
 		}
 		for ( k = 0; entry_ok(p, end) && cnt < nent; k++ ) {
-			UINT	fl = rd16(p + 12), el = rd16(p + 8);
+			UINT	fl = ts_get_le16(p + 12), el = ts_get_le16(p + 8);
 
 			if ( ( fl & IE_LAST ) != 0 ) break;
 			if ( k >= ent ) {
 				ent = k + 1;
 				if ( entry_name(p) && p[16 + 65] != NS_DOS ) {
-					UD	ino = rd64(p) & 0xFFFFFFFFFFFFULL;
+					UD	ino = ts_get_le64(p) & 0xFFFFFFFFFFFFULL;
 					INT	nl = p[16 + 64], i, b;
 
 					/* the volume's own files are not the user's */
-					if ( ino >= INO_FIRST_USER || rd16(p + 16 + 66) != '$' ) {
+					if ( ino >= INO_FIRST_USER || ts_get_le16(p + 16 + 66) != '$' ) {
 						if ( !( ino == INO_ROOT ) ) {
-							for ( i = 0; i < nl; i++ ) v->nm16[i] = rd16(p + 16 + 66 + i * 2);
+							for ( i = 0; i < nl; i++ ) v->nm16[i] = ts_get_le16(p + 16 + 66 + i * 2);
 							b = knl_fs_utf16_to_8(v->nm16, nl, buf[cnt].name, FS_NAME_MAX - 1);
 							if ( b >= 0 ) {
 								buf[cnt].name[b] = 0;
-								buf[cnt].mode = ( rd32(p + 16 + 56) & FN_DIRFLAG ) != 0 ? FS_IFDIR : FS_IFREG;
-								buf[cnt].size = ( buf[cnt].mode == FS_IFDIR ) ? 0 : rd64(p + 16 + 48);
+								buf[cnt].mode = ( ts_get_le32(p + 16 + 56) & FN_DIRFLAG ) != 0
+									? FS_IFDIR : FS_IFREG;
+								buf[cnt].size = ( buf[cnt].mode == FS_IFDIR )
+									? 0 : ts_get_le64(p + 16 + 48);
 								buf[cnt].ino = ino;
 								cnt++;
 							}

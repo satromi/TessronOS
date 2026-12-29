@@ -73,6 +73,7 @@
 #include <ts/dt.h>
 #include <ts/time.h>
 #include <ts/hid.h>
+#include <ts/bytes.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 #ifdef USE_SSH
@@ -146,11 +147,6 @@ static void rescan( XWIN *w );
 static void event( CONST T_OBNTM *m );
 static void where_text( XWIN *w, char *out, INT max );
 
-static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 /* ---------------------------------------------------------------- saying things */
 
 EXPORT void xfc_log( CONST char *s )
@@ -211,7 +207,7 @@ static XWIN *win_of( CONST TS_UUID *u )
 	INT	i;
 
 	for ( i = 0; i < nxw; i++ ) {
-		if ( xw[i]->used && same_uuid(&xw[i]->win, u) ) return xw[i];
+		if ( xw[i]->used && ts_uuid_same(&xw[i]->win, u) ) return xw[i];
 	}
 	return NULL;
 }
@@ -881,7 +877,7 @@ static INT mine_find( CONST TS_UUID *disk )
 	INT	i;
 
 	for ( i = 0; i < nmine; i++ ) {
-		if ( same_uuid(&mine[i].disk, disk) ) return i;
+		if ( ts_uuid_same(&mine[i].disk, disk) ) return i;
 	}
 	return -1;
 }
@@ -1052,7 +1048,7 @@ static XWIN *files_of_disk( CONST TS_UUID *disk )
 	INT	i;
 
 	for ( i = 1; i < nxw; i++ ) {
-		if ( xw[i]->used && !xw[i]->is_ftp && same_uuid(&xw[i]->disk, disk) ) return xw[i];
+		if ( xw[i]->used && !xw[i]->is_ftp && ts_uuid_same(&xw[i]->disk, disk) ) return xw[i];
 	}
 	return NULL;
 }
@@ -1683,6 +1679,41 @@ static void job_events( void )
 	}
 }
 
+/*
+ * How far a job is, on the line at the foot and the message line: at
+ * most once in PROG_MS, as drawing it takes longer than a small file
+ * does; what is said when a job starts and ends is not held back.
+ */
+#define PROG_MS		100
+
+static UD	prog_at;		/* when it was last shown */
+
+static BOOL prog_due( void )
+{
+	UD	now = 0;
+
+	if ( ts_get_mono(&now) < E_OK ) return TRUE;
+	if ( prog_at != 0 && now - prog_at < (UD)PROG_MS * 1000000ULL ) return FALSE;
+	prog_at = now;
+	return TRUE;
+}
+
+static void prog_show( void )
+{
+	if ( jobw == NULL ) return;
+	jobw->status_err = FALSE;
+	(void)wm_msg_put(jobw->status);
+	xfc_paint_status(jobw);
+}
+
+/* Bytes in MB with one decimal, a small file in KB */
+static void prog_size( D v, char *out, INT max )
+{
+	if ( v < 1024 * 1024 ) snprintf(out, max, "%d KB", (INT)( ( v + 1023 ) / 1024 ));
+	else snprintf(out, max, "%d.%d MB", (INT)( v / ( 1024 * 1024 ) ),
+		      (INT)( ( v % ( 1024 * 1024 ) ) * 10 / ( 1024 * 1024 ) ));
+}
+
 static ER note( void *arg, CONST UB *name, ER er )
 {
 	char	s[400];
@@ -1693,20 +1724,44 @@ static ER note( void *arg, CONST UB *name, ER er )
 		snprintf(s, sizeof(s), "skip %s %d", name, (INT)er);
 		xfc_log(s);
 	}
-	if ( jobw != NULL ) {
+	if ( jobw != NULL && prog_due() ) {
 		snprintf(jobw->status, sizeof(jobw->status), "%s %d 件：%s（Esc で中止）", job_what, done_n, name);
-		jobw->status_err = FALSE;
-		jobw->dirty = TRUE;
-		(void)wm_msg_put(jobw->status);
+		prog_show();
 	}
 	job_events();
 	return cancel ? E_ABORT : E_OK;
 }
 
-static ER tick( void *arg, D bytes )
+/*
+ * While the bytes of one file go: the share done first, so that a long
+ * name cut at the window's edge does not hide it. The console is told
+ * at each quarter of a file.
+ */
+static ER tick( void *arg, CONST UB *name, BOOL check, D done, D total )
 {
+	static INT	quarter = -1;
+	INT		pct = ( total > 0 ) ? (INT)( ( done < total ) ? done * 100 / total : 100 ) : -1;
+	char		a[24], b[24], s[400];
+
 	(void)arg;
-	(void)bytes;
+	if ( pct >= 0 && pct / 25 != quarter ) {
+		quarter = pct / 25;
+		snprintf(s, sizeof(s), "progress %s %d%% of %lld %s", check ? "check" : "copy", pct, (long long)total, name);
+		xfc_log(s);
+	}
+	if ( !prog_due() ) return cancel ? E_ABORT : E_OK;
+	if ( jobw != NULL ) {
+		prog_size(done, a, sizeof(a));
+		if ( pct >= 0 ) {
+			prog_size(total, b, sizeof(b));
+			snprintf(jobw->status, sizeof(jobw->status), "%s %d 件目 %d%%（%s／%s）：%s（Esc で中止）",
+				 check ? "内容を調べています" : job_what, done_n + 1, pct, a, b, name);
+		} else {
+			snprintf(jobw->status, sizeof(jobw->status), "%s %d 件目（%s）：%s（Esc で中止）",
+				 check ? "内容を調べています" : job_what, done_n + 1, a, name);
+		}
+		prog_show();
+	}
 	job_events();
 	return cancel ? E_ABORT : E_OK;
 }
@@ -1716,6 +1771,7 @@ static void job_begin( XWIN *w, CONST char *what )
 	busy = TRUE;
 	cancel = FALSE;
 	done_n = 0;
+	prog_at = 0;
 	jobw = w;
 	snprintf(job_what, sizeof(job_what), "%s", what);
 	say(w, what, FALSE);
@@ -1752,10 +1808,10 @@ static ER open_obj( CONST TS_UUID *u )
 /* The work of taking in a BTRON disk's 実身 goes on: what came meanwhile is seen to */
 static void bt_tick( INT done, INT total )
 {
-	if ( jobw != NULL ) {
-		snprintf(jobw->status, sizeof(jobw->status), "%s %d/%d（実身を作っています）", job_what, done, total);
-		jobw->status_err = FALSE;
-		jobw->dirty = TRUE;
+	if ( jobw != NULL && prog_due() ) {
+		snprintf(jobw->status, sizeof(jobw->status), "%s %d%%（%d／%d 件）", job_what,
+			 ( total > 0 ) ? (INT)( (D)done * 100 / total ) : 0, done, total);
+		prog_show();
 	}
 	job_events();
 }

@@ -12,7 +12,7 @@
  *	The WPA2 handshakes of the kernel's Wi-Fi, on the host
  *	(tools/wpa/build.sh test).
  *
- *	The supplicant is the kernel's glue (device/net/wifi/wpa/wpa_glue.c)
+ *	The supplicant is the kernel's glue (peripheral_kernel/network/wifi/wpa/wpa_glue.c)
  *	with wpa_supplicant's state machine, driven through the same calls
  *	the Wi-Fi manager makes (knl_wpa_*); the access point is hostapd's
  *	authenticator (src/ap/wpa_auth.c) of the same release. The EAPOL

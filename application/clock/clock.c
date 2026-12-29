@@ -27,6 +27,7 @@
 #include <tk/syscall.h>
 #include <ts/uapp.h>
 #include <ts/sysdef.h>
+#include <ts/bytes.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
@@ -85,14 +86,6 @@ LOCAL void now_text( ID kclk, BOOL date, UB *out )
 	out[n] = 0;
 }
 
-LOCAL INT hexv( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 /* A UUID written out, as the system's definitions name them */
 LOCAL ER uuid_of( CONST char *s, TS_UUID *u )
 {
@@ -103,8 +96,8 @@ LOCAL ER uuid_of( CONST char *s, TS_UUID *u )
 			i++;
 			continue;
 		}
-		h = hexv(s[i]);
-		l = ( h >= 0 ) ? hexv(s[i + 1]) : -1;
+		h = ts_hexval(s[i]);
+		l = ( h >= 0 ) ? ts_hexval(s[i + 1]) : -1;
 		if ( l < 0 ) {
 			return E_PAR;
 		}

@@ -50,8 +50,9 @@
 #include <tm/tmonitor.h>
 #include <ts/ob.h>
 #include "sysdepend.h"
-
-IMPORT ER	knl_obsys_write( INT recno, CONST UB *buf, SZ size );	/* obsys.c */
+#include "../../../device/devhook.h"
+#include "sysdepend/rpi/rpi_dev.h"
+#include <ts/bytes.h>
 
 #define PB_KEY_PATH	"/pwr_button/pwr"
 #define PB_KEYS_PATH	"/pwr_button"
@@ -71,11 +72,6 @@ LOCAL struct {
 	BOOL	low_on;			/* pressed while low */
 } pb;
 
-LOCAL UW pb_be32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | (UW)p[3];
-}
-
 /* Whether the button is held down now */
 LOCAL BOOL pb_down( void )
 {
@@ -90,11 +86,11 @@ LOCAL void pb_pressed( void )
 	ER	er;
 
 	DLOG(SYS, (UB *)"pwrbtn: the power button: the desktop asks what to do\n");
-	er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"ASK", 3);
+	er = knl_dev_power(TRUE);
 	if ( er < E_OK ) {
 		DLOG(SYS, (UB *)"pwrbtn: the power button: nobody to ask (%d): the session ends and the machine turns off\n",
 		     (INT)er);
-		er = knl_obsys_write(OB_SYS_POWER, (CONST UB *)"OFF", 3);
+		er = knl_dev_power(FALSE);
 	}
 	if ( er < E_OK ) {
 		DLOG(SYS, (UB *)"pwrbtn: no desktop to end the session (%d)\n", (INT)er);
@@ -149,21 +145,21 @@ EXPORT ER knl_pwrbtn_init( void )
 		DLOG(SYS, (UB *)"pwrbtn: no %s in the device tree\n", PB_KEY_PATH);
 		return E_NOEXS;
 	}
-	pin = pb_be32(v + 4);
-	if ( pb_be32(v) != knl_dtb_u32(PB_GIO_PATH, "phandle", 0) || pin >= 32 ) {
+	pin = ts_get_be32(v + 4);
+	if ( ts_get_be32(v) != knl_dtb_u32(PB_GIO_PATH, "phandle", 0) || pin >= 32 ) {
 		DLOG(SYS, (UB *)"pwrbtn: the button is not a pin of the first bank of %s\n", PB_GIO_PATH);
 		return E_NOEXS;
 	}
-	pb.low_on = (BOOL)( ( pb_be32(v + 8) & 1 ) != 0 );
+	pb.low_on = (BOOL)( ( ts_get_be32(v + 8) & 1 ) != 0 );
 	pb.bit = 1U << pin;
 
 	v = knl_dtb_prop(PB_GIO_PATH, "reg", &len);
 	if ( v == NULL || len < 8 || knl_dtb_ranges(PB_SOC_PATH, "ranges", 0, &child, &parent, &size) < E_OK
-	  || pb_be32(v) < child || pb_be32(v) - child >= size ) {
+	  || ts_get_be32(v) < child || ts_get_be32(v) - child >= size ) {
 		DLOG(SYS, (UB *)"pwrbtn: no address for %s\n", PB_GIO_PATH);
 		return E_NOEXS;
 	}
-	pb.gio = DEV_BASE(parent + ( pb_be32(v) - child ));
+	pb.gio = DEV_BASE(parent + ( ts_get_be32(v) - child ));
 	if ( ( in_w(pb.gio + PB_IODIR) & pb.bit ) == 0 ) {
 		DLOG(SYS, (UB *)"pwrbtn: GPIO %d is an output: left alone\n", (INT)pin);
 		return E_NOEXS;

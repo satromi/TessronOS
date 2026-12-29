@@ -9,7 +9,7 @@
 
 /*
  *	wdog.c (Raspberry Pi 4 and 5)
- *	The hardware watchdog of the power management block (design 14.10)
+ *	The hardware watchdog of the power management block (design 4.7)
  *
  *	The PM block of the BCM2711 and the BCM2712 (the Compute Module 5
  *	has the same chip as the Raspberry Pi 5) counts PM_WDOG down in ticks

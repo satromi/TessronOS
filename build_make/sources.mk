@@ -5,6 +5,8 @@
 #
 
 SRCS_TKERNEL := \
+	kernel/tkernel/bootarg.c \
+	kernel/tkernel/cpuclk.c \
 	kernel/tkernel/cpuctl.c \
 	kernel/tkernel/device.c \
 	kernel/tkernel/deviceio.c \
@@ -12,6 +14,8 @@ SRCS_TKERNEL := \
 	kernel/tkernel/int.c \
 	kernel/tkernel/inttarget.c \
 	kernel/tkernel/klk.c \
+	kernel/tkernel/lockup.c \
+	kernel/tkernel/offlimit.c \
 	kernel/tkernel/mailbox.c \
 	kernel/tkernel/memory.c \
 	kernel/tkernel/mempfix.c \
@@ -21,23 +25,24 @@ SRCS_TKERNEL := \
 	kernel/tkernel/mutex.c \
 	kernel/tkernel/objname.c \
 	kernel/tkernel/owner.c \
+	kernel/tkernel/pfalloc.c \
 	kernel/tkernel/power.c \
 	kernel/tkernel/rendezvous.c \
+	kernel/tkernel/rng.c \
 	kernel/tkernel/semaphore.c \
+	kernel/tkernel/space.c \
 	kernel/tkernel/task.c \
 	kernel/tkernel/task_manage.c \
 	kernel/tkernel/task_sync.c \
 	kernel/tkernel/time_calls.c \
 	kernel/tkernel/timer.c \
 	kernel/tkernel/tkinit.c \
+	kernel/tkernel/usertask.c \
+	kernel/tkernel/vmap.c \
 	kernel/tkernel/wait.c
 
 SRCS_SYSMAN := \
-	peripheral_kernel/sysman/pfalloc.c \
-	peripheral_kernel/sysman/vmap.c \
 	peripheral_kernel/sysman/smem.c \
-	peripheral_kernel/sysman/space.c \
-	peripheral_kernel/sysman/part.c \
 	peripheral_kernel/sysman/gpt.c \
 	peripheral_kernel/fs/fs.c \
 	peripheral_kernel/fs/pipefs.c \
@@ -70,10 +75,16 @@ SRCS_SYSMAN := \
 	peripheral_kernel/obj/obname.c \
 	peripheral_kernel/obj/obfile.c \
 	peripheral_kernel/obj/obfsck.c \
+	peripheral_kernel/obj/obrec.c \
+	peripheral_kernel/obj/oblink.c \
+	peripheral_kernel/obj/obmeta.c \
+	peripheral_kernel/obj/obcopy.c \
+	peripheral_kernel/obj/xf.c \
 	peripheral_kernel/obj/obxref.c \
 	peripheral_kernel/obj/obmem.c \
 	peripheral_kernel/obj/obdev.c \
 	peripheral_kernel/obj/obsys.c \
+	peripheral_kernel/obj/obconf.c \
 	peripheral_kernel/obj/obnote.c \
 	peripheral_kernel/obj/obrand.c \
 	peripheral_kernel/obj/obdisp.c \
@@ -95,11 +106,12 @@ SRCS_SYSMAN := \
 	peripheral_kernel/sysman/proc.c \
 	peripheral_kernel/sysman/umem.c \
 	peripheral_kernel/sysman/elf.c \
-	peripheral_kernel/sysman/pcie.c \
-	peripheral_kernel/sysman/rng.c \
-	peripheral_kernel/sysman/uuidtext.c \
+	lib/libuuid/uuidtext.c \
 	peripheral_kernel/sysman/datetime.c \
 	peripheral_kernel/sysman/svc_gate.c \
+	peripheral_kernel/sysman/svc_ts.c \
+	peripheral_kernel/sysman/svc_dt.c \
+	peripheral_kernel/sysman/svc_fs.c \
 	peripheral_kernel/sysman/svc_tk.c
 
 SRCS_LX := \
@@ -120,6 +132,7 @@ SRCS_LX := \
 
 SRCS_SYSINIT := \
 	kernel/sysinit/sysinit.c \
+	kernel/sysinit/startup.c \
 	kernel/inittask/inittask.c \
 	kernel/usermain/usermain.c \
 	kernel/tstdlib/bitop.c \
@@ -136,21 +149,19 @@ SRCS_LIBTM := \
 
 # xmlTAD と実身/仮身のユーザ側ライブラリ(設計書 16.3.3、16.4.1)
 SRCS_LIBTAD := \
-	outer_kernel/tad/tad.c \
-	outer_kernel/tad/tad_link.c \
-	outer_kernel/tad/tad_lnkvol.c \
+	lib/libtad/tad.c \
+	lib/libtad/tad_link.c \
+	lib/libtad/tad_lnkvol.c \
 	outer_kernel/tad/tad_edit.c \
 	outer_kernel/tad/tad_pat.c \
+	outer_kernel/tad/tad_trig.c \
 	outer_kernel/tad/tad_view.c \
 	application/fig/figgeom.c
 
 SRCS_LIBOM := \
 	outer_kernel/om/om.c \
 	outer_kernel/om/om_vdraw.c \
-	outer_kernel/om/om_store.c \
-	outer_kernel/om/om_copy.c \
-	outer_kernel/om/om_obj.c \
-	outer_kernel/xf/xf.c
+	outer_kernel/om/om_store.c
 
 # 画像の復号と PNG の符号化。画面の無い機械でも、実身のアイコンや絵を読み書きする
 SRCS_LIBIMG := \
@@ -168,7 +179,8 @@ SRCS_TRAY := \
 
 # JSON の読み取り。カーネルのどの層も、プロセスのプログラムも使う(設計書 18.15)
 SRCS_LIBJSON := \
-	lib/libjson/json.c
+	lib/libjson/json.c \
+	lib/libjson/oj_put.c
 
 # 設定のテキスト。カーネルも設定の小物も使う(設計書 16.5.23)
 SRCS_LIBCONF := \
@@ -202,10 +214,14 @@ SRCS_FONT := $(SRCS_FT) \
 # ので両方の機械で建て、QEMU では試験(ktest_gpu.c、ktest_gl.c)が使う。V3D そのものを
 # 動かす側は rpi5.mk が足す
 SRCS_DEVICE  := \
+	device/blk/part.c \
 	device/gpu/gpu.c \
-	device/gpu/gpu_svc.c \
-	device/gpu/gpu_obj.c \
-	device/ser/ser_svc.c \
+	device/devhook.c \
+	peripheral_kernel/dev/devreg.c \
+	peripheral_kernel/dev/gpu_svc.c \
+	peripheral_kernel/dev/gpu_obj.c \
+	peripheral_kernel/dev/ser_svc.c \
+	peripheral_kernel/dev/uusb.c \
 	device/gpu/v3d/v3d_mmu.c \
 	device/i2c/i2c_gpio.c \
 	device/i2c/gt911.c
@@ -222,12 +238,20 @@ SRCS_GUI := \
 	device/disp/edid.c \
 	outer_kernel/dp/dp.c \
 	outer_kernel/dp/dp_pat.c \
-	outer_kernel/dp/dp_rgn.c \
+	lib/libcompose/dp_rgn.c \
 	outer_kernel/dp/dp_shape.c \
 	outer_kernel/wm/look.c \
 	outer_kernel/wm/wm.c \
-	outer_kernel/wm/compose.c \
-	outer_kernel/wm/compose_simd.c \
+	outer_kernel/wm/wm_order.c \
+	outer_kernel/wm/wm_ses.c \
+	outer_kernel/wm/wm_event.c \
+	outer_kernel/wm/wm_frame.c \
+	outer_kernel/wm/wm_surf.c \
+	outer_kernel/wm/wm_build.c \
+	outer_kernel/wm/wm_comp.c \
+	outer_kernel/wm/wm_screen.c \
+	lib/libcompose/compose.c \
+	lib/libcompose/compose_simd.c \
 	outer_kernel/wm/part.c \
 	outer_kernel/wm/keymap.c \
 	outer_kernel/wm/pdraw.c \
@@ -238,6 +262,8 @@ SRCS_GUI := \
 	outer_kernel/wm/msgline.c \
 	outer_kernel/wm/uconf.c \
 	outer_kernel/wm/beep.c \
+	outer_kernel/svc/svc_dp.c \
+	outer_kernel/svc/svc_wm.c \
 	outer_kernel/wm/wmobj.c \
 	outer_kernel/wm/wminput.c \
 	outer_kernel/wm/mn.c \
@@ -258,7 +284,7 @@ SRCS_DESKTOP := \
 	application/doc/docmenu.c \
 	application/doc/docfind.c \
 	application/doc/docedit.c \
-	application/kconv/kconv.c \
+	outer_kernel/kconv/kconv.c \
 	lib/libudic/udic.c \
 	application/desktop/desktop.c \
 	application/desktop/dtform.c \
@@ -346,19 +372,22 @@ SRCS_DESKTOP += application/desktop/dttagent.c
 endif
 
 # Bluetooth(設計書 6.8)。LE のペアリングの P-256 と AES は lib/mbedtls の一部をカーネルの旗で作る
-SRCS_BT := device/bt/bt.c device/bt/bt_le.c device/bt/bt_a2dp.c device/bt/bt_sdp.c device/bt/bt_avrcp.c device/bt/bt_rfcomm.c device/bt/bt_hfp.c device/bt/bt_crypto.c device/bt/sbc_enc.c device/bt/bt_intel.c \
-	device/bt/bt_h4.c device/bt/bt_bcm.c device/bt/sbc_dec.c device/bt/bt_msbc.c \
+SRCS_BT := device/bt/bt_hci.c device/bt/bt_usb.c device/bt/bt_h4.c device/bt/bt_bcm.c device/bt/bt_intel.c \
+	$(addprefix peripheral_kernel/bt/,bt.c bt_le.c bt_a2dp.c bt_sdp.c bt_avrcp.c bt_rfcomm.c bt_hfp.c bt_msbc.c \
+	bt_crypto.c sbc_enc.c sbc_dec.c) \
 	lib/mbedtls/library/aes.c lib/mbedtls/library/bignum.c lib/mbedtls/library/bignum_core.c \
 	lib/mbedtls/library/constant_time.c lib/mbedtls/library/ecp.c lib/mbedtls/library/ecp_curves.c \
 	lib/mbedtls/library/platform_util.c
-BT_MBED_FLAGS := -w '-DMBEDTLS_CONFIG_FILE="bt_mbed_config.h"' -I$(TOP)/device/bt -I$(TOP)/lib/mbedtls/include
-BT_MBED_OBJS = $(patsubst %.c,$(OBJDIR)/%.o,$(filter lib/mbedtls/%,$(SRCS_BT)) device/bt/bt_crypto.c)
+BT_MBED_FLAGS := -w '-DMBEDTLS_CONFIG_FILE="bt_mbed_config.h"' -I$(TOP)/peripheral_kernel/bt -I$(TOP)/lib/mbedtls/include
+BT_MBED_OBJS = $(patsubst %.c,$(OBJDIR)/%.o,$(filter lib/mbedtls/%,$(SRCS_BT)) peripheral_kernel/bt/bt_crypto.c)
 # LE Audio(設計書 6.8)。LC3 の符号化は lib/liblc3 を変更せずに使う。浮動小数点で計算するので、
 # このファイル群だけ浮動小数点のレジスタを使ってよいように翻訳する(makefile の LC3_OBJS)
 SRCS_LC3 := $(addprefix lib/liblc3/src/,attdet.c bits.c bwdet.c energy.c lc3.c ltpf.c mdct.c plc.c sns.c spec.c tables.c tns.c) \
-	device/bt/lc3_fmath.c
-SRCS_BT += device/bt/bt_iso.c device/bt/bt_bap.c device/bt/bt_lea.c $(SRCS_LC3)
-LC3_FLAGS := -w -fno-math-errno -I$(TOP)/lib/liblc3/include
+	peripheral_kernel/bt/lc3_fmath.c
+SRCS_BT += $(addprefix peripheral_kernel/bt/,bt_iso.c bt_bap.c bt_lea.c) $(SRCS_LC3)
+# DEBUG=1 の -O0 では sqrtf と floorf が命令にならず、関数の呼び出しになってリンクできない。
+# このファイル群はいつも -O2 でコンパイルする
+LC3_FLAGS := -w -O2 -fno-math-errno -I$(TOP)/lib/liblc3/include
 LC3_OBJS = $(patsubst %.c,$(OBJDIR)/%.o,$(SRCS_LC3))
 
 # カーネル内テスト(make KTEST=1)
@@ -392,6 +421,20 @@ SRCS_APP += \
 	tests/ktest/ktest_shm2.c \
 	tests/ktest/ktest_sbx.c \
 	tests/ktest/ktest_v8.c \
+	tests/ktest/ktest_v8_lib.c \
+	tests/ktest/ktest_v8_srv.c \
+	tests/ktest/ktest_v8_win.c \
+	tests/ktest/ktest_v8_keep.c \
+	tests/ktest/ktest_v8_page.c \
+	tests/ktest/ktest_v8_input.c \
+	tests/ktest/ktest_v8_gpu.c \
+	tests/ktest/ktest_v8_media.c \
+	tests/ktest/ktest_v8_net.c \
+	tests/ktest/ktest_v8_store.c \
+	tests/ktest/ktest_v8_sw.c \
+	tests/ktest/ktest_v8_ext.c \
+	tests/ktest/ktest_v8_dev.c \
+	tests/ktest/ktest_v8_proc.c \
 	tests/ktest/ktest_uuid.c \
 	tests/ktest/ktest_tsfs.c \
 	tests/ktest/ktest_tsfsblk.c \
@@ -558,7 +601,6 @@ SRCS_CORE_armv8a := \
 	kernel/sysdepend/cpu/core/armv8a/sys_timer.c \
 	kernel/sysdepend/cpu/core/armv8a/smp.c \
 	kernel/sysdepend/cpu/core/armv8a/lockup.c \
-	kernel/sysdepend/cpu/core/armv8a/cpuclk.c \
 	lib/libtk/sysdepend/cpu/core/armv8a/int_armv8a.c \
 	lib/libtk/sysdepend/cpu/core/armv8a/spinlock.c \
 	lib/libtk/sysdepend/cpu/core/armv8a/wusec_armv8a.c \

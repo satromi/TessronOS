@@ -48,7 +48,8 @@
 #include <ts/time.h>
 #include <ts/uuid.h>
 #include "tstdlib.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
+#include "sysman/sysman.h"
 #include "rumpglue.h"
 #include <ts/dlog.h>
 
@@ -67,8 +68,6 @@
 #define NB_EINVAL		22
 #define NB_ETIMEDOUT		60
 #define NB_EOPNOTSUPP		45
-
-IMPORT INT	knl_num_prc;
 
 /* ---------------------------------------------------------------- the rump kernel's upcalls */
 
@@ -309,8 +308,6 @@ EXPORT int rumpuser_init( int version, CONST void *hyp )
  * (knl_klock_hold), as a task stopped there would keep the processor
  * for good and the network stack would run on one fewer.
  */
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
-
 EXPORT void rumpuser_curlwpop( int op, void *l )
 {
 	ID	tid = ru_tid();

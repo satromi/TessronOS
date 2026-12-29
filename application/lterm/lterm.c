@@ -14,6 +14,7 @@
 
 #include "lterm.h"
 #include <ts/fn.h>
+#include <ts/bytes.h>
 
 #define INK		0x00000000U
 #define GROUND		0x00FFFFFFU
@@ -259,14 +260,6 @@ EXPORT BOOL lt_same( CONST UB *a, CONST char *b )
 	return (BOOL)( a[i] == 0 || a[i] == ' ' );
 }
 
-LOCAL INT hexv( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 EXPORT ER lt_uuid( CONST char *s, TS_UUID *u )
 {
 	INT	i = 0, k = 0, h, l;
@@ -276,8 +269,8 @@ EXPORT ER lt_uuid( CONST char *s, TS_UUID *u )
 			i++;
 			continue;
 		}
-		h = hexv(s[i]);
-		l = ( h >= 0 ) ? hexv(s[i + 1]) : -1;
+		h = ts_hexval(s[i]);
+		l = ( h >= 0 ) ? ts_hexval(s[i + 1]) : -1;
 		if ( l < 0 ) {
 			return E_PAR;
 		}

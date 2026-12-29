@@ -20,15 +20,12 @@
 #include <stdlib.h>
 #include <math.h>
 #include <ts/dt.h>
+#include <ts/time.h>
 #include <ts/obatr.h>
 #include <ts/proc.h>
 #include <ts/ser.h>
 #include <ts/ui.h>
-
-IMPORT ER dt_gettime( TS_TIME *p_t );
-IMPORT ER dt_localtime( CONST TS_TIME *t, TS_TM *tm );
-IMPORT ER dt_mktime( CONST TS_TM *tm, TS_TIME *p_t );
-IMPORT ER dt_getsystz( INT *p_minutes );
+#include <ts/bytes.h>
 
 void	ms_beep( double freq, double dur );
 void	ms_win_resize( INT w, INT h );
@@ -204,7 +201,7 @@ void rt_fmt( MSV fmt, MSV *args, INT nargs, MSBUF *out )
 			}
 			case 'c': {
 				UB	u[5];
-				INT	m = ms_utf8_enc((UW)ms_int32(mv_n(a)) & 0xFFFF, u);
+				INT	m = ts_utf8_put(u, (UW)ms_int32(mv_n(a)) & 0xFFFF);
 
 				u[m] = 0;
 				snprintf(s, sizeof(s), "%s", (char *)u);
@@ -1954,7 +1951,6 @@ static UW rnd( void )
 {
 	if ( rand_state == 0 ) {
 		UD	ns = 0;
-		IMPORT ER ts_get_mono( UD *p_ns );
 
 		(void)ts_get_mono(&ns);
 		rand_state = (UW)( ns ^ ( ns >> 32 ) ) | 1;
@@ -2085,10 +2081,6 @@ void sysvar_set( MSTH *t, MSSTR *name, MSV index, MSV val, MSSCOPE *sc )
 }
 
 /* ---------------------------------------------------------------- Shift_JIS and EUC */
-
-extern const UH	ms_jis_char[94 * 94];
-extern const UW	ms_jis_back[];
-extern const INT ms_jis_nback;
 
 static double el_n( MSVAR *v, INT i );
 

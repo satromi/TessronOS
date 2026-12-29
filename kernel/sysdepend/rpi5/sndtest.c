@@ -45,8 +45,8 @@
 #include <ts/snd.h>
 #include "sysdepend.h"
 #include "../../../device/snd/sndhw.h"
-
-IMPORT UW knl_usb_ms( void );
+#include "../../../device/usb/usbdev.h"
+#include "sysdepend/rpi/rpi_dev.h"
 
 #ifndef CNF_SNDTEST
 #define CNF_SNDTEST	0

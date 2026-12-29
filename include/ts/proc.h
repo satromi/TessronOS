@@ -147,7 +147,7 @@ IMPORT ID  knl_start_init( CONST char *path );
 IMPORT ID  knl_init_pid( void );
 
 /*
- * Program loader (kernel/sysman/elf.c)
+ * Program loader (peripheral_kernel/sysman/elf.c)
  */
 IMPORT ER knl_elf_load( CONST char *path, void *space, UD *p_entry, UD *p_brk );
 IMPORT ER knl_elf_load_rec( ID vol, CONST TS_UUID *uuid, INT recno, void *space,
@@ -201,7 +201,7 @@ IMPORT ER  knl_prc_map_kernel( ID pid, CONST void *kva, UD size, UBINT *p_va );
 IMPORT ER  knl_prc_sink_shared( ID pid, UBINT va, UD size );
 
 /*
- * fn called with the process's space (sysman/space.h T_SPACE) and arg,
+ * fn called with the process's space (tkernel/space.h T_SPACE) and arg,
  * under the process table's lock, so that the space does not go while
  * fn maps into it or takes a mapping out (the GPU's BOs, 13-gpu.md
  * 13.5). Its answer, or E_NOEXS when the process has no space.
@@ -474,6 +474,13 @@ IMPORT volatile INT knl_prc_kfaults;
  * until it returns; E_PAR otherwise.
  */
 IMPORT INT  knl_prc_dma( CONST void *uaddr, INT len, BOOL into, void **p_kaddr );
+
+/*
+ * For the UI tests: the calls the processes made (svc_gate.c), the takes
+ * of the process table's lock and those of them that waited (proc.c)
+ */
+IMPORT volatile UD	knl_svc_calls;
+IMPORT void knl_prc_lock_stat( UD *p_takes, UD *p_waits );
 
 #ifdef __cplusplus
 }

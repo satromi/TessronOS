@@ -73,6 +73,7 @@
 #include <ts/wm.h>
 #include <ts/keymap.h>
 #include <ts/conf.h>
+#include <ts/bytes.h>
 #include "sk.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
@@ -254,11 +255,6 @@ static void say( CONST char *fmt, ... )
 	va_end(ap);
 	strncat(s, "\n", sizeof(s) - strlen(s) - 1);
 	DLOG(APP, (CONST UB *)s);
-}
-
-static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(*a)) == 0 );
 }
 
 static CONST SKPAGE *page( void )
@@ -1898,7 +1894,7 @@ static void event( CONST T_OBNTM *m )
 	INT	i;
 
 	for ( i = 0; i < g_nv; i++ ) {
-		if ( g_v[i].open && same_uuid(&m->uuid, &g_v[i].win) ) v = &g_v[i];
+		if ( g_v[i].open && ts_uuid_same(&m->uuid, &g_v[i].win) ) v = &g_v[i];
 	}
 	if ( v == NULL ) return;
 	switch ( m->event ) {

@@ -30,20 +30,10 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "nicring.h"
 #include "lanpci.h"
-
-LOCAL void *pages( UINT order, UD *p_pa )
-{
-	PFRAME	*pf = knl_alloc_pages(order, ZONE_DMA32, KAF_ZERO | KAF_DMA32);
-
-	if ( pf == NULL ) {
-		return NULL;
-	}
-	*p_pa = knl_pf_to_pa(pf);
-	return PA2VA(*p_pa);
-}
+#include "../../dmapages.h"
 
 EXPORT void knl_lan_inthdr( T_LAN *l, UINT n )
 {
@@ -272,10 +262,10 @@ EXPORT INT knl_lan_start( T_LAN *l, INT c )
 	T_CFLG	cf;
 	T_CMTX	cm;
 
-	l->rx = pages(0, &l->rx_pa);
-	l->tx = pages(0, &l->tx_pa);
-	l->rxbuf = (UB *)pages(5, &l->rxbuf_pa);	/* 64 buffers of 2KB */
-	l->txbuf = (UB *)pages(4, &l->txbuf_pa);	/* 32 */
+	l->rx = knl_dma_pages(0, &l->rx_pa);
+	l->tx = knl_dma_pages(0, &l->tx_pa);
+	l->rxbuf = (UB *)knl_dma_pages(5, &l->rxbuf_pa);	/* 64 buffers of 2KB */
+	l->txbuf = (UB *)knl_dma_pages(4, &l->txbuf_pa);	/* 32 */
 	if ( l->rx == NULL || l->tx == NULL || l->rxbuf == NULL || l->txbuf == NULL ) {
 		return E_NOMEM;
 	}

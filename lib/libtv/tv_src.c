@@ -31,6 +31,7 @@
 #include <ts/tad.h>
 #include <ts/tadview.h>
 #include <ts/tvsrc.h>
+#include <ts/bytes.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -85,11 +86,6 @@ LOCAL INT	tvs_live_no;
 LOCAL T_TAD *CONST *tvs_live_rec;	/* where the program keeps it; NULL none */
 LOCAL T_TVSRCSTAT tvs_stat;
 
-LOCAL BOOL same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 /* ---------------------------------------------------------------- the looks */
 
 LOCAL void look_free( LOOK *k )
@@ -106,8 +102,8 @@ LOCAL LOOK *look_find( CONST T_VOBJ *v )
 
 	if ( tvs_look == NULL ) return NULL;
 	for ( i = 0; i < TVS_LOOK_MAX; i++ ) {
-		if ( tvs_look[i].used && same(&tvs_look[i].target, &v->target)
-		  && same(&tvs_look[i].vobjid, &v->vobjid) ) {
+		if ( tvs_look[i].used && ts_uuid_same(&tvs_look[i].target, &v->target)
+		  && ts_uuid_same(&tvs_look[i].vobjid, &v->vobjid) ) {
 			tvs_look[i].clock = ++tvs_clock;
 			return &tvs_look[i];
 		}
@@ -428,7 +424,7 @@ EXPORT T_TAD *tv_src_get( CONST TS_UUID *id, INT recno )
 
 	if ( recno < 0 ) recno = 0;
 	for ( i = 0; i < TVS_DOC_MAX; i++ ) {
-		if ( tvs_doc[i].used && tvs_doc[i].recno == recno && same(&tvs_doc[i].id, id) ) {
+		if ( tvs_doc[i].used && tvs_doc[i].recno == recno && ts_uuid_same(&tvs_doc[i].id, id) ) {
 			tvs_doc[i].clock = ++tvs_clock;
 			return tvs_doc[i].doc;
 		}
@@ -469,7 +465,7 @@ LOCAL T_TAD *src_open( CONST T_VOBJ *v, void *arg )
 
 	(void)arg;
 	/* the record being edited, as it is now: not one of those kept, so not held */
-	if ( tvs_live_rec != NULL && *tvs_live_rec != NULL && same(&v->target, &tvs_live)
+	if ( tvs_live_rec != NULL && *tvs_live_rec != NULL && ts_uuid_same(&v->target, &tvs_live)
 	  && ( ( v->recno >= 0 ) ? v->recno : 0 ) == tvs_live_no ) {
 		return *tvs_live_rec;
 	}
@@ -645,7 +641,7 @@ EXPORT void tv_src_host( CONST TS_UUID *id )
 
 	memset(&h, 0, sizeof(h));
 	if ( id != NULL ) h = *id;
-	if ( same(&h, &tvs_host) ) return;
+	if ( ts_uuid_same(&h, &tvs_host) ) return;
 	tvs_host = h;
 	/* whether a link is on another volume is said against the host: asked again */
 	for ( i = 0; tvs_look != NULL && i < TVS_LOOK_MAX; i++ ) {
@@ -659,10 +655,10 @@ EXPORT void tv_src_forget( CONST TS_UUID *id )
 	INT	i;
 
 	for ( i = 0; tvs_look != NULL && i < TVS_LOOK_MAX; i++ ) {
-		if ( tvs_look[i].used && ( id == NULL || same(&tvs_look[i].target, id) ) ) look_free(&tvs_look[i]);
+		if ( tvs_look[i].used && ( id == NULL || ts_uuid_same(&tvs_look[i].target, id) ) ) look_free(&tvs_look[i]);
 	}
 	for ( i = 0; i < TVS_DOC_MAX; i++ ) {
-		if ( tvs_doc[i].used && tvs_doc[i].held == 0 && ( id == NULL || same(&tvs_doc[i].id, id) ) ) {
+		if ( tvs_doc[i].used && tvs_doc[i].held == 0 && ( id == NULL || ts_uuid_same(&tvs_doc[i].id, id) ) ) {
 			doc_free(&tvs_doc[i]);
 		}
 	}

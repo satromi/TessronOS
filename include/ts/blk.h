@@ -147,7 +147,7 @@ typedef struct {
 typedef ER (*BLK_READFN)( void *exinf, UD start, UD nsect, void *buf );
 
 /*
- * Read the partition table of a device (kernel/sysman/part.c)
+ * Read the partition table of a device (device/blk/part.c)
  *	GPT first: the protective MBR is accepted and the GPT header at
  *	sector 1 is used. A disk without a valid GPT is read as MBR.
  *	Returns the number of partitions found, or an error.

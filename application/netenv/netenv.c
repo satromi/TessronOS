@@ -71,6 +71,7 @@
 #include <ts/uuid.h>
 #include <ts/ob.h>
 #include <ts/part.h>
+#include <ts/bytes.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
@@ -766,20 +767,14 @@ LOCAL ID	w_kdevs = 0;		/* the list of the devices, opened while the card is not 
 LOCAL char	*w_scan_said = NULL;	/* the scan's record as last shown */
 LOCAL char	*w_saved_said = NULL;	/* the saved networks' names as last set */
 
-LOCAL INT w_hexval( char c )
-{
-	return ( c >= '0' && c <= '9' ) ? c - '0' : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
-	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
-}
-
 /* An SSID in hexadecimal as letters (its bytes, the control characters left out) */
 LOCAL void w_unhex( CONST char *hex, char *out, INT max )
 {
 	INT	n = 0, h, l;
 
 	while ( hex[0] != 0 && hex[1] != 0 && n < max - 1 ) {
-		h = w_hexval(hex[0]);
-		l = w_hexval(hex[1]);
+		h = ts_hexval(hex[0]);
+		l = ts_hexval(hex[1]);
 		if ( h < 0 || l < 0 ) break;
 		if ( h * 16 + l >= 0x20 ) out[n++] = (char)( h * 16 + l );
 		hex += 2;
@@ -1325,7 +1320,7 @@ LOCAL BOOL w_save( BOOL join )
 			warn("パスワードに使用できない文字があります。");
 			return FALSE;
 		}
-		if ( w_hexval(pass[i]) < 0 ) hexkey = FALSE;
+		if ( ts_hexval(pass[i]) < 0 ) hexkey = FALSE;
 	}
 	/* WPA2's PSK may be 64 hexadecimal digits; SAE takes a password as it is */
 	if ( keyed && !kept && ( plen < 8 || plen > 63 ) && !( plen == 64 && hexkey && !sae ) ) {

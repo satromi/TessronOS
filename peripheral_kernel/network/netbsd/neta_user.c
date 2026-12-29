@@ -33,6 +33,7 @@
 #include <ts/net.h>
 #include "tstdlib.h"
 #include "rumpglue.h"
+#include "network/so_int.h"
 
 #define NETA_RETRY_MS		1000	/* after a request the card refused */
 #define NETA_TX_SLOTS		128	/* frames waiting to go out */

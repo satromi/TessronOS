@@ -17,6 +17,14 @@
  */
 #include "kernel.h"
 #include <tm/tmonitor.h>
+#include "../../peripheral_kernel/dev/devprc.h"
+
+/*
+ * The calendar's way of reading a real time clock that keeps the local
+ * time (peripheral_kernel/sysman/rtclocal.c); weak: only a machine with
+ * such a clock has it
+ */
+IMPORT void knl_dt_rtc_init( void ) __attribute__((weak));
 
 /*
  * Start micro T-Kernel
@@ -47,6 +55,9 @@ EXPORT INT knl_main( void )
 	}
 #endif /* USE_IMALLOC */
 
+	/* The functions of the layers above the drivers call, before any device is started */
+	knl_devhook_start();
+
 	/* Initialize Device before micro T-Kernel starts */
 	ercd = knl_init_device();
 	if ( ercd < E_OK ) {
@@ -66,6 +77,11 @@ EXPORT INT knl_main( void )
 	if ( ercd < E_OK ) {
 		SYSTEM_MESSAGE("!ERROR! kernel object initialize\n");
 		goto err_ret1;
+	}
+
+	/* The system timer takes the time from the real time clock */
+	if ( knl_dt_rtc_init != NULL ) {
+		knl_dt_rtc_init();
 	}
 
 	/* Start System Timer */

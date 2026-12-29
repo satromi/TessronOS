@@ -44,6 +44,7 @@
 #include <ts/hid.h>
 #include <ts/ob.h>
 #include <ts/proc.h>
+#include "wmlayer.h"
 
 #define ML_DATE_HOLD	3000		/* ms the date stays after a press */
 #define ML_NOTE_HOLD	2000		/* ms a note stays */

@@ -80,7 +80,7 @@ EXPORT UB *dt_func_conf_text( SZ *p_size )
 	TS_UUID	u;
 
 	*p_size = 0;
-	return fcs_obj(&u) ? om_obj_record(&u, 1, p_size) : NULL;
+	return fcs_obj(&u) ? knl_obj_record(&u, 1, p_size) : NULL;
 }
 
 /* Whether a word of a line is the whole of s */
@@ -157,7 +157,7 @@ LOCAL ER fcs_write( CONST DTFNREF *r, INT n )
 		at = fcs_put(b, at, max, (CONST char *)r[i].p->func[r[i].fi].code);
 		at = fcs_put(b, at, max, r[i].show ? "\tshow\n" : "\thide\n");
 	}
-	er = om_obj_record_put(&u, 1, FS_RT, 0, b, at);
+	er = knl_obj_record_put(&u, 1, FS_RT, 0, b, at);
 	Kfree(b);
 	return er;
 }

@@ -36,6 +36,7 @@
 #include <ts/blk.h>
 #include <ts/fs.h>
 #include <ts/proc.h>
+#include "../../outer_kernel/wm/wminput.h"
 #if defined(_QEMU_VIRT_) || defined(X64)
 #include "../../device/usb/usbdev.h"
 #include "../../device/usb/vhc.h"
@@ -1577,9 +1578,6 @@ LOCAL void test_hid_padded( void )
 	KT_ASSERT_ER(ts_hid_setattr(&keep), E_OK);
 }
 #endif /* KT_VHC */
-
-/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
-IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
 
 IMPORT D knl_hid_arr_usage( INT lmin, INT lmax, BOOL range, UW umin, UW umax, INT nus, INT v );
 

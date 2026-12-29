@@ -88,7 +88,33 @@ LOCAL void read_fact( CONST UB *meta, SZ len, FFACT *f, D *p_updated )
 	if ( js_get_str(&fl, "mtime", t, sizeof(t)) > 0 ) f->mtime = xfu_time_parse(t);
 }
 
-/* A record's CRC and size, read through */
+/* How many bytes a record has, -1 when it is not there or the list cannot be read */
+LOCAL D rec_size( ID key, INT recno )
+{
+	INT	i, n = 0;
+	T_OBREC	*rl = xfu_recs(key, &n);
+	D	size = -1;
+
+	if ( rl == NULL ) return -1;
+	for ( i = 0; i < n; i++ ) {
+		if ( rl[i].recno == recno ) size = (D)rl[i].size;
+	}
+	xfu_sys_free(rl);
+	return size;
+}
+
+/* The last name of a path */
+LOCAL CONST UB *last_name( CONST UB *path )
+{
+	CONST UB	*s = path;
+
+	for ( ; *path != 0; path++ ) {
+		if ( *path == '/' ) s = path + 1;
+	}
+	return s;
+}
+
+/* A record's CRC and size, read through; E_ABORT when stopped */
 LOCAL ER rec_crc( XFU *x, ID key, INT recno, UINT *p_crc, D *p_size )
 {
 	SZ	asz;
@@ -102,6 +128,8 @@ LOCAL ER rec_crc( XFU *x, ID key, INT recno, UINT *p_crc, D *p_size )
 		if ( er < E_OK || asz <= 0 ) break;
 		crc = xfu_crc32(crc, x->chunk, asz);
 		at += asz;
+		xfu_tick(x, at);
+		if ( x->stop ) return E_ABORT;
 		if ( asz < XFU_CHUNK ) break;
 	}
 	if ( er == E_NOEXS && at > 0 ) er = E_OK;
@@ -207,28 +235,32 @@ LOCAL ER put_rec_file( XFU *x, ID key, INT recno, CONST UB *path )
 {
 	CONST T_XFUTREE	*t = x->t;
 	SZ		asz;
+	SZ		done;
 	D		at = 0;
-	INT		h;
+	INT		h, k;
 	ER		er = E_OK, e2;
 
 	h = t->open(t->ctx, path, XFU_O_WRITE);
 	if ( h < 0 ) {
 		return (ER)h;
 	}
+	xfu_tick_of(x, last_name(path), FALSE, rec_size(key, recno));
 	for (;;) {
 		asz = 0;
 		er = ob_rea_rec(key, recno, at, x->chunk, XFU_CHUNK, &asz);
 		if ( er < E_OK || asz <= 0 ) break;
-		if ( t->write(t->ctx, h, x->chunk, asz) != (INT)asz ) {
-			er = E_IO;
-			break;
+		for ( done = 0; er >= E_OK && done < asz; ) {
+			k = t->write(t->ctx, h, x->chunk + done, asz - done);
+			if ( k <= 0 ) {
+				er = ( k < 0 ) ? (ER)k : E_IO;
+				break;
+			}
+			done += k;
+			xfu_tick(x, at + done);
+			if ( x->stop ) er = E_ABORT;
 		}
+		if ( er < E_OK ) break;
 		at += asz;
-		xfu_tick(x, at);
-		if ( x->stop ) {
-			er = E_ABORT;
-			break;
-		}
 		if ( asz < XFU_CHUNK ) break;
 	}
 	if ( er == E_NOEXS ) er = E_OK;		/* read to the end */
@@ -248,6 +280,7 @@ LOCAL ER put_file( XFU *x, CONST UB *path, CONST UB *b, SZ n )
 	if ( h < 0 ) {
 		return (ER)h;
 	}
+	xfu_tick_of(x, last_name(path), FALSE, (D)n);
 	while ( done < n ) {
 		SZ	part = ( n - done > XFU_CHUNK ) ? XFU_CHUNK : n - done;
 
@@ -257,6 +290,11 @@ LOCAL ER put_file( XFU *x, CONST UB *path, CONST UB *b, SZ n )
 			break;
 		}
 		done += k;
+		xfu_tick(x, (D)done);
+		if ( x->stop ) {
+			er = E_ABORT;
+			break;
+		}
 	}
 	e2 = t->close(t->ctx, h);
 	return ( er >= E_OK ) ? e2 : er;
@@ -471,6 +509,7 @@ LOCAL ER exp_obj( XFU *x, CONST TS_UUID *u, CONST UB *dir, T_XFUNAMES *names, IN
 	name = (UB *)xfu_sys_alloc(XFU_NAME_MAX * 2);
 	path = (UB *)xfu_sys_alloc(XFU_PATH_MAX);
 	er = ( f != NULL && name != NULL && path != NULL ) ? E_OK : E_NOMEM;
+	if ( name != NULL ) name[0] = 0;
 	if ( er >= E_OK ) {
 		meta = xfu_meta_all(key, &mlen);
 		read_fact(meta, mlen, f, &updated);
@@ -484,7 +523,9 @@ LOCAL ER exp_obj( XFU *x, CONST TS_UUID *u, CONST UB *dir, T_XFUNAMES *names, IN
 
 	/* what it becomes */
 	if ( er >= E_OK && f->have && !xfu_same(f->type, XFU_MT_TADJS) && !xfu_same(f->type, XFU_MT_DIR) ) {
-		if ( nrec >= 2 && rec_crc(x, key, 1, &crc, &sz) >= E_OK && sz == f->size
+		/* a record of another size is not the file any more, and is not read through */
+		xfu_tick_of(x, f->name, TRUE, f->size);
+		if ( nrec >= 2 && rec_size(key, 1) == f->size && rec_crc(x, key, 1, &crc, &sz) >= E_OK && sz == f->size
 		  && ( f->crc < 0 || (UINT)f->crc == crc ) ) {
 			if ( f->rec0 >= 0 && r0 != NULL && (UINT)f->rec0 != xfu_crc32(0, r0, n0) ) {
 				mode = M_TEXT;		/* the text was changed here */
@@ -504,6 +545,7 @@ LOCAL ER exp_obj( XFU *x, CONST TS_UUID *u, CONST UB *dir, T_XFUNAMES *names, IN
 			(void)xfu_scpy(name, XFU_NAME_MAX, f->name);
 			when = f->mtime;
 		}
+		if ( x->stop ) er = E_ABORT;
 	}
 	if ( er >= E_OK && mode == 0 ) {
 		INT	fig = ( r0 != NULL ) ? xfu_find(r0, n0, "<figure", 0) : -1;

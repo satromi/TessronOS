@@ -185,8 +185,8 @@ LOCAL ER pk_object( CONST char *man, TS_UUID *p_u )
 	c.json = (CONST UB *)j;
 	c.jsonsz = s_len(j);
 	er = ob_cre_obj(&c, p_u);
-	if ( er >= E_OK ) er = om_obj_record_put(p_u, 0, OB_RT_TAD, 0, (CONST UB *)x, s_len(x));
-	if ( er >= E_OK ) er = om_obj_record_put(p_u, 1, OB_RT_SYSDATA, 0, raw, len);
+	if ( er >= E_OK ) er = knl_obj_record_put(p_u, 0, OB_RT_TAD, 0, (CONST UB *)x, s_len(x));
+	if ( er >= E_OK ) er = knl_obj_record_put(p_u, 1, OB_RT_SYSDATA, 0, raw, len);
 	Kfree(raw);
 	return er;
 }
@@ -209,9 +209,9 @@ LOCAL ER mk_object( CONST char *us, CONST char *name, CONST char *rec0, CONST ch
 	c.jsonsz = s_len(j);
 	c.uuid = u;
 	er = ob_cre_obj(&c, &got);
-	if ( er >= E_OK ) er = om_obj_record_put(&u, 0, OB_RT_TAD, 0, (CONST UB *)rec0, s_len(rec0));
+	if ( er >= E_OK ) er = knl_obj_record_put(&u, 0, OB_RT_TAD, 0, (CONST UB *)rec0, s_len(rec0));
 	if ( er >= E_OK && rec1 != NULL ) {
-		er = om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)rec1, s_len(rec1));
+		er = knl_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)rec1, s_len(rec1));
 	}
 	return er;
 }
@@ -246,7 +246,7 @@ LOCAL BOOL rec_is( CONST char *us, INT recno, CONST char *s )
 	BOOL	ok;
 
 	(void)ts_str_to_uuid(us, &u);
-	b = om_obj_record(&u, recno, &n);
+	b = knl_obj_record(&u, recno, &n);
 	ok = same(b, n, s);
 	if ( b != NULL ) Kfree(b);
 	return ok;
@@ -260,9 +260,9 @@ LOCAL INT links_of( CONST char *us, TS_UUID *ids, INT max )
 	INT	k;
 
 	(void)ts_str_to_uuid(us, &u);
-	b = om_obj_record(&u, 0, &n);
+	b = knl_obj_record(&u, 0, &n);
 	if ( b == NULL ) return -1;
-	k = om_store_links(b, n, ids, max);
+	k = knl_obj_links(b, n, ids, max);
 	Kfree(b);
 	return k;
 }
@@ -292,7 +292,7 @@ LOCAL void man_save( void )
 
 	man_was = NULL;
 	man_wasn = 0;
-	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) >= E_OK ) man_was = om_obj_record(&box, 1, &man_wasn);
+	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) >= E_OK ) man_was = knl_obj_record(&box, 1, &man_wasn);
 }
 
 /* The list put back as it was, the record taken off when there was none */
@@ -304,8 +304,8 @@ LOCAL void man_back( void )
 
 	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) return;
 	if ( man_was != NULL ) {
-		(void)om_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, man_was, man_wasn);
-	} else if ( om_obj_records_all(&box, &rec) > 1 ) {
+		(void)knl_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, man_was, man_wasn);
+	} else if ( knl_obj_records_all(&box, &rec) > 1 ) {
 		k = ob_opn_obj(&box, OB_OP_WRITE | OB_OP_RECORD);
 		if ( k > 0 ) {
 			(void)ob_del_rec(k, 1);
@@ -335,7 +335,7 @@ LOCAL ER del_us( CONST char *us, BOOL unhold )
 	}
 	if ( prt != NULL ) Kfree(prt);
 	if ( unhold ) {
-		for ( n = om_store_refs(&u); n > 0; n-- ) {
+		for ( n = knl_obj_refs(&u); n > 0; n-- ) {
 			if ( ob_unl_obj(&u) < E_OK ) break;
 		}
 	}
@@ -413,13 +413,13 @@ LOCAL BOOL pkg_poke( CONST TS_UUID *pkg, CONST char *from, CONST char *to )
 	INT	k;
 	BOOL	done = FALSE;
 
-	raw = om_obj_record(pkg, 1, &len);
+	raw = knl_obj_record(pkg, 1, &len);
 	if ( raw == NULL ) return FALSE;
 	for ( i = 0; i + n <= len; i++ ) {
 		for ( k = 0; k < (INT)n && raw[i + k] == (UB)from[k]; k++ ) ;
 		if ( k == (INT)n ) {
 			knl_memcpy(raw + i, to, n);
-			done = (BOOL)( om_obj_record_put(pkg, 1, OB_RT_SYSDATA, 0, raw, len) >= E_OK );
+			done = (BOOL)( knl_obj_record_put(pkg, 1, OB_RT_SYSDATA, 0, raw, len) >= E_OK );
 			break;
 		}
 	}
@@ -452,7 +452,7 @@ LOCAL void test_sysup( void )
 	KT_ASSERT_ER(mk_object(SU_BOX, "更新の試験・箱", BOX_OLD, NULL), E_OK);
 	KT_ASSERT_ER(file_put(SU_IMG, "old kernel"), E_OK);
 	KT_ASSERT_ER(file_put(SU_TXT, "the person's settings"), E_OK);
-	dev1 = om_obj_record(&devu, 1, &dn1);
+	dev1 = knl_obj_record(&devu, 1, &dn1);
 	KT_ASSERT(dev1 != NULL);
 
 	/* the package: a newer version for this machine */
@@ -528,7 +528,7 @@ LOCAL void test_sysup( void )
 		SZ	rn = 0;
 
 		(void)ts_str_to_uuid(SU_SYS, &u);
-		res = om_obj_res(&u, (CONST UB *)"_0_0.png", &rn);
+		res = knl_obj_res(&u, (CONST UB *)"_0_0.png", &rn);
 		KT_ASSERT(same(res, rn, "a resource"));
 		if ( res != NULL ) Kfree(res);
 		KT_ASSERT_ER(ob_ref_obj(&u, &r), E_OK);
@@ -542,7 +542,7 @@ LOCAL void test_sysup( void )
 	KT_ASSERT(rec_is(SU_NEW, 0, DOC("brand new")));
 	KT_ASSERT(rec_is(SU_NEW, 1, "NEW OBJECT"));
 	(void)ts_str_to_uuid(SU_NEW, &u);
-	KT_ASSERT(om_store_refs(&u) >= 1);		/* the box links to it */
+	KT_ASSERT(knl_obj_refs(&u) >= 1);		/* the box links to it */
 	n = links_of(SU_BOX, ids, 8);
 	KT_ASSERT_EQ(n, 3);
 	KT_ASSERT(has_link(ids, n, SU_SYS) && has_link(ids, n, SU_MINE) && has_link(ids, n, SU_NEW));
@@ -550,7 +550,7 @@ LOCAL void test_sysup( void )
 	(void)ts_str_to_uuid(SU_BOX, &u);
 	KT_ASSERT_ER(ob_ref_obj(&u, &r), E_OK);
 	KT_ASSERT(kt_name_is(&u, "更新の試験・箱"));
-	dev0 = om_obj_record(&devu, 1, &dn0);
+	dev0 = knl_obj_record(&devu, 1, &dn0);
 	KT_ASSERT(dev0 != NULL && dn0 == dn1 && dev1 != NULL);
 	if ( dev0 != NULL && dev1 != NULL && dn0 == dn1 ) {
 		for ( n = 0; n < (INT)dn0 && dev0[n] == dev1[n]; n++ ) ;
@@ -590,7 +590,7 @@ LOCAL void test_sysup( void )
 	KT_ASSERT_ER(file_put(SU_IMG, "old kernel"), E_OK);
 	KT_ASSERT_ER(file_put(SU_IMG ".new", "new ker"), E_OK);	/* written short */
 	(void)ts_str_to_uuid(SU_SYS, &u);
-	KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
 	dt_sysup_resume(NULL);
 	KT_ASSERT(!noted());
 	KT_ASSERT(rec_is(SU_SYS, 1, "NEW-SYSTEM-RECORD, LONGER"));
@@ -603,7 +603,7 @@ LOCAL void test_sysup( void )
 		char	us[TS_UUID_STRLEN + 1];
 
 		(void)ts_uuid_to_str(&pkg, us, sizeof(us));
-		KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
+		KT_ASSERT_ER(knl_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
 		KT_ASSERT_ER(wm_dev_conf_put("SYSUP", us), E_OK);
 		dt_sysup_resume(NULL);
 		KT_ASSERT(!wm_dev_conf_get("SYSUP", v, sizeof(v)) || v[0] == 0);
@@ -615,14 +615,14 @@ LOCAL void test_sysup( void )
 	 * the package written over after the update was agreed to and cut:
 	 * the note's hash is not the package's, and nothing of it is put on
 	 */
-	KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"NEW-SYSTEM-RECORD, LONGER", 25), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"NEW-SYSTEM-RECORD, LONGER", 25), E_OK);
 	KT_ASSERT_ER(file_put(SU_IMG, "old kernel"), E_OK);	/* a boot file to be renamed, for the cut */
 	dt_sysup_test(NULL, 0);
 	KT_ASSERT_ER(dt_sysup_run(&pkg, TRUE), E_IO);
 	dt_sysup_test(NULL, -1);
 	KT_ASSERT(noted());
 	KT_ASSERT(pkg_poke(&pkg, "NEW OBJECT", "BAD OBJECT"));
-	KT_ASSERT_ER(om_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&u, 1, OB_RT_SYSDATA, 0, (CONST UB *)"OLD-SYSTEM-RECORD", 17), E_OK);
 	dt_sysup_resume(NULL);
 	KT_ASSERT(!noted());
 	KT_ASSERT(rec_is(SU_SYS, 1, "OLD-SYSTEM-RECORD"));
@@ -679,9 +679,9 @@ LOCAL void test_sysup_program( void )
 	pp = dt_prog_find((CONST UB *)"clock");
 	KT_ASSERT(pp != NULL && !pp->builtin);
 	if ( pp == NULL ) return;
-	meta = om_obj_meta(&clk, &msz);
-	r0 = om_obj_record(&clk, 0, &n0);
-	r1 = om_obj_record(&clk, 1, &n1);
+	meta = knl_obj_meta(&clk, &msz);
+	r0 = knl_obj_record(&clk, 0, &n0);
+	r1 = knl_obj_record(&clk, 1, &n1);
 	nmeta = ( meta != NULL ) ? (UB *)Kmalloc(msz) : NULL;
 	KT_ASSERT(meta != NULL && r0 != NULL && r1 != NULL && nmeta != NULL);
 	if ( meta == NULL || r0 == NULL || r1 == NULL || nmeta == NULL ) goto out;
@@ -713,7 +713,7 @@ LOCAL void test_sysup_program( void )
 	KT_ASSERT(rec_is(SYSDEF_PROG_CLOCK, 2, "SYSUP-CLOCK-RECORD"));
 	{
 		SZ	nn = 0;
-		UB	*now = om_obj_record(&clk, 1, &nn);
+		UB	*now = knl_obj_record(&clk, 1, &nn);
 
 		KT_ASSERT(now != NULL && nn == n1);
 		for ( k = 0; now != NULL && nn == n1 && k < (INT)n1 && now[k] == r1[k]; k++ ) ;
@@ -725,7 +725,7 @@ LOCAL void test_sysup_program( void )
 	{
 		ID	key;
 
-		KT_ASSERT_ER(om_obj_meta_put(&clk, meta, msz), E_OK);
+		KT_ASSERT_ER(knl_obj_meta_put(&clk, meta, msz), E_OK);
 		key = ob_opn_obj(&clk, OB_OP_WRITE | OB_OP_RECORD | OB_O_EXCL);
 		KT_ASSERT(key > 0);
 		if ( key > 0 ) {
@@ -1132,7 +1132,7 @@ LOCAL INT fill_rec( void )
 	INT	n, i, at = -1;
 
 	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) return -1;
-	n = om_obj_records_all(&box, &rec);
+	n = knl_obj_records_all(&box, &rec);
 	for ( i = 0; i < n; i++ ) {
 		if ( rec[i].rt == OB_RT_SYSDATA && rec[i].sub == SU_FILL_SUB && rec[i].recno > 1 ) at = rec[i].recno;
 	}
@@ -1169,7 +1169,7 @@ LOCAL void test_sysup_fill( void )
 	(void)ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box);
 	(void)ts_str_to_uuid(SU_OUT, &out);
 	at = fill_rec();
-	if ( at >= 0 ) note = om_obj_record(&box, at, &notesz);	/* this start's, put back after */
+	if ( at >= 0 ) note = knl_obj_record(&box, at, &notesz);	/* this start's, put back after */
 
 	/* the system as it was: the box links to its object and to the person's */
 	KT_ASSERT_ER(mk_object(SU_SYS, "更新の試験・システム", DOC("old system"), NULL), E_OK);
@@ -1203,7 +1203,7 @@ LOCAL void test_sysup_fill( void )
 
 	/* the first start of the version the list is of: the link given, and the version noted */
 	manifest_out(man, ver);
-	KT_ASSERT_ER(om_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, (CONST UB *)man, s_len(man)), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&box, 1, OB_RT_SYSDATA, 0, (CONST UB *)man, s_len(man)), E_OK);
 	KT_ASSERT_EQ(dt_sysup_fill(), 1);
 	n = links_of(SU_BOX, ids, 8);
 	KT_ASSERT_EQ(n, 3);
@@ -1217,7 +1217,7 @@ LOCAL void test_sysup_fill( void )
 
 	/* the person takes the link away: no start puts it back */
 	(void)ts_str_to_uuid(SU_BOX, &sb);
-	KT_ASSERT_ER(om_obj_link_del(&sb, &out), E_OK);
+	KT_ASSERT_ER(knl_obj_link_del(&sb, &out), E_OK);
 	KT_ASSERT_EQ(dt_sysup_fill(), 0);
 	n = links_of(SU_BOX, ids, 8);
 	KT_ASSERT_EQ(n, 2);
@@ -1230,9 +1230,9 @@ LOCAL void test_sysup_fill( void )
 	if ( note != NULL ) {
 		T_OBREC	*rec = NULL;
 
-		at = om_obj_records_all(&box, &rec);
+		at = knl_obj_records_all(&box, &rec);
 		if ( rec != NULL ) Kfree(rec);
-		(void)om_obj_record_put(&box, at, OB_RT_SYSDATA, SU_FILL_SUB, note, notesz);
+		(void)knl_obj_record_put(&box, at, OB_RT_SYSDATA, SU_FILL_SUB, note, notesz);
 		Kfree(note);
 	}
 	clean();

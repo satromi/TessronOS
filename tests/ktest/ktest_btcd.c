@@ -544,9 +544,9 @@ LOCAL void drop( CONST TS_UUID *u, INT depth )
 	INT	n = 0, i;
 	ER	er;
 
-	rec = om_obj_record(u, 0, &size);
+	rec = knl_obj_record(u, 0, &size);
 	if ( rec != NULL ) {
-		n = om_store_links(rec, size, ids, 16);
+		n = knl_obj_links(rec, size, ids, 16);
 		Kfree(rec);
 	}
 	er = ob_del_obj(u);
@@ -576,7 +576,7 @@ LOCAL void drop_box( CONST TS_UUID *box )
 	ID	key;
 	static CONST char none[] = "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p></p></document></tad>\n";
 
-	if ( ts_str_to_uuid(SYSDEF_CABINET, &home) >= E_OK ) (void)om_obj_link_del(&home, box);
+	if ( ts_str_to_uuid(SYSDEF_CABINET, &home) >= E_OK ) (void)knl_obj_link_del(&home, box);
 	all = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * DROP_MAX);
 	if ( all == NULL ) {
 		drop(box, 6);
@@ -584,9 +584,9 @@ LOCAL void drop_box( CONST TS_UUID *box )
 	}
 	all[n++] = *box;
 	for ( i = 0; i < n; i++ ) {
-		rec = om_obj_record(&all[i], 0, &size);
+		rec = knl_obj_record(&all[i], 0, &size);
 		if ( rec == NULL ) continue;
-		m = om_store_links(rec, size, ids, 16);
+		m = knl_obj_links(rec, size, ids, 16);
 		Kfree(rec);
 		for ( k = 0; k < m && k < 16 && n < DROP_MAX; k++ ) {
 			for ( j = 0; j < n && !same(&all[j], &ids[k], sizeof(TS_UUID)); j++ ) ;
@@ -612,9 +612,9 @@ LOCAL BOOL link_n( CONST TS_UUID *u, INT n, TS_UUID *out )
 	SZ	size = 0;
 	INT	k = 0;
 
-	rec = om_obj_record(u, 0, &size);
+	rec = knl_obj_record(u, 0, &size);
 	if ( rec == NULL ) return FALSE;
-	k = om_store_links(rec, size, ids, 16);
+	k = knl_obj_links(rec, size, ids, 16);
 	Kfree(rec);
 	if ( n >= k ) return FALSE;
 	*out = ids[n];
@@ -628,7 +628,7 @@ LOCAL BOOL says( CONST TS_UUID *u, CONST char *w )
 	SZ	size = 0;
 	BOOL	yes;
 
-	rec = om_obj_record(u, 0, &size);
+	rec = knl_obj_record(u, 0, &size);
 	if ( rec == NULL ) return FALSE;
 	yes = (BOOL)( find(rec, (INT)size, w, 0) >= 0 );
 	Kfree(rec);
@@ -641,7 +641,7 @@ LOCAL BOOL meta_says( CONST TS_UUID *u, CONST char *w )
 	SZ	size = 0;
 	BOOL	yes;
 
-	m = om_obj_meta(u, &size);
+	m = knl_obj_meta(u, &size);
 	if ( m == NULL ) return FALSE;
 	yes = (BOOL)( find(m, (INT)size, w, 0) >= 0 );
 	Kfree(m);
@@ -655,7 +655,7 @@ LOCAL INT recs_of( CONST TS_UUID *u, UINT rt, UINT sub )
 	INT	n, i, c = 0;
 
 	if ( r == NULL ) return -1;
-	n = om_obj_records(u, r, 200);
+	n = knl_obj_records(u, r, 200);
 	for ( i = 0; i < n; i++ ) {
 		if ( r[i].rt == rt && r[i].sub == sub ) c++;
 	}
@@ -801,7 +801,7 @@ LOCAL void test_xfconv( void )
 		UB	*rec;
 		SZ	size = 0;
 
-		rec = om_obj_record(&top[3], 0, &size);
+		rec = knl_obj_record(&top[3], 0, &size);
 		KT_ASSERT(rec != NULL && count(rec, (INT)size, "あいうえおかきくけこさしすせそたちつてと") == 450);
 		if ( rec != NULL ) Kfree(rec);
 	}

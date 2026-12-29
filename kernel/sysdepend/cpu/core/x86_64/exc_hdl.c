@@ -26,7 +26,12 @@
 #include <ts/proc.h>
 #include <ts/lockup.h>
 #include "cpu_ufault.h"
-#include "sysman/space.h"
+#include "tkernel/space.h"
+#include "tkernel/lockup.h"
+#include "sysdepend/x64/pcpm.h"
+#include "tkernel/task.h"
+#include "sysman/sysman.h"
+#include "lx/lx.h"
 
 /*
  * What is said of an exception goes to the console at once, without the
@@ -39,13 +44,6 @@
 #else
 #define EXCEPTION_DBG_MSG(...)
 #endif
-
-IMPORT BOOL	knl_tlb_nmi( void );		/* mmu.c */
-IMPORT BOOL	knl_lockup_nmi( T_EXCFRAME *f );	/* lockup.c */
-IMPORT BOOL	knl_pm_nmi( void );			/* kernel/sysdepend/x64/pm.c */
-IMPORT BOOL	knl_smp_stop_nmi( void );		/* smp.c */
-IMPORT void	knl_lockup_halted( void );
-IMPORT volatile ID	knl_klock_holder;	/* smp.c: the PRC ID holding the kernel lock, 0 none */
 
 /*
  * This processor stops. The others go on; they find it taking no
@@ -144,7 +142,6 @@ LOCAL void stack_out_say( UD addr, T_EXCFRAME *f )
 }
 
 #if CNF_STK_WATCH
-IMPORT TCB	knl_tcb_table[];
 
 EXPORT void knl_stack_overwritten( TCB *tcb, UD *at, UD was, UB prc, UD since )
 {
@@ -448,23 +445,6 @@ EXPORT void knl_kernel_fault( void *frame, UD esr, UD far )
 }
 
 /*
- * Fault of a task in user mode: report and terminate the task; the
- * kernel and the other tasks go on. Runs on the task's system stack with
- * the frame at 'frame'. An invalid opcode ends the process with
- * TS_ABORT_ILL, every other exception with TS_ABORT_FAULT; what
- * happened is recorded with the process's end for the desktop
- * (knl_prc_abort).
- *
- * A page fault the process's memory can put right first goes to
- * knl_prc_ufault, as a call of the task would (interrupts enabled, the
- * task marked as inside the kernel); then this returns, and the access
- * is made again. A data fault it does not put right goes to the
- * program's entry for faults when it named one (knl_prc_flt_give).
- */
-IMPORT BOOL knl_prc_ufault( UBINT va, UD esr );
-IMPORT BOOL knl_lx_fault( T_EXCFRAME *f, UD esr, UD far, INT *p_abort );	/* peripheral_kernel/lx */
-
-/*
  * Whether len bytes at va of the running process's space can be read
  * now: both ends inside the user range and mapped. A page not yet given
  * (demand allocation) is not read, as the read would fault in the kernel.
@@ -514,6 +494,20 @@ LOCAL void el0_dump( T_EXCFRAME *f )
 	}
 }
 
+/*
+ * Fault of a task in user mode: report and terminate the task; the
+ * kernel and the other tasks go on. Runs on the task's system stack with
+ * the frame at 'frame'. An invalid opcode ends the process with
+ * TS_ABORT_ILL, every other exception with TS_ABORT_FAULT; what
+ * happened is recorded with the process's end for the desktop
+ * (knl_prc_abort).
+ *
+ * A page fault the process's memory can put right first goes to
+ * knl_prc_ufault, as a call of the task would (interrupts enabled, the
+ * task marked as inside the kernel); then this returns, and the access
+ * is made again. A data fault it does not put right goes to the
+ * program's entry for faults when it named one (knl_prc_flt_give).
+ */
 EXPORT void knl_el0_fault( void *frame, UD esr, UD far )
 {
 	T_EXCFRAME	*f = (T_EXCFRAME *)frame;
@@ -633,9 +627,6 @@ EXPORT void knl_nmi_entry( T_EXCFRAME *f )
  * come again at once; its driver unmasks it with EnableInt. The first
  * one of a vector and each tenfold are said on the console.
  */
-IMPORT BOOL	knl_int_is_dev( UINT intno );	/* apic.c */
-IMPORT BOOL	knl_int_is_msi( UINT intno );
-
 LOCAL volatile UW	int_unhandled[N_INTVEC];
 
 /* How many interrupts of intno arrived with no handler */

@@ -27,7 +27,7 @@
 
 #include "ktest.h"
 #include <ts/blk.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 
 #define SD_DISK		"sda"
 

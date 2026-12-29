@@ -19,6 +19,7 @@
 #define __SO_NB_H__
 
 #include <ts/so.h>
+#include "network/so_int.h"
 
 #define SO_IFNAME	"neta0"		/* the card's interface in the stack */
 
@@ -54,6 +55,15 @@ IMPORT void	rump_lwproc_curlwp_set( void *l );
 IMPORT void	rump_lwproc_curlwp_clear( void *l );
 IMPORT void	rump_tsnet_host( void );
 IMPORT void	rump_boot_setsigmodel( int model );
+
+/* Two IPv6 addresses the same */
+Inline BOOL knl_so_same16( CONST UB *a, CONST UB *b )
+{
+	INT	i;
+
+	for ( i = 0; i < 16 && a[i] == b[i]; i++ ) ;
+	return (BOOL)( i == 16 );
+}
 
 /* ---------------------------------------------------------------- so_api.c */
 

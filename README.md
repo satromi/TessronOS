@@ -13,9 +13,9 @@ TessronOSは、μT-Kernel 3.0をベースに、Raspberry Pi 5(Broadcom BCM2712�
 
 仕様書は[docs/design.md](docs/design.md)にあります。
 
-配布のイメージの書き込みと起動(Raspberry Pi 4/5、x64のPC)、WindowsのQEMUでの試し方、ソースからのビルドは[docs/build-and-run.md](docs/build-and-run.md)にまとめています。
+配布のイメージの書き込みと起動(Raspberry Pi 4/5、x64のPC)、WindowsとMacのQEMUでの試し方、ソースからのビルドは[docs/build-and-run.md](docs/build-and-run.md)にまとめています。
 
-バージョンごとの変更は[CHANGELOG.md](CHANGELOG.md)にあります。最新のバージョンはR1.600です。
+バージョンごとの変更は[CHANGELOG.md](CHANGELOG.md)にあります。最新のバージョンはR1.700です。
 
 Raspberry Pi 5、Raspberry Pi 4系、x64のPC用のイメージは、GitHubの[リリース](https://github.com/satromi/TessronOS/releases)で配布しています。
 

@@ -24,7 +24,7 @@
 #include <tk/tkernel.h>
 #include <ts/bt.h>
 #include "../usb/usbdev.h"
-#include "btint.h"
+#include "bthci.h"
 #include "bt_bcm.h"
 
 EXPORT INT knl_bth4_hlen( UB type )

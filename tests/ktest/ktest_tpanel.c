@@ -43,8 +43,10 @@
 #include <ts/time.h>
 #include "../../device/i2c/i2cbus.h"
 #include "../../device/i2c/gt911.h"
+#include "../../outer_kernel/wm/wminput.h"
 
 IMPORT ER	ts_disp_ref( T_DISPSPEC *spec ) __attribute__((weak));
+/* weak: 0 where outer_kernel/wm/pointer.c is not linked, which the calls look at first */
 IMPORT BOOL	knl_pt_holding( void ) __attribute__((weak));
 
 /* ---------------------------------------------------------------- the device on the wires */
@@ -690,9 +692,6 @@ LOCAL void test_tpanel_turned( void )
 	none(600);
 	KT_ASSERT_ER(ts_hid_setattr(&keep), E_OK);
 }
-
-/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
-IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
 
 EXPORT void ktest_tpanel( void )
 {

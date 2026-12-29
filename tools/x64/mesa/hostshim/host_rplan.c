@@ -17,7 +17,7 @@
 
 #include "kernel.h"
 #include <ts/dp.h>
-#include "../../../../outer_kernel/wm/compose.h"
+#include "../../../../lib/libcompose/compose.h"
 #include "../../../../device/gpu/intel/igt_rplan.h"
 #include "hr.h"
 

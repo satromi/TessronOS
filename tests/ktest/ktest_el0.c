@@ -20,8 +20,12 @@
 
 #include "ktest.h"
 #include <ts/svc.h>
-#include "sysman/space.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/space.h"
+#include "tkernel/pfalloc.h"
+#include "kernel.h"
+#if TS_NETSTACK_NETBSD
+#include "network/netbsd/rumpglue.h"
+#endif
 
 #define USER_TEXT	__attribute__((section(".user.text"), noinline, used))
 #define USER_DATA	__attribute__((section(".user.data"), used))
@@ -179,8 +183,6 @@ LOCAL void test_el0_tid_rsfn( void )
 	KT_ASSERT_ER(tk_del_tsk(id), E_OK);
 }
 
-IMPORT BOOL	knl_pt_reclaim( void );
-
 LOCAL void test_el0_fault_contained( void )
 {
 	ID	id;
@@ -216,11 +218,6 @@ LOCAL void test_el0_fault_contained( void )
  * (design 4.6.2). Without that the space's stack area is used up a
  * little at each task, and a table is kept for each 2MB of it.
  */
-#if TS_NETSTACK_NETBSD
-IMPORT UD	knl_rump_pages( void );
-#endif
-IMPORT UD	knl_sstk_kept_pages( void );
-
 IMPORT UW	knl_pt_pruned( INT *p_waiting );
 
 LOCAL UD el0_free( void )

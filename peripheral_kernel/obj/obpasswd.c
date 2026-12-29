@@ -44,6 +44,8 @@
 #include <ts/conf.h>
 #include <ts/psxid.h>
 #include <ts/sysdef.h>
+#include <ts/bytes.h>
+#include "sysman/sysman.h"
 #include "obj.h"
 
 #define PW_RETRY	1000		/* ms before trying again when /etc cannot be written */
@@ -86,11 +88,6 @@ LOCAL BOOL pw_same( CONST char *a, CONST char *b )
 		b++;
 	}
 	return (BOOL)( *a == *b );
-}
-
-LOCAL BOOL pw_same_id( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( ts_uuid_cmp(a, b) == 0 );
 }
 
 LOCAL void tx_putn( PWTXT *t, CONST char *s, INT len )
@@ -269,7 +266,7 @@ LOCAL BOOL pw_acc( PWACC *a, CONST TS_UUID *user, BOOL fixed, CONST char *login,
 	a->fixed = fixed;
 	a->uid = psx_id_of(user);
 	a->home = "/";
-	if ( !pw_same_id(user, &ob_user_system) ) {
+	if ( !ts_uuid_same(user, &ob_user_system) ) {
 		a->ngrp = pw_groups(user, a->grp, PW_GRP_MAX);
 		if ( a->ngrp == 0 ) {
 			a->grp[0] = ob_group_users;	/* 利用者, whose account object a volume may lack */
@@ -283,10 +280,10 @@ LOCAL BOOL pw_acc( PWACC *a, CONST TS_UUID *user, BOOL fixed, CONST char *login,
 		a->ngrp = 1;
 	}
 	/* the first group that is not the administrators' (what getgid answers at a login, design 8.7) */
-	a->gid = ( pw_same_id(user, &ob_user_system) || pw_same_id(user, &ob_user_admin) ) ? PSX_GID_ADMIN : PSX_GID_USERS;
+	a->gid = ( ts_uuid_same(user, &ob_user_system) || ts_uuid_same(user, &ob_user_admin) ) ? PSX_GID_ADMIN : PSX_GID_USERS;
 	if ( !fixed ) {
 		for ( i = 0; i < a->ngrp; i++ ) {
-			if ( !pw_same_id(&a->grp[i], &ob_group_admin) ) {
+			if ( !ts_uuid_same(&a->grp[i], &ob_group_admin) ) {
 				a->gid = psx_id_of(&a->grp[i]);
 				break;
 			}
@@ -380,7 +377,7 @@ LOCAL BOOL pw_scan( CONST char *dir, CONST TS_UUID *want, PWHOME **p_list, INT *
 			for ( k = 0; k < nl_len; k++ ) path[dl + k] = (char)d[i].name[k];
 			path[dl + nl_len] = 0;
 			if ( knl_objfs_obj_of(path, &u) < EX_OK ) continue;
-			if ( want != NULL && !pw_same_id(&u, want) ) continue;
+			if ( want != NULL && !ts_uuid_same(&u, want) ) continue;
 			nl = (PWHOME *)Kmalloc(sizeof(PWHOME) * (SZ)( *p_n + 1 ));
 			if ( nl == NULL ) continue;
 			if ( *p_list != NULL ) {
@@ -488,7 +485,7 @@ LOCAL INT pw_grp_at( CONST PWGRP *list, INT n, CONST TS_UUID *g )
 	INT	i;
 
 	for ( i = 0; i < n; i++ ) {
-		if ( pw_same_id(&list[i].g, g) ) return i;
+		if ( ts_uuid_same(&list[i].g, g) ) return i;
 	}
 	return -1;
 }
@@ -499,7 +496,7 @@ LOCAL BOOL pw_member( CONST PWACC *a, CONST TS_UUID *g )
 	INT	i;
 
 	for ( i = 0; i < a->ngrp; i++ ) {
-		if ( pw_same_id(&a->grp[i], g) ) return TRUE;
+		if ( ts_uuid_same(&a->grp[i], g) ) return TRUE;
 	}
 	return FALSE;
 }
@@ -581,7 +578,7 @@ LOCAL ER pw_write( void )
 		if ( knl_ob_uuid_zero(&a[i].own) ) continue;
 		w[nw++] = a[i].own;
 		for ( k = 0; k < nh; k++ ) {
-			if ( pw_same_id(&homes[k].u, &a[i].own) && pw_field_ok(homes[k].path) ) {
+			if ( ts_uuid_same(&homes[k].u, &a[i].own) && pw_field_ok(homes[k].path) ) {
 				a[i].home = homes[k].path;
 				break;
 			}
@@ -707,8 +704,6 @@ LOCAL ER pw_write( void )
 
 #define PW_LOCALTIME	"/etc/localtime"
 #define LT_MAX		512
-
-IMPORT INT knl_dt_tzif( UB *buf, INT max );	/* sysman/datetime.c */
 
 LOCAL UB	*lt_last = NULL;	/* what /etc/localtime was last written with (NULL: not yet this start) */
 LOCAL INT	lt_nlast = 0;
@@ -863,7 +858,7 @@ EXPORT void knl_ob_passwd_renamed( CONST TS_UUID *u )
 	if ( pw_flg <= 0 || pw_wmtx <= 0 || u == NULL ) return;
 	(void)tk_loc_mtx(pw_wmtx, TMO_FEVR);
 	for ( i = 0; i < pw_nwatch && !hit; i++ ) {
-		hit = pw_same_id(&pw_watch[i], u);
+		hit = ts_uuid_same(&pw_watch[i], u);
 	}
 	(void)tk_unl_mtx(pw_wmtx);
 	if ( hit ) knl_ob_passwd_kick();

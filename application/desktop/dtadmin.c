@@ -40,7 +40,7 @@
 #include <ts/proc.h>
 #include <ts/dtreq.h>
 #include <ts/sysdef.h>
-#include "obj/obj.h"
+#include "obj/ob_ext.h"
 #include "desktop.h"
 #include <ts/dlog.h>
 

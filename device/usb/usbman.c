@@ -41,9 +41,11 @@
 #include <ts/time.h>
 #include <ts/snd.h>
 #include <ts/pm.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
 #include "sysdepend.h"
 #include "usbdev.h"
+#include <ts/ob.h>
+#include "x86_64/xhci_pc.h"
 #if defined(PCIE_ECAM_PA) || defined(PCIE_CFG_BOARD)
 #include <ts/pcie.h>
 #endif
@@ -60,8 +62,6 @@
 #define FIRST_SCAN_TMO		10000	/* start-up waits this long at most */
 
 EXPORT T_USBSTAT	knl_usb_stat;
-
-IMPORT void knl_obusb_changed( void );		/* peripheral_kernel/obj/obusb.c */
 
 /*
  * The controllers and the devices, in tables that grow as they come. A
@@ -92,6 +92,15 @@ LOCAL BOOL tbl_grow( void ***p_tbl, INT *p_cap, INT first )
 }
 
 LOCAL ID	usb_lock_id = 0;
+
+/* Whoever opens devices for the processes; never changed once put in */
+LOCAL CONST T_USBPRC	*prc_hook = NULL;
+
+EXPORT void knl_usb_prc_hook( CONST T_USBPRC *h )
+{
+	__atomic_store_n(&prc_hook, h, __ATOMIC_RELEASE);
+}
+
 LOCAL ID	usb_flg = 0;
 LOCAL ID	usb_tskid = 0;
 LOCAL ID	first_scan_sem = 0;
@@ -112,8 +121,8 @@ LOCAL BOOL	polled_hc = FALSE;	/* a controller without an interrupt */
 /* Who holds the lock and since when, for the reports of a machine found stopped (lockup.c) */
 EXPORT volatile ID	knl_usb_lock_tsk = 0;
 EXPORT volatile UD	knl_usb_lock_at = 0;
+/* lockup.c; weak: only the x64 follows this lock */
 IMPORT UD	knl_lockup_now( void ) __attribute__((weak));
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
 
 LOCAL void usb_locked( void )
 {
@@ -165,7 +174,7 @@ EXPORT UW knl_usb_ms( void )
 
 EXPORT BOOL knl_usb_streaming( void )
 {
-	return knl_snd_active() || knl_uvc_active() || knl_uusb_active();
+	return knl_snd_active() || knl_uvc_active() || ( prc_hook != NULL && prc_hook->active() );
 }
 
 EXPORT void knl_usb_kick( void )
@@ -327,17 +336,6 @@ LOCAL USBDEV *dev_of_handle( INT handle )
 	return dev_tbl[i];
 }
 
-#ifdef X64
-IMPORT BOOL	knl_cdcnet_match( USBDEV *dev );	/* device/usb/x86_64/cdcnet.c */
-IMPORT ER	knl_cdcnet_attach( USBDEV *dev );
-IMPORT void	knl_cdcnet_detach( USBDEV *dev );
-IMPORT BOOL	knl_usbven_match( USBDEV *dev );	/* device/usb/x86_64/usbven.c */
-IMPORT ER	knl_usbven_attach( USBDEV *dev );
-IMPORT void	knl_usbven_detach( USBDEV *dev );
-#endif
-
-IMPORT void	knl_xhci_port_say( USBHC *hc, INT port, BOOL conn );	/* xhci.c */
-
 /* Let go of a device and everything behind it, the deepest first */
 LOCAL void detach_tree( USBDEV *dev, CONST char *why )
 {
@@ -366,7 +364,7 @@ LOCAL void detach_tree( USBDEV *dev, CONST char *why )
 		knl_uvc_detach(dev);
 	}
 	if ( dev->user != NULL ) {
-		knl_uusb_detach(dev);
+		if ( prc_hook != NULL ) prc_hook->detach(dev);
 	}
 	knl_bt_detach(dev);
 #ifdef X64
@@ -880,7 +878,7 @@ LOCAL ER port_event( USBHC *hc, USBDEV *hub, INT port )
 		if ( port_read(hc, hub, port, 0, &now) >= E_OK && (now & HUB_PS_OVERCURRENT) != 0 ) {
 			DLOG(USB, (UB *)"usb: %d-%d %s port %d: over-current condition\n", hc->index,
 				( hub != NULL ) ? hub->root_port : port, ( hub != NULL ) ? "hub" : "root", port);
-			knl_sys_note(SN_ERROR, "usb.overcurrent", NULL, NULL, "ＵＳＢの機器に電流が流れすぎています",
+			knl_dev_note(SN_ERROR, "usb.overcurrent", DN_NONE, "ＵＳＢの機器に電流が流れすぎています",
 				     "ＵＳＢのポートに流れる電流が多すぎるため、そのポートの機器を使えません。\n"
 				     "機器を抜いてください。電源付きのハブにつなぐと使えることがあります。");
 		}
@@ -1188,7 +1186,7 @@ LOCAL void usb_task( INT stacd, void *exinf )
 		knl_uvc_notify();
 		if ( knl_usb_stat.gen != obj_gen ) {
 			obj_gen = knl_usb_stat.gen;
-			knl_obusb_changed();	/* the devices' objects follow, outside the lock */
+			knl_dev_usb_changed();	/* the devices' objects follow, outside the lock */
 		}
 		if ( first ) {
 			first = FALSE;
@@ -1239,16 +1237,9 @@ EXPORT ER knl_usb_add_hc( USBHC *hc )
 #define PCI_SUBCLASS_USB	0x03
 #define PCI_PROGIF_XHCI		0x30
 
-#ifdef X64
-IMPORT void	knl_xhci_pc_before( CONST T_PCIDEV *d );	/* device/usb/x86_64/xhci_pc.c */
-IMPORT void	knl_xhci_pc_after( USBHC *hc );
-#endif
-
 #ifndef CNF_PCIE_POLL
 #define CNF_PCIE_POLL		0
 #endif
-
-IMPORT ER	knl_xhci_quiesce( UBINT regs, UD size, UD mmio );	/* xhci.c */
 
 /*
  * Every xHCI function on the PCI Express bus, with an interrupt each:
@@ -1413,7 +1404,7 @@ EXPORT INT knl_usb_init( void )
 	cflg.flgatr = TA_TFIFO | TA_WMUL;
 	cflg.iflgptn = 0;
 	usb_flg = tk_cre_flg(&cflg);
-	if ( usb_lock_id <= 0 || first_scan_sem <= 0 || usb_flg <= 0 || knl_uusb_init() < E_OK ) {
+	if ( usb_lock_id <= 0 || first_scan_sem <= 0 || usb_flg <= 0 || ( prc_hook != NULL && prc_hook->init() < E_OK ) ) {
 		return E_LIMIT;
 	}
 #ifdef X64

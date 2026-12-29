@@ -43,6 +43,7 @@
 #include <ts/proc.h>
 #include <ts/hid.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include "obj/obj.h"
 #include <ts/img.h>
 #include <ts/om.h>
@@ -235,11 +236,6 @@ LOCAL FP_WMPEEK		wo_peek_ask = NULL;
 #define LOCK()		tk_loc_mtx(wo_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(wo_mtx)
 
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
-
 /* Whoever is opening it: the process's user, its first group */
 LOCAL void prt_of_maker( WOPRT *p )
 {
@@ -262,7 +258,7 @@ EXPORT INT wm_obj_wid( CONST TS_UUID *uuid )
 	}
 	LOCK();
 	for ( i = 1; i <= wo_nwin; i++ ) {
-		if ( WOW(i).used && same_uuid(&WOW(i).uuid, uuid) ) {
+		if ( WOW(i).used && ts_uuid_same(&WOW(i).uuid, uuid) ) {
 			wid = i;
 			break;
 		}
@@ -304,7 +300,7 @@ LOCAL void icon_of( INT wid, CONST TS_UUID *obj )
 	SZ	size = 0;
 	INT	w = 0, h = 0;
 
-	file = om_obj_icon(obj, &size);
+	file = knl_obj_icon(obj, &size);
 	if ( file == NULL ) {
 		return;
 	}
@@ -384,6 +380,17 @@ LOCAL INT showing( CONST TS_UUID *obj, BOOL also )
 EXPORT INT wm_obj_showing( CONST TS_UUID *obj )
 {
 	return showing(obj, TRUE);
+}
+
+EXPORT BOOL knl_wmobj_shown_any( CONST TS_UUID *obj )
+{
+	TS_UUID	s;
+	INT	n = knl_wm_nwin(), wid;
+
+	for ( wid = 1; wid <= n; wid++ ) {
+		if ( wm_obj_shown(wid, &s) && ts_uuid_cmp(&s, obj) == 0 ) return TRUE;
+	}
+	return FALSE;
 }
 
 EXPORT INT wm_obj_showing_main( CONST TS_UUID *obj )
@@ -2707,7 +2714,7 @@ LOCAL void focus_window( INT wid )
 	BOOL	tell = FALSE;
 
 	LOCK();
-	if ( WOW(wid).used && !same_uuid(&WOW(wid).uuid, &wo_focus_told) ) {
+	if ( WOW(wid).used && !ts_uuid_same(&WOW(wid).uuid, &wo_focus_told) ) {
 		wo_focus_told = WOW(wid).uuid;
 		u = WOW(wid).uuid;
 		tell = TRUE;
@@ -3019,7 +3026,7 @@ LOCAL ER drop_links( INT wid, INT sx, INT sy, UINT mods, CONST TS_UUID *from,
 	}
 
 	LOCK();
-	if ( !WOW(wid).used || !same_uuid(&WOW(wid).uuid, &u) ) {
+	if ( !WOW(wid).used || !ts_uuid_same(&WOW(wid).uuid, &u) ) {
 		UNLOCK();
 		if ( !byprog ) {
 			drop_ungrant(d, taker);
@@ -3045,7 +3052,7 @@ LOCAL ER drop_links( INT wid, INT sx, INT sy, UINT mods, CONST TS_UUID *from,
 			for ( i = 0; i < old->n; i++ ) {
 				INT	k;
 
-				for ( k = 0; k < n && !same_uuid(&old->v[i].target, &v[k].target); k++ ) ;
+				for ( k = 0; k < n && !ts_uuid_same(&old->v[i].target, &v[k].target); k++ ) ;
 				if ( k == n || oldtaker != taker ) {
 					knl_ob_grant(oldtaker, &old->v[i].target, 0);
 				}
@@ -3121,7 +3128,7 @@ EXPORT ER wm_obj_drop_text( INT wid, INT sx, INT sy, UINT mods, CONST TS_UUID *f
 	}
 
 	LOCK();
-	if ( !WOW(wid).used || !same_uuid(&WOW(wid).uuid, &u) ) {
+	if ( !WOW(wid).used || !ts_uuid_same(&WOW(wid).uuid, &u) ) {
 		UNLOCK();
 		Kfree(d);
 		return E_NOEXS;			/* it closed meanwhile */
@@ -3260,12 +3267,12 @@ LOCAL INT locate( CONST TS_UUID *uuid )
 	}
 	LOCK();
 	for ( i = 0; i < wo_nfr && h == 0; i++ ) {
-		if ( WOF(i).used && same_uuid(&WOF(i).uuid, uuid) ) {
+		if ( WOF(i).used && ts_uuid_same(&WOF(i).uuid, uuid) ) {
 			h = H_MAKE(H_FREE, i, 0);	/* first: placed, it is also below */
 		}
 	}
 	for ( i = 1; i <= wo_nwin && h == 0; i++ ) {
-		if ( WOW(i).used && same_uuid(&WOW(i).uuid, uuid) ) {
+		if ( WOW(i).used && ts_uuid_same(&WOW(i).uuid, uuid) ) {
 			h = H_MAKE(H_WIN, i, 0);
 		}
 	}
@@ -3273,11 +3280,11 @@ LOCAL INT locate( CONST TS_UUID *uuid )
 		if ( !WOP(i).used ) {
 			continue;
 		}
-		if ( same_uuid(&WOP(i).uuid, uuid) ) {
+		if ( ts_uuid_same(&WOP(i).uuid, uuid) ) {
 			h = H_MAKE(H_PNL, i, 0);
 		}
 		for ( k = 0; k < WOP(i).npart && k < WO_PART_H && h == 0; k++ ) {
-			if ( same_uuid(&WOP(i).part[k], uuid) ) {
+			if ( ts_uuid_same(&WOP(i).part[k], uuid) ) {
 				h = H_MAKE(H_PART, i, k);
 			}
 		}
@@ -3370,7 +3377,7 @@ LOCAL UINT peek_kept( ID pid, CONST TS_UUID *proc )
 	INT	i;
 
 	for ( i = 0; i < WO_PEEK_MEMO; i++ ) {
-		if ( wo_peek[i].state != PEEK_NONE && wo_peek[i].pid == pid && same_uuid(&wo_peek[i].proc, proc) ) {
+		if ( wo_peek[i].state != PEEK_NONE && wo_peek[i].pid == pid && ts_uuid_same(&wo_peek[i].proc, proc) ) {
 			return wo_peek[i].state;
 		}
 	}
@@ -3630,7 +3637,7 @@ EXPORT void knl_wmobj_peek_forget_prog( CONST TS_UUID *prog )
 	UNLOCK();
 	/* the program of each is read outside the lock: the process layer has locks of its own */
 	for ( i = 0; i < n; i++ ) {
-		if ( knl_prc_uuid(pids[i], &proc, &pg) >= E_OK && same_uuid(&pg, prog) ) {
+		if ( knl_prc_uuid(pids[i], &proc, &pg) >= E_OK && ts_uuid_same(&pg, prog) ) {
 			knl_wmobj_peek_forget(pids[i]);
 			peek_requests_drop(pids[i]);
 		}
@@ -3748,7 +3755,7 @@ EXPORT ER knl_wmobj_content_peek( CONST TS_UUID *uuid )
 	}
 	LOCK();
 	for ( i = 1; i <= wo_nwin && !found; i++ ) {
-		if ( WOW(i).used && WOW(i).has_content && same_uuid(&WOW(i).content.content, uuid) ) {
+		if ( WOW(i).used && WOW(i).has_content && ts_uuid_same(&WOW(i).content.content, uuid) ) {
 			win = WOW(i).uuid;
 			found = TRUE;
 		}
@@ -3784,7 +3791,7 @@ EXPORT ER knl_wmobj_reqq_peek( CONST TS_UUID *uuid, UINT ops )
 	}
 	LOCK();
 	for ( i = 1; i <= wo_nwin && !found; i++ ) {
-		if ( WOW(i).used && WOW(i).has_content && same_uuid(&WOW(i).content.reqq, uuid) ) {
+		if ( WOW(i).used && WOW(i).has_content && ts_uuid_same(&WOW(i).content.reqq, uuid) ) {
 			win = WOW(i).uuid;
 			found = TRUE;
 		}
@@ -6574,7 +6581,7 @@ LOCAL ER part_key_set( INT h, CONST UB *json, SZ size )
 	LOCK();
 	pu = WOP(pid).uuid;
 	for ( i = 0; i < wo_nfr; i++ ) {
-		if ( WOF(i).used && WOF(i).sub == OB_S_PANEL && same_uuid(&WOF(i).uuid, &pu) ) {
+		if ( WOF(i).used && WOF(i).sub == OB_S_PANEL && ts_uuid_same(&WOF(i).uuid, &pu) ) {
 			maker = WOF(i).maker;
 		}
 	}
@@ -6790,7 +6797,7 @@ EXPORT ER wm_obj_unseen( CONST TS_UUID *obj, ID pid )
 	LOCK();
 	uns_expire();
 	for ( k = wo_nuns - 1; k >= 0; k-- ) {
-		if ( same_uuid(&wo_uns[k].obj, obj) ) uns_drop(k);	/* the latest ask is the one kept */
+		if ( ts_uuid_same(&wo_uns[k].obj, obj) ) uns_drop(k);	/* the latest ask is the one kept */
 	}
 	if ( pid > 0 ) {
 		if ( wo_nuns == wo_uns_cap ) {
@@ -6826,7 +6833,7 @@ LOCAL ID unseen_take( CONST TS_UUID *obj )
 	LOCK();
 	uns_expire();
 	for ( k = 0; k < wo_nuns; k++ ) {
-		if ( same_uuid(&wo_uns[k].obj, obj) ) {
+		if ( ts_uuid_same(&wo_uns[k].obj, obj) ) {
 			pid = wo_uns[k].pid;
 			uns_drop(k);
 			break;

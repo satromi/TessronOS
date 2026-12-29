@@ -231,7 +231,7 @@ UHS-Iを使えるスロットでは、ACMD41でS18R(ビット24)を立てる。�
 
 UHS-Iを試みるスロットでは、その前に`TessronOS: sd UHS-I on the slot: ...`の行に、デバイスツリーから読んだバスの速さとピン、能力のレジスタ、最大電流、バージョン、`SDIO_CFG_MAX_50MHZ_MODE`の前後の値を出す。プリセット値でクロックを出したときは`TessronOS: sd the clock from the preset value ...`も出す。
 
-シャットダウンと再起動の前には、1.8Vのカードの選択を外し(CMD7、引数0)、電源を切って信号を3.3Vに戻す(`knl_sd_finish`、`devinit.c`の`knl_finish_device`から)。ファームウェアが次に起動するとき、カードを電源を入れた直後と同じ状態で見つけるためである。Linuxは3.3Vのカードも電源を切るが、TessronOSは3.3Vのカードを、これまで実機で確認したとおりファームウェアが渡したまま電源を入れておく。
+シャットダウンと再起動の前には、1.8Vのカードの選択を外し(CMD7、引数0)、電源を切って信号を3.3Vに戻す(`knl_sd_finish`、`kernel/sysdepend/rpi5/devinit.c`の表`knl_startup`に登録し、`knl_finish_device`が最後に呼ぶ)。ファームウェアが次に起動するとき、カードを電源を入れた直後と同じ状態で見つけるためである。Linuxは3.3Vのカードも電源を切るが、TessronOSは3.3Vのカードを、これまで実機で確認したとおりファームウェアが渡したまま電源を入れておく。
 
 DMAの方式の検査(`sd_dma_check`)は切り替えた後の速さで行う。QEMUのsd-cardは電圧の切り替えとチューニングの実体を持たないので、QEMUで試せるのは戻り方だけである(3.5.4)。1.8Vへの切り替え、チューニング、プリセット値、Auto-CMD23の本当の動作は実機でしか確認できない(実機で未確認)。
 
@@ -280,7 +280,7 @@ Raspberry Pi 4 Model B、Raspberry Pi 400、Compute Module 4(以下CM4)は、BCM
 
 外部で作るオブジェクトも同じ基準で別に作る。NetBSDのスタックは`MARCH=armv8-a+crc OUT=~/tessronos-netbsd-v80 bash tools/netbsd/build.sh all`で、Mozcは`MARCH=armv8-a+crc OUT=~/tessronos-mozc-v80 bash tools/mozc/build.sh all`で作る。`TARGET=_RPI4_`のときmakeはこの2つの置き場所を参照する。NetBSDのスタックはリンクの前になければmakeが作る。ブラウザ(`BROWSER=1`、14章)は、tessron-chromiumのスクリプトに環境変数`TS_ISA=v80`を渡し、ARMv8.2-Aと同じgnの出力(`~/cr6/src/out/tessronos`)と生成したソースから`-march=armv8-a+crc -mtune=cortex-a72`でコンパイルし直した別の置き場所(`~/tessronos-obj-v80`)のものをリンクする(`build_make/cxxrt.mk`の`BROWSER_ARCH_ENV`)。Blinkの全体は、makeより先に`TS_ISA=v80 bash blink.sh all`でコンパイルしておく(14.3.2)。V8を使う基本表計算とTACLも同じものをリンクする。音声合成のライブラリは`~/tstts/armv8-a+crc`にmakeが作る。GPU(V3D 4.2)は対象外で、Mesa(`~/tsmesa`)はARMv8.2-A向けにしか作っていないので、Raspberry Pi 4系のブラウザは`GL=1`を付けずに作り、CPUで描く。
 
-ARMv8.0-Aにない命令が残っていないことは`tools/chk_isa.sh`で検査する。オブジェクトやイメージの命令を一つずつ調べ、LSEのアトミック命令、`ldapr`、内積、暗号拡張の命令を探す。libgccのアトミック操作の関数(`__aarch64_cas4_acq`など)は両方の形を持って実行時に選び、このシステムでは常にLSEでない方を選ぶので、別に数える。NetBSDのスタックとMozcのARMv8.0-A向けのビルド、Raspberry Pi 4のイメージには見つからない(ARMv8.2-AのMozcには352個ある)。QEMUのCortex-A72はLSEの命令を持たないので、残っていればQEMUでも未定義命令の例外になる。暗号拡張はQEMUのCortex-A72が持つと答えるので、確認できるのはこの検査だけである。
+ARMv8.0-Aにない命令が残っていないことは`tools/chk_isa.sh`で検査する。オブジェクトやイメージの命令を一つずつ調べ、LSEのアトミック命令、`ldapr`、内積、暗号拡張の命令を探す。libgccのアトミック操作の関数(`__aarch64_cas4_acq`など)は両方の形を持って実行時に選び、このシステムでは常にLSEでない方を選ぶので、別に数える。NetBSDのスタックとMozcのARMv8.0-A向けのビルド、Raspberry Pi 4のイメージには見つからない(ARMv8.2-AのMozcには352個ある)。ブラウザのように、ほかにも実行時に`getauxval`の答えで両方の形から選ぶ関数を持つものは、その関数名の正規表現の一覧を`CHK_ISA_RUNTIME=<ファイル>`で渡すと、一覧に当たる関数を「実行時に選ぶもの」として別に数え、それ以外だけを失敗にする。ブラウザの一覧は`tessron-chromium/tools/browser/isa_runtime.txt`で、ARMv8.0-Aのブラウザでは314個の関数が当たり、それ以外には見つからない(14.3.2)。QEMUのCortex-A72はLSEの命令を持たないので、残っていればQEMUでも未定義命令の例外になる。暗号拡張はQEMUのCortex-A72が持つと答えるので、確認できるのはこの検査だけである。
 
 ### 3.6.3 起動とメモリ
 
@@ -298,12 +298,12 @@ ARMv8.0-Aにない命令が残っていないことは`tools/chk_isa.sh`で検�
 
 | デバイス | ドライバ | 内容 |
 | --- | --- | --- |
-| コンソール | `device/ser/ser.c` | UART0(PL011)。クロックはメールボックスで問い合わせ、応答がなければ48MHz |
+| コンソール | `device/ser/ser.c`、`device/ser/ser_pl011.c` | UART0(PL011)。クロックはメールボックスで問い合わせ、応答がなければ48MHz |
 | メールボックス、時計、乱数 | `kernel/sysdepend/rpi/` | Raspberry Pi 5と共通。時計のタグには応答がないのでSNTPで合わせる。乱数生成器はデバイスツリーのノードが無効なら使わない |
 | 画面 | `device/disp/disp_rpi5.c` | ファームウェアが用意するフレームバッファ。3.5インチの液晶は3.6.7 |
 | SDカード、eMMC | `device/sd/sdhci.c` | EMMC2。下を参照 |
 | GPIO | `device/gpio/gpio_bcm2711.c` | 58本を1つのバンク0にGPIOの番号で並べる。プルの設定は読み返せる |
-| PCIe | `kernel/sysdepend/rpi4/pcie_rc.c` | ルートコンプレックスを初期化し、`kernel/sysman/pcie.c`の走査に設定空間の読み書きを渡す。下を参照 |
+| PCIe | `kernel/sysdepend/rpi4/pcie_rc.c` | ルートコンプレックスを初期化し、`device/pci/pcie.c`の走査に設定空間の読み書きを渡す。下を参照 |
 | USB | `device/usb/` | PCIeの先のxHCI。INTA(SPI 143)で割込みを受ける。`make PCIE_POLL=1`で一定の間隔でポーリングする。USB-CのポートのDWC2(`device/usb/dwc2.c`)は、起動時に機器が見つかったときだけ使う(3.6.7) |
 | Ethernet | `device/net/eth_genet.c` | GENET v5。下を参照 |
 
@@ -320,7 +320,7 @@ PCIeのルートコンプレックスは、ファームウェアがブリッジ�
 5. `0x4008`でブリッジからメモリへのアクセスを許し、存在しない機能の設定空間の読出しにエラーではなく全ビット1を返させ(`CFG_READ_UR_MODE`)、バーストを128バイトにし、内向きのアドレスウインドウ(PCIeの0から物理0へ。レジスタが2のべき乗しか取らないので4GBとし、外向きのアドレスウインドウと重なる上の1GBを除いた3GBが届く)を設定する。ブリッジ自身のほかの2つのウインドウは閉じ、コントローラ自身の割込みは止めて消す。
 6. 外向きのアドレスウインドウ(物理`0x6_0000_0000`からPCIeの`0xC000_0000`へ1GB)、ルートポートのクラスコード(PCIのブリッジ)、内向きのアドレスウインドウのバイト順(リトルエンディアン)を設定する。
 7. PERST#を解き、100ミリ秒待ってから、さらに100ミリ秒まで5ミリ秒ごとにリンク(`PHYLINKUP`と`DL_ACTIVE`)を確認する。上がらなければUSBなしで続ける。
-8. リンクが上がってから、ルートポートのブリッジの範囲を設定し、`kernel/sysman/pcie.c`の共通の走査がバスに番号を付けてBARを外向きのアドレスウインドウに割り当てる。リンクが上がる前と、ルートポートの下のバスのデバイス0以外は、設定空間を読まずに全ビット1を返す。
+8. リンクが上がってから、ルートポートのブリッジの範囲を設定し、`device/pci/pcie.c`の共通の走査がバスに番号を付けてBARを外向きのアドレスウインドウに割り当てる。リンクが上がる前と、ルートポートの下のバスのデバイス0以外は、設定空間を読まずに全ビット1を返す。
 9. Raspberry Pi 4 Model BとRaspberry Pi 400では、VL805(1106:3483)の設定空間のバージョンのワード(0x50)が0なら、プロパティのタグ`NOTIFY_XHCI_RESET`(0x00030058)にVL805の設定空間のアドレス(バス1のデバイス0なら`0x100000`)を渡してファームウェアにプログラムを読み込ませ、10ミリ秒待つ。xHCIのドライバがBARの先のレジスタにアクセスするのはこの後である。
 
 設定空間は、ルートポートはレジスタの先頭に、その下のバスの機能は`0x8000`の4KBのウインドウに、`0x9000`の索引のレジスタに番号を書いてアクセスする。Raspberry Pi 4 Model B(ボードのリビジョン1.4以降)とRaspberry Pi 400はVL805のプログラムをVL805自身ではなくボードのEEPROMに持つので、PCIeのリセットの後は手順9をしないとVL805のxHCIが動かない。CM4ではスロットに挿したカードが何かは分からないので、これをしない。汎用のxHCIのカードなら、VL805と同じ経路でUSBが使える。CM4のDWC2も、ほかのボードと同じく起動時に調べる(3.6.7。CM4では確認していない)。
@@ -517,7 +517,7 @@ CM5ではコンソールをRP1のUART0に移す(3.5.2)ので、RP1との間のPC
 
 CPUのクロックの上限は、マシンの設定の行`CPU_MHZ`(MHz)で決める。0はファームウェアが許す最大(Raspberry Pi 5とCM5では2.4GHz)である。行がないとき、値が数でないときは1800MHzとし、配布するシステムのボリュームの設定の実身(`etc/def`)の初期値も`CPU_MHZ 1800`にしてある。すでに配ったマシンで行がない場合も1800MHzになる。2.4GHzで4つのCPUを回すと消費電流が増え、電源が足りないと電圧が下がってボードが止まりやすいためである。2026年10月の実機で、起動時に2.4GHzへ上げるようにしてから落ちやすくなった。電圧が下がったかどうかはコンソールの`power:`の行(3.7)と、システムの実身のレコード9の`UNDERVOLT`で確認できる。十分な電源を使う人は、システム環境設定で〈最大〉などに上げられる。
 
-`config.txt`の`arm_freq`では上限を決めない。ファームウェアがその値を最大として扱い、OSから上げられなくなるからである。上限はカーネルがファームウェアに要求するクロックで決める(`kernel/sysdepend/cpu/core/armv8a/cpuclk.c`、`include/ts/cpuclk.h`)。
+`config.txt`の`arm_freq`では上限を決めない。ファームウェアがその値を最大として扱い、OSから上げられなくなるからである。上限はカーネルがファームウェアに要求するクロックで決める(`kernel/tkernel/cpuclk.c`、`include/ts/cpuclk.h`)。
 
 要求するクロックは、ファームウェアの最大(タグ`0x00030004`)、上限、ファンによる引き下げ(3.7)のうち最も低いもので、ファームウェアの最小(タグ`0x00030007`)を下回らない(`knl_cpu_want`)。上限がファームウェアの範囲の外にあれば、範囲の端に丸める。ファームウェアには、要求するクロックが変わったときだけ設定を要求する(タグ`0x00038002`、`knl_cpu_hw_set`)。マシンの設定は、どの行を書き換えても全体を読み直すからである。
 
@@ -597,7 +597,7 @@ PATは`0x0007010600070106`で、PWTのビットを立てたページが書込み
 
 ACPIの表は、段階1では自前の小さな解析(`kernel/sysdepend/acpi/acpi.c`)で読む。MADT(Local APICとIOAPIC、割込みのオーバーライド、NMIの線)、MCFG(PCIeの構成空間のECAM)、FADT(PMタイマ、リセットの方法、DSDT)、HPETである。電源を切るときは、DSDTの`\_S5`の値をPM1の制御のレジスタに書く。
 
-PCIeは、MCFGが示すECAMで構成空間を読む。バス番号とBARはファームウェアが割り当てたものをそのまま使い(`PCIE_KEEP_FW_BARS`)、ARMの`pcie.c`の割当てはしない。MSIとMSI-Xは、Local APICの宛先`0xFEE00000`とベクタ番号で送らせる(`cpu_msi.h`)。
+PCIeは、MCFGが示すECAMで構成空間を読む。バス番号とBARはファームウェアが割り当てたものをそのまま使い(`device/pci/x86_64/pcie_pc.c`の`knl_pcihost`の`fw_placed`)、共通の`device/pci/pcie.c`による割当てはしない。MSIとMSI-Xは、Local APICの宛先`0xFEE00000`とベクタ番号で送らせる(`cpu_msi.h`)。
 
 | デバイス | ドライバ | 内容 |
 | --- | --- | --- |
@@ -614,13 +614,13 @@ PCIeは、MCFGが示すECAMで構成空間を読む。バス番号とBARはフ�
 | I2C、HID over I2C | `device/i2c/x86_64/` | LPSSのI2C(DesignWare)と、その先のタッチとペン(ACPIのPNP0C50) |
 | PCIeとUSBの有線LAN | `device/net/x86_64/re.c`、`rge.c`、`igc.c`、`lanpci.c`、`device/usb/x86_64/usbven.c` | RTL8111/8168(8168Bを含む)、RTL8125(8125B、8125Dを含む)、I225/I226、USBのRTL8152/8153、AX88179、AX88772/AX88772A/AX88772B(9.6.13)。実機では未確認 |
 | USBのLAN | `device/usb/x86_64/cdcnet.c`、`device/net/netsel.c` | 通信クラスのCDC-ECMとCDC-NCMのアダプタ。どの構成にその機能があるかを読み、なければ別の構成を選ぶ(RTL8153などはメーカー独自の構成で立ち上がる)。virtio-netがないときに、プロトコルスタックのカード(`neta`)になる |
-| ネットワークアダプタの選択 | `device/net/netsel.c`、`netadp.c` | プロトコルスタックのカード(`neta`)にするアダプタを、利用者の選択(機器の設定の`NET_ADAPTER`)か、自動ならリンクが上がっている有線、なければ接続しているWi-Fiから選ぶ。替えるときは`neta0`のアドレスを新しいカードのものにし、DHCPを問い合わせ直す。実身「netadp」(09章9.6.1) |
-| Wi-Fi | `peripheral_kernel/network/netbsd/rumpcomp/wifi/`、`wifi_user.c`、`device/net/wifi/wifi.c`、`wpa/` | 既定で入る(`make WIFI=0`で除く)。IntelのWireless-AC 8265などをNetBSDのiwm(4)とnet80211でrumpカーネルの中で動かし、WPA2-Personalの鍵の交換をwpa_supplicantの一部で行う。ファームウェアはシステムボリュームの実身。実身「wlan0」(09章9.6) |
+| ネットワークアダプタの選択 | `device/net/netsel.c`、`peripheral_kernel/dev/netadp.c` | プロトコルスタックのカード(`neta`)にするアダプタを、利用者の選択(機器の設定の`NET_ADAPTER`)か、自動ならリンクが上がっている有線、なければ接続しているWi-Fiから選ぶ。替えるときは`neta0`のアドレスを新しいカードのものにし、DHCPを問い合わせ直す。実身「netadp」(09章9.6.1) |
+| Wi-Fi | `device/net/wifi/obsd/`、`device/net/wifi/wifi_pci.c`、`peripheral_kernel/network/netbsd/wifi_user.c`、`peripheral_kernel/network/wifi/wifi.c`、`wpa/` | 既定で入る(`make WIFI=0`で除く)。IntelのWireless-AC 8265などをOpenBSDのiwm(4)などのドライバと802.11のレイヤで動かし、WPA2-Personalの鍵の交換をwpa_supplicantの一部で行う。ファームウェアはシステムボリュームの実身。実身「wlan0」(09章9.6) |
 | GPU(描画) | `device/gpu/intel/`、`kernel/sysdepend/x64/igt_ggtt.c` | Intelの第9世代の内蔵GPUのレンダーとコピーのエンジン。forcewake、RC6と負荷に応じた周波数、PPGTT、論理リングコンテキストとexeclistsでの投入、エンジン単位のリセット、ウインドウの合成(レンダーのエンジンの計算シェーダ、BLTのエンジンでのコピー)、プロセスのOpenGL ES(Mesaのiris)。GGTTの割当ては表示の処理と、pcodeは表示の処理と共有の部品で行う。実身「gpu0」。起動の設定`igt=`、`igtrc6=`、`igtrps=`、`igtrc=`(13章13.11) |
 | 内蔵カメラ | `device/cam/x86_64/`、`device/gpio/x86_64/gpio_pch.c`、`device/cam/cam_isp.c` | Surface Go 2の前面のカメラ(OV5693)。IPU3のCSI-2の受信部CIO2、ACPIのSSDBと`_DEP`からのセンサーと電源の組立て、INT3472のdiscreteの電源(PCHのGPIO)、I2Cのセンサー、ソフトウェアの現像でNV12とYUY2を作り、カメラデバイスの1台にする。TPS68470の電源の先のセンサー(背面、赤外線)は使わない。起動の設定`cam=off`、`cam=bars`、`cam_bayer=`(06章6.6.1) |
-| シリアル | `device/ser/x86_64/ser.c` | 16550のCOM1〜COM4(`sera`〜`serd`)。割込みの線はACPIのMADTのオーバーライドに従ってIOAPICから受ける。受信は割込みでリングバッファにためる。COM1はコンソールも兼ねる |
+| シリアル | `device/ser/ser.c`、`device/ser/x86_64/ser_16550.c` | 16550のCOM1〜COM4(`sera`〜`serd`)。割込みの線はACPIのMADTのオーバーライドに従ってIOAPICから受ける。受信は割込みでリングバッファにためる。COM1はコンソールも兼ねる |
 
-デスクトップのウインドウの合成の内側のループ(`outer_kernel/wm/x86_64/compose_simd.c`)は、x86-64-v2に必ずあるSSEで4ピクセルずつ処理し、プロセッサにAVX2があってXCR0がそのレジスタを保つときはAVX2で8ピクセルずつ処理する。どちらを使うかは最初の呼出しで1度だけ調べる。どちらも`compose.c`の普通のループと同じ16ビットの幅で同じように丸めるので、結果はビット単位で同じになる(`ktest_wm`の`test_simd_same`)。このファイルだけはSIMDのレジスタを使ってよいようにコンパイルし(`build_make/x64.mk`)、呼ぶのは`TA_FPU`の合成のタスクだけである。
+デスクトップのウインドウの合成の内側のループ(`lib/libcompose/x86_64/compose_simd.c`)は、x86-64-v2に必ずあるSSEで4ピクセルずつ処理し、プロセッサにAVX2があってXCR0がそのレジスタを保つときはAVX2で8ピクセルずつ処理する。どちらを使うかは最初の呼出しで1度だけ調べる。どちらも`compose.c`の普通のループと同じ16ビットの幅で同じように丸めるので、結果はビット単位で同じになる(`ktest_wm`の`test_simd_same`)。このファイルだけはSIMDのレジスタを使ってよいようにコンパイルし(`build_make/x64.mk`)、呼ぶのは`TA_FPU`の合成のタスクだけである。
 
 プロセッサのクロックは、プロセッサに選ばせる(`kernel/sysdepend/cpu/core/x86_64/cpuclk.c`)。HWPのあるマシンでは、カーネルがHWPを有効にし、要求の範囲と省電力の傾きを書く(3.10.14)。DPTFの受動の表があるマシンでは、パッケージのPL1を書くことがある(3.10.14)。IA32_PERF_CTLとIA32_MISC_ENABLEのSpeedStepとターボのビットは書かない。ACPIの`\_SB._OSC`でも何も要求しない。ほかに書くのは、温度と電力の記録(3.10.13)が消す`IA32_PACKAGE_THERM_STATUS`の記録のビットと、アイドル時の深いCステートの処理が落とす`MSR_POWER_CTL`のC1Eへの昇格のビット(3.10.14)である。機器の設定の`CPU_MHZ`は、保存されていても使わない(システム環境設定も選ばせない)。最初に設定を読んだときに、仮想マシンでなく(CPUID.1:ECXのビット31)、HWPがある(CPUID.6:EAXのビット7)マシンでは、IA32_PM_ENABLE、HWPの能力と要求を読んでコンソールに出す(`cpu: HWP on: ...`)。読むだけである。i7-8650UのようにファームウェアがHWPを有効にしたマシンでは、プロセッサが自分でクロックを選ぶ。
 

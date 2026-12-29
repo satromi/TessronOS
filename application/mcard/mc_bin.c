@@ -56,6 +56,7 @@
 #include "mc_db.h"
 #include <ts/bpk.h>
 #include <ts/vobjsz.h>
+#include <ts/bytes.h>
 
 #define FMT_HEAD	32		/* the format record before its items */
 #define IFMT_SIZE	24
@@ -99,11 +100,6 @@ LOCAL UINT get16( CONST UB *p )
 	return (UINT)p[0] | ( (UINT)p[1] << 8 );
 }
 
-LOCAL UINT get32( CONST UB *p )
-{
-	return get16(p) | ( get16(p + 2) << 16 );
-}
-
 LOCAL void put16( CTBUF *b, UINT v )
 {
 	UB	w[2];
@@ -140,22 +136,12 @@ LOCAL INT s_len( CONST UB *s )
 	return n;
 }
 
-LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
-{
-	INT	i;
-
-	for ( i = 0; w[i] != 0; i++ ) {
-		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 LOCAL INT find( CONST UB *s, INT n, INT from, CONST char *w )
 {
 	INT	i;
 
 	for ( i = from; i < n; i++ ) {
-		if ( s[i] == (UB)w[0] && at_is(s + i, n - i, w) ) return i;
+		if ( s[i] == (UB)w[0] && ct_at_is(s + i, n - i, w) ) return i;
 	}
 	return -1;
 }
@@ -235,7 +221,7 @@ LOCAL INT from_tron( CONST UB *p, INT nwords, UB *out, INT max )
 		if ( ch == TC_NULL ) break;
 		m = bpk_tron_chars(ch, &plane, u);
 		if ( m == BPK_TRON_NOUCS ) m = 1;
-		for ( j = 0; j < m && k < max - 5; j++ ) k += mc_u8_put(u[j], out + k);
+		for ( j = 0; j < m && k < max - 5; j++ ) k += ts_utf8_put(out + k, u[j]);
 	}
 	if ( max > 0 ) out[k] = 0;
 	return k;
@@ -786,14 +772,14 @@ LOCAL void read_x( MCDB *db, CONST UB *x, INT n, INT *face, INT nf )
 			continue;
 		}
 		e = tag_end(x, at, i);
-		if ( at_is(x + i, at - i, "<field") ) {
+		if ( ct_at_is(x + i, at - i, "<field") ) {
 			INT	k = ct_attr_int(x + i, e - i, "n", -1);
 			UB	v[16];
 
 			if ( k >= 0 && k < nf && ct_attr(x + i, e - i, "face", v, sizeof(v)) > 0 ) {
 				face[k] = name_index(v, face_name, 3, MC_FACE_MINCHO);
 			}
-		} else if ( at_is(x + i, at - i, "<print") ) {
+		} else if ( ct_at_is(x + i, at - i, "<print") ) {
 			read_print(db, x + i, e - i);
 		}
 		i = e;
@@ -817,7 +803,7 @@ LOCAL INT read_links( CONST UB *x, INT n, UB (*t)[40], INT max )
 	for ( i = tag_end(x, end, at); i < end; ) {
 		INT	e;
 
-		if ( !at_is(x + i, end - i, "<link") ) {
+		if ( !ct_at_is(x + i, end - i, "<link") ) {
 			i++;
 			continue;
 		}
@@ -963,9 +949,9 @@ EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 			(void)mc_card_new(db, 0);
 			return E_PAR;
 		}
-		ncards = (INT)get32(ex + 4);
-		datalen = (INT)get32(ex + 8);
-		nitems = (INT)get32(ex + 12);
+		ncards = (INT)ts_get_le32(ex + 4);
+		datalen = (INT)ts_get_le32(ex + 8);
+		nitems = (INT)ts_get_le32(ex + 12);
 		if ( ncards < 0 || datalen < 0 || nitems < 0
 		  || (UD)rs->n[MC_SUB_EXT] < EXT_HEAD + (UD)EXT_ITEM * (UD)nitems ) {
 			(void)mc_card_new(db, 0);
@@ -1002,9 +988,9 @@ EXPORT ER mc_read( MCDB *db, CONST MCRECS *rs )
 		if ( wide ) {
 			CONST UB	*e = ex + EXT_HEAD + EXT_ITEM * k;
 
-			off[k] = (INT)get32(e);
-			f->max = (INT)get32(e + 4);
-			f->width = (INT)get32(e + 8);
+			off[k] = (INT)ts_get_le32(e);
+			f->max = (INT)ts_get_le32(e + 4);
+			f->width = (INT)ts_get_le32(e + 8);
 		} else {
 			off[k] = (INT)get16(p + 16);
 			f->max = (INT)get16(p + 20);

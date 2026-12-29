@@ -58,8 +58,9 @@
 #include <sys/sysdef.h>
 #include "sysdepend/sysdepend.h"
 #include "sysdepend/rpi/rpi_fw.h"
-#include "sysman/pfalloc.h"
-#include "obj/obj.h"
+#include "tkernel/pfalloc.h"
+#include "../devhook.h"
+#include "../../lib/libjson/oj_put.h"
 #include <ts/ob.h>
 #include <ts/hevc.h>
 #include <ts/dlog.h>
@@ -1406,7 +1407,7 @@ EXPORT ER knl_hevc_init( void )
 
 	hv.present = TRUE;
 	hv.info.present = 1;
-	er = knl_obdev_add((CONST UB *)HEVC_OBJ_NAME, NULL, &hevc_ops, NULL, &hv.uuid);
+	er = knl_dev_obj_add((CONST UB *)HEVC_OBJ_NAME, NULL, &hevc_ops, NULL, &hv.uuid);
 	if ( er < E_OK ) DLOG(SYS, (UB *)"hevc: the object is not made (%d)\n", er);
 	return E_OK;
 }

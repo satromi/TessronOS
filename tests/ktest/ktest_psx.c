@@ -30,6 +30,7 @@
 #include "ktest.h"
 #include "tstdlib.h"
 #include "obj/obj.h"
+#include <ts/so.h>
 
 #define PSXTEST		"/boot/PSXTEST.ELF"
 
@@ -441,7 +442,7 @@ LOCAL BOOL meta_has( CONST TS_UUID *u, CONST char *what )
 	SZ	n = 0;
 	BOOL	yes;
 
-	m = om_obj_meta(u, &n);
+	m = knl_obj_meta(u, &n);
 	if ( m == NULL ) return FALSE;
 	yes = s_has(m, (INT)n, what);
 	Kfree(m);
@@ -940,8 +941,8 @@ LOCAL ER long_box( CONST TS_UUID *tmp, CONST UB *name, TS_UUID *p_uuid )
 	er = ob_cre_obj(&c, p_uuid);
 	Kfree(j);
 	if ( er < E_OK ) return er;
-	er = om_obj_record_put(p_uuid, 0, OB_RT_TAD, 0, (CONST UB *)r, s_len(r));
-	if ( er >= E_OK ) er = om_obj_link_add(tmp, p_uuid);
+	er = knl_obj_record_put(p_uuid, 0, OB_RT_TAD, 0, (CONST UB *)r, s_len(r));
+	if ( er >= E_OK ) er = knl_obj_link_add(tmp, p_uuid);
 	if ( er < E_OK ) (void)ob_del_obj(p_uuid);
 	return er;
 }
@@ -979,7 +980,7 @@ LOCAL void test_long_object( void )
 	er = long_box(&tmp, n2, &u2);
 	KT_ASSERT_ER(er, E_OK);
 	if ( er < E_OK ) {
-		(void)om_obj_link_del(&tmp, &u1);
+		(void)knl_obj_link_del(&tmp, &u1);
 		(void)ob_del_obj(&u1);
 		goto out;
 	}
@@ -1043,10 +1044,10 @@ LOCAL void test_long_object( void )
 	KT_ASSERT(own != NULL && len == 1000 && same_n(own, n2, 1000));
 	if ( own != NULL ) Kfree(own);
 
-	(void)om_obj_link_del(&u1, &child);
+	(void)knl_obj_link_del(&u1, &child);
 	(void)ob_del_obj(&child);
-	(void)om_obj_link_del(&tmp, &u1);
-	(void)om_obj_link_del(&tmp, &u2);
+	(void)knl_obj_link_del(&tmp, &u1);
+	(void)knl_obj_link_del(&tmp, &u2);
 	(void)ob_del_obj(&u1);
 	(void)ob_del_obj(&u2);
     out:
@@ -2130,8 +2131,6 @@ LOCAL void test_tsh_ulimit( void )
 }
 
 #ifdef KT_SSH_PORT
-IMPORT ER  so_dhcp_start( void );
-IMPORT ER  so_getifaddr( UW *p_addr, UW *p_mask, UW *p_gw );
 
 /* What the terminal's master gives, until the text has come or the time is out */
 LOCAL BOOL pty_until( INT m, CONST char *text, UB *b, INT max, INT ms )

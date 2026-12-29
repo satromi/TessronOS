@@ -50,8 +50,6 @@
 
 #define SR_TMO		600000		/* ms: the dictionary inflated under TCG */
 
-IMPORT INT knl_snd_tap( H *dst, INT frames );
-
 LOCAL TS_UUID	sr_prog, sr_win, sr_win2, sr_pnl, sr_def, sr_sw, sr_btn, sr_memo;
 LOCAL ID	sr_kw, sr_kw2, sr_kp, sr_ksw, sr_kbtn, sr_pid;
 LOCAL INT	sr_wid, sr_wid2;

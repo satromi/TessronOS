@@ -36,7 +36,6 @@ char	*ms_strdup( const char *s );
 
 /* UTF-8 */
 INT	ms_utf8_dec( const UB *s, INT n, UW *p_cp );	/* bytes taken, 0 at the end */
-INT	ms_utf8_enc( UW cp, UB *out );			/* bytes put */
 UW	ms_norm_cp( UW cp );		/* full width ASCII and a few signs to plain */
 
 /* A growing byte buffer */
@@ -486,6 +485,11 @@ typedef struct {
 extern MSWIN	ms_win;
 extern MSFIG	ms_fig;
 extern MSPROG	ms_prog;
+
+/* The characters of JIS X 0208 (ms_jis.c): by row and cell, and in order, each with its row and cell */
+extern const UH		ms_jis_char[94 * 94];
+extern const UW		ms_jis_back[];
+extern const INT	ms_jis_nback;
 
 /* Links of the figure by name, for FOPEN and VOPEN */
 #define MS_NAME		256		/* bytes of an object's name */

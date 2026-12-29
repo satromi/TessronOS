@@ -43,6 +43,7 @@
 #include <ts/blk.h>
 #include <ts/gpt.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/ob.h>
 #include <ts/dlog.h>
 
@@ -88,27 +89,6 @@ LOCAL BOOL	gpt_cut_on = FALSE;
 LOCAL UW	gpt_writes = 0;
 
 /* ---------------------------------------------------------------- small things */
-
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UD le64( CONST UB *p )
-{
-	return (UD)le32(p) | ((UD)le32(p + 4) << 32);
-}
-
-LOCAL void put32( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)( v >> 8 ); p[2] = (UB)( v >> 16 ); p[3] = (UB)( v >> 24 );
-}
-
-LOCAL void put64( UB *p, UD v )
-{
-	put32(p, (UW)v);
-	put32(p + 4, (UW)( v >> 32 ));
-}
 
 /* The CRC-32 of IEEE 802.3, as the GPT has it */
 LOCAL UW crc32( CONST UB *p, UD n )
@@ -221,15 +201,15 @@ EXPORT void knl_gpt_cut( UW after, UW *p_writes )
 LOCAL BOOL hdr_take( GPT *g, CONST UB *h, UD my )
 {
 	UB	tmp[HDR_SIZE];
-	UW	size = le32(h + H_SIZE), nent = le32(h + H_NENT), entsz = le32(h + H_ENTSZ);
-	UD	elba = le64(h + H_ENTLBA), esect;
+	UW	size = ts_get_le32(h + H_SIZE), nent = ts_get_le32(h + H_NENT), entsz = ts_get_le32(h + H_ENTSZ);
+	UD	elba = ts_get_le64(h + H_ENTLBA), esect;
 
-	if ( !same_n(h, (CONST UB *)GPT_SIG, 8) || size < HDR_SIZE || size > SECT || le64(h + H_MY) != my ) {
+	if ( !same_n(h, (CONST UB *)GPT_SIG, 8) || size < HDR_SIZE || size > SECT || ts_get_le64(h + H_MY) != my ) {
 		return FALSE;
 	}
 	knl_memcpy(tmp, h, HDR_SIZE);
-	put32(tmp + H_CRC, 0);
-	if ( size != HDR_SIZE || crc32(tmp, HDR_SIZE) != le32(h + H_CRC) ) {
+	ts_put_le32(tmp + H_CRC, 0);
+	if ( size != HDR_SIZE || crc32(tmp, HDR_SIZE) != ts_get_le32(h + H_CRC) ) {
 		return FALSE;		/* a larger header is not one this writes */
 	}
 	if ( entsz < 128 || entsz % 8 != 0 || nent == 0 || (UD)nent * entsz > ENT_MAX_BYTES
@@ -241,7 +221,7 @@ LOCAL BOOL hdr_take( GPT *g, CONST UB *h, UD my )
 	if ( g->ent == NULL ) {
 		return FALSE;
 	}
-	if ( rd(g, elba, esect, g->ent) < E_OK || crc32(g->ent, (UD)nent * entsz) != le32(h + H_ENTCRC) ) {
+	if ( rd(g, elba, esect, g->ent) < E_OK || crc32(g->ent, (UD)nent * entsz) != ts_get_le32(h + H_ENTCRC) ) {
 		Kfree(g->ent);
 		g->ent = NULL;
 		return FALSE;
@@ -303,8 +283,8 @@ LOCAL ER gpt_open( CONST char *disk, GPT *g, UINT mode )
 		er = E_OK;
 	} else if ( rd(g, g->nsect - 1, 1, s + SECT) >= E_OK && hdr_take(g, s + SECT, g->nsect - 1) ) {
 		/* the backup, as the start of the disk is to have it */
-		put64(g->hdr + H_MY, 1);
-		put64(g->hdr + H_ENTLBA, 2);
+		ts_put_le64(g->hdr + H_MY, 1);
+		ts_put_le64(g->hdr + H_ENTLBA, 2);
 		er = E_OK;
 	} else {
 		sig = (BOOL)( s[510] == 0x55 && s[511] == 0xAA );
@@ -324,13 +304,13 @@ LOCAL ER gpt_open( CONST char *disk, GPT *g, UINT mode )
 			g->ent = (UB *)Kcalloc(g->esect, SECT);
 			knl_memset(g->hdr, 0, SECT);
 			knl_memcpy(g->hdr, GPT_SIG, 8);
-			put32(g->hdr + H_REV, 0x00010000);
-			put32(g->hdr + H_SIZE, HDR_SIZE);
-			put64(g->hdr + H_MY, 1);
-			put64(g->hdr + H_FIRST, 2 + g->esect);
-			put64(g->hdr + H_ENTLBA, 2);
-			put32(g->hdr + H_NENT, g->nent);
-			put32(g->hdr + H_ENTSZ, g->entsz);
+			ts_put_le32(g->hdr + H_REV, 0x00010000);
+			ts_put_le32(g->hdr + H_SIZE, HDR_SIZE);
+			ts_put_le64(g->hdr + H_MY, 1);
+			ts_put_le64(g->hdr + H_FIRST, 2 + g->esect);
+			ts_put_le64(g->hdr + H_ENTLBA, 2);
+			ts_put_le32(g->hdr + H_NENT, g->nent);
+			ts_put_le32(g->hdr + H_ENTSZ, g->entsz);
 			{
 				TS_UUID	u;
 
@@ -371,7 +351,7 @@ LOCAL INT entry_of_unit( GPT *g, INT unit )
 	for ( i = 0; i < (INT)g->nent; i++ ) {
 		UB	*e = entry(g, i);
 
-		if ( !used(g, i) || le64(e + E_LAST) < le64(e + E_FIRST) || le64(e + E_LAST) >= g->nsect ) {
+		if ( !used(g, i) || ts_get_le64(e + E_LAST) < ts_get_le64(e + E_FIRST) || ts_get_le64(e + E_LAST) >= g->nsect ) {
 			continue;
 		}
 		if ( u == unit ) return i;
@@ -388,7 +368,8 @@ LOCAL INT unit_of_entry( GPT *g, INT at )
 	for ( i = 0; i < at; i++ ) {
 		UB	*e = entry(g, i);
 
-		if ( used(g, i) && le64(e + E_LAST) >= le64(e + E_FIRST) && le64(e + E_LAST) < g->nsect ) u++;
+		if ( used(g, i) && ts_get_le64(e + E_LAST) >= ts_get_le64(e + E_FIRST)
+		  && ts_get_le64(e + E_LAST) < g->nsect ) u++;
 	}
 	return u;
 }
@@ -401,7 +382,7 @@ LOCAL UD next_start( GPT *g, UD after, INT skip )
 
 	for ( i = 0; i < (INT)g->nent; i++ ) {
 		if ( i == skip || !used(g, i) ) continue;
-		f = le64(entry(g, i) + E_FIRST);
+		f = ts_get_le64(entry(g, i) + E_FIRST);
 		if ( f > after && f < lim ) lim = f;
 	}
 	return lim;
@@ -416,7 +397,7 @@ LOCAL BOOL clear_of( GPT *g, UD first, UD last, INT skip )
 		UB	*e = entry(g, i);
 
 		if ( i == skip || !used(g, i) ) continue;
-		if ( !( last < le64(e + E_FIRST) || first > le64(e + E_LAST) ) ) return FALSE;
+		if ( !( last < ts_get_le64(e + E_FIRST) || first > ts_get_le64(e + E_LAST) ) ) return FALSE;
 	}
 	return TRUE;
 }
@@ -442,34 +423,34 @@ LOCAL ER gpt_write( GPT *g )
 		mbr[446 + 1] = 0x00; mbr[446 + 2] = 0x02;
 		mbr[446 + 4] = 0xEE;
 		mbr[446 + 5] = 0xFF; mbr[446 + 6] = 0xFF; mbr[446 + 7] = 0xFF;
-		put32(mbr + 446 + 8, 1);
-		put32(mbr + 446 + 12, ( g->nsect - 1 > 0xFFFFFFFFULL ) ? 0xFFFFFFFFU : (UW)( g->nsect - 1 ));
+		ts_put_le32(mbr + 446 + 8, 1);
+		ts_put_le32(mbr + 446 + 12, ( g->nsect - 1 > 0xFFFFFFFFULL ) ? 0xFFFFFFFFU : (UW)( g->nsect - 1 ));
 		mbr[510] = 0x55; mbr[511] = 0xAA;
 		er = wr(g, 0, 1, mbr);
 		if ( er < E_OK ) goto out;
 	}
 
-	put64(g->hdr + H_LAST, lu);
-	put32(g->hdr + H_ENTCRC, ecrc);
+	ts_put_le64(g->hdr + H_LAST, lu);
+	ts_put_le32(g->hdr + H_ENTCRC, ecrc);
 
 	/* 1: the backup at the end of the disk */
 	knl_memcpy(h, g->hdr, SECT);
-	put64(h + H_MY, g->nsect - 1);
-	put64(h + H_ALT, 1);
-	put64(h + H_ENTLBA, back_ent);
-	put32(h + H_CRC, 0);
-	put32(h + H_CRC, crc32(h, HDR_SIZE));
+	ts_put_le64(h + H_MY, g->nsect - 1);
+	ts_put_le64(h + H_ALT, 1);
+	ts_put_le64(h + H_ENTLBA, back_ent);
+	ts_put_le32(h + H_CRC, 0);
+	ts_put_le32(h + H_CRC, crc32(h, HDR_SIZE));
 	er = wr(g, back_ent, g->esect, g->ent);
 	if ( er >= E_OK ) er = wr(g, g->nsect - 1, 1, h);
 	if ( er < E_OK ) goto out;
 	flush(g);
 
 	/* 2: the entries at the start, then the header that names them */
-	put64(g->hdr + H_MY, 1);
-	put64(g->hdr + H_ALT, g->nsect - 1);
-	put32(g->hdr + H_CRC, 0);
-	put32(g->hdr + H_CRC, crc32(g->hdr, HDR_SIZE));
-	er = wr(g, le64(g->hdr + H_ENTLBA), g->esect, g->ent);
+	ts_put_le64(g->hdr + H_MY, 1);
+	ts_put_le64(g->hdr + H_ALT, g->nsect - 1);
+	ts_put_le32(g->hdr + H_CRC, 0);
+	ts_put_le32(g->hdr + H_CRC, crc32(g->hdr, HDR_SIZE));
+	er = wr(g, ts_get_le64(g->hdr + H_ENTLBA), g->esect, g->ent);
 	if ( er >= E_OK ) {
 		flush(g);
 		er = wr(g, 1, 1, g->hdr);
@@ -482,8 +463,8 @@ LOCAL ER gpt_write( GPT *g )
 	  && mbr[446 + 4] == 0xEE ) {
 		UW	want = ( g->nsect - 1 > 0xFFFFFFFFULL ) ? 0xFFFFFFFFU : (UW)( g->nsect - 1 );
 
-		if ( le32(mbr + 446 + 12) < want ) {
-			put32(mbr + 446 + 12, want);
+		if ( ts_get_le32(mbr + 446 + 12) < want ) {
+			ts_put_le32(mbr + 446 + 12, want);
 			if ( wr(g, 0, 1, mbr) >= E_OK ) flush(g);
 		}
 	}
@@ -529,7 +510,7 @@ EXPORT INT knl_gpt_free( CONST char *disk, T_GPTFREE *buf, INT max, UD *p_nsect,
 	}
 	if ( p_nsect != NULL ) *p_nsect = g.nsect;
 	if ( p_fresh != NULL ) *p_fresh = g.fresh;
-	at = le64(g.hdr + H_FIRST);
+	at = ts_get_le64(g.hdr + H_FIRST);
 	lim = last_usable(&g);
 	while ( at <= lim && n < max ) {
 		INT	i;
@@ -539,8 +520,8 @@ EXPORT INT knl_gpt_free( CONST char *disk, T_GPTFREE *buf, INT max, UD *p_nsect,
 		for ( i = 0; i < (INT)g.nent; i++ ) {
 			UB	*e = entry(&g, i);
 
-			if ( used(&g, i) && le64(e + E_FIRST) <= at && le64(e + E_LAST) >= at ) {
-				at = le64(e + E_LAST) + 1;
+			if ( used(&g, i) && ts_get_le64(e + E_FIRST) <= at && ts_get_le64(e + E_LAST) >= at ) {
+				at = ts_get_le64(e + E_LAST) + 1;
 				moved = TRUE;
 			}
 		}
@@ -585,8 +566,8 @@ EXPORT ER knl_gpt_part( CONST char *part, T_GPTPART *pk )
 	e = entry(&g, i);
 	pk->entry = i;
 	pk->unit = unit;
-	pk->first = le64(e + E_FIRST);
-	pk->last = le64(e + E_LAST);
+	pk->first = ts_get_le64(e + E_FIRST);
+	pk->last = ts_get_le64(e + E_LAST);
 	pk->nsect = g.nsect;
 	knl_memcpy(pk->type, e + E_TYPE, 16);
 	pk->tsfs = same16(e + E_TYPE, knl_tsfs_type_guid);
@@ -623,14 +604,14 @@ EXPORT ER knl_gpt_grow( CONST char *part, UD last )
 		return E_NOEXS;
 	}
 	e = entry(&g, i);
-	if ( last <= le64(e + E_LAST) || last > last_usable(&g)
-	  || !clear_of(&g, le64(e + E_LAST) + 1, last, i) ) {
+	if ( last <= ts_get_le64(e + E_LAST) || last > last_usable(&g)
+	  || !clear_of(&g, ts_get_le64(e + E_LAST) + 1, last, i) ) {
 		gpt_close(&g);
 		return E_PAR;
 	}
 	DLOG(FS, (UB *)"gpt: %s grown from %d to %d sectors\n", part,
-		  (INT)( le64(e + E_LAST) - le64(e + E_FIRST) + 1 ), (INT)( last - le64(e + E_FIRST) + 1 ));
-	put64(e + E_LAST, last);
+		  (INT)( ts_get_le64(e + E_LAST) - ts_get_le64(e + E_FIRST) + 1 ), (INT)( last - ts_get_le64(e + E_FIRST) + 1 ));
+	ts_put_le64(e + E_LAST, last);
 	er = gpt_write(&g);
 	if ( er >= E_OK ) er = rescan(&g);
 	gpt_close(&g);
@@ -711,7 +692,7 @@ EXPORT ER knl_gpt_add( CONST char *disk, UD first, UD last, CONST UB *type, CONS
 	if ( er < E_OK ) {
 		return er;
 	}
-	if ( first < le64(g.hdr + H_FIRST) || last > last_usable(&g) || last < first
+	if ( first < ts_get_le64(g.hdr + H_FIRST) || last > last_usable(&g) || last < first
 	  || !clear_of(&g, first, last, -1) ) {
 		gpt_close(&g);
 		return E_PAR;
@@ -729,8 +710,8 @@ EXPORT ER knl_gpt_add( CONST char *disk, UD first, UD last, CONST UB *type, CONS
 	knl_memcpy(e + E_TYPE, type, 16);
 	(void)ts_gen_uuid(&u);
 	knl_memcpy(e + E_UNIQ, u.b, 16);
-	put64(e + E_FIRST, first);
-	put64(e + E_LAST, last);
+	ts_put_le64(e + E_FIRST, first);
+	ts_put_le64(e + E_LAST, last);
 	set_name(e, name);
 	k = unit_of_entry(&g, at);
 	DLOG(FS, (UB *)"gpt: %s%d made, %d sectors at %d\n", disk, k, (INT)( last - first + 1 ), (INT)first);
@@ -778,10 +759,10 @@ EXPORT ER knl_gpt_retype( CONST char *part, CONST UB *type, CONST char *name, UB
 	knl_memcpy(e + E_TYPE, type, 16);
 	(void)ts_gen_uuid(&u);
 	knl_memcpy(e + E_UNIQ, u.b, 16);
-	put64(e + E_ATTR, 0);
+	ts_put_le64(e + E_ATTR, 0);
 	set_name(e, name);
 	DLOG(FS, (UB *)"gpt: %s made another, %d sectors at %d\n", part,
-		  (INT)( le64(e + E_LAST) - le64(e + E_FIRST) + 1 ), (INT)le64(e + E_FIRST));
+		  (INT)( ts_get_le64(e + E_LAST) - ts_get_le64(e + E_FIRST) + 1 ), (INT)ts_get_le64(e + E_FIRST));
 	er = gpt_write(&g);
 	if ( er >= E_OK ) er = rescan(&g);
 	gpt_close(&g);

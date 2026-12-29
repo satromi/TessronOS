@@ -38,6 +38,7 @@
 #include <ts/dp.h>
 #include <ts/hid.h>
 #include <ts/disp.h>
+#include "wmlayer.h"
 
 #define PT_SIDE		24			/* the shapes are this square */
 #define PT_PITCH	4			/* bytes in a row of a plane */
@@ -1301,8 +1302,6 @@ LOCAL BOOL	pt_shown = TRUE;
  * whatever shape is set, so that the hand sees the menu will come.
  */
 LOCAL volatile BOOL	pt_hold = FALSE;
-
-IMPORT void knl_wm_pointer_hint( void );
 
 EXPORT void knl_pt_hold( BOOL on )
 {

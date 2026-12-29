@@ -95,7 +95,7 @@ objects of the system's form, such as a toolchain of the Linux programs
 (lx), made into the objects the file layer would make of them (objfs,
 design 5.8.1): each directory a box -- a plain object of links that opens
 in 仮身一覧 -- whose record 0 links to what is in it, each file an object
-of the file's form (outer_kernel/xf: the bytes in record 1, record 0
+of the file's form (peripheral_kernel/obj/xf.c: the bytes in record 1, record 0
 showing it, "tessronos.file" saying what it was, "tessronos.exec" when
 it may be run), each symbolic link a link object ("tessronos.file.link").
 A hard link is made a symbolic link, relative, to the shortest of the
@@ -490,7 +490,7 @@ TREE_SOURCE = "package"
 TEXT_MAX = 256 * 1024           # XF_TEXT_MAX: the bytes of a text record 0 shows line by line
 EXEC_HEAD = 4096                # XF_EXEC_HEAD: the bytes the exec mark is made from
 
-# The extensions outer_kernel/xf/xf.c knows (xf_ext): kind and media type
+# The extensions peripheral_kernel/obj/xf.c knows (xf_ext): kind and media type
 K_TAD, K_ELF, K_FONT, K_DICT, K_IMAGE, K_TEXT, K_BINARY, K_ARCHIVE = 1, 2, 3, 4, 5, 6, 7, 8
 XF_EXT = {
     ".xtad": (K_TAD, "application/x-xmltad"), ".elf": (K_ELF, "application/x-elf"),
@@ -642,7 +642,7 @@ def meta_box(name, records):
 
 def rec0_box(name, links):
     """Record 0 of a box: a figure of closed links, one below another as
-    om_obj_link_add lays them out; links: [(the box's UUID, the
+    knl_obj_link_add lays them out; links: [(the box's UUID, the
     object's UUID, its name)]"""
     import vobjw
     out = ['<tad version="1.0" encoding="UTF-8" filename="%s">\n<figure>\n'

@@ -45,6 +45,7 @@
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
 #include <ts/tts.h>
+#include <ts/bytes.h>
 #include "sr_say.h"
 #include "../dtask.h"
 #define DLOG_PRINTF	printf
@@ -236,19 +237,6 @@ LOCAL void settings_changed( INT num )
 
 /* ---------------------------------------------------------------- reading the objects */
 
-LOCAL BOOL same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return memcmp(a, b, sizeof(TS_UUID)) == 0;
-}
-
-LOCAL INT hexv( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 /* A UUID as text, 8-4-4-4-12 hex digits */
 LOCAL BOOL uuid_of( CONST char *s, TS_UUID *u )
 {
@@ -259,8 +247,8 @@ LOCAL BOOL uuid_of( CONST char *s, TS_UUID *u )
 			s++;
 			continue;
 		}
-		if ( hexv(s[0]) < 0 || hexv(s[1]) < 0 ) return FALSE;
-		u->b[k++] = (UB)( hexv(s[0]) * 16 + hexv(s[1]) );
+		if ( ts_hexval(s[0]) < 0 || ts_hexval(s[1]) < 0 ) return FALSE;
+		u->b[k++] = (UB)( ts_hexval(s[0]) * 16 + ts_hexval(s[1]) );
 		s += 2;
 	}
 	return k == 16;
@@ -394,7 +382,7 @@ LOCAL void watch_window( CONST TS_UUID *w )
 
 			if ( k <= 0 ) continue;
 			if ( ob_rea_rec(k, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) < E_OK || asz < (SZ)sizeof(wp)
-			  || !same(&wp.parent, w) ) {
+			  || !ts_uuid_same(&wp.parent, w) ) {
 				ob_cls_obj(k);
 				continue;
 			}
@@ -416,7 +404,7 @@ LOCAL ID watched_key( CONST TS_UUID *u )
 	INT	i;
 
 	for ( i = 0; i < nwatch; i++ ) {
-		if ( same(&watch[i].u, u) ) return watch[i].key;
+		if ( ts_uuid_same(&watch[i].u, u) ) return watch[i].key;
 	}
 	return 0;
 }
@@ -425,7 +413,7 @@ LOCAL void window_focused( CONST TS_UUID *w )
 {
 	char	title[256], shown[256], text[SAY_MAX];
 
-	if ( same(w, &ui.win) ) return;	/* its own settings */
+	if ( ts_uuid_same(w, &ui.win) ) return;	/* its own settings */
 	win_now = *w;
 	if ( !window_names(w, title, shown, sizeof(title)) ) return;
 	watch_window(w);

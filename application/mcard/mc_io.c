@@ -31,6 +31,7 @@
  */
 
 #include "mc_db.h"
+#include <ts/bytes.h>
 
 #define ESC_CH		0xFF3C		/* ＼ */
 
@@ -46,7 +47,7 @@ LOCAL void put_cp( CTBUF *b, UINT c )
 {
 	UB	u[4];
 
-	ct_putn(b, u, mc_u8_put(c, u));
+	ct_putn(b, u, ts_utf8_put(u, c));
 }
 
 /*
@@ -259,16 +260,6 @@ EXPORT void mc_text_doc( CTBUF *b, CONST UB *t, INT n, CONST UB *name )
 
 /* ---------------------------------------------------------------- reading */
 
-LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
-{
-	INT	i;
-
-	for ( i = 0; w[i] != 0; i++ ) {
-		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 EXPORT INT mc_doc_text( CONST UB *x, INT n, UB *out, INT max )
 {
 	static CONST char *CONST ent[5] = { "&amp;", "&lt;", "&gt;", "&quot;", "&apos;" };
@@ -277,7 +268,7 @@ EXPORT INT mc_doc_text( CONST UB *x, INT n, UB *out, INT max )
 	BOOL	in_doc = FALSE, any = FALSE;
 
 	for ( i = 0; i < n && !any; i++ ) {
-		if ( at_is(x + i, n - i, "<document") ) any = TRUE;
+		if ( ct_at_is(x + i, n - i, "<document") ) any = TRUE;
 	}
 	if ( !any ) in_doc = TRUE;	/* plain text, or a fragment without one */
 	for ( i = 0; i < n && k < max - 4; ) {
@@ -285,12 +276,12 @@ EXPORT INT mc_doc_text( CONST UB *x, INT n, UB *out, INT max )
 			INT	e = i;
 
 			while ( e < n && x[e] != '>' ) e++;
-			if ( at_is(x + i, n - i, "<document") ) in_doc = TRUE;
-			else if ( at_is(x + i, n - i, "</document") ) in_doc = FALSE;
-			else if ( in_doc && at_is(x + i, n - i, "<tab") ) out[k++] = '\t';
-			else if ( in_doc && ( at_is(x + i, n - i, "<p>") || at_is(x + i, n - i, "<p ") ) ) {
+			if ( ct_at_is(x + i, n - i, "<document") ) in_doc = TRUE;
+			else if ( ct_at_is(x + i, n - i, "</document") ) in_doc = FALSE;
+			else if ( in_doc && ct_at_is(x + i, n - i, "<tab") ) out[k++] = '\t';
+			else if ( in_doc && ( ct_at_is(x + i, n - i, "<p>") || ct_at_is(x + i, n - i, "<p ") ) ) {
 				if ( para++ > 0 ) out[k++] = '\n';
-			} else if ( in_doc && at_is(x + i, n - i, "<br") ) out[k++] = '\n';
+			} else if ( in_doc && ct_at_is(x + i, n - i, "<br") ) out[k++] = '\n';
 			i = e + 1;
 			continue;
 		}
@@ -301,7 +292,7 @@ EXPORT INT mc_doc_text( CONST UB *x, INT n, UB *out, INT max )
 		if ( x[i] == '&' ) {
 			INT	e;
 
-			for ( e = 0; e < 5 && !at_is(x + i, n - i, ent[e]); e++ ) ;
+			for ( e = 0; e < 5 && !ct_at_is(x + i, n - i, ent[e]); e++ ) ;
 			if ( e < 5 ) {
 				out[k++] = (UB)ch[e];
 				i += mc_len((CONST UB *)ent[e]);
@@ -592,8 +583,8 @@ LOCAL INT in_at( MCDB *db, CONST UB *t, INT n, INT at )
 
 				for ( j = 0; j < lens[1] && j < 15; j++ ) kind[j] = buf[cols[1] + j];
 				kind[j] = 0;
-				if ( at_is(kind, j, "数値") ) type = MC_T_NUM;
-				else if ( at_is(kind, j, "仮身") ) type = MC_T_LINK;
+				if ( ct_at_is(kind, j, "数値") ) type = MC_T_NUM;
+				else if ( ct_at_is(kind, j, "仮身") ) type = MC_T_LINK;
 				if ( k >= 3 ) {
 					UB	num[32];
 

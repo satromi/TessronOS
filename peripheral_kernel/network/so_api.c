@@ -39,6 +39,7 @@
 #include "lwip/if_api.h"
 #include "lwip/netdb.h"
 #include "ts_netif.h"
+#include "network/so_int.h"
 #include <ts/so.h>
 
 #define SO_NUM		MEMP_NUM_NETCONN	/* socket numbers run 0 .. SO_NUM - 1 */
@@ -52,9 +53,6 @@ LOCAL ID		so_owner[SO_NUM];
 LOCAL BOOL		so_asking = FALSE;	/* DHCP is running on the interface */
 LOCAL UW		so_dns_fixed[2];	/* name servers the settings name */
 LOCAL char		so_domain[SO_HOST_MAX + 1];
-
-/* The programs told that the network's configuration changed (so_prc.c, so_netwait) */
-IMPORT void	knl_so_netchg( void );
 
 /* ---------------------------------------------------------------- errors */
 

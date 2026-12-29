@@ -3,7 +3,7 @@
 # wifi_arm.mk の WIFI=1 の中から読む。既定(WIFI_SIM=0)では読まれず、何も足さない。
 #
 # カードの代わりに仮想の無線を2つ(STA と HOSTAP の AP、その間の仮想の電波)を置き、AP の側
-# (device/net/wifi/sim/wifisim_ap.c)が DHCP・DNS・ARP・ICMP と UDP のエコーの応答を持つ。STA は
+# (peripheral_kernel/network/wifi/sim/wifisim_ap.c)が DHCP・DNS・ARP・ICMP と UDP のエコーの応答を持つ。STA は
 # そのマシンのカードと同じ名前(x64 は iwm0、ARM は bwfm0)で、Wi-Fi の管理(wifi.c)、カードの
 # 部品、カードの選択(netsel.c)、アダプタの管理(netadp.c)、DHCP はそのまま通る。
 #   - x64: OpenBSD の 802.11 の層の中(device/net/wifi/sim/obsd_sim.c、tools/openbsd/build.sh の
@@ -35,27 +35,27 @@ $(NETBSD_OBJ): $(wildcard $(TOP)/peripheral_kernel/network/netbsd/rumpcomp/wifi/
 	       $(wildcard $(TOP)/peripheral_kernel/network/netbsd/rumpcomp/wifisim/*.c)
 endif
 
-SRCS += peripheral_kernel/network/netbsd/wifi_user_sim.c device/net/wifi/sim/wifisim_ap.c
+SRCS += peripheral_kernel/network/netbsd/wifi_user_sim.c peripheral_kernel/network/wifi/sim/wifisim_ap.c
 WIFISIM_OBJS := $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_user_sim.o \
-	$(OBJDIR)/device/net/wifi/sim/wifisim_ap.o
+	$(OBJDIR)/peripheral_kernel/network/wifi/sim/wifisim_ap.o
 # ARM では wifi_arm.mk の WIFI5_OBJS(USE_WIFI、USE_NETSEL)にも入れる
 WIFI5_OBJS += $(WIFISIM_OBJS)
 WIFISIM_STAMP := $(OBJDIR)/wifisim.stamp
 $(shell mkdir -p $(OBJDIR); [ -f $(WIFISIM_STAMP) ] || echo 1 > $(WIFISIM_STAMP))
-$(WIFISIM_OBJS) $(OBJDIR)/device/net/wifi/wifi.o $(OBJDIR)/device/net/netadp.o: CFLAGS += -DWIFI_SIM=1
-$(OBJDIR)/device/net/wifi/sim/wifisim_ap.o: CFLAGS += -DWIFISIM_LAYER_AUTH=$(WIFISIM_LAYER_AUTH)
+$(WIFISIM_OBJS) $(OBJDIR)/peripheral_kernel/network/wifi/wifi.o $(OBJDIR)/peripheral_kernel/dev/netadp.o: CFLAGS += -DWIFI_SIM=1
+$(OBJDIR)/peripheral_kernel/network/wifi/sim/wifisim_ap.o: CFLAGS += -DWIFISIM_LAYER_AUTH=$(WIFISIM_LAYER_AUTH)
 $(OBJDIR)/peripheral_kernel/network/netbsd/wifi_user_sim.o: CFLAGS += $(if $(WIFISIM_ON_OBSD),-DWIFI_OBSD=1)
-$(WIFISIM_OBJS) $(OBJDIR)/device/net/wifi/wifi.o $(OBJDIR)/device/net/netadp.o: \
+$(WIFISIM_OBJS) $(OBJDIR)/peripheral_kernel/network/wifi/wifi.o $(OBJDIR)/peripheral_kernel/dev/netadp.o: \
 	$(WIFISIM_STAMP) $(TOP)/build_make/wifisim.mk
-$(OBJDIR)/device/net/wifi/sim/wifisim_ap.o: $(wildcard $(TOP)/device/net/wifi/sim/*.h)
+$(OBJDIR)/peripheral_kernel/network/wifi/sim/wifisim_ap.o: $(wildcard $(TOP)/peripheral_kernel/network/wifi/sim/*.h)
 
 # AP の認証側(hostapd の src/ap と wsap_glue.c、それだけの写しの supplicant と Mbed TLS)。
 # ARM の NetBSD の層のときだけ(OpenBSD の層は HOSTAP の中に認証側を持つ)
 ifeq ($(WIFISIM_LAYER_AUTH),0)
 EXTRA_OBJS += $(WSAP_OBJ)
-$(WSAP_OBJ): $(TOP)/tools/wpa/build.sh $(wildcard $(TOP)/device/net/wifi/sim/wsap_*) \
-	     $(wildcard $(TOP)/device/net/wifi/wpa/*.[ch]) \
-	     $(wildcard $(TOP)/device/net/wifi/wpa/include/*.h $(TOP)/device/net/wifi/wpa/include/*/*.h)
+$(WSAP_OBJ): $(TOP)/tools/wpa/build.sh $(wildcard $(TOP)/peripheral_kernel/network/wifi/sim/wsap_*) \
+	     $(wildcard $(TOP)/peripheral_kernel/network/wifi/wpa/*.[ch]) \
+	     $(wildcard $(TOP)/peripheral_kernel/network/wifi/wpa/include/*.h $(TOP)/peripheral_kernel/network/wifi/wpa/include/*/*.h)
 	@echo 'WPAAP $@'
 	@$(WSAP_ENV) OUT=$(patsubst %/,%,$(dir $(WSAP_OBJ))) $(SHARED_X) bash $(TOP)/tools/wpa/build.sh ap
 endif

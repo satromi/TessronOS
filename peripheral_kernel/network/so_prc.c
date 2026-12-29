@@ -35,6 +35,7 @@
 #include <ts/svc.h>
 #include <ts/proc.h>
 #include "obj/obj.h"
+#include "network/so_int.h"
 #include <ts/board.h>
 #include "cpu_uaccess.h"
 

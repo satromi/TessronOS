@@ -31,6 +31,7 @@
 #define _DEVICE_GPU_GPUDEV_H_
 
 #include <ts/gpu.h>
+#include <ts/gpuapp.h>
 
 #define GPU_JOB_TMO_US		(2 * 1000 * 1000)
 
@@ -120,16 +121,6 @@ IMPORT ER	knl_gpu_register( CONST T_GPUOPS *ops, void *priv );
  * queued or running, or a BO it holds in its MMU is still alive.
  */
 IMPORT ER	knl_gpu_unregister( void );
-
-/*
- * The GPU's device object ("gpu0", gpu_obj.c): the common layer tells
- * it that a backend came or went, and a backend may give the lines it
- * adds to record OB_GP_STATE ("key value" per line, as many bytes as
- * the object keeps) and have the change told, before it registers as
- * well as after.
- */
-IMPORT void	knl_gpu_obj_told( void );
-IMPORT void	knl_gpu_obj_detail( CONST UB *text, INT len );
 
 /* The job started last is over, with this result (E_OK or an error) */
 IMPORT void	knl_gpu_job_end( ER result );

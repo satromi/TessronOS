@@ -36,7 +36,7 @@
 #include <ts/soinfo.h>
 #include "../../../device/net/netsel.h"
 
-/* The card in use (netsel.c), in a build that can choose the Wi-Fi */
+/* The card in use (netsel.c); weak: only in a build that can choose the Wi-Fi */
 IMPORT INT	knl_netsel_card( void ) __attribute__((weak));
 
 /* ---------------------------------------------------------------- NetBSD's numbers */
@@ -252,16 +252,6 @@ LOCAL BOOL has_head( CONST char *s, CONST char *head )
 {
 	while ( *head != 0 ) {
 		if ( *s++ != *head++ ) return FALSE;
-	}
-	return TRUE;
-}
-
-LOCAL BOOL same16( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		if ( a[i] != b[i] ) return FALSE;
 	}
 	return TRUE;
 }
@@ -574,7 +564,7 @@ EXPORT INT knl_so_ifaddrs( T_SOIFADDR **p_list )
 		if ( k->family == AF_INET6 ) {
 			k->flags = (UINT)m->addrflags & IF6_MASK;
 			for ( i = 0; m->index == card && i < n6; i++ ) {
-				if ( same16(l6[i].addr, k->addr) ) {
+				if ( knl_so_same16(l6[i].addr, k->addr) ) {
 					k->vltime = l6[i].vltime;
 					k->pltime = l6[i].pltime;
 					break;
@@ -869,8 +859,8 @@ EXPORT INT knl_so_pcbs( INT family, INT proto, T_SOPCB **p_list )
 		k->s = -1;
 		for ( j = 0; j < nw; j++ ) {
 			if ( w[j].family != family || w[j].lp != k->lport || w[j].conn != k->conn
-			  || !same16(w[j].la, k->laddr) ) continue;
-			if ( k->conn && ( w[j].fp != k->fport || !same16(w[j].fa, k->faddr) ) ) continue;
+			  || !knl_so_same16(w[j].la, k->laddr) ) continue;
+			if ( k->conn && ( w[j].fp != k->fport || !knl_so_same16(w[j].fa, k->faddr) ) ) continue;
 			if ( ( pi == 0 && w[j].type != SOCK_STREAM ) || ( pi == 1 && w[j].type != SOCK_DGRAM )
 			  || ( pi == 2 && w[j].type != SOCK_RAW ) ) continue;
 			k->s = w[j].s;

@@ -26,6 +26,7 @@
 
 #include "lx/lx.h"
 #include "cpu_task.h"
+#include "tkernel/tk_ext.h"
 #include <tm/tmonitor.h>
 #include <ts/proc.h>
 #include <ts/psx.h>
@@ -199,13 +200,6 @@ LOCAL void tell_unknown( UD nr )
 
 LOCAL UD	stat_n[LX_STAT_NR];
 LOCAL UD	stat_ns[LX_STAT_NR];
-
-IMPORT ER knl_prc_mem_wx( ID pid, UD out[6] );
-IMPORT ER knl_prc_faults( ID pid, UD out[3] );		/* proc.c */
-IMPORT void knl_dev_rd_get( UD out[2] );		/* deviceio.c */
-IMPORT void knl_lx_map_tell( ID pid, CONST LXMAP *m );	/* lx_load.c */
-IMPORT UD knl_lx_fx_count[16][6];	/* lx_thr.c */
-IMPORT void knl_lx_futex_end( ID pid );	/* lx_thr.c */
 
 LOCAL void stat_tell( ID pid, CONST LXPRC *lp, UD now )
 {

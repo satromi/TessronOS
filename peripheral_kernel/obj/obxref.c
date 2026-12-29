@@ -51,6 +51,7 @@
 #include <ts/tsfsobj.h>
 #include <ts/tsfsck.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include "obj.h"
 #include <ts/dlog.h>
 
@@ -121,16 +122,6 @@ EXPORT void knl_obxref_init( void )
 	cmtx.mtxatr = TA_TFIFO;
 	if ( xr_mtx <= 0 ) xr_mtx = tk_cre_mtx(&cmtx);
 	if ( xr_dmtx <= 0 ) xr_dmtx = tk_cre_mtx(&cmtx);
-}
-
-LOCAL BOOL is_zero( CONST TS_UUID *u )
-{
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		if ( u->b[i] != 0 ) return FALSE;
-	}
-	return TRUE;
 }
 
 /* ---------------------------------------------------------------- the record as text */
@@ -247,7 +238,7 @@ LOCAL ER rec_obj( ID vol, BOOL make, TS_UUID *p )
 	if ( er < E_OK ) {
 		return er;			/* not a native volume */
 	}
-	if ( !is_zero(p) && knl_tsfs_exists(vol, p) >= E_OK ) {
+	if ( !ts_uuid_is_zero(p) && knl_tsfs_exists(vol, p) >= E_OK ) {
 		return E_OK;
 	}
 	knl_memset(p, 0, sizeof(*p));
@@ -287,7 +278,7 @@ LOCAL ER rec_load( ID vol, CONST TS_UUID *obj, XRTAB *x )
 
 	x->n = 0;
 	x->max = knl_tsfs_max_link(vol);
-	if ( is_zero(obj) ) {
+	if ( ts_uuid_is_zero(obj) ) {
 		return E_OK;
 	}
 	od = ts_opn_obj(vol, obj, TFO_READ);
@@ -410,7 +401,7 @@ EXPORT ER knl_obxref_move( CONST TS_UUID *hvol, CONST TS_UUID *host, CONST TS_UU
 	if ( er >= E_OK && ts_uuid_cmp(host, &obj) == 0 ) {
 		er = E_PAR;			/* the record's own links */
 	}
-	if ( er >= E_OK && !is_zero(&obj) ) {
+	if ( er >= E_OK && !ts_uuid_is_zero(&obj) ) {
 		er = rec_load(vol, &obj, x);
 		if ( er >= E_OK ) {
 			if ( !ent_add(x, hvol, host, &real, d) ) {
@@ -576,7 +567,7 @@ LOCAL ER sync_pair( ID hv, CONST TS_UUID *hu, ID tv )
 		}
 	}
 	if ( er >= E_OK && !same_tab(now, want) ) {
-		if ( is_zero(&obj) ) er = rec_obj(tv, TRUE, &obj);
+		if ( ts_uuid_is_zero(&obj) ) er = rec_obj(tv, TRUE, &obj);
 		if ( er >= E_OK ) er = rec_store(tv, &obj, want);
 		DLOG(OB, (UB *)"ob: links from another volume put right (%d)\n", (INT)er);
 	}
@@ -685,7 +676,7 @@ EXPORT ER knl_obxref_check( ID vol, BOOL fix, T_TSFSCK *res, FP_TSFSCK fn, void 
 	tk_loc_mtx(xr_mtx, TMO_FEVR);
 	er = knl_tsfs_xref_obj(vol, &saved);
 	if ( er >= E_OK ) er = rec_obj(vol, FALSE, &obj);
-	if ( er >= E_OK && !is_zero(&saved) && is_zero(&obj) ) {
+	if ( er >= E_OK && !ts_uuid_is_zero(&saved) && ts_uuid_is_zero(&obj) ) {
 		XRENT	z;
 
 		/* the superblock names a record that is not there */
@@ -758,8 +749,8 @@ EXPORT ER knl_obxref_check( ID vol, BOOL fix, T_TSFSCK *res, FP_TSFSCK fn, void 
 			(void)knl_tsfs_set_xref(vol, NULL);
 			knl_memset(&obj, 0, sizeof(obj));
 		}
-		if ( is_zero(&obj) && want->n > 0 ) er = rec_obj(vol, TRUE, &obj);
-		if ( er >= E_OK && !is_zero(&obj) ) er = rec_store(vol, &obj, want);
+		if ( ts_uuid_is_zero(&obj) && want->n > 0 ) er = rec_obj(vol, TRUE, &obj);
+		if ( er >= E_OK && !ts_uuid_is_zero(&obj) ) er = rec_store(vol, &obj, want);
 		if ( er >= E_OK ) {
 			XRENT	z;
 

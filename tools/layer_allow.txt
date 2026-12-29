@@ -1,0 +1,33 @@
+# References from a lower layer to an upper one that tools/layer_check.py lets pass
+# (docs/design/02-structure.md 2.1). A line is "caller.o callee.o". One list serves every target
+# and configuration. Do not add a line for new code: let the upper layer register a function.
+
+# KTEST=1 only: the start runs the tests, and the tests give the memory functions to the
+# sources of the applications that are compiled into the kernel for them
+application/app_main.o tests/ktest/ktest_main.o
+application/calc/calc_tad.o tests/ktest/ktest_calc.o
+application/mcard/mc_bin.o tests/ktest/ktest_mcard.o
+application/mcard/mc_db.o tests/ktest/ktest_mcard.o
+application/mcard/mc_io.o tests/ktest/ktest_mcard.o
+application/mcard/mc_merge.o tests/ktest/ktest_mcard.o
+application/mcard/mc_prn.o tests/ktest/ktest_mcard.o
+application/mcard/mc_rx.o tests/ktest/ktest_mcard.o
+application/techo/tc_db.o tests/ktest/ktest_techo.o
+
+# The start: reset_main goes on to the main routine of the kernel
+kernel/sysdepend/cpu/core/armv8a/reset_main.o kernel/sysinit/sysinit.o
+kernel/sysdepend/cpu/core/x86_64/reset_main.o kernel/sysinit/sysinit.o
+
+# The entry of the system call goes to the SVC gateway
+kernel/sysdepend/cpu/core/armv8a/vector.o peripheral_kernel/sysman/svc_gate.o
+kernel/sysdepend/cpu/core/x86_64/syscall.o peripheral_kernel/sysman/svc_gate.o
+
+# Exceptions, the return to a process and the lockup report handle the process that was running
+kernel/sysdepend/cpu/core/armv8a/dispatch.o peripheral_kernel/lx/lx_sig.o
+kernel/sysdepend/cpu/core/armv8a/exc_hdl.o peripheral_kernel/lx/lx_sig.o
+kernel/sysdepend/cpu/core/armv8a/exc_hdl.o peripheral_kernel/sysman/proc.o
+kernel/sysdepend/cpu/core/armv8a/int_asm.o peripheral_kernel/lx/lx_sig.o
+kernel/sysdepend/cpu/core/x86_64/exc_hdl.o peripheral_kernel/lx/lx_sig.o
+kernel/sysdepend/cpu/core/x86_64/exc_hdl.o peripheral_kernel/sysman/proc.o
+kernel/sysdepend/cpu/core/x86_64/vector.o peripheral_kernel/lx/lx_sig.o
+kernel/tkernel/lockup.o peripheral_kernel/sysman/proc.o

@@ -76,17 +76,6 @@ LOCAL void m_zero( void *d, INT n )
 	while ( n-- > 0 ) *p++ = 0;
 }
 
-/* Whether the bytes at s (n of them left) begin with w */
-LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
-{
-	INT	i;
-
-	for ( i = 0; w[i] != 0; i++ ) {
-		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 /* The same, the letters of w in either case */
 LOCAL BOOL at_is_i( CONST UB *s, INT n, CONST char *w )
 {
@@ -108,7 +97,7 @@ LOCAL INT find( CONST UB *s, INT n, INT from, CONST char *w )
 	INT	i;
 
 	for ( i = from; i < n; i++ ) {
-		if ( s[i] == (UB)w[0] && at_is(s + i, n - i, w) ) return i;
+		if ( s[i] == (UB)w[0] && ct_at_is(s + i, n - i, w) ) return i;
 	}
 	return -1;
 }
@@ -594,7 +583,7 @@ LOCAL INT attr_some( CONST UB *a, INT n, CONST char *name, INT *p_v )
 
 	for ( ;; ) {
 		for ( i = from; i < n; i++ ) {
-			if ( a[i] == (UB)name[0] && at_is(a + i, n - i, name) ) break;
+			if ( a[i] == (UB)name[0] && ct_at_is(a + i, n - i, name) ) break;
 		}
 		if ( i >= n ) return -1;
 		k = i + s_len((CONST UB *)name);
@@ -613,8 +602,8 @@ LOCAL INT attr_some( CONST UB *a, INT n, CONST char *name, INT *p_v )
 
 LOCAL INT line_type( CONST UB *s, INT n )
 {
-	if ( n == 4 && at_is(s, n, "dash") ) return CX_DASHED;
-	if ( n == 3 && at_is(s, n, "dot") ) return CX_DOTTED;
+	if ( n == 4 && ct_at_is(s, n, "dash") ) return CX_DASHED;
+	if ( n == 3 && ct_at_is(s, n, "dot") ) return CX_DOTTED;
 	return CX_SOLID;
 }
 
@@ -688,7 +677,7 @@ LOCAL BOOL font_tag( UB *w, INT *p_n, CONST char *name, char *out, INT max )
 	for ( i = 0; i < n; ) {
 		INT	e;
 
-		if ( !at_is(w + i, n - i, head) ) {
+		if ( !ct_at_is(w + i, n - i, head) ) {
 			i++;
 			continue;
 		}
@@ -730,10 +719,10 @@ LOCAL BOOL pair_tag( UB *w, INT *p_n, CONST char *tag )
 	lc = k + 3;
 	if ( find(w, n, 0, o) < 0 ) return FALSE;
 	for ( i = 0; i < n; ) {
-		if ( at_is(w + i, n - i, o) ) {
+		if ( ct_at_is(w + i, n - i, o) ) {
 			m_copy(w + i, w + i + lo, n - i - lo);
 			n -= lo;
-		} else if ( at_is(w + i, n - i, c) ) {
+		} else if ( ct_at_is(w + i, n - i, c) ) {
 			m_copy(w + i, w + i + lc, n - i - lc);
 			n -= lc;
 		} else {
@@ -750,7 +739,7 @@ LOCAL void subst( UB *w, INT *p_n, CONST char *from, CONST char *to )
 	INT	i, n = *p_n, lf = s_len((CONST UB *)from), lt = s_len((CONST UB *)to);
 
 	for ( i = 0; i + lf <= n; ) {
-		if ( at_is(w + i, n - i, from) ) {
+		if ( ct_at_is(w + i, n - i, from) ) {
 			m_copy(w + i + lt, w + i + lf, n - i - lf);
 			m_copy(w + i, to, lt);
 			n += lt - lf;
@@ -944,7 +933,7 @@ LOCAL INT link_in( CONST UB *w, INT n, INT *p_at )
 	INT	i, k;
 
 	for ( i = 0; i + 5 < n; i++ ) {
-		if ( !at_is(w + i, n - i, "<link") || !is_space(w[i + 5]) ) continue;
+		if ( !ct_at_is(w + i, n - i, "<link") || !is_space(w[i + 5]) ) continue;
 		for ( k = i + 6; k < n && w[k] != '>'; k++ ) {
 			if ( w[k] == '/' && k + 1 < n && w[k + 1] == '>' ) {
 				*p_at = i;
@@ -969,7 +958,7 @@ LOCAL INT image_in( CONST UB *w, INT n, INT *p_at )
 	INT	i, k;
 
 	for ( i = 0; i + 6 < n; i++ ) {
-		if ( !at_is(w + i, n - i, "<image") || !is_space(w[i + 6]) ) continue;
+		if ( !ct_at_is(w + i, n - i, "<image") || !is_space(w[i + 6]) ) continue;
 		for ( k = i + 7; k < n && w[k] != '>'; k++ ) ;
 		if ( k < n ) {
 			*p_at = i;
@@ -989,8 +978,8 @@ LOCAL INT cell_span( CONST UB *x, INT n, INT at )
 
 	for ( k = at; ; k++ ) {
 		if ( k >= n ) return k - at;
-		if ( x[k] == '\t' || at_is(x + k, n - k, "<calcPos") || at_is(x + k, n - k, "</p>")
-		  || at_is(x + k, n - k, "<p>") ) {
+		if ( x[k] == '\t' || ct_at_is(x + k, n - k, "<calcPos") || ct_at_is(x + k, n - k, "</p>")
+		  || ct_at_is(x + k, n - k, "<p>") ) {
 			return k - at;
 		}
 		if ( x[k] == '\n' || x[k] == '\r' ) return -1;
@@ -1079,7 +1068,7 @@ LOCAL ER read_old( CXSHEET *s, CONST UB *x, INT n )
 		D	r, c;
 
 		i++;
-		if ( get_num(x, n, &k, &r) == 0 || !at_is(x + k, n - k, "\" row=\"") ) continue;
+		if ( get_num(x, n, &k, &r) == 0 || !ct_at_is(x + k, n - k, "\" row=\"") ) continue;
 		k += 7;
 		if ( get_num(x, n, &k, &c) == 0 || k >= n || x[k] != '"' ) continue;
 		k++;
@@ -1114,12 +1103,12 @@ LOCAL void read_sizes( CXSHEET *s, CONST UB *x, INT n )
 
 		i++;
 		while ( e < n && x[e] != '"' ) e++;
-		if ( e == v || e >= n || !at_is(x + e, n - e, "\" ") ) continue;
+		if ( e == v || e >= n || !ct_at_is(x + e, n - e, "\" ") ) continue;
 		k = e + 2;
-		if ( at_is(x + k, n - k, "width=\"") ) {
+		if ( ct_at_is(x + k, n - k, "width=\"") ) {
 			wide = TRUE;
 			k += 7;
-		} else if ( at_is(x + k, n - k, "height=\"") ) {
+		} else if ( ct_at_is(x + k, n - k, "height=\"") ) {
 			wide = FALSE;
 			k += 8;
 		} else {

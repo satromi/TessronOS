@@ -9,7 +9,7 @@
 
 /*
  *	devinit.c (rpi4)
- *	Device initialization hooks called by the kernel start-up sequence
+ *	The drivers of the board, in the places kernel/sysinit/startup.c has for them
  *	(Raspberry Pi 4, Raspberry Pi 400, Compute Module 4).
  */
 
@@ -24,34 +24,32 @@
 #include <tk/device.h>
 #include <ts/gpio.h>
 #include <ts/net.h>
-#include <ts/so.h>
 #include <ts/usb.h>
 #include <ts/disp.h>
-#include <ts/dp.h>
-#include <ts/wm.h>
 #include <ts/hid.h>
 #include <ts/snd.h>
 #include <ts/cam.h>
-#include <ts/ob.h>
 #include <ts/ser.h>
 #include <ts/board.h>
 #include <ts/cpuclk.h>
 #include "kernel.h"
 #include "sysdepend.h"
-#include <ts/fs.h>
+#include "startup.h"
+#include "sysdepend/rpi/rpi_dev.h"
 
 /*
  * Each step of the start-up is named on the console before it runs, so
  * that a board that stops shows where (CNF_BOOT_TRACE).
  */
 #if CNF_BOOT_TRACE
-#define STEP(s)		tm_printf((UB *)"TessronOS: > " s "\n")
+LOCAL void tell( CONST char *name )
+{
+	tm_printf((UB *)"TessronOS: > %s\n", name);
+}
+#define STEP(s)		tell(s)
 #else
 #define STEP(s)
 #endif
-
-IMPORT void knl_objtest_start( void );
-IMPORT INT  knl_tpanel_init( void );	/* tpanel.c: a touch screen on the header's pins */
 
 /* Before the kernel starts (no kernel objects available yet) */
 EXPORT ER knl_init_device( void )
@@ -59,8 +57,8 @@ EXPORT ER knl_init_device( void )
 	return E_OK;
 }
 
-/* From the initial task: register device drivers here */
-EXPORT ER knl_start_device( void )
+/* The drivers up to the screen */
+LOCAL void to_screen( void )
 {
 	UW	rev = 0;
 
@@ -85,10 +83,11 @@ EXPORT ER knl_start_device( void )
 	/* the screen the firmware gives (design 16.5.1): three blinks found, six none */
 	STEP("display");
 	gpio_led_blink(( knl_disp_init() > 0 ) ? 3 : 6, 150);
-	STEP("drawing");
-	knl_dp_init();		/* and drawing on it (design 16.4) */
-	STEP("windows");
-	knl_wm_init();		/* and windows (design 16.5.5) */
+}
+
+/* And after the windows */
+LOCAL void devices( void )
+{
 	STEP("hid");
 	knl_hid_init();		/* keyboard and pointer (design 10.4) */
 	STEP("sound");
@@ -104,47 +103,29 @@ EXPORT ER knl_start_device( void )
 	knl_genet_init();	/* the RJ45 socket: GENET and its PHY */
 	STEP("netdev");
 	knl_netdev_init();	/* and the same card as the device "neta" */
-	STEP("network");
-	so_main();		/* the protocol stack on top of it (design 12.6) */
-
-	/* File management and the mount table (design 12.2.3). The boot
-	   partition of the card is the first FAT one, sda0 or sda1. */
-	STEP("file system");
-	if ( fs_main() >= E_OK ) {
-		fs_regist(&knl_fimp_fat);
-		fs_regist(&knl_fimp_exfat);
-		fs_regist(&knl_fimp_ntfs);
-		if ( fs_attach("fatfs", "sda0", "/boot", 0) < EX_OK ) {
-			fs_attach("fatfs", "sda1", "/boot", 0);
-		}
-	}
-
-	STEP("rng");
-	knl_rng_init();		/* random source and UUID v7 (design 11.4) */
-	STEP("process");
-	knl_proc_init();	/* process management (design 9.4) */
-	STEP("objects");
-	knl_ob_init();		/* real objects of every kind (design 18) */
-	(void)wm_cpu_conf_apply();	/* the processors' clock to the limit of the machine's settings */
-	STEP("window objects");
-	knl_wmobj_init();	/* and windows among them (design 18.13) */
-	knl_objtest_start();	/* the checks of the pins, the LED, the clocks, later (objtest.c) */
-	STEP("init");
-	knl_fs_posix_mounts();	/* "/", /dev and /tmp for the POSIX programs (design 5.8.1) */
-	knl_start_init(CNF_INIT_PATH);	/* the first program, when there is one */
-	return E_OK;
 }
 
-#if USE_SHUTDOWN
-/* the Wi-Fi manager's (device/net/wifi/wifi.c); weak: a build without the Wi-Fi has none */
-IMPORT void	knl_wifi_shutdown( void ) __attribute__((weak));
-
-EXPORT ER knl_finish_device( void )
-{
-	if ( knl_wifi_shutdown != NULL ) knl_wifi_shutdown();	/* the network joined left first */
-	knl_fs_finish(NULL, NULL);
-	return E_OK;
-}
-#endif /* USE_SHUTDOWN */
+EXPORT CONST T_STARTUP	knl_startup = {
+#if CNF_BOOT_TRACE
+	.tell		= tell,
+	.name		= {
+		[SU_DRAW]	= "drawing",
+		[SU_WINDOW]	= "windows",
+		[SU_NET]	= "network",
+		[SU_FS]		= "file system",
+		[SU_RNG]	= "rng",
+		[SU_PROC]	= "process",
+		[SU_OBJ]	= "objects",
+		[SU_WINOBJ]	= "window objects",
+		[SU_MOUNT]	= "init",
+	},
+#endif
+	.to_screen	= to_screen,
+	.devices	= devices,
+	.tests		= knl_objtest_start,	/* the checks of the pins, the LED, the clocks, later (objtest.c) */
+	.boot_vol	= { "sda0", "sda1" },	/* the first FAT partition of the card is the one or the other */
+	.cpu_conf	= TRUE,
+	.off_wifi	= TRUE,
+};
 
 #endif /* RPI4 */

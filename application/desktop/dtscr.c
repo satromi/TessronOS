@@ -423,7 +423,7 @@ LOCAL ER with_app( CONST TS_UUID *u )
 	INT		end, k, n = (INT)knl_strlen(add);
 	ER		er;
 
-	meta = om_obj_meta(u, &size);
+	meta = knl_obj_meta(u, &size);
 	if ( meta == NULL ) {
 		return E_NOEXS;
 	}
@@ -436,7 +436,7 @@ LOCAL ER with_app( CONST TS_UUID *u )
 	knl_memcpy(out, meta, (SZ)end);
 	for ( k = 0; k < n; k++ ) out[end + k] = (UB)add[k];
 	knl_memcpy(out + end + n, meta + end, size - (SZ)end);
-	er = om_obj_meta_put(u, out, size + (SZ)n);
+	er = knl_obj_meta_put(u, out, size + (SZ)n);
 	Kfree(out);
 	Kfree(meta);
 	return er;
@@ -500,7 +500,7 @@ EXPORT ER dt_scr_save( CONST UW *px, INT w, INT h, CONST UB *name, CONST char *v
 	at = put(x, at, max, "\" href=\"");
 	at = put(x, at, max, (CONST char *)href);
 	at = put(x, at, max, "\" zIndex=\"1\"/>\n</figure>\n</tad>\n");
-	er = om_obj_record_put(&u, 0, OB_RT_TAD, 0, x, (SZ)at);
+	er = knl_obj_record_put(&u, 0, OB_RT_TAD, 0, x, (SZ)at);
 	Kfree(x);
 	if ( er >= E_OK ) {
 		er = om_store_put_picture(href, px, w, h);
@@ -511,9 +511,9 @@ EXPORT ER dt_scr_save( CONST UW *px, INT w, INT h, CONST UB *name, CONST char *v
 		SZ	isz = 0;
 
 		er = with_app(&u);
-		ico = om_store_app_icon((CONST UB *)"basic-figure-editor", &isz);
+		ico = knl_obj_app_icon((CONST UB *)"basic-figure-editor", &isz);
 		if ( ico != NULL ) {
-			(void)om_obj_icon_put(&u, ico, isz);
+			(void)knl_obj_icon_put(&u, ico, isz);
 			Kfree(ico);
 		}
 	}

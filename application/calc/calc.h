@@ -267,8 +267,6 @@ extern void carry_out( INT x0, INT y0, BOOL twice );
 extern void copy_cells( BOOL cut );
 extern void paste_cells( BOOL take );
 extern BOOL tray_has( void );
-extern T_TRSTSV *tray_stsv( void );
-extern void tray_menu( ID mid );
 extern void paper_ask( void );
 extern void new_vobjid( TS_UUID *u );
 

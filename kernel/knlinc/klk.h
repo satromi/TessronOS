@@ -276,4 +276,8 @@ IMPORT volatile UW	knl_kt_fire_spin;
 #define KLK_KT_SPIN(n)
 #endif
 
+/* klk.c: the locks of the kernel's layers (a volume's, the USB manager's, the input layer's ...) */
+IMPORT void	knl_klock_hold( INT d );	/* the calling task holds one: counted by d */
+IMPORT INT	knl_klock_held( ID tid );	/* how many of those a task holds */
+
 #endif /* _KLK_H_ */

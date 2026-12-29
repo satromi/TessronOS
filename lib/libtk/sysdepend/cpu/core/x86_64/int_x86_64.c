@@ -23,14 +23,8 @@
 
 #ifdef CPU_CORE_X86_64
 
+#include "kernel.h"
 #include <tk/tkernel.h>
-
-IMPORT void	knl_apic_eoi( void );
-IMPORT void	knl_apic_set_tpr( UW tpr );
-IMPORT UW	knl_apic_get_tpr( void );
-IMPORT BOOL	knl_apic_pending( UINT vec );
-IMPORT void	knl_ioapic_mask( UINT gsi, BOOL mask );
-IMPORT void	knl_ioapic_mode( UINT gsi, UINT mode );
 
 #define IS_GSI(v)	( (v) >= INTVEC_GSI(0) && (v) < INTVEC_GSI(INTVEC_GSI_NUM) )
 

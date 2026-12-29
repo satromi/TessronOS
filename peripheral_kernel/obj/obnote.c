@@ -38,6 +38,7 @@
 #include <tm/tmonitor.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/sysnote.h>
 #include "obj.h"
 #include <ts/dlog.h>
@@ -65,11 +66,6 @@ LOCAL UW	sn_seq = 0;		/* the serial given last */
 LOCAL UW	sn_lost = 0;		/* notices dropped for want of room, ever */
 LOCAL ID	sn_sem = 0;		/* wakes the task that tells the change */
 LOCAL volatile UW sn_due = 0;		/* a change not yet told */
-
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
 
 /* The bytes of the UTF-8 letter that starts with c */
 LOCAL INT u8_len( UB c )
@@ -155,7 +151,7 @@ EXPORT void knl_sys_note( INT level, CONST char *key, CONST TS_UUID *person,
 			continue;
 		}
 		if ( knl_strcmp(e->key, n.key) == 0 && e->has_obj == n.has_obj
-		  && ( !n.has_obj || same_uuid(&e->obj, &n.obj) ) ) {
+		  && ( !n.has_obj || ts_uuid_same(&e->obj, &n.obj) ) ) {
 			at = i;			/* the same failure: its place taken */
 			old = -2;
 			break;
@@ -228,7 +224,7 @@ LOCAL INT notes_text( BOOL all, CONST TS_UUID *user, BOOL loggedin, UB *t, INT m
 		SNOTE	*e = &sn_tab[i];
 
 		if ( e->seq == 0 ) continue;
-		if ( !all && ( e->has_person ? ( user == NULL || !same_uuid(&e->person, user) ) : !loggedin ) ) {
+		if ( !all && ( e->has_person ? ( user == NULL || !ts_uuid_same(&e->person, user) ) : !loggedin ) ) {
 			continue;
 		}
 		cp[cnt++] = *e;
@@ -296,7 +292,7 @@ EXPORT INT knl_sysnote_text( UB *t, INT max )
 	ID		pid = ts_get_pid();
 	CONST T_OBCRD	*crd = knl_ob_crd_of(pid);
 
-	if ( pid <= 0 || crd == NULL || same_uuid(&crd->user, &ob_user_system) ) {
+	if ( pid <= 0 || crd == NULL || ts_uuid_same(&crd->user, &ob_user_system) ) {
 		return notes_text(TRUE, NULL, TRUE, t, max);
 	}
 	return notes_text(FALSE, &crd->user, (BOOL)( knl_ses_of_user(&crd->user) > 0 ), t, max);

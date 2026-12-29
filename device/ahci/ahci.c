@@ -38,9 +38,11 @@
 #include <ts/blk.h>
 #include <ts/pcie.h>
 #include <ts/pm.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include <ts/dlog.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
+#include "ahci.h"
+#include "../dmapages.h"
 
 #ifdef X64
 
@@ -157,17 +159,6 @@ LOCAL void ah_name( UB *nm, INT n )
 
 LOCAL UW  ar( AH_DEV *d, UW off ) { return in_w(d->abar + PX(d->port) + off); }
 LOCAL void aw( AH_DEV *d, UW off, UW v ) { out_w(d->abar + PX(d->port) + off, v); }
-
-LOCAL void *pages( UINT order, UD *p_pa )
-{
-	PFRAME	*pf = knl_alloc_pages(order, ZONE_DMA32, KAF_ZERO | KAF_DMA32);
-
-	if ( pf == NULL ) {
-		return NULL;
-	}
-	*p_pa = knl_pf_to_pa(pf);
-	return PA2VA(*p_pa);
-}
 
 /* Wait up to ms for (reg & mask) == want */
 LOCAL BOOL await( AH_DEV *d, UW off, UW mask, UW want, INT ms )
@@ -316,7 +307,7 @@ LOCAL ER ah_cmdf( AH_DEV *d, UB cmd, UH feat, UD lba, UW count, CONST AH_PRDS *p
 	if ( ( ar(d, P_IS) & IS_TFES ) || ( ar(d, P_TFD) & TFD_ERR ) ) {
 		DLOG(FS, (UB *)"ahci: %s command %02x at %d failed: task file %04x, error %08x\n",
 			  d->devnm, cmd, (UW)lba, ar(d, P_TFD), ar(d, P_SERR));
-		knl_sys_note(SN_ERROR, "disk.io", NULL, NULL, "ディスクの読み書きに失敗しました",
+		knl_dev_note(SN_ERROR, "disk.io", DN_NONE, "ディスクの読み書きに失敗しました",
 			     "SATAのディスクが、読み書きの命令を失敗として返しました。\n"
 			     "保存した内容が書き込まれていない恐れがあります。\n"
 			     "大切なファイルは、ほかのディスクに控えを取ってください。");
@@ -722,8 +713,8 @@ LOCAL ER ah_port( AH_DEV *d )
 	INT	i;
 	ER	er;
 
-	d->mem = (UB *)pages(0, &d->mem_pa);
-	d->buf = (UB *)pages(5, &d->buf_pa);
+	d->mem = (UB *)knl_dma_pages(0, &d->mem_pa);
+	d->buf = (UB *)knl_dma_pages(5, &d->buf_pa);
 	if ( d->mem == NULL || d->buf == NULL ) return E_NOMEM;
 	er = ah_port_start(d);
 	if ( er < E_OK ) return er;

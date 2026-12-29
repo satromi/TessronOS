@@ -9,7 +9,7 @@
 
 /*
  *	ktest_lockup.c
- *	Finding the machine stopped (lockup.c, design 14.10): stops made on
+ *	Finding the machine stopped (lockup.c, design 4.7): stops made on
  *	purpose -- a processor with its interrupts masked, one whose timer
  *	is made to look stopped, a spin lock and the kernel lock held too
  *	long, two tasks waiting for each other's mutexes, the watchdog's
@@ -22,6 +22,7 @@
 #include "ktest.h"
 #include "kernel.h"
 #include <ts/lockup.h>
+#include "tkernel/task.h"
 #if defined(X64)
 #include "../../kernel/sysdepend/cpu/core/x86_64/cpu_ufault.h"
 #endif
@@ -365,8 +366,6 @@ LOCAL void test_silent_mutex( void )
 	KT_ASSERT_ER(tk_del_tsk(t), E_OK);
 	KT_ASSERT_ER(tk_del_mtx(lk_m1), E_OK);
 }
-
-IMPORT TCB	knl_tcb_table[];
 
 /* What a task waits for and where, as the lockup report says it: for another suite that finds one stuck */
 EXPORT void kt_say_task( CONST char *pre, ID tid )

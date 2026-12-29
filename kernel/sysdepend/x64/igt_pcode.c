@@ -33,6 +33,7 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/pcie.h>
+#include "pcpm.h"
 
 #define PCODE_MAILBOX	0x138124
 #define PCODE_DATA	0x138128

@@ -41,11 +41,10 @@
 #include <tk/tkernel.h>
 #include <ts/dp.h>
 #include <ts/disp.h>
+#include "dp_int.h"
 
 #define SHAPE_MAX_X	64		/* crossings of one row a polygon may have */
 
-/* A shape handed on whole when the environment records (dp.c) */
-IMPORT BOOL knl_dp_rec_draw( INT gid, CONST T_DPRECOP *op, CONST T_DPPAT *pat );
 #define SEED_MAX	2048		/* runs waiting in a seeded fill */
 
 /* ---------------------------------------------------------------- polygons */

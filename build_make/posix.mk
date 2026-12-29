@@ -31,7 +31,8 @@ PSX_OBJS   := $(patsubst $(PSX_DIR)/%.c,$(PSX_OUT)/%.o,$(PSX_SRCS)) \
 	      $(PSX_OUT)/psx_stub.o $(PSX_OUT)/svc_stub.o $(PSX_OUT)/ts_random.o
 PSX_HDRS   := $(wildcard $(TOP)/include/posix/*.h) $(wildcard $(TOP)/include/posix/sys/*.h) \
 	      $(wildcard $(TOP)/include/posix/machine/*.h) $(PSX_DIR)/psx_int.h \
-	      $(TOP)/include/ts/psx.h $(TOP)/include/ts/psxid.h $(TOP)/include/ts/fs.h $(TOP)/include/ts/svc.h
+	      $(TOP)/include/ts/psx.h $(TOP)/include/ts/psxid.h $(TOP)/include/ts/fs.h $(TOP)/include/ts/svc.h \
+	      $(TOP)/lib/libts/ts_random.h
 # アーキテクチャの置き場の C(x86_64/ だけにある)
 ifneq ($(UARCH_DIR),)
 PSX_ASRCS  := $(wildcard $(PSX_DIR)/$(UARCH_DIR)*.c)

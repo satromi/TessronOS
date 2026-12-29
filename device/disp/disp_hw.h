@@ -16,6 +16,7 @@
 #ifndef __TS_DISP_HW_H__
 #define __TS_DISP_HW_H__
 
+#include <ts/disp.h>
 #include <ts/dispout.h>
 
 struct t_dispouthw;

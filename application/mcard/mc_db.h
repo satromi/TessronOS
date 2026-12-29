@@ -146,7 +146,6 @@ IMPORT UB   *mc_link_name_all( CONST UB *el, INT len, INT *p_n );
 
 /* The letter at s (n bytes left) and how many bytes it takes */
 IMPORT INT  mc_u8_get( CONST UB *s, INT n, UINT *p_c );
-IMPORT INT  mc_u8_put( UINT c, UB *out );		/* bytes written, at most 4 */
 IMPORT INT  mc_letters( CONST UB *s, INT n );		/* how many letters */
 IMPORT INT  mc_cut( CONST UB *s, INT n, INT letters );	/* the bytes of the first so many letters */
 IMPORT INT  mc_len( CONST UB *s );

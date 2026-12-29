@@ -112,8 +112,8 @@
  * Configuration space is not one flat window: the root port is the foot
  * of the register block and a function below it is seen through a 4KB
  * aperture after its number is written to an index register
- * (pcie_rc.c gives kernel/sysman/pcie.c its two calls). A card's window
- * placed at PCIe address A is at processor address A + PCIE_BAR_CPU_OFFSET,
+ * (pcie_rc.c gives device/pci/pcie.c its two calls). A card's window
+ * placed at PCIe address A is at processor address A + knl_pcie_cpu_offset,
  * and a card reaches physical address P at PCIe address
  * P + PCIE_DMA_BUS_OFFSET; pcie_rc.c sets both from the device tree.
  */
@@ -122,7 +122,6 @@
 extern __UINT64_TYPE__	knl_pcie_cpu_offset;
 extern __UINT64_TYPE__	knl_pcie_dma_offset;
 #endif
-#define PCIE_BAR_CPU_OFFSET	(knl_pcie_cpu_offset)
 #define PCIE_DMA_BUS_OFFSET	(knl_pcie_dma_offset)
 
 #define GENET_PA		0xFD580000		/* GENET v5 (64KB) */

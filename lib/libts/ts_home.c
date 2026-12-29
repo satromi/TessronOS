@@ -34,8 +34,7 @@
 #include <ts/fs.h>
 #include <ts/sysdef.h>
 #include <ts/uapp.h>
-
-IMPORT ER  ts_lkp_obj( CONST char *path, TS_UUID *p_uuid );
+#include <ts/psx.h>
 
 #define HM_ENTS		16
 

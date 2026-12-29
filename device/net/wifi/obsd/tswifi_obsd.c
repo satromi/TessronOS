@@ -11,7 +11,7 @@
  *	tswifi_obsd.c (x64 PC, WIFI_NET80211=obsd)
  *	The Wi-Fi interface between OpenBSD's IEEE 802.11 layer and
  *	TessronOS (design 9.6.9): the entry points the Wi-Fi manager
- *	(device/net/wifi/wifi.c) drives the card with, as the rump kernel's
+ *	(peripheral_kernel/network/wifi/wifi.c) drives the card with, as the rump kernel's
  *	tswifi_if.c has them for NetBSD's layer. Compiled with OpenBSD's
  *	kernel headers (tools/openbsd/build.sh); each entry point takes the
  *	layer's lock for the time it runs.

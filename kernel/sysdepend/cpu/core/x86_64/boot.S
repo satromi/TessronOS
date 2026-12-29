@@ -30,7 +30,7 @@
 /*
  * The head of the image (T_KHDR): what the loader is to allocate after
  * the image. The page frame database takes 32 bytes for each page of
- * RAM (sysman/pfalloc.h); the Imalloc area follows it.
+ * RAM (tkernel/pfalloc.h); the Imalloc area follows it.
  */
 	.section .khdr, "a"
 	.balign	8

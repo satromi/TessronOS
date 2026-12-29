@@ -86,10 +86,10 @@
 #include <sys/sysdef.h>
 #include <ts/disp.h>
 #include "sysdepend/sysdepend.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "../gpudev.h"
 #include "v3d.h"
-#include "../../../outer_kernel/wm/compose.h"
+#include "../../../lib/libcompose/compose.h"
 
 #ifndef CNF_V3D
 #define CNF_V3D		0
@@ -392,8 +392,6 @@ LOCAL void dc_rows( CONST UB *base, UINT pitch, INT x0, INT x1, INT y0, INT y1, 
 }
 
 /* ---------------------------------------------------------------- memory in the MMU */
-
-IMPORT UBINT	knl_pt_l0_k_pa;
 
 /* The kernel let a range of its variable area go: what of it is in the MMU is not used again */
 LOCAL void vunmap_seen( UBINT va, UD npages )
@@ -2350,8 +2348,6 @@ nomem:
 #define CK_NWIN		24		/* more draws than one job takes (JOB_DRAWS_MAX) */
 #define CK_REPEAT	3		/* timings: the least of this many */
 
-IMPORT void knl_wm_hold( BOOL hold );
-
 LOCAL struct {
 	UB	*back_c, *back_g;
 	UW	*ground;
@@ -2640,14 +2636,14 @@ LOCAL BOOL ck_scene( CONST char *name, CONST T_DPRECT *box, CONST T_CPWIN *w, IN
 	BOOL	same;
 
 	ck_junk();
-	knl_wm_hold(TRUE);
+	cp_hold(TRUE);
 	t0 = ticks();
 	ck_cpu(box, w, n);
 	cpu_us = ticks_us(ticks() - t0);
 	t0 = ticks();
 	r = ck_gpu(box, w, n, &jobs);
 	gpu_us = ticks_us(ticks() - t0);
-	knl_wm_hold(FALSE);
+	cp_hold(FALSE);
 	same = ck_compare(name, box, n, ck_want(w, n), r, jobs, gpu_us, cpu_us);
 	ph_print(name, &cg.ph, 1);
 	if ( knl_strcmp(name, "spread") == 0 ) {
@@ -2733,7 +2729,7 @@ LOCAL void ck_time( CONST T_DPRECT *box, CONST T_CPWIN *w, INT n, UD *p_cpu, UD 
 	INT	i;
 
 	for ( i = 0; i < CK_REPEAT; i++ ) {
-		knl_wm_hold(TRUE);
+		cp_hold(TRUE);
 		t0 = ticks();
 		ck_cpu(box, w, n);
 		us = ticks_us(ticks() - t0);
@@ -2745,7 +2741,7 @@ LOCAL void ck_time( CONST T_DPRECT *box, CONST T_CPWIN *w, INT n, UD *p_cpu, UD 
 			g = us;
 			*p_ph = cg.ph;
 		}
-		knl_wm_hold(FALSE);
+		cp_hold(FALSE);
 	}
 	*p_cpu = c;
 	*p_gpu = g;

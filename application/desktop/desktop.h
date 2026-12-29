@@ -296,7 +296,7 @@ IMPORT INT    dt_prog_count( UINT kind );		/* how many dt_prog_list has to give 
  * was taken in from). Each program once, under the id and name the system has it by.
  * dt_app_list with out NULL answers how many entries are room enough;
  * else how many it gave, and *p_dflt (when not NULL) the place of the
- * one a double click opens it with (om_link_default_app; for one that
+ * one a double click opens it with (knl_obj_link_default_app; for one that
  * names none, the program of its kind, dt_kind_prog), -1 none.
  */
 IMPORT CONST DTPROG *dt_kind_prog( CONST T_VOBJ *v );
@@ -742,16 +742,26 @@ IMPORT void   dt_info_started( INT slot, ER er, CONST TS_UUID *proc );
 IMPORT ER     dt_info_req( CONST T_DTREQ *rq, T_DTANS *an, ID from );
 IMPORT ER     dt_prog_start_info( DTWIN *from, CONST DTPROG *p, CONST T_VOBJ *v, INT slot );
 
+/* desktop.c, for the tests: the machine off or started again (how 1), and what the last DT_RQ_LINK_PUT put */
+IMPORT ER     dt_tagent_power( INT how );
+IMPORT ER     dt_power_from( INT how, ID sid );
+IMPORT TS_UUID	dt_ut_put_last;
+
 #ifdef USE_TESTAGENT
 /* dttagent.c: the same lines taken over the network (make TESTAGENT=1) */
 IMPORT void   dt_tagent_start( void );
-IMPORT ER     dt_tagent_power( INT how );
 IMPORT void   dt_uitest_line( CONST char *s, void (*sink)( CONST char *answer ) );
 #endif
 
 /* dtuitest.c: the desktop driven over the second serial port (make UITEST=1) */
 IMPORT void   dt_uitest_start( void );
 IMPORT void   dt_uitest_poll( void );
+IMPORT void   dt_uitest_put( CONST TS_UUID *u );	/* the object put last, for the lines that take it on (lastput) */
+
+/* desktop.c: the desktop itself, the first program of the machine (application/app_main.c) */
+IMPORT INT    ts_desktop( void );
+/* dtform.c: each screen's number shown on it for ms milliseconds */
+IMPORT void   dt_identify( DTWIN *d, INT ms );
 
 /*
  * The screens of the login, the lock and the first user (dtlogin.c,

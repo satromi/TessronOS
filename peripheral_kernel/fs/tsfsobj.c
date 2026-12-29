@@ -28,6 +28,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/crc32c.h>
+#include <ts/bytes.h>
 #include <ts/dt.h>
 #include <ts/tsfsblk.h>
 #include <ts/tsfsbtree.h>
@@ -137,15 +138,6 @@ LOCAL UD	obj_junk[TSFSBLK_MAX_VOL];
 LOCAL UW	igen_tab[IGEN_SLOTS];
 LOCAL UW	igen_epoch = 0;
 
-LOCAL UD rd64x( CONST UB *p )
-{
-	UD	v = 0;
-	INT	i;
-
-	for ( i = 7; i >= 0; i-- ) v = ( v << 8 ) | p[i];
-	return v;
-}
-
 LOCAL UW igen_slot( ID vol, UD owner )
 {
 	UD	h = ( owner ^ ( owner >> 29 ) ^ ( (UD)(UW)vol * 0x9E3779B97F4A7C15ULL ) ) * 0xBF58476D1CE4E5B9ULL;
@@ -160,45 +152,10 @@ EXPORT UD ts_obj_igen( ID vol, CONST TS_UUID *uuid )
 {
 	UW	e = __atomic_load_n(&igen_epoch, __ATOMIC_ACQUIRE);
 
-	return ( (UD)e << 32 ) | __atomic_load_n(&igen_tab[igen_slot(vol, rd64x(uuid->b + 8))], __ATOMIC_ACQUIRE);
+	return ( (UD)e << 32 ) | __atomic_load_n(&igen_tab[igen_slot(vol, ts_get_le64(uuid->b + 8))], __ATOMIC_ACQUIRE);
 }
 
 /* ---------------------------------------------------------------- bytes */
-
-LOCAL UH rd16( CONST UB *p )
-{
-	return (UH)((UW)p[0] | ((UW)p[1] << 8));
-}
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ((UD)rd32(p + 4) << 32);
-}
-
-LOCAL void wr16( UB *p, UH v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)(v >> 8);
-}
-
-LOCAL void wr32( UB *p, UW v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)(v >> 8);
-	p[2] = (UB)(v >> 16);
-	p[3] = (UB)(v >> 24);
-}
-
-LOCAL void wr64( UB *p, UD v )
-{
-	wr32(p, (UW)v);
-	wr32(p + 4, (UW)(v >> 32));
-}
 
 LOCAL INT str_len( CONST UB *s )
 {
@@ -306,7 +263,7 @@ LOCAL INT tm_cmp( CONST T_TSFSTS *a, CONST T_TSFSTS *b )
 
 LOCAL BOOL obj_is6( CONST UB *hdr )
 {
-	return (BOOL)( ( rd32(hdr + OB_FLAGS) & TSFSO_F_FMT6 ) != 0 );
+	return (BOOL)( ( ts_get_le32(hdr + OB_FLAGS) & TSFSO_F_FMT6 ) != 0 );
 }
 
 /* Where a time of versions 4 and 5 is; the change of the attributes is the update */
@@ -322,11 +279,11 @@ LOCAL void tm_get( CONST UB *hdr, INT which, T_TSFSTS *t )
 
 	if ( obj_is6(hdr) ) {
 		p = hdr + OB_TIMES + which * OB_T_SIZE;
-		t->sec = (D)rd64(p + OB_T_SEC);
-		t->nsec = (UW)rd32(p + OB_T_NSEC);
+		t->sec = (D)ts_get_le64(p + OB_T_SEC);
+		t->nsec = (UW)ts_get_le32(p + OB_T_NSEC);
 		t->resv = 0;
 	} else {
-		ts_of_ns(rd64(hdr + tm_old_off(which)), t);
+		ts_of_ns(ts_get_le64(hdr + tm_old_off(which)), t);
 	}
 }
 
@@ -334,9 +291,9 @@ LOCAL void tm_set6( UB *hdr, INT which, CONST T_TSFSTS *t )
 {
 	UB	*p = hdr + OB_TIMES + which * OB_T_SIZE;
 
-	wr64(p + OB_T_SEC, (UD)t->sec);
-	wr32(p + OB_T_NSEC, t->nsec);
-	wr32(p + OB_T_RESV, 0);
+	ts_put_le64(p + OB_T_SEC, (UD)t->sec);
+	ts_put_le32(p + OB_T_NSEC, t->nsec);
+	ts_put_le32(p + OB_T_RESV, 0);
 }
 
 #define BLKS_FOR(len, per)	( ( (UD)(len) + (per) - 1 ) / (per) )
@@ -424,7 +381,7 @@ LOCAL void obj_to6( OBJ *o )
 	for ( i = 0; i < 4; i++ ) {
 		tm_set6(o->hdr, i, &t[i]);
 	}
-	wr32(o->hdr + OB_FLAGS, rd32(o->hdr + OB_FLAGS) | TSFSO_F_FMT6);
+	ts_put_le32(o->hdr + OB_FLAGS, ts_get_le32(o->hdr + OB_FLAGS) | TSFSO_F_FMT6);
 }
 
 /* One of the times set: on version 6 in the table, else in the field of version 5 there is for it */
@@ -437,7 +394,7 @@ LOCAL void tm_put( OBJ *o, INT which, CONST T_TSFSTS *t )
 		tm_clamp(&v);
 		tm_set6(o->hdr, which, &v);
 	} else if ( which != TM_CHANGED ) {
-		wr64(o->hdr + tm_old_off(which), ns_of_ts(&v));
+		ts_put_le64(o->hdr + tm_old_off(which), ns_of_ts(&v));
 	}
 }
 
@@ -491,7 +448,7 @@ LOCAL BOOL same16( CONST UB *a, CONST UB *b )
 
 LOCAL UD owner_of( CONST TS_UUID *uuid )
 {
-	return rd64(uuid->b + 8);
+	return ts_get_le64(uuid->b + 8);
 }
 
 /* The object a caller names, read and checked */
@@ -535,7 +492,7 @@ LOCAL ER obj_load( ID vol, CONST TS_UUID *uuid, OBJ *o )
 		er = E_OBJ;			/* the index points at someone else */
 	}
 	if ( er >= E_OK && o->v6 && obj_is6(o->hdr)
-	  && ( rd32(o->hdr + OB_INCOMPAT) & ~(UW)KNOWN_OBJ_INCOMPAT ) != 0 ) {
+	  && ( ts_get_le32(o->hdr + OB_INCOMPAT) & ~(UW)KNOWN_OBJ_INCOMPAT ) != 0 ) {
 		er = E_NOSPT;			/* a feature of its own this code cannot read */
 	}
 	if ( er < E_OK ) {
@@ -556,10 +513,10 @@ LOCAL ER obj_store( OBJ *o )
 
 	if ( o->v6 ) {
 		obj_to6(o);
-		if ( ( rd32(o->hdr + OB_ROCOMPAT) & ~(UW)KNOWN_OBJ_ROCOMPAT ) != 0 ) {
+		if ( ( ts_get_le32(o->hdr + OB_ROCOMPAT) & ~(UW)KNOWN_OBJ_ROCOMPAT ) != 0 ) {
 			return E_RONLY;
 		}
-		wr64(o->hdr + OB_GEN, rd64(o->hdr + OB_GEN) + 1);
+		ts_put_le64(o->hdr + OB_GEN, ts_get_le64(o->hdr + OB_GEN) + 1);
 	}
 	ts_blk_seal(o->vol, o->hdr, TSFSBLK_MAGIC_OBJ, o->blk, o->owner);
 	er = meta_write(o->vol, o->blk, o->hdr);
@@ -600,7 +557,7 @@ LOCAL void obj_chg( OBJ *o )
 
 LOCAL UD inl_map( CONST UB *hdr )
 {
-	return rd64(hdr + OB_INLMAP);
+	return ts_get_le64(hdr + OB_INLMAP);
 }
 
 /* Room for `bytes` in the inline area: its offset in the block, or -1 */
@@ -616,7 +573,7 @@ LOCAL INT inl_take( UB *hdr, SZ bytes )
 		for ( k = 0; k < units && ( map & ( 1ULL << ( u + k ) ) ) == 0; k++ ) ;
 		if ( k == units ) {
 			want = ( ( units == 64 ) ? ~0ULL : ( ( 1ULL << units ) - 1 ) ) << u;
-			wr64(hdr + OB_INLMAP, map | want);
+			ts_put_le64(hdr + OB_INLMAP, map | want);
 			return OB_INLINE + u * TSFSO_INLINE_UNIT;
 		}
 		u += k;
@@ -632,8 +589,8 @@ LOCAL INT inl_take( UB *hdr, SZ bytes )
  */
 LOCAL BOOL inl_ok( CONST UB *pl, UD max )
 {
-	UD	bytes = rd64(pl + PL_BYTES);
-	UW	off = rd16(pl + PL_A), units = rd16(pl + PL_A + 2);
+	UD	bytes = ts_get_le64(pl + PL_BYTES);
+	UW	off = ts_get_le16(pl + PL_A), units = ts_get_le16(pl + PL_A + 2);
 
 	if ( pl[PL_FORM] != F_INLINE ) {
 		return TRUE;
@@ -655,7 +612,7 @@ LOCAL void inl_give( UB *hdr, INT off, INT units )
 	for ( k = 0; k < units; k++ ) {
 		map &= ~( 1ULL << ( u + k ) );
 	}
-	wr64(hdr + OB_INLMAP, map);
+	ts_put_le64(hdr + OB_INLMAP, map);
 }
 
 /* ---------------------------------------------------------------- runs given back later */
@@ -872,15 +829,15 @@ LOCAL ER xts_add( XTS *s, UD l, UD p, UD n )
 /* ---------------------------------------------------------------- nodes of the trees */
 
 #define NE(b, i)	( (b) + XL_ENT + (i) * XL_ESZ )
-#define NE_L(b, i)	rd64(NE(b, i))
-#define NE_P(b, i)	rd64(NE(b, i) + 8)
-#define NE_N(b, i)	rd64(NE(b, i) + 16)
+#define NE_L(b, i)	ts_get_le64(NE(b, i))
+#define NE_P(b, i)	ts_get_le64(NE(b, i) + 8)
+#define NE_N(b, i)	ts_get_le64(NE(b, i) + 16)
 
 LOCAL void ne_put( UB *b, INT i, UD l, UD p, UD n )
 {
-	wr64(NE(b, i), l);
-	wr64(NE(b, i) + 8, p);
-	wr64(NE(b, i) + 16, n);
+	ts_put_le64(NE(b, i), l);
+	ts_put_le64(NE(b, i) + 8, p);
+	ts_put_le64(NE(b, i) + 16, n);
 }
 
 /* The entries a node of a run tree is filled with on this volume */
@@ -926,7 +883,7 @@ LOCAL ER leaf_load( OBJ *o, UD blk, XTS *s, UB *buf )
 	ER	er;
 
 	er = node_read(o, blk, buf);
-	n = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
+	n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
 	if ( n > XT_FAN ) {
 		return E_OBJ;
 	}
@@ -955,8 +912,8 @@ LOCAL ER tn_collect( OBJ *o, UD blk, INT want, UD lo, UD hi, XTS *s )
 		return E_NOMEM;
 	}
 	er = node_read(o, blk, buf);
-	n = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
-	lvl = ( er >= E_OK ) ? (INT)rd32(buf + XN_LEVEL) : 0;
+	n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
+	lvl = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XN_LEVEL) : 0;
 	if ( er >= E_OK && ( n < 1 || n > XT_FAN || lvl > XT_DEPTH_MAX || ( want >= 0 && lvl != want ) ) ) {
 		er = E_OBJ;
 	}
@@ -1007,8 +964,8 @@ LOCAL ER tn_free( OBJ *o, UD blk, INT want, BOOL later, BOOL runs, UD *p_runs )
 		return E_NOMEM;
 	}
 	er = node_read(o, blk, buf);
-	n = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
-	lvl = ( er >= E_OK ) ? (INT)rd32(buf + XN_LEVEL) : 0;
+	n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
+	lvl = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XN_LEVEL) : 0;
 	if ( er >= E_OK && ( n < 1 || n > XT_FAN || lvl > XT_DEPTH_MAX || ( want >= 0 && lvl != want ) ) ) {
 		er = E_OBJ;
 	}
@@ -1038,14 +995,14 @@ LOCAL ER xt_load( OBJ *o, CONST UB *pl, XTS *s )
 	s->nleaf = 0;
 	if ( pl[PL_FORM] == F_RUN ) {
 		s->x[0].l = 0;
-		s->x[0].p = rd64(pl + PL_A);
-		s->x[0].n = rd64(pl + PL_B);
+		s->x[0].p = ts_get_le64(pl + PL_A);
+		s->x[0].n = ts_get_le64(pl + PL_B);
 		s->n = ( s->x[0].n > 0 ) ? 1 : 0;
 		s->dirty = s->n;
 		return E_OK;
 	}
 	if ( pl[PL_FORM] == F_TREEN ) {
-		er = tn_collect(o, rd64(pl + PL_A), -1, 0, ~(UD)0, s);
+		er = tn_collect(o, ts_get_le64(pl + PL_A), -1, 0, ~(UD)0, s);
 		if ( er < E_OK ) s->n = 0;
 		s->dirty = s->n;
 		return er;
@@ -1058,13 +1015,13 @@ LOCAL ER xt_load( OBJ *o, CONST UB *pl, XTS *s )
 		return E_NOMEM;
 	}
 	if ( pl[PL_FORM] == F_TREE ) {
-		er = leaf_load(o, rd64(pl + PL_A), s, buf);
+		er = leaf_load(o, ts_get_le64(pl + PL_A), s, buf);
 	} else {
 		/* the index: its leaves in order, each read after it */
 		UD	*leaf = NULL;
 
-		er = node_read(o, rd64(pl + PL_A), buf);
-		nl = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
+		er = node_read(o, ts_get_le64(pl + PL_A), buf);
+		nl = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
 		if ( nl < 2 || nl > XT_FAN ) {
 			er = ( er < E_OK ) ? er : E_OBJ;
 			nl = 0;
@@ -1106,7 +1063,7 @@ LOCAL ER xt_load_range( OBJ *o, CONST UB *pl, XTS *s, UD lo, UD hi )
 	}
 	s->n = 0;
 	s->nleaf = 0;
-	er = tn_collect(o, rd64(pl + PL_A), -1, lo, hi, s);
+	er = tn_collect(o, ts_get_le64(pl + PL_A), -1, lo, hi, s);
 	if ( er < E_OK ) s->n = 0;
 	s->dirty = s->n;
 	return er;
@@ -1118,7 +1075,7 @@ LOCAL ER leaf_store( OBJ *o, UD blk, CONST XT *x, INT n, UB *buf, BOOL fresh )
 	INT	i;
 
 	knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
-	wr32(buf + XL_N, (UW)n);
+	ts_put_le32(buf + XL_N, (UW)n);
 	for ( i = 0; i < n; i++ ) {
 		ne_put(buf, i, x[i].l, x[i].p, x[i].n);
 	}
@@ -1132,16 +1089,16 @@ LOCAL ER tree_free( OBJ *o, CONST UB *pl, CONST XTS *s, BOOL later )
 	ER	er = E_OK;
 
 	if ( pl[PL_FORM] == F_TREE ) {
-		er = give(o->vol, rd64(pl + PL_A), 1, later);
+		er = give(o->vol, ts_get_le64(pl + PL_A), 1, later);
 	} else if ( pl[PL_FORM] == F_TREE2 ) {
 		for ( i = 0; i < s->nleaf && er >= E_OK; i++ ) {
 			er = give(o->vol, s->leaf[i], 1, later);
 		}
 		if ( er >= E_OK ) {
-			er = give(o->vol, rd64(pl + PL_A), 1, later);
+			er = give(o->vol, ts_get_le64(pl + PL_A), 1, later);
 		}
 	} else if ( pl[PL_FORM] == F_TREEN ) {
-		er = tn_free(o, rd64(pl + PL_A), -1, later, FALSE, NULL);
+		er = tn_free(o, ts_get_le64(pl + PL_A), -1, later, FALSE, NULL);
 	}
 	return er;
 }
@@ -1208,7 +1165,7 @@ LOCAL UB *nb_new( INT lvl )
 
 	if ( b != NULL ) {
 		knl_memset(b, 0, TSFSBLK_BLOCK_SIZE);
-		wr32(b + XN_LEVEL, (UW)lvl);
+		ts_put_le32(b + XN_LEVEL, (UW)lvl);
 	}
 	return b;
 }
@@ -1216,7 +1173,7 @@ LOCAL UB *nb_new( INT lvl )
 /* The path to the last leaf of a run tree, and that leaf's runs */
 LOCAL ER te_open_treen( TEDIT *t, CONST UB *pl )
 {
-	UD	cur = rd64(pl + PL_A), total = rd64(pl + PL_B);
+	UD	cur = ts_get_le64(pl + PL_A), total = ts_get_le64(pl + PL_B);
 	INT	want = -1, n, lvl, guard;
 	UB	*buf;
 	ER	er = E_OK;
@@ -1227,8 +1184,8 @@ LOCAL ER te_open_treen( TEDIT *t, CONST UB *pl )
 			return E_NOMEM;
 		}
 		er = node_read(t->o, cur, buf);
-		n = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
-		lvl = ( er >= E_OK ) ? (INT)rd32(buf + XN_LEVEL) : 0;
+		n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
+		lvl = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XN_LEVEL) : 0;
 		if ( er >= E_OK && ( n < 1 || n > XT_FAN || lvl > XT_DEPTH_MAX || ( want >= 0 && lvl != want ) ) ) {
 			er = E_OBJ;
 		}
@@ -1282,7 +1239,7 @@ LOCAL ER te_open( TEDIT *t, CONST UB *pl )
 		return te_open_treen(t, pl);
 	case F_TREE:
 		er = xt_load(t->o, pl, &t->tail);
-		if ( er >= E_OK ) t->tail_blk = rd64(pl + PL_A);
+		if ( er >= E_OK ) t->tail_blk = ts_get_le64(pl + PL_A);
 		return er;
 	case F_TREE2:
 		er = xt_load(t->o, pl, &t->tail);
@@ -1324,7 +1281,7 @@ LOCAL ER te_append( TEDIT *t, INT lvl, UD first_l, UD child )
 		}
 		ne_put(nbuf, 0, 0, old, first_l);
 		ne_put(nbuf, 1, first_l, child, 0);
-		wr32(nbuf + XL_N, 2);
+		ts_put_le32(nbuf + XL_N, 2);
 		t->depth = lvl;
 		t->nb[lvl] = nbuf;
 		t->nblk[lvl] = blk;
@@ -1332,13 +1289,13 @@ LOCAL ER te_append( TEDIT *t, INT lvl, UD first_l, UD child )
 		return E_OK;
 	}
 	b = t->nb[lvl];
-	n = (INT)rd32(b + XL_N);
+	n = (INT)ts_get_le32(b + XL_N);
 	if ( n > 0 ) {
 		ne_put(b, n - 1, NE_L(b, n - 1), NE_P(b, n - 1), first_l - NE_L(b, n - 1));
 	}
 	if ( n < t->fan ) {
 		ne_put(b, n, first_l, child, 0);
-		wr32(b + XL_N, (UW)( n + 1 ));
+		ts_put_le32(b + XL_N, (UW)( n + 1 ));
 		return E_OK;
 	}
 	/* full: it leaves the path */
@@ -1348,7 +1305,7 @@ LOCAL ER te_append( TEDIT *t, INT lvl, UD first_l, UD child )
 	if ( er >= E_OK ) er = take_blk(t->o, &blk);
 	if ( er >= E_OK ) {
 		ne_put(nbuf, 0, first_l, child, 0);
-		wr32(nbuf + XL_N, 1);
+		ts_put_le32(nbuf + XL_N, 1);
 		er = te_append(t, lvl + 1, first_l, blk);
 	}
 	if ( er < E_OK ) {
@@ -1378,8 +1335,8 @@ LOCAL ER te_store( TEDIT *t, UB *pl )
 	if ( t->depth == 0 && total <= 1 ) {
 		if ( t->tail_blk != 0 ) er = ts_free_ext(t->o->vol, t->tail_blk, 1);
 		pl[PL_FORM] = ( s->n == 1 ) ? F_RUN : F_NONE;
-		wr64(pl + PL_A, ( s->n == 1 ) ? s->x[0].p : 0);
-		wr64(pl + PL_B, ( s->n == 1 ) ? s->x[0].n : 0);
+		ts_put_le64(pl + PL_A, ( s->n == 1 ) ? s->x[0].p : 0);
+		ts_put_le64(pl + PL_B, ( s->n == 1 ) ? s->x[0].n : 0);
 		t->tail_blk = 0;
 		return er;
 	}
@@ -1397,7 +1354,7 @@ LOCAL ER te_store( TEDIT *t, UB *pl )
 			if ( er >= E_OK ) er = leaf_store(t->o, t->tail_blk, s->x, c, buf, t->tail_new);
 			if ( er >= E_OK && t->depth >= 1 ) {
 				UB	*b1 = t->nb[1];
-				INT	n1 = (INT)rd32(b1 + XL_N);
+				INT	n1 = (INT)ts_get_le32(b1 + XL_N);
 
 				ne_put(b1, n1 - 1, s->x[0].l, t->tail_blk, NE_N(b1, n1 - 1));
 			}
@@ -1412,7 +1369,7 @@ LOCAL ER te_store( TEDIT *t, UB *pl )
 	end = xt_blocks(s->x, s->n);
 	for ( lvl = 1; lvl <= t->depth && er >= E_OK; lvl++ ) {
 		UB	*b = t->nb[lvl];
-		INT	n = (INT)rd32(b + XL_N);
+		INT	n = (INT)ts_get_le32(b + XL_N);
 
 		ne_put(b, n - 1, NE_L(b, n - 1), NE_P(b, n - 1), end - NE_L(b, n - 1));
 		knl_memcpy(buf, b, TSFSBLK_BLOCK_SIZE);
@@ -1422,12 +1379,12 @@ LOCAL ER te_store( TEDIT *t, UB *pl )
 	if ( er >= E_OK ) {
 		if ( t->depth == 0 ) {
 			pl[PL_FORM] = F_TREE;
-			wr64(pl + PL_A, t->tail_blk);
-			wr64(pl + PL_B, (UD)s->n);
+			ts_put_le64(pl + PL_A, t->tail_blk);
+			ts_put_le64(pl + PL_B, (UD)s->n);
 		} else {
 			pl[PL_FORM] = F_TREEN;
-			wr64(pl + PL_A, t->nblk[t->depth]);
-			wr64(pl + PL_B, total);
+			ts_put_le64(pl + PL_A, t->nblk[t->depth]);
+			ts_put_le64(pl + PL_B, total);
 		}
 		s->dirty = s->n;
 	}
@@ -1445,7 +1402,7 @@ LOCAL ER xt_shrink( OBJ *o, XTS *s, UD keep, BOOL later );
 
 LOCAL ER te_cut( TEDIT *t, UB *pl, UD keep )
 {
-	UD	cur = rd64(pl + PL_A), total = rd64(pl + PL_B), freed = 0, target = keep - 1;
+	UD	cur = ts_get_le64(pl + PL_A), total = ts_get_le64(pl + PL_B), freed = 0, target = keep - 1;
 	INT	want = -1, n, lvl, c, i, guard;
 	UB	*buf;
 	ER	er = E_OK;
@@ -1456,8 +1413,8 @@ LOCAL ER te_cut( TEDIT *t, UB *pl, UD keep )
 			return E_NOMEM;
 		}
 		er = node_read(t->o, cur, buf);
-		n = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
-		lvl = ( er >= E_OK ) ? (INT)rd32(buf + XN_LEVEL) : 0;
+		n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
+		lvl = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XN_LEVEL) : 0;
 		if ( er >= E_OK && ( n < 1 || n > XT_FAN || lvl > XT_DEPTH_MAX || ( want >= 0 && lvl != want ) ) ) {
 			er = E_OBJ;
 		}
@@ -1485,7 +1442,7 @@ LOCAL ER te_cut( TEDIT *t, UB *pl, UD keep )
 		for ( i = c + 1; i < n && er >= E_OK; i++ ) {
 			er = tn_free(t->o, NE_P(buf, i), lvl - 1, FALSE, TRUE, &freed);
 		}
-		wr32(buf + XL_N, (UW)( c + 1 ));
+		ts_put_le32(buf + XL_N, (UW)( c + 1 ));
 		t->nb[lvl] = buf;
 		t->nblk[lvl] = cur;
 		t->tail_l = NE_L(buf, c);
@@ -1501,7 +1458,7 @@ LOCAL ER te_cut( TEDIT *t, UB *pl, UD keep )
 	t->nbefore = total - freed - (UD)t->tail.n;
 	er = xt_shrink(t->o, &t->tail, keep, FALSE);
 	/* a root with one child is no root */
-	while ( er >= E_OK && t->depth >= 1 && rd32(t->nb[t->depth] + XL_N) == 1 ) {
+	while ( er >= E_OK && t->depth >= 1 && ts_get_le32(t->nb[t->depth] + XL_N) == 1 ) {
 		er = ts_free_ext(t->o->vol, t->nblk[t->depth], 1);
 		Kfree(t->nb[t->depth]);
 		t->nb[t->depth] = NULL;
@@ -1539,8 +1496,8 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 	if ( n <= 1 ) {
 		er = tree_free(o, pl, s, FALSE);
 		pl[PL_FORM] = ( n == 1 ) ? F_RUN : F_NONE;
-		wr64(pl + PL_A, ( n == 1 ) ? s->x[0].p : 0);
-		wr64(pl + PL_B, ( n == 1 ) ? s->x[0].n : 0);
+		ts_put_le64(pl + PL_A, ( n == 1 ) ? s->x[0].p : 0);
+		ts_put_le64(pl + PL_B, ( n == 1 ) ? s->x[0].n : 0);
 		s->nleaf = 0;
 		return er;
 	}
@@ -1555,11 +1512,11 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 	if ( n <= TSFSO_MAX_EXTENTS ) {
 		/* one leaf: the tree's first leaf kept, the rest given back */
 		if ( pl[PL_FORM] == F_TREE ) {
-			blk = rd64(pl + PL_A);
+			blk = ts_get_le64(pl + PL_A);
 		} else if ( pl[PL_FORM] == F_TREE2 && s->nleaf > 0 ) {
 			blk = s->leaf[0];
 			for ( i = 1; i < s->nleaf && er >= E_OK; i++ ) er = ts_free_ext(o->vol, s->leaf[i], 1);
-			if ( er >= E_OK ) er = ts_free_ext(o->vol, rd64(pl + PL_A), 1);
+			if ( er >= E_OK ) er = ts_free_ext(o->vol, ts_get_le64(pl + PL_A), 1);
 		} else {
 			er = ts_alloc_ext(o->vol, 1, &blk, &got);
 		}
@@ -1567,8 +1524,8 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 		Kfree(buf);
 		if ( er >= E_OK ) {
 			pl[PL_FORM] = F_TREE;
-			wr64(pl + PL_A, blk);
-			wr64(pl + PL_B, (UD)n);
+			ts_put_le64(pl + PL_A, blk);
+			ts_put_le64(pl + PL_B, (UD)n);
 			s->nleaf = 0;
 			s->dirty = n;
 		}
@@ -1589,7 +1546,7 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 		s->leaf = leaf;
 		s->nleaf = 0;
 		if ( pl[PL_FORM] == F_TREE ) {
-			s->leaf[s->nleaf++] = rd64(pl + PL_A);	/* the leaf it had is the first */
+			s->leaf[s->nleaf++] = ts_get_le64(pl + PL_A);	/* the leaf it had is the first */
 		}
 		er = ts_alloc_ext(o->vol, 1, &idx, &got);
 		from = 0;
@@ -1597,7 +1554,7 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 	} else {
 		UD	*leaf = (UD *)Kmalloc(sizeof(UD) * (SZ)TSFSO_MAX_EXTENTS);
 
-		idx = rd64(pl + PL_A);
+		idx = ts_get_le64(pl + PL_A);
 		if ( leaf == NULL ) {
 			Kfree(buf);
 			return E_NOMEM;
@@ -1623,7 +1580,7 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 	if ( er >= E_OK ) {
 		/* the index: each leaf, where its runs start and how many it holds */
 		knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
-		wr32(buf + XL_N, (UW)nl);
+		ts_put_le32(buf + XL_N, (UW)nl);
 		for ( i = 0; i < nl; i++ ) {
 			INT	k = i * TSFSO_MAX_EXTENTS;
 
@@ -1635,8 +1592,8 @@ LOCAL ER xt_store4( OBJ *o, UB *pl, XTS *s )
 	Kfree(buf);
 	if ( er >= E_OK ) {
 		pl[PL_FORM] = F_TREE2;
-		wr64(pl + PL_A, idx);
-		wr64(pl + PL_B, (UD)n);
+		ts_put_le64(pl + PL_A, idx);
+		ts_put_le64(pl + PL_B, (UD)n);
 		s->dirty = n;
 	}
 	return er;
@@ -1663,7 +1620,7 @@ LOCAL ER xt_store( OBJ *o, UB *pl, XTS *s )
 	er = te_init(&t, o);
 	if ( er >= E_OK ) {
 		if ( pl[PL_FORM] == F_TREE ) {
-			t.tail_blk = rd64(pl + PL_A);
+			t.tail_blk = ts_get_le64(pl + PL_A);
 		} else if ( pl[PL_FORM] == F_TREE2 || pl[PL_FORM] == F_TREEN ) {
 			er = tree_free(o, pl, s, FALSE);
 		}
@@ -1827,13 +1784,13 @@ LOCAL ER place_have( OBJ *o, CONST UB *pl, UD *p_have )
 	*p_have = 0;
 	switch ( pl[PL_FORM] ) {
 	case F_RUN:
-		*p_have = rd64(pl + PL_B);
+		*p_have = ts_get_le64(pl + PL_B);
 		return E_OK;
 	case F_TREEN:
 		buf = (UB *)Kmalloc(TSFSBLK_BLOCK_SIZE);
 		if ( buf == NULL ) return E_NOMEM;
-		er = node_read(o, rd64(pl + PL_A), buf);
-		n = ( er >= E_OK ) ? (INT)rd32(buf + XL_N) : 0;
+		er = node_read(o, ts_get_le64(pl + PL_A), buf);
+		n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + XL_N) : 0;
 		if ( er >= E_OK && ( n < 1 || n > XT_FAN ) ) er = E_OBJ;
 		if ( er >= E_OK ) *p_have = NE_L(buf, n - 1) + NE_N(buf, n - 1);
 		Kfree(buf);
@@ -1859,7 +1816,7 @@ LOCAL BOOL place_big( OBJ *o, CONST UB *pl )
 	case F_TREEN:
 		return TRUE;
 	case F_RUN:
-		return (BOOL)( map_cost(rd64(pl + PL_A), rd64(pl + PL_B)) > big_blocks(o->vol) );
+		return (BOOL)( map_cost(ts_get_le64(pl + PL_A), ts_get_le64(pl + PL_B)) > big_blocks(o->vol) );
 	default:
 		return FALSE;
 	}
@@ -2023,7 +1980,7 @@ LOCAL ER runs_write( OBJ *o, CONST XT *x, INT n, UD off, CONST UB *src, SZ len, 
 
 LOCAL ER dseg_read( OBJ *o, CONST UB *pl, UD off, UB *dst, SZ len, SZ *p_asize )
 {
-	UD	size = rd64(pl + PL_BYTES);
+	UD	size = ts_get_le64(pl + PL_BYTES);
 	XTS	xs;
 	ER	er;
 
@@ -2036,7 +1993,7 @@ LOCAL ER dseg_read( OBJ *o, CONST UB *pl, UD off, UB *dst, SZ len, SZ *p_asize )
 	}
 	if ( (UD)len > size - off ) len = (SZ)( size - off );
 	if ( pl[PL_FORM] == F_INLINE ) {
-		knl_memcpy(dst, o->hdr + rd16(pl + PL_A) + off, len);
+		knl_memcpy(dst, o->hdr + ts_get_le16(pl + PL_A) + off, len);
 		*p_asize = len;
 		return E_OK;
 	}
@@ -2055,7 +2012,7 @@ LOCAL ER dseg_read( OBJ *o, CONST UB *pl, UD off, UB *dst, SZ len, SZ *p_asize )
 LOCAL ER dseg_unline( OBJ *o, UB *pl )
 {
 	UB	*tmp;
-	UD	size = rd64(pl + PL_BYTES), start = 0, got = 0;
+	UD	size = ts_get_le64(pl + PL_BYTES), start = 0, got = 0;
 	ER	er;
 
 	if ( pl[PL_FORM] != F_INLINE ) {
@@ -2069,7 +2026,7 @@ LOCAL ER dseg_unline( OBJ *o, UB *pl )
 		return E_NOMEM;
 	}
 	knl_memset(tmp, 0, TSFSBLK_BLOCK_SIZE);
-	knl_memcpy(tmp, o->hdr + rd16(pl + PL_A), (INT)size);
+	knl_memcpy(tmp, o->hdr + ts_get_le16(pl + PL_A), (INT)size);
 	er = ts_alloc_ext(o->vol, 1, &start, &got);
 	if ( er >= E_OK ) {
 		er = ts_write_blk(o->vol, start, tmp);
@@ -2079,10 +2036,10 @@ LOCAL ER dseg_unline( OBJ *o, UB *pl )
 	if ( er < E_OK ) {
 		return er;
 	}
-	inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
+	inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
 	pl[PL_FORM] = F_RUN;
-	wr64(pl + PL_A, start);
-	wr64(pl + PL_B, 1);
+	ts_put_le64(pl + PL_A, start);
+	ts_put_le64(pl + PL_B, 1);
 	return E_OK;
 }
 
@@ -2124,7 +2081,7 @@ LOCAL ER dseg_grow( OBJ *o, UB *pl, UD need, UD kf, UD kt )
  */
 LOCAL ER dseg_write( OBJ *o, UB *pl, UD off, CONST UB *src, SZ len )
 {
-	UD	size = rd64(pl + PL_BYTES), end = off + (UD)len, need, have = 0;
+	UD	size = ts_get_le64(pl + PL_BYTES), end = off + (UD)len, need, have = 0;
 	XTS	xs;
 	INT	noff;
 	ER	er;
@@ -2147,17 +2104,17 @@ LOCAL ER dseg_write( OBJ *o, UB *pl, UD off, CONST UB *src, SZ len )
 		}
 		knl_memset(tmp, 0, TSFSBLK_BLOCK_SIZE);
 		if ( pl[PL_FORM] == F_INLINE ) {
-			knl_memcpy(tmp, o->hdr + rd16(pl + PL_A), (INT)size);
-			inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
+			knl_memcpy(tmp, o->hdr + ts_get_le16(pl + PL_A), (INT)size);
+			inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
 		}
 		knl_memcpy(tmp + off, src, (INT)len);
 		noff = inl_take(o->hdr, (SZ)nsize);
 		if ( noff >= 0 ) {
 			knl_memcpy(o->hdr + noff, tmp, (INT)nsize);
 			pl[PL_FORM] = F_INLINE;
-			wr64(pl + PL_BYTES, nsize);
-			wr16(pl + PL_A, (UH)noff);
-			wr16(pl + PL_A + 2, (UH)BLKS_FOR(nsize, TSFSO_INLINE_UNIT));
+			ts_put_le64(pl + PL_BYTES, nsize);
+			ts_put_le16(pl + PL_A, (UH)noff);
+			ts_put_le16(pl + PL_A + 2, (UH)BLKS_FOR(nsize, TSFSO_INLINE_UNIT));
 			Kfree(tmp);
 			return E_OK;
 		}
@@ -2169,7 +2126,7 @@ LOCAL ER dseg_write( OBJ *o, UB *pl, UD off, CONST UB *src, SZ len )
 				return E_NOMEM;
 			}
 			knl_memcpy(o->hdr + noff, tmp, (INT)size);
-			wr16(pl + PL_A, (UH)noff);
+			ts_put_le16(pl + PL_A, (UH)noff);
 		}
 		Kfree(tmp);
 	}
@@ -2195,7 +2152,7 @@ LOCAL ER dseg_write( OBJ *o, UB *pl, UD off, CONST UB *src, SZ len )
 	if ( er >= E_OK ) er = runs_write(o, xs.x, xs.n, off, src, len, FALSE);
 	xts_free(&xs);
 	if ( er >= E_OK && end > size ) {
-		wr64(pl + PL_BYTES, end);
+		ts_put_le64(pl + PL_BYTES, end);
 	}
 	return er;
 }
@@ -2235,12 +2192,12 @@ LOCAL ER dseg_free( OBJ *o, UB *pl, BOOL later )
 	ER	er;
 
 	if ( pl[PL_FORM] == F_INLINE ) {
-		inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
+		inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
 		knl_memset(pl, 0, PL_SIZE);
 		return E_OK;
 	}
 	if ( pl[PL_FORM] == F_TREEN ) {
-		er = tn_free(o, rd64(pl + PL_A), -1, later, TRUE, NULL);
+		er = tn_free(o, ts_get_le64(pl + PL_A), -1, later, TRUE, NULL);
 		knl_memset(pl, 0, PL_SIZE);
 		return er;
 	}
@@ -2260,7 +2217,7 @@ LOCAL ER dseg_free( OBJ *o, UB *pl, BOOL later )
  */
 LOCAL ER dseg_trunc( OBJ *o, UB *pl, UD nsize )
 {
-	UD	size = rd64(pl + PL_BYTES), have = 0;
+	UD	size = ts_get_le64(pl + PL_BYTES), have = 0;
 	UB	*zero;
 	XTS	xs;
 	TEDIT	t;
@@ -2286,16 +2243,16 @@ LOCAL ER dseg_trunc( OBJ *o, UB *pl, UD nsize )
 		if ( er >= E_OK && BLKS_FOR(nsize, TSFSBLK_BLOCK_SIZE) > have ) {
 			er = dseg_grow(o, pl, BLKS_FOR(nsize, TSFSBLK_BLOCK_SIZE), 0, 0);
 		}
-		if ( er >= E_OK ) wr64(pl + PL_BYTES, nsize);
+		if ( er >= E_OK ) ts_put_le64(pl + PL_BYTES, nsize);
 		return er;
 	}
 	if ( pl[PL_FORM] == F_INLINE ) {
 		if ( nsize == 0 ) {
-			inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
+			inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
 			knl_memset(pl, 0, PL_SIZE);
 		} else {
-			knl_memset(o->hdr + rd16(pl + PL_A) + nsize, 0, (INT)( size - nsize ));
-			wr64(pl + PL_BYTES, nsize);
+			knl_memset(o->hdr + ts_get_le16(pl + PL_A) + nsize, 0, (INT)( size - nsize ));
+			ts_put_le64(pl + PL_BYTES, nsize);
 		}
 		return E_OK;
 	}
@@ -2307,7 +2264,7 @@ LOCAL ER dseg_trunc( OBJ *o, UB *pl, UD nsize )
 		if ( er >= E_OK ) er = te_cut(&t, pl, BLKS_FOR(nsize, TSFSBLK_BLOCK_SIZE));
 		if ( er >= E_OK ) er = tail_clear(o, t.tail.x, t.tail.n, nsize);
 		te_done(&t);
-		if ( er >= E_OK ) wr64(pl + PL_BYTES, nsize);
+		if ( er >= E_OK ) ts_put_le64(pl + PL_BYTES, nsize);
 		return er;
 	}
 	er = xts_new(&xs);
@@ -2316,7 +2273,7 @@ LOCAL ER dseg_trunc( OBJ *o, UB *pl, UD nsize )
 	if ( er >= E_OK ) er = xt_store(o, pl, &xs);
 	if ( er >= E_OK ) er = tail_clear(o, xs.x, xs.n, nsize);
 	if ( er >= E_OK ) {
-		wr64(pl + PL_BYTES, nsize);
+		ts_put_le64(pl + PL_BYTES, nsize);
 		if ( xs.n == 0 ) knl_memset(pl, 0, PL_SIZE);
 	}
 	xts_free(&xs);
@@ -2371,7 +2328,7 @@ LOCAL ER run_take( ID vol, UD want, UD *p_start )
 LOCAL ER mseg_read( OBJ *o, CONST UB *pl, UB *out, SZ max, SZ *p_len )
 {
 	UB	*buf;
-	UD	len = rd64(pl + PL_BYTES), b;
+	UD	len = ts_get_le64(pl + PL_BYTES), b;
 	SZ	done = 0, n;
 	XTS	xs;
 	INT	k;
@@ -2388,7 +2345,7 @@ LOCAL ER mseg_read( OBJ *o, CONST UB *pl, UB *out, SZ max, SZ *p_len )
 		return E_OK;
 	case F_INLINE:
 		n = ( (SZ)len < max ) ? (SZ)len : max;
-		knl_memcpy(out, o->hdr + rd16(pl + PL_A), (INT)n);
+		knl_memcpy(out, o->hdr + ts_get_le16(pl + PL_A), (INT)n);
 		return E_OK;
 	case F_RUN:
 	case F_TREE:
@@ -2428,9 +2385,9 @@ LOCAL void mseg_free( OBJ *o, UB *pl )
 {
 	if ( pl[PL_FORM] == F_INLINE || pl[PL_FORM] == F_RUN ) {
 		if ( pl[PL_FORM] == F_INLINE ) {
-			inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
-		} else if ( rd64(pl + PL_B) > 0 ) {
-			ts_free_ext(o->vol, rd64(pl + PL_A), rd64(pl + PL_B));
+			inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
+		} else if ( ts_get_le64(pl + PL_B) > 0 ) {
+			ts_free_ext(o->vol, ts_get_le64(pl + PL_A), ts_get_le64(pl + PL_B));
 		}
 		knl_memset(pl, 0, PL_SIZE);
 		return;
@@ -2519,7 +2476,7 @@ LOCAL ER mseg_write( OBJ *o, UB *pl, CONST UB *src, SZ len )
 	ER	er = E_OK;
 
 	if ( pl[PL_FORM] == F_INLINE ) {
-		inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
+		inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
 		pl[PL_FORM] = F_NONE;
 	}
 	if ( len <= 0 ) {
@@ -2534,9 +2491,9 @@ LOCAL ER mseg_write( OBJ *o, UB *pl, CONST UB *src, SZ len )
 		}
 		knl_memcpy(o->hdr + off, src, (INT)len);
 		pl[PL_FORM] = F_INLINE;
-		wr64(pl + PL_BYTES, (UD)len);
-		wr16(pl + PL_A, (UH)off);
-		wr16(pl + PL_A + 2, (UH)BLKS_FOR(len, TSFSO_INLINE_UNIT));
+		ts_put_le64(pl + PL_BYTES, (UD)len);
+		ts_put_le16(pl + PL_A, (UH)off);
+		ts_put_le16(pl + PL_A + 2, (UH)BLKS_FOR(len, TSFSO_INLINE_UNIT));
 		return E_OK;
 	}
 
@@ -2558,14 +2515,14 @@ LOCAL ER mseg_write( OBJ *o, UB *pl, CONST UB *src, SZ len )
 			return er;
 		}
 		xts_free(&xs);
-		wr64(fresh + PL_BYTES, (UD)len);
+		ts_put_le64(fresh + PL_BYTES, (UD)len);
 		er = mseg_drop(o, pl);
 		if ( er >= E_OK ) knl_memcpy(pl, fresh, PL_SIZE);
 		return er;
 	}
 
-	if ( pl[PL_FORM] == F_RUN && rd64(pl + PL_B) == want ) {
-		start = rd64(pl + PL_A);
+	if ( pl[PL_FORM] == F_RUN && ts_get_le64(pl + PL_B) == want ) {
+		start = ts_get_le64(pl + PL_A);
 	} else {
 		mseg_free(o, pl);
 		er = run_take(o->vol, want, &start);
@@ -2577,7 +2534,7 @@ LOCAL ER mseg_write( OBJ *o, UB *pl, CONST UB *src, SZ len )
 			if ( er >= E_OK ) er = xt_store(o, pl, &xs);
 			if ( er < E_OK ) (void)xt_shrink(o, &xs, 0, FALSE);
 			xts_free(&xs);
-			if ( er >= E_OK ) wr64(pl + PL_BYTES, (UD)len);
+			if ( er >= E_OK ) ts_put_le64(pl + PL_BYTES, (UD)len);
 			return er;
 		}
 		if ( er < E_OK ) {
@@ -2598,9 +2555,9 @@ LOCAL ER mseg_write( OBJ *o, UB *pl, CONST UB *src, SZ len )
 	}
 	Kfree(buf);
 	pl[PL_FORM] = F_RUN;
-	wr64(pl + PL_BYTES, (UD)len);
-	wr64(pl + PL_A, start);
-	wr64(pl + PL_B, want);
+	ts_put_le64(pl + PL_BYTES, (UD)len);
+	ts_put_le64(pl + PL_A, start);
+	ts_put_le64(pl + PL_B, want);
 	return er;
 }
 
@@ -2615,7 +2572,7 @@ LOCAL ER tab_load( OBJ *o, INT at, INT cnt_at, INT esz, UINT max, UB **p_buf, IN
 {
 	UB	*buf;
 	SZ	len = 0;
-	UD	n = rd32(o->hdr + cnt_at);
+	UD	n = ts_get_le32(o->hdr + cnt_at);
 	ER	er;
 
 	*p_buf = NULL;
@@ -2643,7 +2600,7 @@ LOCAL ER tab_load( OBJ *o, INT at, INT cnt_at, INT esz, UINT max, UB **p_buf, IN
 
 LOCAL ER tab_store( OBJ *o, INT at, INT cnt_at, INT esz, UB *buf, INT n )
 {
-	wr32(o->hdr + cnt_at, (UW)n);
+	ts_put_le32(o->hdr + cnt_at, (UW)n);
 	return mseg_write(o, o->hdr + at, buf, (SZ)n * esz);
 }
 
@@ -2685,7 +2642,7 @@ LOCAL ER res_load( OBJ *o, RTAB *r )
 {
 	UB	*buf;
 	SZ	len = 0;
-	UD	n = rd32(o->hdr + OB_NRES), all = rd64(o->hdr + OB_RES + PL_BYTES), sl;
+	UD	n = ts_get_le32(o->hdr + OB_NRES), all = ts_get_le64(o->hdr + OB_RES + PL_BYTES), sl;
 	INT	i;
 	ER	er;
 
@@ -2720,8 +2677,8 @@ LOCAL ER res_load( OBJ *o, RTAB *r )
 	for ( i = 0; i < (INT)n && er >= E_OK && o->v5; i++ ) {
 		UB	*e = buf + i * RS_SIZE;
 
-		if ( res_long(e) && ( (UD)rd32(e + RS_EXT + RSX_OFF) + rd32(e + RS_EXT + RSX_LEN) > sl
-				      || rd32(e + RS_EXT + RSX_LEN) > TSFSO_EXT_MAX ) ) {
+		if ( res_long(e) && ( (UD)ts_get_le32(e + RS_EXT + RSX_OFF) + ts_get_le32(e + RS_EXT + RSX_LEN) > sl
+				      || ts_get_le32(e + RS_EXT + RSX_LEN) > TSFSO_EXT_MAX ) ) {
 			er = E_OBJ;
 		}
 	}
@@ -2743,8 +2700,8 @@ LOCAL INT res_ext( CONST RTAB *r, BOOL v5, INT i, UB *out, INT max )
 	INT	len, k;
 
 	if ( v5 && res_long(e) ) {
-		s = r->str + rd32(e + RS_EXT + RSX_OFF);
-		len = (INT)rd32(e + RS_EXT + RSX_LEN);
+		s = r->str + ts_get_le32(e + RS_EXT + RSX_OFF);
+		len = (INT)ts_get_le32(e + RS_EXT + RSX_LEN);
 	} else {
 		s = e + RS_EXT;
 		for ( len = 0; len < TSFSO_EXT_LEN && s[len] != 0; len++ ) ;
@@ -2787,8 +2744,8 @@ LOCAL ER res_ext_set( RTAB *r, BOOL v5, INT i, CONST UB *ext, INT len )
 	}
 	knl_memcpy(r->str + r->slen, ext, len);
 	e[RS_EXT] = RSX_MARK;
-	wr32(e + RS_EXT + RSX_OFF, (UW)r->slen);
-	wr32(e + RS_EXT + RSX_LEN, (UW)len);
+	ts_put_le32(e + RS_EXT + RSX_OFF, (UW)r->slen);
+	ts_put_le32(e + RS_EXT + RSX_LEN, (UW)len);
 	r->slen += (UD)len;
 	return E_OK;
 }
@@ -2811,10 +2768,10 @@ LOCAL ER res_store( OBJ *o, RTAB *r )
 	ER	er;
 
 	for ( i = 0; i < r->n && o->v5; i++ ) {
-		if ( res_long(r->tab + i * RS_SIZE) ) sl += rd32(r->tab + i * RS_SIZE + RS_EXT + RSX_LEN);
+		if ( res_long(r->tab + i * RS_SIZE) ) sl += ts_get_le32(r->tab + i * RS_SIZE + RS_EXT + RSX_LEN);
 	}
 	if ( sl == 0 ) {
-		wr32(o->hdr + OB_NRES, (UW)r->n);
+		ts_put_le32(o->hdr + OB_NRES, (UW)r->n);
 		return mseg_write(o, o->hdr + OB_RES, r->tab, (SZ)r->n * RS_SIZE);
 	}
 	buf = (UB *)Kmalloc((SZ)( (UD)r->n * RS_SIZE + sl ));
@@ -2828,12 +2785,12 @@ LOCAL ER res_store( OBJ *o, RTAB *r )
 		UD	len;
 
 		if ( !res_long(e) ) continue;
-		len = rd32(e + RS_EXT + RSX_LEN);
-		knl_memcpy(buf + (UD)r->n * RS_SIZE + at, r->str + rd32(e + RS_EXT + RSX_OFF), (SZ)len);
-		wr32(e + RS_EXT + RSX_OFF, (UW)at);
+		len = ts_get_le32(e + RS_EXT + RSX_LEN);
+		knl_memcpy(buf + (UD)r->n * RS_SIZE + at, r->str + ts_get_le32(e + RS_EXT + RSX_OFF), (SZ)len);
+		ts_put_le32(e + RS_EXT + RSX_OFF, (UW)at);
 		at += len;
 	}
-	wr32(o->hdr + OB_NRES, (UW)r->n);
+	ts_put_le32(o->hdr + OB_NRES, (UW)r->n);
 	er = mseg_write(o, o->hdr + OB_RES, buf, (SZ)( (UD)r->n * RS_SIZE + sl ));
 	Kfree(buf);
 	return er;
@@ -2843,7 +2800,7 @@ LOCAL ER res_store( OBJ *o, RTAB *r )
 
 LOCAL UB *meta_all( OBJ *o, SZ extra, SZ *p_len )
 {
-	UD	len = rd64(o->hdr + OB_META + PL_BYTES);
+	UD	len = ts_get_le64(o->hdr + OB_META + PL_BYTES);
 	UB	*j;
 	SZ	got = 0;
 
@@ -2881,7 +2838,7 @@ LOCAL BOOL meta_links( OBJ *o, CONST UB *now, INT n )
 	if ( now != NULL && js_apl_links(now, n, JS_APL_META, NULL, NULL) != 0 ) {
 		return TRUE;
 	}
-	if ( o->hdr == NULL || rd64(o->hdr + OB_META + PL_BYTES) == 0 ) {
+	if ( o->hdr == NULL || ts_get_le64(o->hdr + OB_META + PL_BYTES) == 0 ) {
 		return FALSE;
 	}
 	was = meta_all(o, 0, &len);
@@ -3072,9 +3029,9 @@ LOCAL INT meta_synth( OBJ *o, UB *j, INT len, INT max )
 	tm_get(o->hdr, TM_MADE, &ts);
 	n = date_text(t, &ts);
 	if ( n > 0 && ( k = jx_set(j, len, max, "makeDate", t, n) ) > 0 ) len = k;
-	n = num_text(t, (D)rd32(o->hdr + OB_NPLACE));
+	n = num_text(t, (D)ts_get_le32(o->hdr + OB_NPLACE));
 	if ( ( k = jx_set(j, len, max, "recordCount", t, n) ) > 0 ) len = k;
-	n = num_text(t, (D)(INT)rd32(o->hdr + OB_REFCNT));
+	n = num_text(t, (D)(INT)ts_get_le32(o->hdr + OB_REFCNT));
 	if ( ( k = jx_set(j, len, max, "refCount", t, n) ) > 0 ) len = k;
 	return len;
 }
@@ -3160,7 +3117,7 @@ LOCAL INT order_of( OBJ *o, CONST UB *tab, INT ntab, RECE *r )
 		/* each rid of the table once: one named twice leaves another
 		   that cannot be reached */
 		for ( i = 0; i < n; i++ ) {
-			for ( k = 0; k < ntab && rd32(tab + k * PE_SIZE + PE_RID) != r[i].rid; k++ ) ;
+			for ( k = 0; k < ntab && ts_get_le32(tab + k * PE_SIZE + PE_RID) != r[i].rid; k++ ) ;
 			if ( k == ntab ) break;
 			for ( k = 0; k < i && r[k].rid != r[i].rid; k++ ) ;
 			if ( k < i ) break;
@@ -3168,8 +3125,8 @@ LOCAL INT order_of( OBJ *o, CONST UB *tab, INT ntab, RECE *r )
 		if ( i == n ) return n;
 	}
 	for ( i = 0; i < ntab; i++ ) {
-		r[i].rid = rd32(tab + i * PE_SIZE + PE_RID);
-		r[i].rt  = default_rt(rd32(tab + i * PE_SIZE + PE_KIND));
+		r[i].rid = ts_get_le32(tab + i * PE_SIZE + PE_RID);
+		r[i].rt  = default_rt(ts_get_le32(tab + i * PE_SIZE + PE_KIND));
 		r[i].sub = 0;
 	}
 	return ntab;
@@ -3492,9 +3449,9 @@ LOCAL ER obj_make( ID vol, CONST TS_UUID *id, CONST UB *json, INT jsonlen,
 	now_ts(&now);
 	knl_memset(o.hdr, 0, TSFSBLK_BLOCK_SIZE);
 	knl_memcpy(o.hdr + OB_UUID, id->b, 16);
-	wr32(o.hdr + OB_FLAGS, TSFSO_F_EDITABLE | TSFSO_F_DELETABLE | TSFSO_F_READABLE
+	ts_put_le32(o.hdr + OB_FLAGS, TSFSO_F_EDITABLE | TSFSO_F_DELETABLE | TSFSO_F_READABLE
 			     | ( o.v6 ? TSFSO_F_FMT6 : 0 ));
-	wr32(o.hdr + OB_NEXTRID, 1);
+	ts_put_le32(o.hdr + OB_NEXTRID, 1);
 	tm_put(&o, TM_MADE, &now);
 	tm_put(&o, TM_UPDATED, &now);
 	tm_put(&o, TM_READ, &now);
@@ -3630,7 +3587,7 @@ LOCAL ER obj_free( OBJ *o, CONST TS_UUID *uuid )
 	mseg_free(o, o->hdr + OB_META);
 	mseg_free(o, o->hdr + OB_ICON);
 
-	flags = (UINT)rd32(o->hdr + OB_FLAGS);
+	flags = (UINT)ts_get_le32(o->hdr + OB_FLAGS);
 	if ( ( flags & TSFSO_F_GARBAGE ) != 0 ) {
 		ts_btree_delete_t(o->vol, TSFSBT_GC, uuid);
 	}
@@ -3661,8 +3618,8 @@ LOCAL ER obj_free( OBJ *o, CONST TS_UUID *uuid )
 /* A place as a damaged object block gives it, looked at before anything is read through it */
 LOCAL BOOL salv_place( CONST UB *pl, UD total, UD max )
 {
-	UD	bytes = rd64(pl + PL_BYTES), a = rd64(pl + PL_A), b = rd64(pl + PL_B);
-	UW	off = rd16(pl + PL_A), units = rd16(pl + PL_A + 2);
+	UD	bytes = ts_get_le64(pl + PL_BYTES), a = ts_get_le64(pl + PL_A), b = ts_get_le64(pl + PL_B);
+	UW	off = ts_get_le16(pl + PL_A), units = ts_get_le16(pl + PL_A + 2);
 
 	if ( bytes > max ) {
 		return FALSE;
@@ -3722,7 +3679,7 @@ EXPORT ER ts_obj_salvage( ID vol, UD blk, TS_UUID *p_new, INT *p_recs )
 	total = sb->total_blocks;
 	o.vol = vol;
 	o.blk = blk;
-	o.owner = rd64(o.hdr + OB_UUID + 8);
+	o.owner = ts_get_le64(o.hdr + OB_UUID + 8);
 	obj_lim(&o);
 
 	/* the name, whole, when the metadata still reads: never longer than the metadata */
@@ -3740,8 +3697,8 @@ EXPORT ER ts_obj_salvage( ID vol, UD blk, TS_UUID *p_new, INT *p_recs )
 		}
 	}
 	/* the records, as the placement table says */
-	if ( !over(o.lim.max_rec, rd32(o.hdr + OB_NPLACE))
-	  && salv_place(o.hdr + OB_PLACE, total, (UD)rd32(o.hdr + OB_NPLACE) * PE_SIZE)
+	if ( !over(o.lim.max_rec, ts_get_le32(o.hdr + OB_NPLACE))
+	  && salv_place(o.hdr + OB_PLACE, total, (UD)ts_get_le32(o.hdr + OB_NPLACE) * PE_SIZE)
 	  && PLACE_LOAD(&o, &tab, &ntab) >= E_OK && ntab > 0 ) {
 		ord = ord_new(ntab);
 		nord = ( ord != NULL ) ? order_of(&o, tab, ntab, ord) : 0;
@@ -3779,11 +3736,11 @@ EXPORT ER ts_obj_salvage( ID vol, UD blk, TS_UUID *p_new, INT *p_recs )
 		UB	*e;
 		UD	bytes;
 
-		for ( k = 0; k < ntab && rd32(tab + k * PE_SIZE + PE_RID) != ord[i].rid; k++ ) ;
+		for ( k = 0; k < ntab && ts_get_le32(tab + k * PE_SIZE + PE_RID) != ord[i].rid; k++ ) ;
 		if ( k == ntab ) continue;
 		e = tab + k * PE_SIZE;
-		bytes = rd64(e + PE_BYTES);
-		if ( !salv_place(e + PE_PLACE, total, SALV_REC_MAX) || rd64(e + PE_PLACE + PL_BYTES) != bytes ) {
+		bytes = ts_get_le64(e + PE_BYTES);
+		if ( !salv_place(e + PE_PLACE, total, SALV_REC_MAX) || ts_get_le64(e + PE_PLACE + PL_BYTES) != bytes ) {
 			continue;
 		}
 		data = (UB *)Kmalloc((SZ)bytes + 1);
@@ -3839,14 +3796,14 @@ EXPORT ER ts_obj_ref( ID vol, CONST TS_UUID *uuid, T_ROBJ *pk_robj )
 		return er;
 	}
 	pk_robj->uuid   = *uuid;
-	pk_robj->refcnt = (INT)rd32(o.hdr + OB_REFCNT);
-	pk_robj->flags  = (UINT)rd32(o.hdr + OB_FLAGS) | TSFSO_F_AUTOREF;
-	pk_robj->nrec = (INT)rd32(o.hdr + OB_NPLACE);
+	pk_robj->refcnt = (INT)ts_get_le32(o.hdr + OB_REFCNT);
+	pk_robj->flags  = (UINT)ts_get_le32(o.hdr + OB_FLAGS) | TSFSO_F_AUTOREF;
+	pk_robj->nrec = (INT)ts_get_le32(o.hdr + OB_NPLACE);
 	pk_robj->size = 0;
 	er = PLACE_LOAD(&o, &tab, &n);
 	if ( er >= E_OK ) {
 		for ( i = 0; i < n; i++ ) {
-			pk_robj->size += rd64(tab + i * PE_SIZE + PE_BYTES);
+			pk_robj->size += ts_get_le64(tab + i * PE_SIZE + PE_BYTES);
 		}
 		Kfree(tab);
 	}
@@ -3917,8 +3874,8 @@ LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 	if ( er < E_OK ) {
 		return er;
 	}
-	pins = (INT)rd32(o.hdr + OB_PINS) + dpins;
-	was = (INT)rd32(o.hdr + OB_REFCNT);
+	pins = (INT)ts_get_le32(o.hdr + OB_PINS) + dpins;
+	was = (INT)ts_get_le32(o.hdr + OB_REFCNT);
 	cur = was + dlinks + dpins;
 	if ( pins < 0 ) {
 		er = E_OBJ;			/* nothing held it */
@@ -3927,7 +3884,7 @@ LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 	if ( cur < pins ) {
 		cur = pins;
 	}
-	flags = (UINT)rd32(o.hdr + OB_FLAGS);
+	flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 	if ( cur == 0 && ( flags & ( TSFSO_F_GARBAGE | TSFSO_F_ORPHAN ) ) == 0 ) {
 		er = ts_btree_insert_t(vol, TSFSBT_GC, uuid, o.blk);
 		if ( er < E_OK ) goto exit;
@@ -3939,9 +3896,9 @@ LOCAL ER ref_move( ID vol, CONST TS_UUID *uuid, INT dlinks, INT dpins )
 		flags &= ~(UINT)TSFSO_F_GARBAGE;
 		er = E_OK;
 	}
-	wr32(o.hdr + OB_REFCNT, (UW)cur);
-	wr32(o.hdr + OB_PINS, (UW)pins);
-	wr32(o.hdr + OB_FLAGS, (UW)flags);
+	ts_put_le32(o.hdr + OB_REFCNT, (UW)cur);
+	ts_put_le32(o.hdr + OB_PINS, (UW)pins);
+	ts_put_le32(o.hdr + OB_FLAGS, (UW)flags);
 	if ( dlinks != 0 && cur != was ) {
 		obj_chg(&o);			/* the count of its links (Linux's nlink) */
 	}
@@ -3997,11 +3954,11 @@ EXPORT ER ts_obj_set_ref( ID vol, CONST TS_UUID *uuid, INT cnt )
 	if ( er < E_OK ) {
 		return txn_end(vol, er);
 	}
-	pins = (INT)rd32(o.hdr + OB_PINS);
+	pins = (INT)ts_get_le32(o.hdr + OB_PINS);
 	if ( cnt < pins ) {
 		cnt = pins;
 	}
-	flags = (UINT)rd32(o.hdr + OB_FLAGS);
+	flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 	if ( ( flags & TSFSO_F_ORPHAN ) != 0 ) {
 		er = E_OBJ;			/* deleted while open: it goes when it is closed */
 	} else if ( cnt == 0 ) {
@@ -4021,8 +3978,8 @@ EXPORT ER ts_obj_set_ref( ID vol, CONST TS_UUID *uuid, INT cnt )
 		flags &= ~(UINT)TSFSO_F_GARBAGE;
 	}
 	if ( er >= E_OK ) {
-		wr32(o.hdr + OB_REFCNT, (UW)cnt);
-		wr32(o.hdr + OB_FLAGS, (UW)flags);
+		ts_put_le32(o.hdr + OB_REFCNT, (UW)cnt);
+		ts_put_le32(o.hdr + OB_FLAGS, (UW)flags);
 		er = obj_store(&o);
 	}
 	obj_drop(&o);
@@ -4067,7 +4024,7 @@ LOCAL void uuid_of( OBJ *o, TS_UUID *u )
 LOCAL ER mark_relink( OBJ *o )
 {
 	TS_UUID	u;
-	UINT	flags = (UINT)rd32(o->hdr + OB_FLAGS);
+	UINT	flags = (UINT)ts_get_le32(o->hdr + OB_FLAGS);
 	ER	er;
 
 	if ( ( flags & ( TSFSO_F_RELINK | TSFSO_F_ORPHAN ) ) != 0 ) {
@@ -4075,14 +4032,14 @@ LOCAL ER mark_relink( OBJ *o )
 	}
 	uuid_of(o, &u);
 	if ( ( flags & TSFSO_F_SPARE ) != 0 ) {
-		wr32(o->hdr + OB_FLAGS, (UW)( flags | TSFSO_F_RELINK ));
+		ts_put_le32(o->hdr + OB_FLAGS, (UW)( flags | TSFSO_F_RELINK ));
 		return E_OK;			/* on it for its spare place */
 	}
 	er = ts_btree_insert_t(o->vol, TSFSBT_ORPHAN, &u, o->blk);
 	if ( er < E_OK && er != E_OBJ ) {
 		return er;
 	}
-	wr32(o->hdr + OB_FLAGS, (UW)( flags | TSFSO_F_RELINK ));
+	ts_put_le32(o->hdr + OB_FLAGS, (UW)( flags | TSFSO_F_RELINK ));
 	return E_OK;
 }
 
@@ -4278,7 +4235,7 @@ LOCAL ER lk_scan( CONST UB *t, SZ len, UW rid, LKB *out, UINT max )
 				knl_memcpy(e + LK_VOBJ, vo.b, 16);
 			}
 			knl_memcpy(e + LK_TARGET, target.b, 16);
-			wr32(e + LK_RID, rid);
+			ts_put_le32(e + LK_RID, rid);
 			er = lkb_add(out, e);
 			if ( er < E_OK ) {
 				return er;
@@ -4398,21 +4355,21 @@ LOCAL ER lk_build( OBJ *o, LKB *out )
 		if ( ord[i].rt != 1 ) {
 			continue;
 		}
-		for ( k = 0; k < ntab && rd32(tab + k * PE_SIZE + PE_RID) != ord[i].rid; k++ ) ;
+		for ( k = 0; k < ntab && ts_get_le32(tab + k * PE_SIZE + PE_RID) != ord[i].rid; k++ ) ;
 		if ( k == ntab ) {
 			continue;
 		}
 		e = tab + k * PE_SIZE;
-		if ( rd64(e + PE_BYTES) == 0 ) {
+		if ( ts_get_le64(e + PE_BYTES) == 0 ) {
 			continue;
 		}
-		data = (UB *)Kmalloc((SZ)rd64(e + PE_BYTES) + 1);
+		data = (UB *)Kmalloc((SZ)ts_get_le64(e + PE_BYTES) + 1);
 		if ( data == NULL ) {
 			er = E_NOMEM;
 			break;
 		}
 		got = 0;
-		er = dseg_read(o, e + PE_PLACE, 0, data, (SZ)rd64(e + PE_BYTES), &got);
+		er = dseg_read(o, e + PE_PLACE, 0, data, (SZ)ts_get_le64(e + PE_BYTES), &got);
 		if ( er >= E_OK ) er = lk_scan(data, got, ord[i].rid, out, o->lim.max_link);
 		if ( er >= E_OK ) er = lk_apl_scan(data, got, JS_APL_XTAD, ord[i].rid, out, o->lim.max_link);
 		Kfree(data);
@@ -4432,7 +4389,7 @@ LOCAL ER lk_build( OBJ *o, LKB *out )
 	for ( i = 0; i < out->n && er >= E_OK; i++ ) {
 		knl_memcpy(t.b, out->b + i * LK_SIZE + LK_TARGET, 16);
 		if ( ts_btree_lookup(o->vol, &t, &blk) < E_OK ) {
-			wr32(out->b + i * LK_SIZE + LK_FLAGS, LK_F_EXTERNAL);
+			ts_put_le32(out->b + i * LK_SIZE + LK_FLAGS, LK_F_EXTERNAL);
 		}
 	}
 	if ( er >= E_OK ) er = lk_sort(out->b, out->n);
@@ -4489,7 +4446,7 @@ LOCAL BOOL delta_add( DELTAS *dl, CONST UB *e, INT d )
 {
 	INT	i;
 
-	if ( ( rd32(e + LK_FLAGS) & LK_F_EXTERNAL ) == 0 ) {
+	if ( ( ts_get_le32(e + LK_FLAGS) & LK_F_EXTERNAL ) == 0 ) {
 		for ( i = 0; i < dl->n; i++ ) {
 			if ( same16(dl->t[i].b, e + LK_TARGET) ) {
 				dl->d[i] += d;
@@ -4720,7 +4677,7 @@ LOCAL ER relink_step( ID vol, CONST TS_UUID *uuid, CONST LKB *now, BOOL *p_done 
 	if ( er < E_OK ) {
 		goto exit;
 	}
-	flags = (UINT)rd32(o.hdr + OB_FLAGS);
+	flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 	if ( ( flags & TSFSO_F_RELINK ) == 0 || ( flags & TSFSO_F_ORPHAN ) != 0 ) {
 		goto exit;			/* nothing to do, or reaping does it */
 	}
@@ -4757,7 +4714,7 @@ LOCAL ER relink_step( ID vol, CONST TS_UUID *uuid, CONST LKB *now, BOOL *p_done 
 	er = LINK_STORE(&o, next, nnext);
 	if ( er >= E_OK && !more ) {
 		flags &= ~(UINT)TSFSO_F_RELINK;
-		wr32(o.hdr + OB_FLAGS, (UW)flags);
+		ts_put_le32(o.hdr + OB_FLAGS, (UW)flags);
 		er = orphan_off(&o, flags, uuid);
 	}
 	if ( er >= E_OK ) er = obj_store(&o);
@@ -4793,14 +4750,14 @@ EXPORT ER ts_obj_relink( ID vol, CONST TS_UUID *uuid )
 	if ( er < E_OK ) {
 		return er;
 	}
-	flags = (UINT)rd32(o.hdr + OB_FLAGS);
+	flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 	if ( ( flags & TSFSO_F_RELINK ) == 0 || ( flags & TSFSO_F_ORPHAN ) != 0 ) {
 		obj_drop(&o);
 		return E_OK;			/* nothing to do, or reaping does it */
 	}
 	er = lk_build(&o, &now);
 	/* every step moves one link at least */
-	guard = 2 + now.n + (INT)rd32(o.hdr + OB_NLINK);
+	guard = 2 + now.n + (INT)ts_get_le32(o.hdr + OB_NLINK);
 	obj_drop(&o);
 	for ( i = 0; er >= E_OK && i < guard && !done; i++ ) {
 		er = relink_step(vol, uuid, &now, &done);
@@ -4885,7 +4842,7 @@ EXPORT ER ts_obj_lst_lnk( ID vol, CONST TS_UUID *uuid, T_RLNK *buf, INT n, INT *
 		return er;
 	}
 	if ( buf == NULL ) {
-		*p_cnt = (INT)rd32(o.hdr + OB_NLINK);
+		*p_cnt = (INT)ts_get_le32(o.hdr + OB_NLINK);
 		obj_drop(&o);
 		return E_OK;
 	}
@@ -4900,10 +4857,10 @@ EXPORT ER ts_obj_lst_lnk( ID vol, CONST TS_UUID *uuid, T_RLNK *buf, INT n, INT *
 		e = lk + i * LK_SIZE;
 		knl_memcpy(buf[got].vobjid.b, e + LK_VOBJ, 16);
 		knl_memcpy(buf[got].target.b, e + LK_TARGET, 16);
-		buf[got].flags = ( ( rd32(e + LK_FLAGS) & LK_F_EXTERNAL ) != 0 ) ? TSFS_LNK_EXTERNAL : 0;
+		buf[got].flags = ( ( ts_get_le32(e + LK_FLAGS) & LK_F_EXTERNAL ) != 0 ) ? TSFS_LNK_EXTERNAL : 0;
 		buf[got].recno = -1;
 		for ( k = 0; k < nord; k++ ) {
-			if ( ord[k].rid == rd32(e + LK_RID) ) {
+			if ( ord[k].rid == ts_get_le32(e + LK_RID) ) {
 				buf[got].recno = k;
 				break;
 			}
@@ -4997,7 +4954,7 @@ LOCAL ER spq_add( ID vol, CONST TS_UUID *u )
 /* The flag and the entry of the orphan tree, in the caller's transaction; the caller stores the block */
 LOCAL ER spare_mark( OBJ *o )
 {
-	UINT	flags = (UINT)rd32(o->hdr + OB_FLAGS);
+	UINT	flags = (UINT)ts_get_le32(o->hdr + OB_FLAGS);
 	TS_UUID	u;
 	ER	er = E_OK;
 
@@ -5010,21 +4967,21 @@ LOCAL ER spare_mark( OBJ *o )
 		if ( er == E_OBJ ) er = E_OK;	/* on it already */
 	}
 	if ( er >= E_OK ) {
-		wr32(o->hdr + OB_FLAGS, (UW)( flags | TSFSO_F_SPARE ));
+		ts_put_le32(o->hdr + OB_FLAGS, (UW)( flags | TSFSO_F_SPARE ));
 	}
 	return er;
 }
 
 LOCAL ER spare_unmark( OBJ *o )
 {
-	UINT	flags = (UINT)rd32(o->hdr + OB_FLAGS);
+	UINT	flags = (UINT)ts_get_le32(o->hdr + OB_FLAGS);
 	TS_UUID	u;
 
 	if ( ( flags & TSFSO_F_SPARE ) == 0 ) {
 		return E_OK;
 	}
 	flags &= ~(UINT)TSFSO_F_SPARE;
-	wr32(o->hdr + OB_FLAGS, (UW)flags);
+	ts_put_le32(o->hdr + OB_FLAGS, (UW)flags);
 	uuid_of(o, &u);
 	return orphan_off(o, flags, &u);
 }
@@ -5051,7 +5008,7 @@ LOCAL ER spare_take( OBJ *o, UB *pl )
 		knl_memset(pl, 0, PL_SIZE);
 		return E_OK;
 	case F_INLINE:
-		inl_give(o->hdr, rd16(pl + PL_A), rd16(pl + PL_A + 2));
+		inl_give(o->hdr, ts_get_le16(pl + PL_A), ts_get_le16(pl + PL_A + 2));
 		knl_memset(pl, 0, PL_SIZE);
 		return E_OK;
 	default:
@@ -5075,7 +5032,7 @@ LOCAL ER spare_take( OBJ *o, UB *pl )
 				end += xs.x[i].n;
 			}
 			if ( er >= E_OK ) er = te_store(&t, sp);
-			if ( er >= E_OK ) wr64(sp + PL_BYTES, end * TSFSBLK_BLOCK_SIZE);
+			if ( er >= E_OK ) ts_put_le64(sp + PL_BYTES, end * TSFSBLK_BLOCK_SIZE);
 			te_done(&t);
 		}
 		xts_free(&xs);
@@ -5176,8 +5133,8 @@ LOCAL ER place_cut_step( OBJ *o, UB *pl, UD target, BOOL *p_done )
 				if ( xs.n == 0 ) {
 					er = tree_free(o, pl, &xs, FALSE);
 					pl[PL_FORM] = F_NONE;
-					wr64(pl + PL_A, 0);
-					wr64(pl + PL_B, 0);
+					ts_put_le64(pl + PL_A, 0);
+					ts_put_le64(pl + PL_B, 0);
 				} else {
 					er = xt_store(o, pl, &xs);
 				}
@@ -5217,14 +5174,15 @@ LOCAL ER spare_drain( ID vol, CONST TS_UUID *uuid )
 		sp = o.hdr + OB_SPARE;
 		if ( sp[PL_FORM] == F_TRIM ) {
 			/* the runs of a record cut short past its bytes */
-			rid = (UW)rd64(sp + PL_A);
+			rid = (UW)ts_get_le64(sp + PL_A);
 			er = PLACE_LOAD(&o, &tab, &n);
-			for ( k = 0; er >= E_OK && k < n && rd32(tab + k * PE_SIZE + PE_RID) != rid; k++ ) ;
+			for ( k = 0; er >= E_OK && k < n && ts_get_le32(tab + k * PE_SIZE + PE_RID) != rid; k++ ) ;
 			if ( er >= E_OK && k == n ) {
 				done = TRUE;		/* the record is gone, and its runs with it */
 			} else if ( er >= E_OK ) {
 				e = tab + k * PE_SIZE;
-				er = place_cut_step(&o, e + PE_PLACE, BLKS_FOR(rd64(sp + PL_BYTES), TSFSBLK_BLOCK_SIZE), &done);
+				er = place_cut_step(&o, e + PE_PLACE,
+					BLKS_FOR(ts_get_le64(sp + PL_BYTES), TSFSBLK_BLOCK_SIZE), &done);
 				if ( er >= E_OK ) er = PLACE_STORE(&o, tab, n);
 			}
 			if ( tab != NULL ) {
@@ -5252,7 +5210,7 @@ LOCAL ER spare_settle( ID vol, CONST TS_UUID *uuid )
 	UINT	flags = 0;
 
 	if ( obj_load(vol, uuid, &o) >= E_OK ) {
-		flags = (UINT)rd32(o.hdr + OB_FLAGS);
+		flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 		obj_drop(&o);
 	}
 	return ( ( flags & TSFSO_F_SPARE ) != 0 ) ? spare_drain(vol, uuid) : E_OK;
@@ -5344,7 +5302,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 		if ( er >= E_OK && g == 0 && how != GO_REAP ) {
 			/* out of the index, onto the orphan tree */
 			er = may_go(&o, how);
-			flags = (UINT)rd32(o.hdr + OB_FLAGS);
+			flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 			if ( er >= E_OK && ( flags & TSFSO_F_GARBAGE ) != 0 ) {
 				(void)ts_btree_delete_t(vol, TSFSBT_GC, uuid);
 			}
@@ -5354,7 +5312,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 			if ( er >= E_OK ) er = ts_btree_delete(vol, uuid);
 			IGEN_BUMP(vol, owner_of(uuid));
 			flags &= ~(UINT)( TSFSO_F_GARBAGE | TSFSO_F_RELINK );
-			wr32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
+			ts_put_le32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
 			found = TRUE;
 		}
 		if ( er >= E_OK && PLACE_LOAD(&o, &tab, &n) >= E_OK ) {
@@ -5363,7 +5321,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 
 				if ( place_big(&o, e + PE_PLACE) ) {
 					er = spare_take(&o, e + PE_PLACE);
-					wr64(e + PE_BYTES, 0);
+					ts_put_le64(e + PE_BYTES, 0);
 					if ( er >= E_OK ) er = PLACE_STORE(&o, tab, n);
 					found = TRUE;
 				}
@@ -5377,7 +5335,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 
 				if ( place_big(&o, e + RS_PLACE) ) {
 					er = spare_take(&o, e + RS_PLACE);
-					wr64(e + RS_BYTES, 0);
+					ts_put_le64(e + RS_BYTES, 0);
 					if ( er >= E_OK ) er = res_store(&o, &rt);
 					found = TRUE;
 				}
@@ -5390,7 +5348,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 			for ( i = 0; i < 3 && !found; i++ ) {
 				if ( place_big(&o, o.hdr + parts[i]) ) {
 					er = spare_take(&o, o.hdr + parts[i]);
-					if ( parts[i] == OB_LINK ) wr32(o.hdr + OB_NLINK, 0);
+					if ( parts[i] == OB_LINK ) ts_put_le32(o.hdr + OB_NLINK, 0);
 					found = TRUE;
 				}
 			}
@@ -5407,7 +5365,7 @@ LOCAL ER obj_strip( ID vol, CONST TS_UUID *uuid, INT how )
 
 LOCAL ER may_go( OBJ *o, INT how )
 {
-	UINT	flags = (UINT)rd32(o->hdr + OB_FLAGS);
+	UINT	flags = (UINT)ts_get_le32(o->hdr + OB_FLAGS);
 
 	if ( how == GO_REAP ) {
 		return ( ( flags & TSFSO_F_ORPHAN ) != 0 ) ? E_OK : E_OBJ;
@@ -5418,7 +5376,7 @@ LOCAL ER may_go( OBJ *o, INT how )
 	if ( how == GO_COLLECT && ( flags & TSFSO_F_GARBAGE ) == 0 ) {
 		return E_OBJ;			/* it is not on the list */
 	}
-	if ( (INT)rd32(o->hdr + OB_REFCNT) > 0 ) {
+	if ( (INT)ts_get_le32(o->hdr + OB_REFCNT) > 0 ) {
 		return E_OBJ;			/* something still refers to it */
 	}
 	if ( ( flags & TSFSO_F_DELETABLE ) == 0 ) {
@@ -5455,7 +5413,7 @@ LOCAL ER trash_reach( ID vol, CONST TS_UUID *uuid, TS_UUID **p_to, INT *p_n )
 	*p_to = NULL;
 	*p_n = 0;
 	er = obj_load(vol, uuid, &o);
-	if ( er >= E_OK && ( rd32(o.hdr + OB_FLAGS) & TSFSO_F_TRASH ) != 0 ) {
+	if ( er >= E_OK && ( ts_get_le32(o.hdr + OB_FLAGS) & TSFSO_F_TRASH ) != 0 ) {
 		er = LINK_LOAD(&o, &tab, &n);
 		if ( er >= E_OK && n > 0 ) {
 			*p_to = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)n);
@@ -5463,7 +5421,7 @@ LOCAL ER trash_reach( ID vol, CONST TS_UUID *uuid, TS_UUID **p_to, INT *p_n )
 				er = E_NOMEM;
 			}
 			for ( i = 0; i < n && *p_to != NULL; i++ ) {
-				if ( ( rd32(tab + i * LK_SIZE + LK_FLAGS) & LK_F_EXTERNAL ) == 0 ) {
+				if ( ( ts_get_le32(tab + i * LK_SIZE + LK_FLAGS) & LK_F_EXTERNAL ) == 0 ) {
 					knl_memcpy((*p_to)[k++].b, tab + i * LK_SIZE + LK_TARGET, 16);
 				}
 			}
@@ -5681,7 +5639,7 @@ EXPORT ER ts_obj_orphan( ID vol, CONST TS_UUID *uuid )
 	er = obj_load(vol, uuid, &o);
 	if ( er >= E_OK ) er = may_go(&o, GO_DELETE);
 	if ( er >= E_OK ) {
-		flags = (UINT)rd32(o.hdr + OB_FLAGS);
+		flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 		if ( ( flags & TSFSO_F_GARBAGE ) != 0 ) {
 			ts_btree_delete_t(vol, TSFSBT_GC, uuid);
 		}
@@ -5691,7 +5649,7 @@ EXPORT ER ts_obj_orphan( ID vol, CONST TS_UUID *uuid )
 		if ( er >= E_OK ) er = ts_btree_delete(vol, uuid);
 		IGEN_BUMP(vol, owner_of(uuid));
 		flags &= ~(UINT)( TSFSO_F_GARBAGE | TSFSO_F_RELINK );
-		wr32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
+		ts_put_le32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
 		if ( er >= E_OK ) er = obj_store(&o);
 	}
 	obj_drop(&o);
@@ -5732,14 +5690,14 @@ EXPORT ER ts_obj_tidy( ID vol, INT *p_cnt )
 		er_next = ts_btree_next_t(vol, TSFSBT_ORPHAN, &cur, &key, &value);
 		flags = 0;
 		if ( obj_load(vol, &cur, &o) >= E_OK ) {
-			flags = (UINT)rd32(o.hdr + OB_FLAGS);
+			flags = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 		}
 		obj_drop(&o);
 		if ( ( flags & TSFSO_F_ORPHAN ) == 0 && flags != 0
 		  && ts_obj_exists(vol, &cur) == E_NOEXS && txn_begin(vol) >= E_OK ) {
 			/* out of the index with no mark: an orphan all the same */
 			if ( obj_load(vol, &cur, &o) >= E_OK ) {
-				wr32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
+				ts_put_le32(o.hdr + OB_FLAGS, (UW)( flags | TSFSO_F_ORPHAN ));
 				(void)txn_end(vol, obj_store(&o));
 				flags |= TSFSO_F_ORPHAN;
 			} else {
@@ -5791,8 +5749,8 @@ LOCAL void tn_scrub( OBJ *o, UD blk, INT want, T_TSFSSCRUB *pk )
 		if ( buf != NULL ) Kfree(buf);
 		return;
 	}
-	n = (INT)rd32(buf + XL_N);
-	lvl = (INT)rd32(buf + XN_LEVEL);
+	n = (INT)ts_get_le32(buf + XL_N);
+	lvl = (INT)ts_get_le32(buf + XN_LEVEL);
 	if ( n <= XT_FAN && lvl > 0 && lvl <= XT_DEPTH_MAX && ( want < 0 || lvl == want ) ) {
 		for ( i = 0; i < n; i++ ) tn_scrub(o, NE_P(buf, i), lvl - 1, pk);
 	}
@@ -5810,10 +5768,10 @@ LOCAL void scrub_place( OBJ *o, CONST UB *pl, BOOL mgmt, BOOL data, T_TSFSSCRUB 
 	case F_RUN:
 		break;
 	case F_TREE:
-		(void)ts_scrub_one_blk(o->vol, rd64(pl + PL_A), TSFSBLK_MAGIC_TBL, pk);
+		(void)ts_scrub_one_blk(o->vol, ts_get_le64(pl + PL_A), TSFSBLK_MAGIC_TBL, pk);
 		break;
 	case F_TREE2:
-		(void)ts_scrub_one_blk(o->vol, rd64(pl + PL_A), TSFSBLK_MAGIC_TBL, pk);
+		(void)ts_scrub_one_blk(o->vol, ts_get_le64(pl + PL_A), TSFSBLK_MAGIC_TBL, pk);
 		if ( xts_new(&xs) >= E_OK ) {
 			if ( xt_load(o, pl, &xs) >= E_OK ) {
 				for ( k = 0; k < (UD)xs.nleaf; k++ ) {
@@ -5824,7 +5782,7 @@ LOCAL void scrub_place( OBJ *o, CONST UB *pl, BOOL mgmt, BOOL data, T_TSFSSCRUB 
 		}
 		break;
 	case F_TREEN:
-		tn_scrub(o, rd64(pl + PL_A), -1, pk);
+		tn_scrub(o, ts_get_le64(pl + PL_A), -1, pk);
 		break;
 	default:
 		return;
@@ -6011,7 +5969,7 @@ LOCAL INT icon_row( CONST UB *tab, INT n )
 	INT	i;
 
 	for ( i = 0; i < n; i++ ) {
-		if ( rd32(tab + i * RS_SIZE + RS_OWNER) == RID_ICON ) {
+		if ( ts_get_le32(tab + i * RS_SIZE + RS_OWNER) == RID_ICON ) {
 			return i;
 		}
 	}
@@ -6034,10 +5992,10 @@ LOCAL ER icon_load( OBJ *o, UB **p_buf, SZ *p_len )
 	*p_buf = NULL;
 	*p_len = 0;
 	if ( pl[PL_FORM] != F_NONE ) {
-		if ( !part_len_ok(o, rd64(pl + PL_BYTES), 0) ) {
+		if ( !part_len_ok(o, ts_get_le64(pl + PL_BYTES), 0) ) {
 			return E_OBJ;
 		}
-		len = (SZ)rd64(pl + PL_BYTES);
+		len = (SZ)ts_get_le64(pl + PL_BYTES);
 		buf = (UB *)Kmalloc(( len > 0 ) ? len : 1);
 		if ( buf == NULL ) {
 			return E_NOMEM;
@@ -6053,11 +6011,11 @@ LOCAL ER icon_load( OBJ *o, UB **p_buf, SZ *p_len )
 			res_free(&rt);
 			return er;
 		}
-		if ( !part_len_ok(o, rd64(rt.tab + at * RS_SIZE + RS_BYTES), 0) ) {
+		if ( !part_len_ok(o, ts_get_le64(rt.tab + at * RS_SIZE + RS_BYTES), 0) ) {
 			res_free(&rt);
 			return E_OBJ;
 		}
-		len = (SZ)rd64(rt.tab + at * RS_SIZE + RS_BYTES);
+		len = (SZ)ts_get_le64(rt.tab + at * RS_SIZE + RS_BYTES);
 		buf = (UB *)Kmalloc(( len > 0 ) ? len : 1);
 		er = ( buf == NULL ) ? E_NOMEM
 		   : dseg_read(o, rt.tab + at * RS_SIZE + RS_PLACE, 0, buf, len, &got);
@@ -6154,12 +6112,12 @@ LOCAL BOOL icon_size( OBJ *o, CONST UB *tab, INT n, UD *p_size )
 	INT	at;
 
 	if ( pl[PL_FORM] != F_NONE ) {
-		*p_size = rd64(pl + PL_BYTES);
+		*p_size = ts_get_le64(pl + PL_BYTES);
 		return TRUE;
 	}
 	at = icon_row(tab, n);
 	if ( at >= 0 ) {
-		*p_size = rd64(tab + at * RS_SIZE + RS_BYTES);
+		*p_size = ts_get_le64(tab + at * RS_SIZE + RS_BYTES);
 		return TRUE;
 	}
 	return FALSE;
@@ -6223,9 +6181,9 @@ EXPORT ER ts_obj_set_flags( ID vol, CONST TS_UUID *uuid, UINT flags,
 	}
 	er = obj_load(vol, uuid, &o);
 	if ( er >= E_OK ) {
-		cur = (UINT)rd32(o.hdr + OB_FLAGS);
+		cur = (UINT)ts_get_le32(o.hdr + OB_FLAGS);
 		cur = ( cur & ~mask ) | ( flags & mask );
-		wr32(o.hdr + OB_FLAGS, (UW)cur);
+		ts_put_le32(o.hdr + OB_FLAGS, (UW)cur);
 		obj_chg(&o);
 		er = obj_store(&o);
 	}
@@ -6353,7 +6311,7 @@ EXPORT BOOL ts_obj_close_still( ID vol, CONST TS_UUID *uuid, BOOL rd )
 		obj_drop(&o);
 		return FALSE;
 	}
-	still = (BOOL)( ( rd32(o.hdr + OB_FLAGS) & ( TSFSO_F_ORPHAN | TSFSO_F_RELINK ) ) == 0 );
+	still = (BOOL)( ( ts_get_le32(o.hdr + OB_FLAGS) & ( TSFSO_F_ORPHAN | TSFSO_F_RELINK ) ) == 0 );
 	if ( still && rd ) {
 		now_ts(&now);
 		still = (BOOL)!atime_due(o.hdr, &now);
@@ -6449,7 +6407,7 @@ LOCAL UB *recs_entry( RECS *r, INT pos )
 		return NULL;
 	}
 	for ( k = 0; k < r->n; k++ ) {
-		if ( rd32(r->tab + k * PE_SIZE + PE_RID) == r->ord[pos].rid ) {
+		if ( ts_get_le32(r->tab + k * PE_SIZE + PE_RID) == r->ord[pos].rid ) {
 			return r->tab + k * PE_SIZE;
 		}
 	}
@@ -6471,7 +6429,7 @@ LOCAL ER recs_store( RECS *r, BOOL order )
 LOCAL ER recs_done( RECS *r, UB *e, ER er )
 {
 	if ( er >= E_OK ) {
-		wr64(e + PE_BYTES, rd64(e + PE_PLACE + PL_BYTES));
+		ts_put_le64(e + PE_BYTES, ts_get_le64(e + PE_PLACE + PL_BYTES));
 		er = recs_store(r, FALSE);
 	}
 	return er;
@@ -6492,7 +6450,7 @@ EXPORT ER ts_obj_lst_rec( ID vol, CONST TS_UUID *uuid, T_RREC *buf, INT n,
 	if ( buf == NULL ) {
 		/* how many there are, for the room to ask with */
 		er = obj_load(vol, uuid, &o);
-		if ( er >= E_OK ) *p_cnt = (INT)rd32(o.hdr + OB_NPLACE);
+		if ( er >= E_OK ) *p_cnt = (INT)ts_get_le32(o.hdr + OB_NPLACE);
 		obj_drop(&o);
 		return er;
 	}
@@ -6504,8 +6462,8 @@ EXPORT ER ts_obj_lst_rec( ID vol, CONST TS_UUID *uuid, T_RREC *buf, INT n,
 			e = recs_entry(r, i);
 			if ( e == NULL ) { er = E_OBJ; break; }
 			buf[got].recno   = i;
-			buf[got].rectype = (UINT)rd32(e + PE_KIND);
-			buf[got].size    = rd64(e + PE_BYTES);
+			buf[got].rectype = (UINT)ts_get_le32(e + PE_KIND);
+			buf[got].size    = ts_get_le64(e + PE_BYTES);
 			buf[got].rt      = r->ord[i].rt;
 			buf[got].sub     = r->ord[i].sub;
 			got++;
@@ -6528,16 +6486,16 @@ LOCAL ER recs_insert( RECS *r, INT pos, UINT kind, UINT rt, UINT sub, INT *p_pos
 		return E_LIMIT;
 	}
 	if ( pos < 0 || pos > r->nord ) pos = r->nord;
-	rid = rd32(r->o.hdr + OB_NEXTRID);
+	rid = ts_get_le32(r->o.hdr + OB_NEXTRID);
 	if ( rid == 0 || ( rid & RID_PLACE ) != 0 ) {
 		return E_LIMIT;			/* every rid the field holds was given once */
 	}
 	e = r->tab + r->n * PE_SIZE;
 	knl_memset(e, 0, PE_SIZE);
-	wr32(e + PE_RID, rid);
-	wr32(e + PE_KIND, (UW)kind);
+	ts_put_le32(e + PE_RID, rid);
+	ts_put_le32(e + PE_KIND, (UW)kind);
 	r->n++;
-	wr32(r->o.hdr + OB_NEXTRID, rid + 1);
+	ts_put_le32(r->o.hdr + OB_NEXTRID, rid + 1);
 	for ( i = r->nord; i > pos; i-- ) r->ord[i] = r->ord[i - 1];
 	r->ord[pos].rid = rid;
 	r->ord[pos].rt  = (UW)rt;
@@ -6725,7 +6683,7 @@ LOCAL void rc_keep( ID vol, UD gen, CONST TS_UUID *uuid, INT recno, CONST UB *pl
 		s->gen = gen;
 		s->uuid = *uuid;
 		s->recno = recno;
-		s->size = rd64(pl + PL_BYTES);
+		s->size = ts_get_le64(pl + PL_BYTES);
 		s->x = nx;
 		s->n = n;
 		s->lo = lo;
@@ -6862,7 +6820,7 @@ EXPORT ER ts_obj_rea_rec( ID vol, CONST TS_UUID *uuid, INT recno, D off,
 		} else if ( e[PE_PLACE + PL_FORM] == F_INLINE ) {
 			er = dseg_read(&r->o, e + PE_PLACE, (UD)off, (UB *)buf, size, &got);
 		} else {
-			UD	rsize = rd64(e + PE_PLACE + PL_BYTES), lo = 0, hi = ~(UD)0;
+			UD	rsize = ts_get_le64(e + PE_PLACE + PL_BYTES), lo = 0, hi = ~(UD)0;
 
 			if ( e[PE_PLACE + PL_FORM] == F_TREEN ) {
 				/* of a run tree, the leaves over the read and the window read ahead */
@@ -6945,7 +6903,7 @@ LOCAL ER rec_change( ID vol, CONST TS_UUID *uuid, INT recno, INT how, D off,
 	}
 	er = recs_open(vol, uuid, r);
 	if ( er >= E_OK && again == 0 && obj_trx[vol - 1] == 0
-	  && ( rd32(r->o.hdr + OB_FLAGS) & TSFSO_F_SPARE ) != 0 ) {
+	  && ( ts_get_le32(r->o.hdr + OB_FLAGS) & TSFSO_F_SPARE ) != 0 ) {
 		/* what a change before left in the spare place goes first */
 		recs_close(r);
 		(void)txn_end(vol, E_OK);
@@ -6958,7 +6916,7 @@ LOCAL ER rec_change( ID vol, CONST TS_UUID *uuid, INT recno, INT how, D off,
 		er = E_NOEXS;
 	}
 	if ( er >= E_OK ) {
-		UD	was = rd64(e + PE_PLACE + PL_BYTES);
+		UD	was = ts_get_le64(e + PE_PLACE + PL_BYTES);
 
 		er = room_for(vol, was, ( how == RC_REPLACE ) ? (UD)size
 				      : ( how == RC_TRUNC ) ? (UD)off
@@ -7022,7 +6980,7 @@ LOCAL ER rec_size( ID vol, CONST TS_UUID *uuid, INT recno, UD *p_size )
 		if ( e == NULL ) {
 			er = E_NOEXS;
 		} else {
-			*p_size = rd64(e + PE_PLACE + PL_BYTES);
+			*p_size = ts_get_le64(e + PE_PLACE + PL_BYTES);
 		}
 	}
 	recs_close(r);
@@ -7080,7 +7038,7 @@ LOCAL ER rpl_split( ID vol, CONST TS_UUID *uuid, INT recno, CONST UB *buf, SZ si
 	e = ( er >= E_OK ) ? recs_entry(r, recno) : NULL;
 	if ( e != NULL && r->o.v5 && need > big_blocks(vol) ) {
 		go = TRUE;
-		er = room_for(vol, rd64(e + PE_PLACE + PL_BYTES), (UD)size);
+		er = room_for(vol, ts_get_le64(e + PE_PLACE + PL_BYTES), (UD)size);
 	}
 	recs_close(r);
 	if ( !go ) {
@@ -7131,7 +7089,7 @@ LOCAL ER rpl_split( ID vol, CONST TS_UUID *uuid, INT recno, CONST UB *buf, SZ si
 			}
 			if ( er >= E_OK ) er = te_store(&t, sp);
 			if ( er >= E_OK ) {
-				wr64(sp + PL_BYTES, have * TSFSBLK_BLOCK_SIZE);
+				ts_put_le64(sp + PL_BYTES, have * TSFSBLK_BLOCK_SIZE);
 				er = spare_mark(&o);
 			}
 			if ( er >= E_OK ) er = obj_store(&o);
@@ -7162,7 +7120,7 @@ LOCAL ER rpl_split( ID vol, CONST TS_UUID *uuid, INT recno, CONST UB *buf, SZ si
 			sp = r->o.hdr + OB_SPARE;
 			knl_memcpy(old, e + PE_PLACE, PL_SIZE);
 			knl_memcpy(e + PE_PLACE, sp, PL_SIZE);
-			wr64(e + PE_PLACE + PL_BYTES, (UD)size);
+			ts_put_le64(e + PE_PLACE + PL_BYTES, (UD)size);
 			knl_memset(sp, 0, PL_SIZE);
 			er = spare_take(&r->o, old);
 			if ( er >= E_OK && sp[PL_FORM] == F_NONE ) er = spare_unmark(&r->o);
@@ -7203,7 +7161,7 @@ LOCAL ER trn_split( ID vol, CONST TS_UUID *uuid, INT recno, UD nsize )
 	}
 	er = recs_open(vol, uuid, r);
 	e = ( er >= E_OK ) ? recs_entry(r, recno) : NULL;
-	if ( e != NULL && r->o.v5 && nsize < rd64(e + PE_BYTES) && place_big(&r->o, e + PE_PLACE) ) {
+	if ( e != NULL && r->o.v5 && nsize < ts_get_le64(e + PE_BYTES) && place_big(&r->o, e + PE_PLACE) ) {
 		go = TRUE;
 	}
 	recs_close(r);
@@ -7229,11 +7187,11 @@ LOCAL ER trn_split( ID vol, CONST TS_UUID *uuid, INT recno, UD nsize )
 				er = E_OBJ;		/* it was emptied above */
 			}
 			if ( er >= E_OK ) {
-				wr64(e + PE_PLACE + PL_BYTES, nsize);
+				ts_put_le64(e + PE_PLACE + PL_BYTES, nsize);
 				knl_memset(sp, 0, PL_SIZE);
 				sp[PL_FORM] = F_TRIM;
-				wr64(sp + PL_A, (UD)rd32(e + PE_RID));
-				wr64(sp + PL_BYTES, nsize);
+				ts_put_le64(sp + PL_A, (UD)ts_get_le32(e + PE_RID));
+				ts_put_le64(sp + PL_BYTES, nsize);
 				er = spare_mark(&r->o);
 			}
 			if ( er >= E_OK ) er = spq_add(vol, uuid);
@@ -7325,9 +7283,9 @@ EXPORT ER ts_obj_wri_map( ID vol, CONST TS_UUID *uuid, INT recno, UD off, SZ siz
 	}
 	if ( er >= E_OK ) {
 		pl = e + PE_PLACE;
-		if ( ( rd32(r->o.hdr + OB_FLAGS) & TSFSO_F_SPARE ) != 0 || r->ord[recno].rt == 1
+		if ( ( ts_get_le32(r->o.hdr + OB_FLAGS) & TSFSO_F_SPARE ) != 0 || r->ord[recno].rt == 1
 		  || pl[PL_FORM] == F_NONE || pl[PL_FORM] == F_INLINE
-		  || off + (UD)size > rd64(pl + PL_BYTES) ) {
+		  || off + (UD)size > ts_get_le64(pl + PL_BYTES) ) {
 			er = E_NOSPT;
 		}
 	}
@@ -7483,7 +7441,7 @@ LOCAL ER pat_links( OBJ *o, CONST UB *t, SZ len, UW rid, LKB *out )
 	for ( i = 0; i < out->n && er >= E_OK; i++ ) {
 		knl_memcpy(u.b, out->b + i * LK_SIZE + LK_TARGET, 16);
 		if ( ts_btree_lookup(o->vol, &u, &blk) < E_OK ) {
-			wr32(out->b + i * LK_SIZE + LK_FLAGS, LK_F_EXTERNAL);
+			ts_put_le32(out->b + i * LK_SIZE + LK_FLAGS, LK_F_EXTERNAL);
 		}
 	}
 	return er;
@@ -7598,9 +7556,9 @@ EXPORT ER ts_obj_pat_rec( ID vol, CONST TS_UUID *uuid, INT recno, UD expect, UD 
 	if ( er >= E_OK && e == NULL ) er = E_NOEXS;
 	if ( er < E_OK ) goto exit;
 
-	flags = (UINT)rd32(r->o.hdr + OB_FLAGS);
+	flags = (UINT)ts_get_le32(r->o.hdr + OB_FLAGS);
 	pl = e + PE_PLACE;
-	was = rd64(pl + PL_BYTES);
+	was = ts_get_le64(pl + PL_BYTES);
 	olen = end ? (SZ)( was - off ) : size;
 	nsize = end ? off + (UD)size : was;
 	if ( ( flags & ( TSFSO_F_RELINK | TSFSO_F_SPARE | TSFSO_F_ORPHAN ) ) != 0
@@ -7650,7 +7608,7 @@ EXPORT ER ts_obj_pat_rec( ID vol, CONST TS_UUID *uuid, INT recno, UD expect, UD 
 			if ( er >= E_OK ) er = runs_patch(&r->o, xs.x, xs.n, off, buf, size);
 			xts_free(&xs);
 		}
-		if ( er >= E_OK && nsize > was ) wr64(pl + PL_BYTES, nsize);
+		if ( er >= E_OK && nsize > was ) ts_put_le64(pl + PL_BYTES, nsize);
 	}
 	if ( er < E_OK ) goto exit;
 
@@ -7727,7 +7685,7 @@ EXPORT ER ts_obj_del_rec( ID vol, CONST TS_UUID *uuid, INT recno )
 		er = E_NOEXS;
 	}
 	if ( er >= E_OK ) {
-		rid = rd32(e + PE_RID);
+		rid = ts_get_le32(e + PE_RID);
 		er = part_give(&r->o, e + PE_PLACE, FALSE);
 		if ( er >= E_OK && r->ord[recno].rt == 1 ) {
 			er = mark_relink(&r->o);
@@ -7739,7 +7697,7 @@ EXPORT ER ts_obj_del_rec( ID vol, CONST TS_UUID *uuid, INT recno )
 			for ( i = 0, k = 0; i < rt.n && er >= E_OK; i++ ) {
 				UB	*x = rt.tab + i * RS_SIZE;
 
-				if ( rd32(x + RS_OWNER) == rid ) {
+				if ( ts_get_le32(x + RS_OWNER) == rid ) {
 					er = part_give(&r->o, x + RS_PLACE, FALSE);
 					continue;
 				}
@@ -7828,7 +7786,7 @@ EXPORT ER ts_obj_set_rtp( ID vol, CONST TS_UUID *uuid, INT recno, UINT rt, UINT 
 	if ( er >= E_OK ) {
 		r->ord[recno].rt = (UW)rt;
 		r->ord[recno].sub = (UW)sub;
-		wr32(e + PE_KIND, ( rt == 1 ) ? TSFS_REC_XTAD : TSFS_REC_BIN);
+		ts_put_le32(e + PE_KIND, ( rt == 1 ) ? TSFS_REC_XTAD : TSFS_REC_BIN);
 		er = recs_store(r, TRUE);
 	}
 	recs_close(r);
@@ -7898,9 +7856,9 @@ LOCAL INT res_find( CONST UB *tab, INT n, UW rid, INT recno, INT resno )
 	INT	i;
 
 	for ( i = 0; i < n; i++ ) {
-		own = rd32(tab + i * RS_SIZE + RS_OWNER);
+		own = ts_get_le32(tab + i * RS_SIZE + RS_OWNER);
 		if ( ( own == rid || own == byplace )
-		  && (INT)rd32(tab + i * RS_SIZE + RS_RESNO) == resno ) {
+		  && (INT)ts_get_le32(tab + i * RS_SIZE + RS_RESNO) == resno ) {
 			return i;
 		}
 	}
@@ -8060,8 +8018,8 @@ EXPORT ER ts_obj_wri_res( ID vol, CONST TS_UUID *uuid, INT recno, INT resno,
 				at = rt.n++;
 				e = rt.tab + at * RS_SIZE;
 				knl_memset(e, 0, RS_SIZE);
-				wr32(e + RS_OWNER, rid);
-				wr32(e + RS_RESNO, (UW)resno);
+				ts_put_le32(e + RS_OWNER, rid);
+				ts_put_le32(e + RS_RESNO, (UW)resno);
 			}
 		}
 		if ( er >= E_OK ) {
@@ -8069,14 +8027,14 @@ EXPORT ER ts_obj_wri_res( ID vol, CONST TS_UUID *uuid, INT recno, INT resno,
 			   the old one given up once the change is real */
 			e = rt.tab + at * RS_SIZE;
 			knl_memset(fresh, 0, PL_SIZE);
-			er = room_for(vol, rd64(e + RS_BYTES), (UD)size);
+			er = room_for(vol, ts_get_le64(e + RS_BYTES), (UD)size);
 			o.direct = o.v5;
 			if ( er >= E_OK && size > 0 ) er = dseg_write(&o, fresh, 0, (CONST UB *)buf, size);
 			o.direct = FALSE;
 			if ( er >= E_OK ) er = part_give(&o, e + RS_PLACE, TRUE);
 			if ( er >= E_OK ) {
 				knl_memcpy(e + RS_PLACE, fresh, PL_SIZE);
-				wr64(e + RS_BYTES, (UD)size);
+				ts_put_le64(e + RS_BYTES, (UD)size);
 				er = res_ext_set(&rt, o.v5, at, ext, xlen);
 			}
 			if ( er >= E_OK ) er = res_store(&o, &rt);
@@ -8115,7 +8073,7 @@ EXPORT ER ts_obj_lst_res( ID vol, CONST TS_UUID *uuid, T_TSFSRES *buf, INT n, IN
 		/* how many there are: the icon once, wherever it is kept */
 		cnt = ( icon_size(&o, rt.tab, rt.n, &isz) ) ? 1 : 0;
 		for ( i = 0; i < rt.n; i++ ) {
-			if ( rd32(rt.tab + i * RS_SIZE + RS_OWNER) != RID_ICON ) cnt++;
+			if ( ts_get_le32(rt.tab + i * RS_SIZE + RS_OWNER) != RID_ICON ) cnt++;
 		}
 		*p_cnt = cnt;
 		res_free(&rt);
@@ -8140,13 +8098,13 @@ EXPORT ER ts_obj_lst_res( ID vol, CONST TS_UUID *uuid, T_TSFSRES *buf, INT n, IN
 		for ( i = 0; i < rt.n && cnt < n; i++ ) {
 			UB	*e = rt.tab + i * RS_SIZE;
 
-			if ( rd32(e + RS_OWNER) == RID_ICON ) {
+			if ( ts_get_le32(e + RS_OWNER) == RID_ICON ) {
 				continue;		/* listed above */
 			}
-			buf[cnt].recno = recno_in(ord, nord, rd32(e + RS_OWNER));
-			buf[cnt].resno = (INT)rd32(e + RS_RESNO);
+			buf[cnt].recno = recno_in(ord, nord, ts_get_le32(e + RS_OWNER));
+			buf[cnt].resno = (INT)ts_get_le32(e + RS_RESNO);
 			buf[cnt].extlen = (UINT)res_ext(&rt, o.v5, i, buf[cnt].ext, TSFSO_EXT_LEN);
-			buf[cnt].size = rd64(e + RS_BYTES);
+			buf[cnt].size = ts_get_le64(e + RS_BYTES);
 			cnt++;
 		}
 		*p_cnt = cnt;

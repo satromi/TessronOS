@@ -41,6 +41,7 @@
 #include <ts/hid.h>
 #include <ts/json.h>
 #include <ts/tray.h>
+#include <ts/tvwin.h>
 #include "../dtask.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
@@ -125,7 +126,7 @@ static D	g_cclip_time;			/* when it went in the tray */
 /* When the set in hand went in the tray; 0 when the tray is empty */
 static D hand_time( void )
 {
-	T_TRSTSV *s = tray_stsv();
+	T_TRSTSV *s = tv_tray_stsv();
 	D	t = 0;
 
 	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel ) t = s->set[s->hand].time;
@@ -153,13 +154,7 @@ void say( CONST char *s )
 
 static void work_size( void )
 {
-	T_OBWPOS	wp;
-	SZ		asz = 0;
-
-	if ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
-		g_w = wp.wright - wp.wleft;
-		g_h = wp.wbottom - wp.wtop;
-	}
+	tv_work_size(g_kw, &g_w, &g_h);
 	g_ui.w = g_w;
 	g_ui.h = g_h;
 }
@@ -262,21 +257,9 @@ static void resized( void )
 
 static void fullscreen( void )
 {
-	T_DTREQ		rq;
-	T_DTANS		an;
-	T_OBWPOS	was;
-	SZ		asz = 0;
-	BOOL		read;
+	INT	on = tv_fullscreen(ask_desktop, g_kw, &g_full, &g_restore);
 
-	/* the desktop keeps where it stood, as for a double press on the window's corner */
-	read = ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &was, sizeof(was), &asz) >= E_OK );
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	if ( ask_desktop(&rq, &an, 5000) >= E_OK ) {
-		g_full = (BOOL)( ( an.flags & DT_F_FULL ) != 0 && read );
-		if ( g_full ) g_restore = was;
-		note(( an.flags & DT_F_FULL ) != 0 ? "fullscreen on" : "fullscreen off");
-	}
+	if ( on >= 0 ) note(on ? "fullscreen on" : "fullscreen off");
 	resized();
 }
 
@@ -288,15 +271,7 @@ static void fullscreen( void )
  */
 static BOOL full_shown( void )
 {
-	T_DTREQ	rq;
-	T_DTANS	an;
-
-	memset(&rq, 0, sizeof(rq));
-	rq.req = DT_RQ_FULL;
-	rq.flags = DT_F_ASK;
-	if ( ask_desktop(&rq, &an, 1000) < E_OK ) return g_full;
-	if ( ( an.flags & DT_F_FULL ) == 0 ) g_full = FALSE;
-	return (BOOL)( ( an.flags & DT_F_FULL ) != 0 );
+	return tv_full_shown(ask_desktop, &g_full);
 }
 
 /* ---------------------------------------------------------------- what is taken */
@@ -1041,7 +1016,7 @@ static void menu( CONST T_OBNTM *m )
 	(void)mn_chg_atr(mid, NULL, "paste", tray_has() ? 0 : MN_GREY);
 	(void)mn_chg_atr(mid, NULL, "moveback", tray_has() ? 0 : MN_GREY);
 	(void)mn_chg_atr(mid, NULL, "unmerge", cx_merge_of(&g_s, g_col, g_row) >= 0 ? 0 : MN_GREY);
-	tray_menu(mid);
+	tv_tray_menu(mid);
 	link_menu(mid, link);
 	chosen = (BOOL)( mn_pop_men(mid, g_kw, m->x, m->y, m->when, &s) >= E_OK );
 	(void)mn_del_men(mid);

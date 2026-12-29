@@ -18,7 +18,7 @@
  *	What the registers say is a wall clock: the local time on a PC that
  *	Windows keeps, or UTC. knl_rtc_read and knl_rtc_write deal in UTC
  *	and leave the offset between the two to the calendar
- *	(knl_dt_rtc_to_utc, knl_dt_utc_to_rtc in datetime.c), which follows
+ *	(knl_rtc_wall_def, rtclocal.c), which follows
  *	the zone the firmware gave the clock (EFI_TIME.TimeZone, handed over
  *	by the loader) or else the setting kept in the calendar object
  *	(9.5.1).
@@ -30,6 +30,7 @@
 
 #include "kernel.h"
 #include "sysdepend.h"
+#include "rtc.h"
 #include <ts/dt.h>
 
 #define CMOS_ADDR	0x70
@@ -215,6 +216,15 @@ EXPORT ER knl_rtc_write_wall( D wall )
 	return E_OK;
 }
 
+LOCAL D	(*wall_to_utc)( D wall ) = NULL;
+LOCAL D	(*utc_to_wall)( D utc ) = NULL;
+
+EXPORT void knl_rtc_wall_def( D (*to_utc)( D wall ), D (*from_utc)( D utc ) )
+{
+	wall_to_utc = to_utc;
+	utc_to_wall = from_utc;
+}
+
 /* The system clock (UNIX seconds) from the RTC */
 EXPORT ER knl_rtc_read( UD *p_sec )
 {
@@ -224,7 +234,7 @@ EXPORT ER knl_rtc_read( UD *p_sec )
 	if ( er < E_OK ) {
 		return er;
 	}
-	utc = knl_dt_rtc_to_utc(wall);
+	utc = ( wall_to_utc != NULL ) ? wall_to_utc(wall) : wall;
 	*p_sec = ( utc > 0 ) ? (UD)utc : 0;
 	return E_OK;
 }
@@ -232,7 +242,7 @@ EXPORT ER knl_rtc_read( UD *p_sec )
 /* The system clock (UNIX seconds) into the RTC, as the clock keeps it */
 EXPORT ER knl_rtc_write( UD sec )
 {
-	return knl_rtc_write_wall(knl_dt_utc_to_rtc((D)sec));
+	return knl_rtc_write_wall(( utc_to_wall != NULL ) ? utc_to_wall((D)sec) : (D)sec);
 }
 
 /*

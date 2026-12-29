@@ -73,6 +73,7 @@
 #include <ts/net.h>
 #include <ts/time.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/sysdef.h>
 #include <ts/sysnote.h>
 #include "tstdlib.h"
@@ -165,9 +166,6 @@ LOCAL INT		sl_max_rtr = 16;	/* ipv6.max_routers */
 LOCAL INT		sl_max_ns = 16;		/* ipv6.max_rdnss */
 LOCAL UW		sl_shape = 0;		/* what the programs were last told of (shape) */
 
-/* The programs told that the network's configuration changed (so_prc.c, so_netwait) */
-IMPORT void	knl_so_netchg( void );
-
 LOCAL UD now_ns( void )
 {
 	UD	ns = 0;
@@ -199,11 +197,6 @@ LOCAL UW left_of( UD until, UD now )
 LOCAL UD min_ud( UD a, UD b )
 {
 	return ( a < b ) ? a : b;
-}
-
-LOCAL UW get32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
 }
 
 LOCAL BOOL same( CONST UB *a, CONST UB *b, INT n )
@@ -736,7 +729,7 @@ LOCAL void take_router( CONST UB *from, UW life, UD now )
 LOCAL void take_prefix( CONST UB *o, UD now )
 {
 	UB	a[16];
-	UW	valid = get32(o + 4), pref = get32(o + 8), left;
+	UW	valid = ts_get_be32(o + 4), pref = ts_get_be32(o + 8), left;
 	INT	plen = o[2], i, e;
 
 	if ( ( o[3] & PI_AUTO ) == 0 || plen != 64 || link_local(o + 16) || pref > valid ) {
@@ -793,7 +786,7 @@ LOCAL void take_prefix( CONST UB *o, UD now )
 /* Name servers (RDNSS): a lifetime of 0 takes them away */
 LOCAL void take_servers( CONST UB *o, INT len, UD now )
 {
-	UW	life = get32(o + 4);
+	UW	life = ts_get_be32(o + 4);
 	UINT	imask;
 	INT	at, i, free;
 

@@ -37,10 +37,9 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
-#include <ts/proc.h>
 #include <ts/time.h>
 #include <ts/cam.h>
-#include <ts/ob.h>
+#include "../devhook.h"
 
 #define NBUF		3
 #define NSEEN		8		/* the programs whose last frame is kept */
@@ -99,7 +98,7 @@ LOCAL UW now_ms( void )
 
 LOCAL ID requester( void )
 {
-	ID	pid = ts_get_pid();
+	ID	pid = knl_dev_pid();
 
 	return ( pid > 0 ) ? pid : -tk_get_tid();
 }
@@ -219,7 +218,7 @@ EXPORT INT knl_cam_attach( T_CAMSRC *s )
 	}
 	tk_unl_mtx(cam_mtx);
 	if ( grew ) {
-		knl_obdev_changed();		/* the new units have objects */
+		knl_dev_obj_changed();		/* the new units have objects */
 	}
 	if ( u >= 0 ) {
 		DLOG(CAM, (UB *)"cam: %s on cama%d, %d modes\n", s->info.product, u, s->nmodes);
@@ -328,10 +327,10 @@ LOCAL INT seen_slot( CAM *c, ID key )
  */
 LOCAL BOOL frame_seen( void )
 {
-	ID	pid = ts_get_pid();
-	ID	sid = ( pid > 0 ) ? knl_ses_of(pid) : OB_SES_SYSTEM;
+	ID	pid = knl_dev_pid();
+	ID	sid = ( pid > 0 ) ? knl_dev_ses_of(pid) : OB_SES_SYSTEM;
 
-	return (BOOL)( sid <= OB_SES_SYSTEM || sid == knl_ses_front() );
+	return (BOOL)( sid <= OB_SES_SYSTEM || sid == knl_dev_ses_front() );
 }
 
 /*

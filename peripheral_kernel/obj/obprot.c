@@ -30,6 +30,7 @@
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
+#include <ts/bytes.h>
 #include "obj.h"
 
 LOCAL CONST struct {
@@ -53,11 +54,6 @@ LOCAL CONST struct {
 EXPORT BOOL knl_ob_uuid_zero( CONST TS_UUID *u )
 {
 	return (BOOL)( u->d.hi == 0 && u->d.lo == 0 );
-}
-
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
 }
 
 /* The operations one rwx triple stands for */
@@ -120,7 +116,7 @@ EXPORT void knl_ob_prt_default( T_OBPRT *prt, CONST T_OBCRD *crd )
 {
 	knl_memset(prt, 0, sizeof(*prt));
 	prt->mode = ( crd != NULL && crd != &knl_ob_crd_system
-		      && !same_uuid(&crd->user, &ob_user_system) ) ? 0600 : 0644;
+		      && !ts_uuid_same(&crd->user, &ob_user_system) ) ? 0600 : 0644;
 	if ( crd != NULL ) {
 		prt->owner = crd->user;
 		if ( crd->ngrp > 0 ) {
@@ -198,12 +194,12 @@ EXPORT UINT knl_ob_permit( CONST T_OBCRD *crd, CONST T_OBPRT *prt, INT recno )
 	if ( knl_ob_is_admin(crd) ) {
 		ops = OB_OP_ALL;
 	} else {
-		if ( !knl_ob_uuid_zero(&prt->owner) && same_uuid(&prt->owner, &crd->user) ) {
+		if ( !knl_ob_uuid_zero(&prt->owner) && ts_uuid_same(&prt->owner, &crd->user) ) {
 			owner = TRUE;
 		}
 		if ( !owner && !knl_ob_uuid_zero(&prt->group) ) {
 			for ( g = 0; g < crd->ngrp; g++ ) {
-				if ( same_uuid(&prt->group, &crd->grp[g]) ) {
+				if ( ts_uuid_same(&prt->group, &crd->grp[g]) ) {
 					member = TRUE;
 					break;
 				}
@@ -216,11 +212,11 @@ EXPORT UINT knl_ob_permit( CONST T_OBCRD *crd, CONST T_OBPRT *prt, INT recno )
 		for ( i = 0; i < prt->nacl; i++ ) {
 			CONST T_OBACE	*a = &prt->acl[i];
 
-			if ( a->kind == OB_ACE_USER && same_uuid(&a->who, &crd->user) ) {
+			if ( a->kind == OB_ACE_USER && ts_uuid_same(&a->who, &crd->user) ) {
 				ops |= a->ops;
 			} else if ( a->kind == OB_ACE_GROUP ) {
 				for ( g = 0; g < crd->ngrp; g++ ) {
-					if ( same_uuid(&a->who, &crd->grp[g]) ) {
+					if ( ts_uuid_same(&a->who, &crd->grp[g]) ) {
 						ops |= a->ops;
 						break;
 					}

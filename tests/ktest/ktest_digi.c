@@ -47,6 +47,7 @@
 #include <ts/disp.h>
 #include <ts/wm.h>
 #include <ts/look.h>
+#include "../../outer_kernel/wm/wminput.h"
 #if defined(_QEMU_VIRT_) || defined(X64)
 #include "../../device/usb/usbdev.h"
 #include "../../device/usb/vhc.h"
@@ -56,6 +57,7 @@
 #endif
 
 IMPORT BOOL knl_hid_probe_dg( CONST UB *dsc, INT n, BOOL wacom, INT *info, UB *mode, INT *p_mlen, INT *p_mrid );
+/* weak: 0 where outer_kernel/wm/pointer.c is not linked, which the calls look at first */
 IMPORT BOOL knl_pt_holding( void ) __attribute__((weak));
 
 #define DGK_PEN		1		/* as device/usb/hid.c */
@@ -1747,9 +1749,6 @@ LOCAL void test_digi_press( void )
 	kt_touch_unplug();
 }
 #endif /* KT_VHC */
-
-/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
-IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
 
 EXPORT void ktest_digi( void )
 {

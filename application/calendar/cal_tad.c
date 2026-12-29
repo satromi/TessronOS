@@ -21,6 +21,7 @@
 
 #include "cal_tad.h"
 #include <ts/json.h>
+#include <ts/bytes.h>
 
 /* ---------------------------------------------------------------- text out */
 
@@ -136,24 +137,13 @@ LOCAL INT s_len( CONST UB *s )
 	return n;
 }
 
-/* Whether the n bytes at s are w */
-LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
-{
-	INT	i;
-
-	for ( i = 0; w[i] != 0; i++ ) {
-		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 /* Where w is first found in s[from..n), or -1 */
 LOCAL INT find( CONST UB *s, INT n, INT from, CONST char *w )
 {
 	INT	i;
 
 	for ( i = from; i < n; i++ ) {
-		if ( s[i] == (UB)w[0] && at_is(s + i, n - i, w) ) return i;
+		if ( s[i] == (UB)w[0] && ct_at_is(s + i, n - i, w) ) return i;
 	}
 	return -1;
 }
@@ -408,21 +398,13 @@ EXPORT INT ct_attr_int( CONST UB *el, INT n, CONST char *name, INT dflt )
 	return neg ? -v : v;
 }
 
-LOCAL INT hexv( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 EXPORT BOOL ct_uuid_parse( CONST UB *s, TS_UUID *u )
 {
 	INT	i, k = 0, v;
 
 	for ( i = 0; s[i] != 0 && k < 32; i++ ) {
 		if ( s[i] == '-' && ( i == 8 || i == 13 || i == 18 || i == 23 ) ) continue;
-		v = hexv(s[i]);
+		v = ts_hexval(s[i]);
 		if ( v < 0 ) return FALSE;
 		if ( ( k & 1 ) == 0 ) u->b[k / 2] = (UB)( v << 4 );
 		else u->b[k / 2] |= (UB)v;
@@ -461,15 +443,15 @@ LOCAL INT entity( CONST UB *s, INT n, INT i, UB *out, INT *p_len )
 	UW	c = 0;
 	INT	k;
 
-	if ( at_is(s + i, n - i, "&amp;") ) { out[0] = '&'; *p_len = 1; return 5; }
-	if ( at_is(s + i, n - i, "&lt;") ) { out[0] = '<'; *p_len = 1; return 4; }
-	if ( at_is(s + i, n - i, "&gt;") ) { out[0] = '>'; *p_len = 1; return 4; }
-	if ( at_is(s + i, n - i, "&quot;") ) { out[0] = '"'; *p_len = 1; return 6; }
-	if ( at_is(s + i, n - i, "&apos;") ) { out[0] = '\''; *p_len = 1; return 6; }
+	if ( ct_at_is(s + i, n - i, "&amp;") ) { out[0] = '&'; *p_len = 1; return 5; }
+	if ( ct_at_is(s + i, n - i, "&lt;") ) { out[0] = '<'; *p_len = 1; return 4; }
+	if ( ct_at_is(s + i, n - i, "&gt;") ) { out[0] = '>'; *p_len = 1; return 4; }
+	if ( ct_at_is(s + i, n - i, "&quot;") ) { out[0] = '"'; *p_len = 1; return 6; }
+	if ( ct_at_is(s + i, n - i, "&apos;") ) { out[0] = '\''; *p_len = 1; return 6; }
 	if ( i + 2 < n && s[i + 1] == '#' ) {
 		k = i + 2;
 		if ( s[k] == 'x' || s[k] == 'X' ) {
-			for ( k++; k < n && hexv(s[k]) >= 0; k++ ) c = c * 16 + (UW)hexv(s[k]);
+			for ( k++; k < n && ts_hexval(s[k]) >= 0; k++ ) c = c * 16 + (UW)ts_hexval(s[k]);
 		} else {
 			for ( ; k < n && s[k] >= '0' && s[k] <= '9'; k++ ) c = c * 10 + (UW)( s[k] - '0' );
 		}
@@ -577,7 +559,7 @@ LOCAL BOOL next_line( CONST UB *x, INT n, INT end, INT *p_i, INT *p_ls, INT *p_l
 		if ( x[i] == '<' ) {
 			INT	te = tag_end(x, n, i);
 
-			if ( at_is(x + i, end - i, "<br") || at_is(x + i, end - i, "</p>") ) {
+			if ( ct_at_is(x + i, end - i, "<br") || ct_at_is(x + i, end - i, "</p>") ) {
 				*p_le = i;
 				*p_i = te;
 				return TRUE;
@@ -609,7 +591,7 @@ LOCAL INT line_bytes( CONST UB *x, INT n, INT ls, INT le, UB *out, INT cap )
 		if ( x[i] == '<' ) {
 			INT	te = tag_end(x, n, i);
 
-			if ( at_is(x + i, le - i, "<tab") ) {
+			if ( ct_at_is(x + i, le - i, "<tab") ) {
 				if ( out != NULL && k < cap ) out[k] = '\t';
 				k++;
 			}
@@ -688,7 +670,7 @@ EXPORT INT ct_hol_month( CONST UB *x, INT n, INT y, INT m, CTHOL *out, INT max, 
 			INT	dv = find(x, end, at, "<docView");
 
 			if ( ct_attr(x + dm, te - dm, "text", memo, sizeof(memo)) == 7
-			  && at_is(memo, 7, "holiday") && dv >= 0 ) {
+			  && ct_at_is(memo, 7, "holiday") && dv >= 0 ) {
 				INT	dve = tag_end(x, end, dv);
 				INT	left = ct_attr_int(x + dv, dve - dv, "viewleft", -1);
 				INT	top = ct_attr_int(x + dv, dve - dv, "viewtop", -1);
@@ -1045,11 +1027,11 @@ EXPORT ER ct_insert( CTBUF *b, CONST UB *x, INT n, CONST UB *el, INT len )
 	INT	at = -1, i;
 
 	for ( i = 0; i < n; i++ ) {
-		if ( x[i] == '<' && ( at_is(x + i, n - i, "</figure>") ) ) at = i;
+		if ( x[i] == '<' && ( ct_at_is(x + i, n - i, "</figure>") ) ) at = i;
 	}
 	if ( at < 0 ) {
 		for ( i = 0; i < n; i++ ) {
-			if ( x[i] == '<' && at_is(x + i, n - i, "</document>") ) at = i;
+			if ( x[i] == '<' && ct_at_is(x + i, n - i, "</document>") ) at = i;
 		}
 	}
 	if ( at < 0 ) return E_PAR;
@@ -1076,7 +1058,7 @@ EXPORT void ct_apply_date( CTBUF *b, CONST UB *tpl, INT n, CONST UB *day )
 			i = ( e < n ) ? e + 1 : n;
 			continue;
 		}
-		if ( tpl[i] == 'Y' && at_is(tpl + i, n - i, "YYYY/MM/DD") ) {
+		if ( tpl[i] == 'Y' && ct_at_is(tpl + i, n - i, "YYYY/MM/DD") ) {
 			ct_put(b, (CONST char *)day);
 			i += 10;
 			continue;
@@ -1182,8 +1164,8 @@ EXPORT BOOL ct_attr_bool( CONST UB *el, INT n, CONST char *name, BOOL dflt )
 	UB	s[8];
 
 	if ( ct_attr(el, n, name, s, sizeof(s)) <= 0 ) return dflt;
-	if ( at_is(s, 4, "true") ) return TRUE;
-	if ( at_is(s, 5, "false") ) return FALSE;
+	if ( ct_at_is(s, 4, "true") ) return TRUE;
+	if ( ct_at_is(s, 5, "false") ) return FALSE;
 	return dflt;
 }
 
@@ -1592,7 +1574,7 @@ EXPORT UW ct_json_colour( CONST UB *json, INT n, CONST char *outer, CONST char *
 	}
 	if ( js_get_str(&o, name, s, sizeof(s)) != 7 || s[0] != '#' ) return dflt;
 	for ( i = 1; i < 7; i++ ) {
-		h = hexv(s[i]);
+		h = ts_hexval(s[i]);
 		if ( h < 0 ) return dflt;
 		c = ( c << 4 ) | (UW)h;
 	}
@@ -1611,7 +1593,7 @@ LOCAL UINT vop_col( CONST UB *el, INT n, CONST char *name )
 	INT	i, h;
 
 	if ( ct_attr(el, n, name, col, sizeof(col)) != 7 || col[0] != '#' ) return 0xFFFFFFFFU;
-	for ( i = 1; i < 7 && ( h = hexv(col[i]) ) >= 0; i++ ) c = ( c << 4 ) | (UINT)h;
+	for ( i = 1; i < 7 && ( h = ts_hexval(col[i]) ) >= 0; i++ ) c = ( c << 4 ) | (UINT)h;
 	return c;
 }
 

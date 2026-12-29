@@ -33,7 +33,7 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/blk.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 
 /* ---------------------------------------------------------------- virtio-mmio */
 #define VIRTIO_MMIO_MAGIC		0x000	/* "virt" */

@@ -64,19 +64,18 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/so.h>
+#include <ts/soinfo.h>
 #include <ts/wm.h>
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include "desktop.h"
 
-/* dtuitest.c: the object put last, for the lines that take it on (lastput) */
-IMPORT void dt_uitest_put( CONST TS_UUID *u );
-
 #ifdef USE_TESTAGENT
 #include "ta_tls.h"
+#include "../../lib/libtm/tm_log.h"
 
-IMPORT UD tm_log_at( void );			/* lib/libtm: bytes ever written to the console */
-IMPORT INT knl_so_tcp_stats( UD *v, INT n ) __attribute__((weak));	/* the NetBSD stack's TCP counters */
+/* The NetBSD stack's TCP counters. Weak: the stack may not be in the build */
+#pragma weak knl_so_tcp_stats
 
 /* TCP_STAT_* of the NetBSD stack said after a put: whether what came again had come before */
 #define TA_TCPST	46

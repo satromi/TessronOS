@@ -136,7 +136,17 @@ IMPORT T_DTBFB	knl_dtb_fb;
 IMPORT T_DTBFB	knl_dtb_fb_more[KNL_DTBFB_MORE];
 IMPORT INT	knl_dtb_fb_more_n;
 
+/*
+ * The PL011 UARTs of the device tree (dtb.c): where each is,
+ * physically, its interrupt, and how many
+ */
+IMPORT UD	knl_pl011_pa[KNL_MAX_PL011];
+IMPORT UW	knl_pl011_int[KNL_MAX_PL011];
+IMPORT INT	knl_pl011_n;
+
 /* MMU (mmu.c) */
+IMPORT UBINT	knl_pt_l0_k_pa;			/* physical address of the L0 table of TTBR1 (boot.S) */
+IMPORT UBINT	knl_pt_l1_ram_pa;		/* and of the L1 table of the linear map (boot.S) */
 IMPORT void	knl_mmu_map_ram( void );		/* extend the linear map to all RAM ranges */
 IMPORT void	*knl_dev_va( UBINT pa );		/* device window address of a physical register block */
 IMPORT ER	knl_pt_map( UD l0_pa, UBINT va, UD pa, UD size, UD attr );	/* 4KB page mappings */
@@ -333,7 +343,20 @@ IMPORT void	knl_smp_start_secondaries( void );
 IMPORT ER	knl_psci_cpu_on( UD mpidr, UD entry_pa, UD ctx );	/* target hw_setting.c */
 IMPORT UD	knl_psci_call( UD fid, UD a1, UD a2, UD a3 );
 
-/* Finding the machine stopped (lockup.c, design 14.10) */
+/*
+ * smp.c: the big kernel lock, for the lockup report: its holder (a PRC
+ * ID, 0 none), where and when it was taken and how many times
+ */
+IMPORT T_SPLOCK	knl_klock;
+IMPORT volatile ID	knl_klock_holder;
+IMPORT volatile UBINT	knl_klock_pc;
+IMPORT volatile UD	knl_klock_since;
+IMPORT volatile UD	knl_klock_count;
+
+/* interrupt.c: the processors' bits as the distributor's targets */
+IMPORT UW	knl_gic_sgi_targets( UW prcmask );
+
+/* Finding the machine stopped (lockup.c, design 4.7) */
 IMPORT void	knl_lockup_cpu_init( void );		/* this processor's timer and SGI_LOCKUP */
 IMPORT void	knl_lockup_init_interrupt( void );
 IMPORT void	knl_lockup_arm( void );			/* the checks begin */

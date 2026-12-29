@@ -167,6 +167,8 @@ extern void card_commit( INT kind, INT k, CONST UB *s, INT n );
 extern void card_scroll_to( INT k );
 extern void card_screen( INT scr );			/* the card window shows another screen */
 extern void card_dropped( void );
+extern BOOL card_undo( void );
+extern void card_undo_forget( void );
 extern void design_begin( void );
 extern BOOL design_apply( void );
 extern void design_cancel( void );
@@ -232,7 +234,6 @@ extern void link_menu( ID mid, BOOL on );
 extern void links_channel( void );
 extern void links_channel_close( void );
 extern BOOL links_event( CONST T_OBNTM *m );	/* TRUE: it was one */
-extern void tray_menu( ID mid );
 extern BOOL tray_has( void );
 extern void carry_link_out( INT x0, INT y0, BOOL twice );
 extern void carry_rows_out( INT from, INT to );

@@ -38,6 +38,7 @@
 #include <ts/hid.h>
 #include "../../outer_kernel/wm/wmobj.h"
 #include "../../application/mcard/mc_db.h"
+#include "tkernel/tk_ext.h"
 
 #define SAMPLE		"01a0d8c4-5336-7a17-8c28-d3e4f5a6b736"
 #define BUF_MAX		( 128 * 1024 )
@@ -612,8 +613,6 @@ LOCAL void bins_free( UB **bin )
 #define MANY_FIELDS	100
 #define MANY_POOL	( 96 * 1024 * 1024 )	/* the 70000 cards of one database take about 31MB */
 
-IMPORT SZ	knl_Iused( INT *p_areas );
-
 LOCAL void test_many_records( void )
 {
 	static CONST char *CONST names[3] = { "名前", "番号", "仮身" };
@@ -1177,8 +1176,8 @@ LOCAL void test_link_long_names( void )
 	mc_clear(db);
 	Kfree(db);
 	Kfree(nm);
-	(void)om_store_delete(&u[0]);
-	(void)om_store_delete(&u[1]);
+	(void)knl_obj_delete(&u[0]);
+	(void)knl_obj_delete(&u[1]);
 }
 
 /* ---------------------------------------------------------------- out and in */

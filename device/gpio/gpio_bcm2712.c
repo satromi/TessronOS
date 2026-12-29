@@ -31,6 +31,7 @@
 #include <tk/tkernel.h>
 #include <ts/gpio.h>
 #include "sysdepend.h"
+#include "../devhook.h"
 
 /*
  * Taken with interrupts disabled around the read-modify-write of the GPIO registers: disabling
@@ -133,11 +134,9 @@ EXPORT INT gpio_bank_pins( UINT bank )
  * Once the object layer is up it is set through the object of its bank
  * (knl_obgpio_led); before that, while the system starts, directly.
  */
-IMPORT ER knl_obgpio_led( UINT pin, BOOL on );
-
 EXPORT ER gpio_led( BOOL on )
 {
-	ER	er = knl_obgpio_led(LED_BIT, on);
+	ER	er = knl_dev_led(LED_BIT, on);
 
 	if ( er != E_NOEXS ) {
 		return er;

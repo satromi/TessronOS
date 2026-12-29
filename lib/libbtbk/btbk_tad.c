@@ -41,6 +41,7 @@
 #include <ts/btbk.h>
 #include <ts/bpk.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 
 /* What an open element is */
 #define LV_OTHER	0
@@ -392,14 +393,6 @@ LOCAL BOOL flag( CONST TOK *t, CONST char *name, BOOL def )
 	return (BOOL)( b[0] == 't' || b[0] == '1' );
 }
 
-LOCAL INT hexv( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 /* "#rrggbb", "#rgb", "transparent" or "none" as a COLOR */
 LOCAL INT colour_of( CONST UB *b, UINT *p_col )
 {
@@ -411,7 +404,7 @@ LOCAL INT colour_of( CONST UB *b, UINT *p_col )
 	}
 	if ( b[0] != '#' ) return COL_NONE;
 	for ( i = 0; i < 6 && b[1 + i] != 0; i++ ) {
-		h[i] = hexv(b[1 + i]);
+		h[i] = ts_hexval(b[1 + i]);
 		if ( h[i] < 0 ) return COL_NONE;
 	}
 	if ( i == 3 ) {
@@ -471,7 +464,7 @@ LOCAL INT hexnum( CONST TOK *t, CONST char *name )
 
 	if ( bk_tad_attr(t->p, t->n, name, b, sizeof(b)) < 0 ) return 0;
 	if ( b[0] == '0' && ( b[1] == 'x' || b[1] == 'X' ) ) i = 2;
-	for ( ; ( h = hexv(b[i]) ) >= 0; i++ ) v = v * 16 + h;
+	for ( ; ( h = ts_hexval(b[i]) ) >= 0; i++ ) v = v * 16 + h;
 	return v;
 }
 
@@ -517,8 +510,8 @@ LOCAL INT hex_put( BK_TADW *w, CONST TOK *t, CONST char *name, BOOL put )
 	CONST UB *v = attr_at(t, name, &n);
 
 	for ( i = 0; v != NULL && i + 1 < n; i += 2 ) {
-		a = hexv(v[i]);
-		b = hexv(v[i + 1]);
+		a = ts_hexval(v[i]);
+		b = ts_hexval(v[i + 1]);
 		if ( a < 0 || b < 0 ) break;
 		if ( put ) {
 			put8(w, (UINT)( a * 16 + b ), w->len);
@@ -1196,8 +1189,8 @@ LOCAL INT list_each( CONST TOK *t, CONST char *name, BOOL hex, INT *v, INT max,
 		if ( b[i] == '-' ) { sign = -1; i++; }
 		if ( i >= e ) break;
 		if ( hex ) {
-			if ( hexv(b[i]) < 0 ) break;
-			for ( x = 0; i < e && ( h = hexv(b[i]) ) >= 0; i++ ) x = x * 16 + h;
+			if ( ts_hexval(b[i]) < 0 ) break;
+			for ( x = 0; i < e && ( h = ts_hexval(b[i]) ) >= 0; i++ ) x = x * 16 + h;
 		} else {
 			if ( b[i] < '0' || b[i] > '9' ) break;
 			for ( x = 0; i < e && b[i] >= '0' && b[i] <= '9'; i++ ) x = x * 10 + ( b[i] - '0' );

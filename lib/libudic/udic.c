@@ -18,6 +18,7 @@
  */
 
 #include <ts/udic.h>
+#include <ts/bytes.h>
 
 /* ---------------------------------------------------------------- small things */
 
@@ -491,31 +492,6 @@ LOCAL INT import_line( UB *text, INT *p_len, INT max, CONST UB *s, INT n, INT *p
 	return 1;
 }
 
-/* A character put as UTF-8; how many bytes */
-LOCAL INT utf8( UB *t, UINT u )
-{
-	if ( u < 0x80 ) {
-		t[0] = (UB)u;
-		return 1;
-	}
-	if ( u < 0x800 ) {
-		t[0] = (UB)( 0xC0 | ( u >> 6 ) );
-		t[1] = (UB)( 0x80 | ( u & 0x3F ) );
-		return 2;
-	}
-	if ( u < 0x10000 ) {
-		t[0] = (UB)( 0xE0 | ( u >> 12 ) );
-		t[1] = (UB)( 0x80 | ( ( u >> 6 ) & 0x3F ) );
-		t[2] = (UB)( 0x80 | ( u & 0x3F ) );
-		return 3;
-	}
-	t[0] = (UB)( 0xF0 | ( u >> 18 ) );
-	t[1] = (UB)( 0x80 | ( ( u >> 12 ) & 0x3F ) );
-	t[2] = (UB)( 0x80 | ( ( u >> 6 ) & 0x3F ) );
-	t[3] = (UB)( 0x80 | ( u & 0x3F ) );
-	return 4;
-}
-
 /*
  * One line of UTF-16 from *p_at to its LF, as UTF-8: how many bytes it
  * takes, and with out, written there. *p_at is left past the LF. An odd
@@ -541,7 +517,7 @@ LOCAL INT w16_line( CONST UB *in, INT nin, INT *p_at, BOOL big, UB *out )
 			}
 		}
 		if ( u == '\n' ) break;
-		nb = utf8(b, u);
+		nb = ts_utf8_put(b, u);
 		if ( out != NULL ) {
 			for ( k = 0; k < nb; k++ ) out[n + k] = b[k];
 		}

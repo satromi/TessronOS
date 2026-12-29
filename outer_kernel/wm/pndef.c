@@ -531,7 +531,7 @@ EXPORT ER knl_pn_load( CONST TS_UUID *box, INT n, T_WMPANEL *def, UB *title, INT
 		def->part = t;
 		def->room = room;
 	}
-	rec = om_obj_record(box, 0, &size);
+	rec = knl_obj_record(box, 0, &size);
 	if ( rec == NULL ) {
 		return E_NOEXS;
 	}

@@ -744,9 +744,9 @@ LOCAL void test_relation( void )
 	KT_ASSERT_ER(ts_str_to_uuid(CAL_SAMPLE, &src), E_OK);
 	/* the person's, as the desktop makes a copy, for the program to write it */
 	knl_ob_make_for_person(TRUE);
-	KT_ASSERT_ER(om_store_copy(&src, (CONST UB *)"KT予定表", TRUE, &cal), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&src, (CONST UB *)"KT予定表", TRUE, &cal), E_OK);
 	knl_ob_make_for_person(FALSE);
-	x = om_obj_record(&cal, 0, &size);
+	x = knl_obj_record(&cal, 0, &size);
 	KT_ASSERT(x != NULL);
 	if ( x == NULL ) {
 		Kfree(cal_log);
@@ -755,7 +755,7 @@ LOCAL void test_relation( void )
 	n = cut_all(x, (INT)size, " relationship=\"休日\"");
 	n = cut_all(x, n, " relationship=\"年月日実身\"");
 	KT_ASSERT(!has(x, n, "relationship=\"休日\""));
-	KT_ASSERT_ER(om_obj_record_put(&cal, 0, OB_RT_TAD, 0, x, (SZ)n), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&cal, 0, OB_RT_TAD, 0, x, (SZ)n), E_OK);
 	Kfree(x);
 
 	pid = cal_start(&cal, first, sizeof(first));
@@ -764,13 +764,13 @@ LOCAL void test_relation( void )
 	tm_printf((UB *)"  as written before: ready %s\n", first);
 	KT_ASSERT(cal_wait(0, "calendar: relationship given", NULL, 0));
 	KT_ASSERT(has((CONST UB *)first, s_len(first), " template") && !has((CONST UB *)first, s_len(first), "holidays 0"));
-	x = om_obj_record(&cal, 0, &size);
+	x = knl_obj_record(&cal, 0, &size);
 	KT_ASSERT(x != NULL && link_with(x, (INT)size, "休日", &hol) && link_with(x, (INT)size, "年月日実身", &tpl));
 	if ( x != NULL ) Kfree(x);
 
 	/* the 休日 object and the template renamed: found by the links' relationships */
-	KT_ASSERT_ER(om_store_rename(&hol, (CONST UB *)"KTやすみ"), E_OK);
-	KT_ASSERT_ER(om_store_rename(&tpl, (CONST UB *)"KT日の原紙"), E_OK);
+	KT_ASSERT_ER(knl_obj_rename(&hol, (CONST UB *)"KTやすみ"), E_OK);
+	KT_ASSERT_ER(knl_obj_rename(&tpl, (CONST UB *)"KT日の原紙"), E_OK);
 	pid = cal_start(&cal, again, sizeof(again));
 	KT_ASSERT(pid > 0);
 	if ( pid > 0 ) cal_stop(pid);
@@ -806,9 +806,9 @@ LOCAL void test_many_program( void )
 	if ( cal_log == NULL ) return;
 	KT_ASSERT_ER(ts_str_to_uuid(CAL_SAMPLE, &src), E_OK);
 	knl_ob_make_for_person(TRUE);
-	KT_ASSERT_ER(om_store_copy(&src, (CONST UB *)"KT予定表多数", TRUE, &cal), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&src, (CONST UB *)"KT予定表多数", TRUE, &cal), E_OK);
 	knl_ob_make_for_person(FALSE);
-	x = om_obj_record(&cal, 0, &size);
+	x = knl_obj_record(&cal, 0, &size);
 	ok = (BOOL)( x != NULL && link_with(x, (INT)size, "休日", &hol) && link_with(x, (INT)size, "年月日実身", &tpl) );
 	KT_ASSERT(ok);
 	if ( !ok ) {
@@ -834,17 +834,17 @@ LOCAL void test_many_program( void )
 	mx = ( y > 0 ) ? many_month(y, m, &hol, MANY_LINK, &none, 0, &mn) : NULL;
 	KT_ASSERT(hx != NULL && mx != NULL);
 	if ( hx != NULL && mx != NULL ) {
-		KT_ASSERT_ER(om_obj_record_put(&hol, 0, OB_RT_TAD, 0, hx, (SZ)hn), E_OK);
+		KT_ASSERT_ER(knl_obj_record_put(&hol, 0, OB_RT_TAD, 0, hx, (SZ)hn), E_OK);
 		knl_ob_make_for_person(TRUE);
-		KT_ASSERT_ER(om_store_copy(&hol, mname, FALSE, &mon), E_OK);
+		KT_ASSERT_ER(knl_obj_copy(&hol, mname, FALSE, &mon), E_OK);
 		knl_ob_make_for_person(FALSE);
-		KT_ASSERT_ER(om_obj_record_put(&mon, 0, OB_RT_TAD, 0, mx, (SZ)mn), E_OK);
+		KT_ASSERT_ER(knl_obj_record_put(&mon, 0, OB_RT_TAD, 0, mx, (SZ)mn), E_OK);
 		KT_ASSERT(ct_uuid_parse((CONST UB *)"019d0000-0000-7000-8000-0000000003ff", &v));
 		ct_buf(&e, one, sizeof(one));
 		ct_link_new(&e, &mon, &v, box, FALSE);
 		ct_buf_grow(&b, (INT)size + 2048, kt_grow);
 		KT_ASSERT(!e.fail && ct_insert(&b, x, (INT)size, e.p, e.n) >= E_OK && !b.fail);
-		if ( !b.fail ) KT_ASSERT_ER(om_obj_record_put(&cal, 0, OB_RT_TAD, 0, b.p, (SZ)b.n), E_OK);
+		if ( !b.fail ) KT_ASSERT_ER(knl_obj_record_put(&cal, 0, OB_RT_TAD, 0, b.p, (SZ)b.n), E_OK);
 		if ( b.p != NULL ) Kfree(b.p);
 
 		pos = cal_now();

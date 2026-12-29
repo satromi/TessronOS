@@ -40,9 +40,10 @@
 #include <ts/disp.h>
 #include <ts/pm.h>
 #include <ts/pcie.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/sysdepend.h"
 #include "disp_hw.h"
+#include "disp_ext.h"
 #include "x86_64/disp_pc.h"
 #include <ts/dlog.h>
 
@@ -155,12 +156,6 @@ LOCAL INT vbe_setmode( T_DISPHW *hw, UINT w, UINT h )
  * The machine asleep. An Intel panel goes dark and its pipe keeps running.
  * QEMU's adapter is reset by S3, and has its mode set again.
  */
-IMPORT void	knl_igfx_dark( BOOL dark );	/* x86_64/disp_igfx.c */
-IMPORT void	knl_igfx_wm_again( void );
-
-IMPORT void	knl_disp_ext_suspend( void );	/* x86_64/disp_ext.c */
-IMPORT void	knl_disp_ext_resume( void );
-
 LOCAL ER gop_pm_suspend( void *arg, INT how )
 {
 	if ( hw_kind == HW_IGFX ) knl_disp_ext_suspend();	/* an external screen off first */
@@ -202,8 +197,6 @@ LOCAL void screens_setting( void )
 		if ( w[k] == 0 ) knl_disp_screens(c[k] - '0');
 	}
 }
-
-IMPORT void	knl_disp_ext_start( void );	/* x86_64/disp_ext.c */
 
 /* The start-up setting ext=0: the external ports are not looked at (disp_ext.c) */
 LOCAL BOOL ext_off( void )

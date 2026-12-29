@@ -366,7 +366,7 @@ IMPORT BOOL ts_obj_trx_open( ID vol );
 IMPORT UD ts_obj_junk( ID vol );
 
 /*
- * The metadata scanner, which lives in kernel/fs/tsfs.c and is used by
+ * The metadata scanner, which lives in peripheral_kernel/fs/tsfs.c and is used by
  * both stores. Only the keys of the outer object are looked at, so a key
  * of the same name inside a nested object is not taken by mistake.
  */

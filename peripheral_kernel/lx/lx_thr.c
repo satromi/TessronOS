@@ -111,8 +111,6 @@ EXPORT void knl_lx_thr_free_all( LXPRC *lp )
  * are gone, their LXTHRs go, and keep is its first thread, numbered as
  * the process
  */
-EXPORT void knl_lx_futex_end( ID pid );
-
 EXPORT void knl_lx_thr_only( LXPRC *lp, LXTHR *keep )
 {
 	LXTHR	*t, *nx;
@@ -574,20 +572,8 @@ LOCAL BINT fx_requeue( UD uaddr, UD uaddr2, INT n, INT m, BOOL cmp, UW val )
 #define FUTEX_PRIVATE_FLAG	128
 #define FUTEX_CLOCK_REALTIME	256
 #define FUTEX_BITSET_ALL	0xFFFFFFFFU
-#define LX_FX_ANSWERS		6
 
 LOCAL BINT fx_op( INT cmd, UD op, UD uaddr, UD val, UD utime, UD uaddr2, UD val3 );
-
-/* A struct timespec of the process's: ns, -errno */
-LOCAL BINT ts_ns( UD uts, D *p_ns )
-{
-	D	ts[2];
-
-	if ( !knl_lx_cpin(ts, uts, sizeof(ts)) ) return -LX_EFAULT;
-	if ( ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000LL ) return -LX_EINVAL;
-	*p_ns = ts[0] * 1000000000LL + ts[1];
-	return 0;
-}
 
 /*
  * What the futex calls answered, by operation (op & 15) and answer:
@@ -626,7 +612,7 @@ LOCAL BINT fx_op( INT cmd, UD op, UD uaddr, UD val, UD utime, UD uaddr2, UD val3
 		if ( utime != 0 ) {
 			D	now = 0;
 
-			r = ts_ns(utime, &ns);
+			r = knl_lx_ts_in(utime, &ns);
 			if ( r < 0 ) return r;
 			(void)knl_lx_clock_ns(rt ? 0 : 1, &now);	/* CLOCK_REALTIME, CLOCK_MONOTONIC */
 			end = now + ns;
@@ -636,7 +622,7 @@ LOCAL BINT fx_op( INT cmd, UD op, UD uaddr, UD val, UD utime, UD uaddr2, UD val3
 	  case FUTEX_WAIT_BITSET:
 		if ( (UW)val3 == 0 ) return -LX_EINVAL;
 		if ( utime != 0 ) {
-			r = ts_ns(utime, &end);
+			r = knl_lx_ts_in(utime, &end);
 			if ( r < 0 ) return r;
 			if ( end <= 0 ) end = 1;
 		}

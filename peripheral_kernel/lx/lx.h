@@ -33,8 +33,9 @@
 #include "kernel.h"
 #include "sysdepend/sysdepend.h"
 #include "sysdepend/cpu_task.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
+#include "sysman/sysman.h"
 #include <tk/tkernel.h>
 #include <ts/fs.h>
 #include <ts/fswait.h>
@@ -306,6 +307,9 @@ typedef struct {
 IMPORT CONST LXSYSENT	knl_lx_sysent[];
 IMPORT CONST INT	knl_lx_nsysent;
 IMPORT CONST char	knl_lx_platform[];		/* AT_PLATFORM */
+IMPORT CONST UINT	knl_lx_o_directory;		/* O_DIRECTORY of the architecture */
+IMPORT CONST UINT	knl_lx_o_nofollow;		/* O_NOFOLLOW of the architecture */
+IMPORT INT	knl_lx_cpuinfo( UB *t, INT n, INT max );	/* /proc/cpuinfo (obprc.c) */
 
 /*
  * What uname says of the kernel besides the machine, and what
@@ -333,11 +337,24 @@ typedef struct {
 IMPORT BINT	knl_lx_stat_out( UD ustat, CONST LXSTAT *st );
 
 /* lx_main.c */
+/* n bytes the same */
+Inline BOOL knl_lx_same( CONST void *a, CONST void *b, INT n )
+{
+	CONST UB *x = (CONST UB *)a, *y = (CONST UB *)b;
+	INT	i;
+
+	for ( i = 0; i < n; i++ ) {
+		if ( x[i] != y[i] ) return FALSE;
+	}
+	return TRUE;
+}
+
 IMPORT LXPRC	*knl_lx_me( void );
 IMPORT BOOL	knl_lx_cpin( void *dst, UD usrc, SZ len );
 IMPORT BOOL	knl_lx_cpout( UD udst, CONST void *src, SZ len );
 IMPORT BINT	knl_lx_cstr( char *dst, UD usrc, INT max );
 IMPORT BOOL	knl_lx_uok( UD uaddr, SZ len, BOOL write );
+IMPORT BINT	knl_lx_ts_in( UD uts, D *p_ns );	/* lx_sys.c: a struct timespec of the process's in ns, -errno */
 IMPORT BINT	knl_lx_errno( INT er );
 IMPORT BINT	knl_lx_enosys( UD a0, UD a1, UD a2, UD a3, UD a4, UD a5 );
 IMPORT BINT	knl_lx_zero( UD a0, UD a1, UD a2, UD a3, UD a4, UD a5 );
@@ -350,6 +367,8 @@ IMPORT void	knl_lx_img_drop( LXIMG *im );
 IMPORT void	knl_lx_img_take( ID pid, LXIMG *im );	/* lx_main.c: execve's new image */
 IMPORT void	knl_lx_map_hold( LXMAP *m );
 IMPORT void	knl_lx_map_drop( LXMAP *m );
+IMPORT void	knl_lx_map_tell( ID pid, CONST LXMAP *m );
+IMPORT BOOL	knl_lx_img_prot( LXPRC *lp, UBINT va, UD len, UINT *p_prot );
 IMPORT INT	knl_lx_exe_path( LXPRC *lp, char *out, INT max );
 #ifdef LX_TRACE
 IMPORT BOOL	knl_lx_traced( LXPRC *lp );	/* its program among make LXTRACE's names (lx_main.c) */
@@ -465,7 +484,6 @@ IMPORT UD	knl_lx_frame_tls( CONST T_EXCFRAME *f );
 IMPORT ID	knl_prc_reserve( void );
 IMPORT void	knl_prc_reserved_end( ID pid, INT code );
 IMPORT ID	knl_prc_spn_into( CONST char *path, CONST T_SPAWN *sp, ID rsv );
-IMPORT ID	knl_prc_cre_tsk( CONST T_CTSK *pk );	/* a task of the calling process, in its space */
 /*
  * lx_proc.c: what proc shows of a Linux process (knl_prc_view_hook):
  * the arguments it was started with kept (T_LXARG and the strings), a
@@ -530,6 +548,9 @@ IMPORT void	knl_lx_thr_only( LXPRC *lp, LXTHR *keep );	/* execve in the same num
 IMPORT void	knl_lx_thr_exit( LXTHR *t, INT code );
 IMPORT ER	knl_lx_nap( LXTHR *t, TMO_U tmo );
 IMPORT BINT	knl_lx_futex_wake( UD uaddr, INT n, UW bits );
+IMPORT void	knl_lx_futex_end( ID pid );
+#define LX_FX_ANSWERS		6
+IMPORT UD	knl_lx_fx_count[16][LX_FX_ANSWERS];
 IMPORT BINT	knl_lx_clone_thread( UD flags, UD newsp, UD ptid, UD tls, UD ctid );
 IMPORT UBINT	knl_lx_sig_deliver( T_EXCFRAME *f, LXPRC *lp, BINT ret, BOOL restartable, BOOL nowait );
 IMPORT BOOL	knl_lx_sig_pending( LXTHR *t );		/* one to hand over to t now */

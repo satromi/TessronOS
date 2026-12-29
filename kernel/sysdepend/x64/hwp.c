@@ -52,6 +52,7 @@
 #include <tm/tmonitor.h>
 #include <ts/board.h>
 #include "sysdepend.h"
+#include "pcpm.h"
 
 #define MSR_PLATFORM_INFO	0x0ce
 #define MSR_MISC_ENABLE		0x1a0

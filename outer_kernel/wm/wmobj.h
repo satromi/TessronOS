@@ -19,6 +19,7 @@
 
 #include <ts/wm.h>
 #include <ts/part.h>
+#include "wm_ext.h"
 
 /*
  * Window numbers: there is no bound on how many windows are open at
@@ -31,6 +32,7 @@
 IMPORT ER   knl_wm_title( INT wid, char *buf, INT max );
 /* The highest window number there is room for now: the windows are 1 to this */
 IMPORT INT  knl_wm_nwin( void );
+IMPORT BOOL knl_wmobj_shown_any( CONST TS_UUID *obj );	/* a window has obj open, whoever's session it is in */
 /* Something is being carried, its outlines on the screen (wm_set_drag) */
 IMPORT BOOL knl_wm_carrying( void );
 
@@ -60,7 +62,6 @@ IMPORT ER   knl_pn_set_size( INT pid, INT w, INT h );
 IMPORT void knl_wmobj_open( INT wid );
 IMPORT void knl_wmobj_close( INT wid );
 IMPORT void knl_wmobj_gsurf_shown( INT wid, INT idx, UW serial );	/* OB_E_CHANGE on OB_WR_GSURF */
-IMPORT void knl_wmobj_moved( INT wid, BOOL resized );
 /* A panel whose tags' sheet the program draws in (P_VIEW) was drawn: the window told OB_E_REDRAW */
 IMPORT void knl_wmobj_view_drawn( INT wid );
 IMPORT void knl_wmobj_event( CONST T_WMEV *ev );

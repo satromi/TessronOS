@@ -300,14 +300,14 @@ LOCAL void test_copy( void )
 	KT_ASSERT_ER(make(json, "<tad version=\"1.0\" encoding=\"UTF-8\"><document><p>h</p></document></tad>\n", &h), E_OK);
 	KT_ASSERT_EQ(refcnt_of(&s), 1);
 
-	KT_ASSERT_ER(om_store_copy(&h, (CONST UB *)"KT深い複製", TRUE, &deep), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&h, (CONST UB *)"KT深い複製", TRUE, &deep), E_OK);
 	KT_ASSERT_EQ(meta_link(&deep, &to), 1);
 	KT_ASSERT(ts_uuid_cmp(&to, &s) != 0);		/* the script's copy */
 	KT_ASSERT(ts_uuid_cmp(&to, &h) != 0);
 	KT_ASSERT_EQ(refcnt_of(&to), 1);
 	KT_ASSERT_EQ(refcnt_of(&s), 1);			/* the original's is the original's */
 
-	KT_ASSERT_ER(om_store_copy(&h, (CONST UB *)"KT浅い複製", FALSE, &shallow), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&h, (CONST UB *)"KT浅い複製", FALSE, &shallow), E_OK);
 	KT_ASSERT_EQ(meta_link(&shallow, &to2), 1);
 	KT_ASSERT(ts_uuid_cmp(&to2, &s) == 0);		/* the same script */
 	KT_ASSERT_EQ(refcnt_of(&s), 2);

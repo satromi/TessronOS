@@ -20,7 +20,7 @@
 #define _DEVICE_GPU_INTEL_IGT_CP_H_
 
 #include <ts/gpu.h>
-#include "../../../outer_kernel/wm/compose.h"
+#include "../../../lib/libcompose/compose.h"
 
 #define IGT_CP_MAXOPS	( CP_GPU_MAX + 1 )	/* the ground and a copy a window */
 

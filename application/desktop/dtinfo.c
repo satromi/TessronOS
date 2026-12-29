@@ -355,7 +355,7 @@ LOCAL ER apps_set( CONST INFOPROC *e, CONST T_DTREQ *rq )
 	if ( dflt >= n ) {
 		dflt = -1;
 	}
-	er = om_store_set_apps_data(&e->link.target, ids, names, datas, n, dflt);
+	er = knl_obj_set_apps_data(&e->link.target, ids, names, datas, n, dflt);
 done:
 	if ( buf != NULL ) Kfree(buf);
 	if ( ids != NULL ) Kfree((void *)ids);
@@ -396,7 +396,7 @@ LOCAL ER apps_list( CONST INFOPROC *e, CONST T_DTREQ *rq, T_DTANS *an )
 		/* the entry's 固有データ in the object's applist, to be written back with it */
 		if ( er >= E_OK && p->listed && p->raw != NULL && p->raw[0] != 0 ) {
 			SZ	dl = 0;
-			UB	*d = om_app_data(&e->link.target, NULL, p->raw, &dl);
+			UB	*d = knl_obj_app_data(&e->link.target, NULL, p->raw, &dl);
 
 			if ( d != NULL ) {
 				er = dt_ans_data(an, d, dl);

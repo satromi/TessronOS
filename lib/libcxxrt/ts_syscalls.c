@@ -53,11 +53,13 @@
 #include <malloc.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include "../libts/ts_random.h"
+#include "cxxrt_int.h"
 #define DLOG_PRINTF	printf
 #include <ts/dlog.h>
 
-IMPORT void ts_ext_prc( INT exitcd );
-IMPORT ID   ts_get_pid( void );
+/* The console (include/ts/uapp.h, which reads the headers whose names <fcntl.h> and <sys/socket.h> have too) */
 IMPORT ER   tm_putstring( CONST UB *s );
 
 /*
@@ -99,39 +101,7 @@ IMPORT ER  fs_ftruncate( INT fd, UD len );
 #define FD_BASE		3
 #define SOCK_BASE	0x4000		/* TS_SOCK_FD_BASE of include/tsposix/sys/socket.h */
 
-/* ts_socket.c */
-extern int	ts_sock_close( int fd );
-extern int	ts_evfd_is( int fd );
-extern long	ts_evfd_read( int fd, void *buf, size_t n );
-extern long	ts_evfd_write( int fd, const void *buf, size_t n );
-extern int	ts_evfd_close( int fd );
-extern int	ts_sock_fcntl( int fd, int cmd, int val );
-extern long	send( int fd, const void *buf, size_t len, int flags );
-extern long	recv( int fd, void *buf, size_t len, int flags );
-
-/* ts_chan.c: the ends of streams between processes, and keys held as descriptors */
-extern int	ts_chan_is( int fd );
-extern long	ts_chan_read( int fd, void *buf, size_t n, int flags );
-extern long	ts_chan_write( int fd, const void *buf, size_t n, int flags );
-extern int	ts_chan_close( int fd );
-extern int	ts_chan_fcntl( int fd, int cmd, int arg );
-extern int	ts_chan_fstat( int fd, struct stat *st );
-
-/* ts_urandom.c: /dev/urandom and /dev/random, the random source object */
-extern int	ts_rnd_open( const char *path );
-extern int	ts_rnd_is( int fd );
-extern long	ts_rnd_read( int fd, void *buf, size_t n );
-extern long	ts_rnd_write( int fd, const void *buf, size_t n );
-extern int	ts_rnd_close( int fd );
-
-/* ts_mman.c: the memory objects of memfd_create */
-extern int	ts_memfd_is( int fd );
-extern int	ts_memfd_close( int fd );
-extern int	ts_memfd_truncate( int fd, size_t len );
-extern int	ts_memfd_fstat( int fd, struct stat *st );
-extern int	ts_memfd_fcntl( int fd, int cmd, int arg );
-
-/* the GPU's descriptors (lib/libgl/gl_drm.c), when OpenGL ES is linked in */
+/* the GPU's descriptors (lib/libgl/gl_drm.c), when OpenGL ES is linked in: weak, NULL without it */
 extern int	ts_gpu_fd_close( int fd ) __attribute__((weak));
 extern int	ts_gpu_fd_fcntl( int fd, int cmd, int arg ) __attribute__((weak));
 extern int	ts_gpu_fd_lseek( int fd, off_t off, int whence, off_t *pos ) __attribute__((weak));
@@ -742,8 +712,6 @@ int _kill( int pid, int sig )
 	errno = ( er == E_OACV ) ? EPERM : ESRCH;
 	return -1;
 }
-
-extern ID	ts_random_key( void );
 
 /*
  * The caller restricted (include/ts/sbx.h, design 5.9). What this

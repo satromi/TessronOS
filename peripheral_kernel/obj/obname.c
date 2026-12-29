@@ -43,18 +43,48 @@
 #include <ts/tsfsck.h>
 #include <ts/tsfsjrnl.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/conf.h>
-#include <ts/om.h>
+#include <ts/obrec.h>
 #include "obj.h"
 #include <ts/dlog.h>
 
-/* The window manager's leave to watch another program's windows (ts/wm.h): none in a kernel without it */
-IMPORT ER knl_wmobj_peek( CONST TS_UUID *uuid, INT recno ) __attribute__((weak));
-/* and whether the calling process has it at all: the moves of the keys between windows (OB_E_FOCUS) */
-IMPORT ER knl_wmobj_peek_self( void ) __attribute__((weak));
-IMPORT ER knl_wmobj_content_peek( CONST TS_UUID *uuid ) __attribute__((weak));
-IMPORT ER knl_wmobj_reqq_peek( CONST TS_UUID *uuid, UINT ops ) __attribute__((weak));
-IMPORT void knl_wmfunc_prc_end( ID pid ) __attribute__((weak));
+/* The window manager's leave to look at another program's windows, and the end of a process there: NULL until given */
+LOCAL CONST T_OBWIN	*ob_win = NULL;
+
+EXPORT void knl_obwin_regist( CONST T_OBWIN *t )
+{
+	__atomic_store_n(&ob_win, t, __ATOMIC_RELEASE);
+}
+
+EXPORT CONST T_OBWIN *knl_obwin( void )
+{
+	return __atomic_load_n(&ob_win, __ATOMIC_ACQUIRE);
+}
+
+/* How objects are shown, and who follows their changes: NULL until given */
+LOCAL CONST T_OBVIEW	*ob_view = NULL;
+LOCAL CONST T_OBCHG	*ob_chg = NULL;
+
+EXPORT void knl_obview_regist( CONST T_OBVIEW *t )
+{
+	__atomic_store_n(&ob_view, t, __ATOMIC_RELEASE);
+}
+
+EXPORT CONST T_OBVIEW *knl_obview( void )
+{
+	return __atomic_load_n(&ob_view, __ATOMIC_ACQUIRE);
+}
+
+EXPORT void knl_obchg_regist( CONST T_OBCHG *t )
+{
+	__atomic_store_n(&ob_chg, t, __ATOMIC_RELEASE);
+}
+
+EXPORT CONST T_OBCHG *knl_obchg( void )
+{
+	return __atomic_load_n(&ob_chg, __ATOMIC_ACQUIRE);
+}
 
 /*
  * The tables are sized for as many processes as the system may have,
@@ -252,11 +282,6 @@ LOCAL INT	ob_nadm = 0;
 #define LOCK()		tk_loc_mtx(ob_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(ob_mtx)
 
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
-
 /* ---------------------------------------------------------------- managers */
 
 EXPORT INT knl_ob_regist( CONST T_OBMGR *mgr )
@@ -408,7 +433,7 @@ EXPORT void knl_ob_deny_note( CONST char *at, CONST TS_UUID *u, UINT want, UINT 
 	}
 	for ( i = 0; i < DENY_SEEN; i++ ) {
 		if ( deny_seen[i].pid == pid && deny_seen[i].want == want && deny_seen[i].at == at
-		  && ( u == NULL || same_uuid(&deny_seen[i].uuid, u) ) ) {
+		  && ( u == NULL || ts_uuid_same(&deny_seen[i].uuid, u) ) ) {
 			return;
 		}
 	}
@@ -455,11 +480,11 @@ EXPORT BOOL knl_ob_is_admin( CONST T_OBCRD *crd )
 {
 	INT	g;
 
-	if ( crd == &knl_ob_crd_system || same_uuid(&crd->user, &ob_user_system) ) {
+	if ( crd == &knl_ob_crd_system || ts_uuid_same(&crd->user, &ob_user_system) ) {
 		return TRUE;
 	}
 	for ( g = 0; g < crd->ngrp && g < CNF_OB_MAX_GROUPS; g++ ) {
-		if ( same_uuid(&crd->grp[g], &ob_group_admin) ) {
+		if ( ts_uuid_same(&crd->grp[g], &ob_group_admin) ) {
 			return TRUE;
 		}
 	}
@@ -518,11 +543,11 @@ LOCAL BOOL same_crd( CONST T_OBCRD *a, CONST T_OBCRD *b )
 {
 	INT	g;
 
-	if ( !same_uuid(&a->user, &b->user) || a->ngrp != b->ngrp ) {
+	if ( !ts_uuid_same(&a->user, &b->user) || a->ngrp != b->ngrp ) {
 		return FALSE;
 	}
 	for ( g = 0; g < a->ngrp && g < CNF_OB_MAX_GROUPS; g++ ) {
-		if ( !same_uuid(&a->grp[g], &b->grp[g]) ) {
+		if ( !ts_uuid_same(&a->grp[g], &b->grp[g]) ) {
 			return FALSE;
 		}
 	}
@@ -911,6 +936,7 @@ LOCAL void grant_drop( ID pid );
 /* A process is ending: its keys are closed, and whoever watched it is told */
 EXPORT void knl_ob_prc_end( ID pid )
 {
+	CONST T_OBWIN	*win = knl_obwin();
 	TS_UUID	me;
 	INT	i;
 
@@ -922,7 +948,7 @@ EXPORT void knl_ob_prc_end( ID pid )
 	}
 	ntf_drop(0, pid);
 	grant_drop(pid);
-	if ( knl_wmfunc_prc_end != NULL ) knl_wmfunc_prc_end(pid);	/* its items and calls of 〈機能〉 */
+	if ( win != NULL ) win->func_end(pid);	/* its items and calls of 〈機能〉 */
 	for ( i = 0; i < OB_KEY_MAX; ) {
 		INT	his[16], n = 0, j;
 
@@ -1376,7 +1402,7 @@ LOCAL UINT granted( CONST TS_UUID *uuid, ID pid )
 	LOCK();
 	for ( i = 0; i < OB_GRANT_MAX; i++ ) {
 		if ( ob_grant[i].used && ob_grant[i].pid == pid
-		  && same_uuid(&ob_grant[i].uuid, uuid) ) {
+		  && ts_uuid_same(&ob_grant[i].uuid, uuid) ) {
 			ops |= ob_grant[i].ops;
 		}
 	}
@@ -1404,7 +1430,7 @@ EXPORT void knl_ob_grant( ID pid, CONST TS_UUID *uuid, UINT ops )
 	LOCK();
 	for ( i = 0; i < OB_GRANT_MAX && g == NULL; i++ ) {
 		if ( ob_grant[i].used && ob_grant[i].pid == pid
-		  && same_uuid(&ob_grant[i].uuid, uuid) ) {
+		  && ts_uuid_same(&ob_grant[i].uuid, uuid) ) {
 			g = &ob_grant[i];
 		}
 	}
@@ -1445,6 +1471,7 @@ LOCAL void grant_drop( ID pid )
 
 EXPORT ID ob_opn_obj( CONST TS_UUID *uuid, UINT ops )
 {
+	CONST T_OBWIN	*win = knl_obwin();
 	CONST T_OBMGR	*m;
 	T_OBPRT		*prt;
 	BOOL		nowait = (BOOL)( ( ops & OB_O_NOWAIT ) != 0 );
@@ -1475,8 +1502,8 @@ EXPORT ID ob_opn_obj( CONST TS_UUID *uuid, UINT ops )
 		return E_OACV;
 	}
 	/* another program's window's content object: only with the leave to look at its windows */
-	if ( pid > 0 && m->type == OB_T_STORAGE && knl_wmobj_content_peek != NULL ) {
-		ER	per = knl_wmobj_content_peek(uuid);
+	if ( pid > 0 && m->type == OB_T_STORAGE && win != NULL ) {
+		ER	per = win->content_peek(uuid);
 
 		if ( per < E_OK ) {
 			Kfree(prt);
@@ -1484,8 +1511,8 @@ EXPORT ID ob_opn_obj( CONST TS_UUID *uuid, UINT ops )
 		}
 	}
 	/* the queue of requests of another program's content: written only, under the same leave */
-	if ( pid > 0 && m->type == OB_T_CHANNEL && m->sub == OB_S_QUEUE && knl_wmobj_reqq_peek != NULL ) {
-		ER	per = knl_wmobj_reqq_peek(uuid, ops);
+	if ( pid > 0 && m->type == OB_T_CHANNEL && m->sub == OB_S_QUEUE && win != NULL ) {
+		ER	per = win->reqq_peek(uuid, ops);
 
 		if ( per < E_OK ) {
 			Kfree(prt);
@@ -1749,7 +1776,7 @@ EXPORT INT knl_ob_key_objs( ID pid, UINT type, UINT sub, TS_UUID *buf, INT max )
 		if ( ob_mgr[o->mgr]->type != type || ob_mgr[o->mgr]->sub != sub ) {
 			continue;
 		}
-		for ( j = 0; j < n && j < max && !same_uuid(&buf[j], &o->uuid); j++ ) ;
+		for ( j = 0; j < n && j < max && !ts_uuid_same(&buf[j], &o->uuid); j++ ) ;
 		if ( j < n && j < max ) {
 			continue;			/* another key to one already counted */
 		}
@@ -1774,7 +1801,7 @@ EXPORT BOOL knl_ob_key_held( ID pid, CONST TS_UUID *uuid, UINT ops )
 	LOCK();
 	for ( i = 0; i < OB_KEY_MAX && !held; i++ ) {
 		held = (BOOL)( ob_key[i].used && ob_key[i].pid == pid && ( ob_key[i].ops & ops ) == ops
-			       && same_uuid(&(*ob_hndp[ob_key[i].hnd]).uuid, uuid) );
+			       && ts_uuid_same(&(*ob_hndp[ob_key[i].hnd]).uuid, uuid) );
 	}
 	UNLOCK();
 	return held;
@@ -2849,7 +2876,7 @@ LOCAL BOOL name_changed( CONST UB *old, INT olen, CONST UB *nw, INT nlen )
 /*
  * The name of x changed: told as OB_E_CHANGE on record 0 (its links) of
  * each box someone watches for OB_E_CHANGE that links to x, as a link
- * added or taken out is (om_obj_link_add), so that what shows the box's
+ * added or taken out is (knl_obj_link_add), so that what shows the box's
  * links by their names shows them again. Only a box watched could be
  * told, so only those are looked at, every one of them: the table of
  * requests is gone through NAME_POST_STEP entries at a time, each part
@@ -4085,7 +4112,7 @@ EXPORT ER ob_dup_obj( CONST TS_UUID *uuid, CONST UB *name, TS_UUID *p_uuid )
 	if ( er < E_OK ) {
 		return er;
 	}
-	return om_store_copy(uuid, name, FALSE, p_uuid);
+	return knl_obj_copy(uuid, name, FALSE, p_uuid);
 }
 
 /* Whether the name is the manager's own and not in the metadata copied */
@@ -4380,6 +4407,7 @@ EXPORT ID ob_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 	OBTAKE	tk_hi;
 	OBTAKE	tk_phi;
 	CONST T_OBMGR	*pm, *wm;
+	CONST T_OBWIN	*win = knl_obwin();
 	TS_UUID		watched, to;
 	UINT		need;
 	INT		hi, phi, i, tries;
@@ -4403,18 +4431,18 @@ EXPORT ID ob_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 		return E_NOEXS;			/* it has gone: nothing will be told of it */
 	}
 	/* another program's window, panel, part or menu: watched only by a program allowed to */
-	if ( pid > 0 && wm->type == OB_T_WINDOW && knl_wmobj_peek != NULL
-	  && ( er = knl_wmobj_peek(&watched, OB_REC_ANY) ) < E_OK ) {
+	if ( pid > 0 && wm->type == OB_T_WINDOW && win != NULL
+	  && ( er = win->peek(&watched, OB_REC_ANY) ) < E_OK ) {
 		return er;
 	}
 	/* another program's window's content object: watched under the same leave */
-	if ( pid > 0 && wm->type == OB_T_STORAGE && knl_wmobj_content_peek != NULL
-	  && ( er = knl_wmobj_content_peek(&watched) ) < E_OK ) {
+	if ( pid > 0 && wm->type == OB_T_STORAGE && win != NULL
+	  && ( er = win->content_peek(&watched) ) < E_OK ) {
 		return er;
 	}
 	/* where the keys go tells what the person works on in every program: the same leave */
-	if ( pid > 0 && ( pk_ntf->events & OB_E_FOCUS ) != 0 && knl_wmobj_peek_self != NULL
-	  && ( er = knl_wmobj_peek_self() ) < E_OK ) {
+	if ( pid > 0 && ( pk_ntf->events & OB_E_FOCUS ) != 0 && win != NULL
+	  && ( er = win->peek_self() ) < E_OK ) {
 		return er;
 	}
 
@@ -4512,7 +4540,7 @@ EXPORT BOOL knl_ob_ntf_take( ID nid, ID pid, CONST TS_UUID *uuid )
 		return FALSE;
 	}
 	LOCK();
-	if ( ob_ntf[nid - 1].used && ob_ntf[nid - 1].pid == pid && same_uuid(&ob_ntf[nid - 1].uuid, uuid) ) {
+	if ( ob_ntf[nid - 1].used && ob_ntf[nid - 1].pid == pid && ts_uuid_same(&ob_ntf[nid - 1].uuid, uuid) ) {
 		ntf_off(nid - 1);
 		took = TRUE;
 	}
@@ -4620,7 +4648,7 @@ EXPORT BOOL knl_ob_taker( CONST TS_UUID *uuid, UINT event, ID *p_pid )
 	LOCK();
 	for ( i = ob_ntf_chain[ntf_hash(uuid)] - 1; i >= 0 && !yes; i = ob_ntf[i].next - 1 ) {
 		if ( ob_ntf[i].used && ( ob_ntf[i].events & event ) != 0
-		  && same_uuid(&ob_ntf[i].uuid, uuid) ) {
+		  && ts_uuid_same(&ob_ntf[i].uuid, uuid) ) {
 			yes = TRUE;
 			if ( p_pid != NULL ) {
 				*p_pid = ob_ntf[i].pid;
@@ -4671,7 +4699,7 @@ LOCAL BOOL ntf_for( ID pid, CONST TS_UUID *only )
 	CONST T_OBCRD	*c = knl_ob_crd_of(pid);
 
 	return (BOOL)( knl_ob_is_admin(c)
-		    || ( !knl_ob_uuid_zero(only) && same_uuid(&c->user, only) ) );
+		    || ( !knl_ob_uuid_zero(only) && ts_uuid_same(&c->user, only) ) );
 }
 
 LOCAL BOOL ntf_post( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno, UINT event,
@@ -4700,7 +4728,7 @@ LOCAL BOOL ntf_post( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT recno, UIN
 		OBNTF	*r = &ob_ntf[i];
 
 		next = r->next - 1;		/* before a request for once is taken off */
-		if ( !r->used || ( r->events & event ) == 0 || !same_uuid(&r->uuid, watched) ) {
+		if ( !r->used || ( r->events & event ) == 0 || !ts_uuid_same(&r->uuid, watched) ) {
 			continue;
 		}
 		if ( r->recno != OB_REC_ANY && recno != OB_REC_ANY && r->recno != recno ) {
@@ -4884,12 +4912,12 @@ EXPORT ER ob_set_prt( CONST TS_UUID *uuid, CONST T_OBPRT *pk_prt )
 		INT	g;
 		BOOL	mine = knl_ob_uuid_zero(&pk_prt->group);
 
-		if ( !same_uuid(&pk_prt->owner, &cur->owner) ) {
+		if ( !ts_uuid_same(&pk_prt->owner, &cur->owner) ) {
 			er = E_OACV;
 		}
 		for ( g = 0; g < crd->ngrp && !mine; g++ ) {
-			mine = same_uuid(&pk_prt->group, &crd->grp[g])
-			    || same_uuid(&pk_prt->group, &cur->group);
+			mine = ts_uuid_same(&pk_prt->group, &crd->grp[g])
+			    || ts_uuid_same(&pk_prt->group, &cur->group);
 		}
 		if ( !mine ) {
 			er = E_OACV;
@@ -5154,7 +5182,7 @@ EXPORT void knl_ob_watch_keys_drop_of( CONST TS_UUID *uuids, INT n )
 		LOCK();
 		if ( k->used && ( k->ops & OB_OP_ALL & ~OB_OP_ATRRD ) == 0 ) {
 			hi = k->hnd;
-			for ( j = 0; j < n && !same_uuid(&(*ob_hndp[hi]).uuid, &uuids[j]); j++ ) ;
+			for ( j = 0; j < n && !ts_uuid_same(&(*ob_hndp[hi]).uuid, &uuids[j]); j++ ) ;
 			drop = (BOOL)( j < n );
 		}
 		key = 0;

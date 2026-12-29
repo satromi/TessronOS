@@ -266,7 +266,7 @@ else ifneq ($(NETSTACK),lwip)
 endif
 
 # make MOZC=1 で、かな漢字変換器 mozc(tools/mozc/build.sh で作る一つのオブジェクト)
-# を組み込む。無ければ application/kconv のローマ字かな変換だけで入力する
+# を組み込む。無ければ outer_kernel/kconv のローマ字かな変換だけで入力する
 # Raspberry Pi 4 系は ARMv8.0-A で作ったもの(OUT=~/tessronos-mozc-v80 MARCH=armv8-a+crc)
 ifeq ($(TARGET),_RPI4_)
 MOZC_OBJ ?= $(HOME)/tessronos-mozc-v80/tsmozc.o

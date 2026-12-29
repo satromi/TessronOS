@@ -51,9 +51,10 @@
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
 #include <ts/snd.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
 #include "sysdepend.h"
 #include "usbdev.h"
+#include "x86_64/xhci_pc.h"
 
 /* ---------------------------------------------------------------- registers */
 
@@ -485,8 +486,6 @@ LOCAL BOOL wait_reg( UBINT base, UINT off, UW mask, UW want, INT ms )
  * a task stopped holding one would leave the controller's rings half
  * written.
  */
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
-
 LOCAL void hc_lock( ID id )
 {
 	tk_loc_mtx(id, TMO_FEVR);
@@ -964,7 +963,7 @@ LOCAL void cmd_abort( XHCI *x )
 	if ( !wait_reg(x->op, OP_CRCR, CRCR_CRR, 0, 100) ) {
 		DLOG(USB, (UB *)"usb: xhci%d: the command ring did not stop, controller given up\n",
 			x->hc.index);
-		knl_sys_note(SN_ERROR, "usb.controller", NULL, NULL, "ＵＳＢのコントローラが止まりました",
+		knl_dev_note(SN_ERROR, "usb.controller", DN_NONE, "ＵＳＢのコントローラが止まりました",
 			     "ＵＳＢのコントローラにエラーが起きたため、そこにつないだ機器を使えません。\n"
 			     "コンピュータを再起動してください。");
 		wr32(x->op, OP_USBCMD, rd32(x->op, OP_USBCMD) & ~CMD_INTE);
@@ -2516,7 +2515,7 @@ LOCAL void xhci_poll( USBHC *hc )
 		/* every command and transfer from here on would time out */
 		DLOG(USB, (UB *)"usb: xhci%d: controller error, sts %08x; given up\n",
 			hc->index, sts);
-		knl_sys_note(SN_ERROR, "usb.controller", NULL, NULL, "ＵＳＢのコントローラが止まりました",
+		knl_dev_note(SN_ERROR, "usb.controller", DN_NONE, "ＵＳＢのコントローラが止まりました",
 			     "ＵＳＢのコントローラにエラーが起きたため、そこにつないだ機器を使えません。\n"
 			     "コンピュータを再起動してください。");
 		wr32(x->rt, RT_IMAN, IMAN_IP);
@@ -3088,7 +3087,7 @@ LOCAL ER xhci_pm_resume( USBHC *hc )
 	}
 	if ( xhci_restart(x) < E_OK ) {
 		DLOG(USB, (UB *)"usb: xhci %d did not start again after the sleep\n", hc->index);
-		knl_sys_note(SN_ERROR, "usb.resume", NULL, NULL, "ＵＳＢのコントローラが動きません",
+		knl_dev_note(SN_ERROR, "usb.resume", DN_NONE, "ＵＳＢのコントローラが動きません",
 			     "スリープから戻った後、ＵＳＢのコントローラが動かないため、そこにつないだ機器を使えません。\n"
 			     "コンピュータを再起動してください。");
 		x->dead = TRUE;
@@ -3223,10 +3222,6 @@ LOCAL CONST USBHC_OPS xhci_ops = {
 	.dev_resume = xhci_dev_resume,
 	.dev_woke = xhci_dev_woke,
 };
-
-#ifdef X64
-IMPORT BOOL	knl_xhci_pc_role( USBHC *hc, UW *cfg0, UW *cfg1, UW *cfg0_was, UW *cfg1_was, BOOL *host );	/* x86_64/xhci_pc.c */
-#endif
 
 /*
  * The manager lets go of the device on a root port (usbman.c,

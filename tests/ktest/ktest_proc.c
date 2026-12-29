@@ -22,15 +22,12 @@
 #include <ts/proc.h>
 #include <ts/fs.h>
 #include <ts/ob.h>
-
-IMPORT UD knl_pf_free_count( INT zone );
-IMPORT BOOL knl_pt_reclaim( void );
-IMPORT CONST T_OBCRD *knl_ob_crd_of( ID pid );
-
+#include "tkernel/pfalloc.h"
 #if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
+#include "network/netbsd/rumpglue.h"
 #endif
-IMPORT UD knl_sstk_kept_pages( void );
+
+IMPORT CONST T_OBCRD *knl_ob_crd_of( ID pid );
 
 /*
  * The free pages, with those the network stack has taken for its own
@@ -41,8 +38,6 @@ IMPORT UD knl_sstk_kept_pages( void );
  * (knl_sstk_free, design 4.7.7), and a test that starts a kernel task of a
  * size no stack there has leaves one more there when the task ends.
  */
-IMPORT BOOL knl_pt_reclaim( void );
-
 LOCAL UD free_pages( void );
 
 /*

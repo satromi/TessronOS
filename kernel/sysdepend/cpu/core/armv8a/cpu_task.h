@@ -15,8 +15,8 @@
 #ifndef _SYSDEPEND_CPU_CORE_CPUTASK_
 #define _SYSDEPEND_CPU_CORE_CPUTASK_
 
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 
 /*
  * System stack frame of a task that is not running.

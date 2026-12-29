@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "tts_int.h"
 #include "mecab.h"
 #include "njd.h"
 #include "jpcommon.h"

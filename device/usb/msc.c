@@ -58,6 +58,7 @@
 #include <ts/blk.h>
 #include <ts/ob.h>
 #include "usbdev.h"
+#include "../devhook.h"
 
 #define MSC_FIRST		8	/* places the table starts with; it doubles when full */
 #define MSC_SUBCLASS_SCSI	0x06
@@ -167,8 +168,6 @@ LOCAL MSCTBL	*msc_tbl = NULL;
 /* The entry at a place, NULL while none was made there */
 #define MSC_AT(i)	( msc_tbl->e[(i)] )
 LOCAL BOOL	msc_notify = FALSE;	/* a disk came or went */
-
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
 
 /* The manager's lock taken when the caller does not hold it: whether it was */
 LOCAL BOOL ulock( void )
@@ -1355,14 +1354,14 @@ EXPORT void knl_msc_notify( void )
 
 	if ( msc_notify ) {
 		msc_notify = FALSE;
-		knl_obdev_changed();
+		knl_dev_obj_changed();
 	}
 	for ( i = 0; i < MSC_N; i++ ) {
 		MSCDEV	*m = MSC_AT(i);
 
 		if ( m != NULL && m->used && m->notify_media ) {
 			m->notify_media = FALSE;
-			knl_obdev_media(m->devnm, m->medium);
+			knl_dev_obj_media(m->devnm, m->medium);
 		}
 	}
 }

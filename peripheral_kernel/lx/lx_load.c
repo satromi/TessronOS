@@ -30,7 +30,10 @@
  */
 
 #include "lx/lx.h"
-#include "sysman/space.h"
+#include "tkernel/space.h"
+#include "fs/fs_int.h"
+#include "obj/obj.h"
+#include "tkernel/tk_ext.h"
 #include <ts/proc.h>
 #include <ts/psx.h>
 #include <ts/time.h>
@@ -96,11 +99,6 @@
 
 /* An image whose faults came to this many tells what its pages cost as it is let go */
 #define LX_STAT_FAULTS	200
-
-IMPORT UW   knl_ob_chg_serial( CONST TS_UUID *uuid );	/* peripheral_kernel/obj/obname.c */
-IMPORT ER   knl_Ishrinker_regist( SZ (*fn)( SZ want ) );	/* kernel/tkernel/memory.c */
-IMPORT T_MOUNT *knl_fs_fd_mount( INT fd );		/* peripheral_kernel/fs/fs.c */
-IMPORT void knl_fs_keep_regist( BOOL (*has)( T_MOUNT *m ), void (*drop)( T_MOUNT *m, UD ino, BOOL all ) );
 
 /* ---------------------------------------------------------------- the image read as it is touched */
 
@@ -330,18 +328,6 @@ LOCAL void cache_start( void )
 	}
 }
 
-/* The number objfs gives the file of an object (T_FSTAT.ino) */
-LOCAL UD uuid_ino( CONST TS_UUID *u )
-{
-	UD	h = 1469598103934665603ULL;
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		h = ( h ^ u->b[i] ) * 1099511628211ULL;
-	}
-	return h & 0x7FFFFFFFFFFFFFFFULL;
-}
-
 LOCAL BOOL name_is( CONST char *a, CONST char *b )
 {
 	while ( *a != '\0' && *a == *b ) {
@@ -367,7 +353,7 @@ LOCAL void map_key( LXMAP *m )
 		return;
 	}
 	/* the object the open file reads, however it was reached: by names or by its UUID */
-	if ( knl_objfs_fd_uuid(m->fd, &m->uuid) >= EX_OK && uuid_ino(&m->uuid) == m->st.ino ) {
+	if ( knl_objfs_fd_uuid(m->fd, &m->uuid) >= EX_OK && knl_objfs_ino(&m->uuid) == m->st.ino ) {
 		m->obj = TRUE;
 		m->ser = knl_ob_chg_serial(&m->uuid);
 		m->keep = TRUE;

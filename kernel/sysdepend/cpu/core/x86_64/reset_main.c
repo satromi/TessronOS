@@ -21,11 +21,12 @@
 
 #include "kernel.h"
 #include "../../../sysdepend.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include <tm/tmonitor.h>
 #include <ts/board.h>
 #include "sys_timer.h"
+#include "sysdepend/x64/boot_ext.h"
 
 EXPORT	void	*knl_lowmem_top;		/* Head of the system memory area */
 EXPORT	void	*knl_lowmem_limit;		/* End of the system memory area */
@@ -43,7 +44,6 @@ EXPORT UB		knl_bootargs[KNL_BOOTARGS_LEN];
 
 IMPORT	const void *_HeapStart;			/* end of the kernel image (linker script) */
 IMPORT	UBINT	knl_user_lma;			/* boot.S */
-IMPORT	void	knl_idt_init( void );		/* interrupt.c */
 
 LOCAL CONST char *mem_name( UW t )
 {
@@ -133,8 +133,6 @@ LOCAL void print_boot_info( CONST T_BOOTINFO *bi )
 		(UW)((UBINT)knl_lowmem_top >> 32), (UW)(UBINT)knl_lowmem_top,
 		(UW)((UBINT)knl_lowmem_limit >> 32), (UW)(UBINT)knl_lowmem_limit);
 }
-
-IMPORT void	knl_fbcon_mark( CONST T_BOOTINFO *bi, UW k, UW r, UW g, UW b );	/* fbcon.c */
 
 EXPORT void reset_main( UD bi_pa )
 {

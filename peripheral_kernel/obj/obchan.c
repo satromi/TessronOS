@@ -106,16 +106,6 @@ EXPORT void knl_obchan_hooks( void (*taken)( UW mark ), void (*dropped)( UW mark
 #define LOCK()		tk_loc_mtx(obc_mtx, TMO_FEVR)
 #define UNLOCK()	tk_unl_mtx(obc_mtx)
 
-LOCAL BOOL same_name( CONST UB *a, CONST UB *b )
-{
-	INT	i;
-
-	for ( i = 0; a[i] != 0 && b[i] != 0; i++ ) {
-		if ( a[i] != b[i] ) return FALSE;
-	}
-	return (BOOL)( a[i] == b[i] );
-}
-
 LOCAL INT index_of( CONST TS_UUID *uuid )
 {
 	INT	i;
@@ -134,7 +124,7 @@ LOCAL BOOL name_taken( CONST UB *name )
 	INT	i;
 
 	for ( i = 0; name[0] != 0 && i < OBC_MAX; i++ ) {
-		if ( obc[i] != NULL && !obc[i]->doomed && same_name(obc[i]->name, name) ) {
+		if ( obc[i] != NULL && !obc[i]->doomed && knl_ob_same_name(obc[i]->name, name) ) {
 			return TRUE;
 		}
 	}
@@ -449,18 +439,10 @@ LOCAL OBCH *ch_of( INT h, ID *p_free, ID *p_used )
  */
 #define OBC_SLICE_MS	200
 
-LOCAL UD ch_now( void )
-{
-	SYSTIM	t;
-
-	(void)tk_get_otm(&t);
-	return ( (UD)(UW)t.hi << 32 ) | (UD)(UW)t.lo;
-}
-
 LOCAL ER ch_wait( INT h, BOOL room, TMO tmo, OBCH **p_c, ID *p_sf, ID *p_su )
 {
 	BOOL	sliced = (BOOL)( tmo != TMO_POL && ts_get_pid() > 0 );
-	UD	start = ( tmo > 0 ) ? ch_now() : 0, gone;
+	UD	start = ( tmo > 0 ) ? knl_ob_now_ms() : 0, gone;
 	TMO	t;
 	ER	er;
 
@@ -474,7 +456,7 @@ LOCAL ER ch_wait( INT h, BOOL room, TMO tmo, OBCH **p_c, ID *p_sf, ID *p_su )
 			if ( tmo == TMO_FEVR ) {
 				t = OBC_SLICE_MS;
 			} else {
-				gone = ch_now() - start;
+				gone = knl_ob_now_ms() - start;
 				if ( gone >= (UD)tmo ) {
 					return E_TMOUT;
 				}
@@ -856,7 +838,7 @@ LOCAL ER obc_fndnam( CONST UB *name, TS_UUID *p_uuid )
 	LOCK();
 	for ( i = 0; i < OBC_MAX; i++ ) {
 		if ( obc[i] != NULL && !obc[i]->doomed && obc[i]->name[0] != 0
-		  && same_name(obc[i]->name, name) ) {
+		  && knl_ob_same_name(obc[i]->name, name) ) {
 			*p_uuid = obc[i]->uuid;
 			er = E_OK;
 			break;

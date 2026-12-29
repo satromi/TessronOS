@@ -54,16 +54,9 @@
 #include <tm/tmonitor.h>
 #include "../cpu/core/x86_64/bootinfo.h"
 #include "confont.h"
-
-IMPORT void	(*tm_mirror)( const UB *buf, INT size );
-IMPORT void	knl_dev_set_wc( UD pa, UD size );	/* mmu.c */
-IMPORT BOOL	knl_dev_mapped( UD pa );
-IMPORT void	knl_bootlog_put( const UB *buf, INT size );	/* bootlog.c */
-IMPORT UD	knl_bootlog_head( void );
-IMPORT void	knl_bootlog_tail( UD until, INT lines, void (*out)( CONST UB *s, INT n ) );
-IMPORT UINT	tm_out_lock( void );		/* libtm.c: the console's lock */
-IMPORT void	tm_out_unlock( UINT intsts );
-IMPORT UD	knl_lockup_now( void );		/* lockup.c: the counter its checks read */
+#include "../../../lib/libtm/libtm.h"
+#include "boot_ext.h"
+#include "sysdepend/cpu/cpu_ext.h"
 
 LOCAL _UW	*fb = NULL;		/* the pixels (device window) */
 LOCAL UW	fb_w, fb_h, fb_pitch;	/* pixels; pixels from one row to the next */
@@ -365,12 +358,6 @@ EXPORT void knl_fbcon_init( CONST T_BOOTINFO *bi )
 	draw_band((CONST UB *)" TessronOS x64: ", band);
 }
 
-/*
- * The step of the start-up under way, in the band at the top and in the
- * console's log: where the machine stopped can be read off a photograph
- */
-IMPORT CONST T_BOOTINFO	*knl_bootinfo;
-
 /* Whether the settings name this step after "key=" (the step's name begins with the word given) */
 LOCAL BOOL asked( CONST char *key, CONST char *s )
 {
@@ -387,6 +374,10 @@ LOCAL BOOL asked( CONST char *key, CONST char *s )
 	return FALSE;
 }
 
+/*
+ * The step of the start-up under way, in the band at the top and in the
+ * console's log: where the machine stopped can be read off a photograph
+ */
 EXPORT void knl_fbcon_stage( CONST char *s )
 {
 	INT	i;

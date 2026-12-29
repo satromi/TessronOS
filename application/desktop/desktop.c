@@ -63,7 +63,13 @@
 #include <ts/fquit.h>
 #include <ts/tray.h>
 #include <ts/look.h>
-#include "obj/obj.h"
+#include <ts/bootlog.h>
+#include <ts/pm.h>
+#include "obj/ob_ext.h"
+#include "sysdepend/cpu/lockup_ext.h"
+#include "../../device/disp/disp_hold.h"
+#include "../../device/usb/usb_ext.h"
+#include "../../outer_kernel/wm/wm_ext.h"
 #include "desktop.h"
 #include "../tacl/tacl_ids.h"
 #include <ts/dlog.h>
@@ -93,21 +99,29 @@
 /*
  * The desktop's own windows (the notices, 管理情報, the disks' record,
  * a window of each program it shows itself): as many as are open, each
- * entry allocated once and never freed -- a DTWIN is held by pointer
- * wherever its window is worked -- in a table of dt_nwin that grows, the
+ * entry allocated once and not freed while the desktop runs -- a DTWIN is
+ * held by pointer wherever its window is worked -- in a table of dt_nwin that grows, the
  * one before kept, when every entry is in use.
  */
 #define DT_WIN_FIRST	32
 
+typedef struct dtwtab {
+	struct dtwtab	*before;	/* the table this one took the place of */
+	DTWIN		*added;		/* the entries allocated with this table */
+	DTWIN		*at[];
+} DTWTAB;
+
 LOCAL DTWIN	*dt_wtab0[1];
 LOCAL DTWIN	**dt_wtab = dt_wtab0;
+LOCAL DTWTAB	*dt_wtabs = NULL;	/* the newest table; NULL while there is dt_wtab0 only */
 LOCAL INT	dt_nwin = 0;
 #define DTW(i)		( *dt_wtab[(i)] )
 
 /* A free window's entry, the table made larger when none is: NULL for no memory */
 LOCAL DTWIN *win_slot( void )
 {
-	DTWIN	**t, *e;
+	DTWTAB	*t;
+	DTWIN	*e;
 	INT	i, n;
 
 	for ( i = 0; i < dt_nwin; i++ ) {
@@ -119,7 +133,7 @@ LOCAL DTWIN *win_slot( void )
 		return NULL;
 	}
 	n = ( dt_nwin > 0 ) ? dt_nwin * 2 : DT_WIN_FIRST;
-	t = (DTWIN **)Kmalloc(sizeof(DTWIN *) * (SZ)n);
+	t = (DTWTAB *)Kmalloc(sizeof(DTWTAB) + sizeof(DTWIN *) * (SZ)n);
 	e = (DTWIN *)Kcalloc((SZ)( n - dt_nwin ), sizeof(DTWIN));
 	if ( t == NULL || e == NULL ) {
 		if ( t != NULL ) Kfree(t);
@@ -127,14 +141,35 @@ LOCAL DTWIN *win_slot( void )
 		return NULL;
 	}
 	for ( i = 0; i < n; i++ ) {
-		t[i] = ( i < dt_nwin ) ? dt_wtab[i] : &e[i - dt_nwin];
+		t->at[i] = ( i < dt_nwin ) ? dt_wtab[i] : &e[i - dt_nwin];
 	}
+	t->before = dt_wtabs;
+	t->added = e;
+	dt_wtabs = t;
 	__sync_synchronize();
-	dt_wtab = t;			/* the table before is not freed: it may be being read */
+	dt_wtab = t->at;		/* the table before is not freed: it may be being read */
 	__sync_synchronize();
 	i = dt_nwin;
 	dt_nwin = n;
 	return dt_wtab[i];
+}
+
+/* Every table and entry let go, with the desktop's tasks stopped and its windows closed (fq_drop_of) */
+LOCAL void win_tabs_free( void )
+{
+	DTWTAB	*t;
+	INT	i;
+
+	for ( i = 0; i < dt_nwin; i++ ) {
+		if ( dt_wtab[i]->used && dt_wtab[i]->name != NULL ) Kfree(dt_wtab[i]->name);
+	}
+	dt_nwin = 0;
+	dt_wtab = dt_wtab0;
+	while ( ( t = dt_wtabs ) != NULL ) {
+		dt_wtabs = t->before;
+		Kfree(t->added);
+		Kfree(t);
+	}
 }
 
 EXPORT INT dt_win_room( void )
@@ -375,10 +410,8 @@ LOCAL void dt_grab_sync( void )
  * loop would (LK_SILENT_S): a step not done, the screen held so that
  * nothing drawn reaches it.
  */
-IMPORT void knl_lockup_tell_task( ID tskid, CONST char *why );	/* lockup.c */
-IMPORT INT  knl_disp_hold_note( ID *p_tsk, UW *p_ms );		/* disp.c */
-IMPORT ID   knl_wm_compositor( void );				/* wm.c */
-IMPORT void knl_bootlog_soon( void ) __attribute__((weak));	/* bootlog.c (x64): the records written soon */
+/* bootlog.c (x64): the records written soon. Weak, declared here and in no header: only a PC has it */
+#pragma weak knl_bootlog_soon
 
 #define DT_STEP_STUCK_MS	5000	/* a step before the loop this long: told */
 #define DT_HELD_STUCK_MS	3000	/* the screen held this long: told */
@@ -392,8 +425,6 @@ LOCAL volatile UW	dt_loops = 0;		/* times the loop came round */
 #if USE_KTEST || defined(USE_UITEST)
 EXPORT volatile INT	dt_test_stall = 0;	/* the tests: the loop stopped (desktop.h) */
 EXPORT volatile BOOL	dt_test_stalled = FALSE;	/* and it has stopped there */
-IMPORT void	knl_usb_lock( void );		/* device/usb/usbman.c */
-IMPORT void	knl_usb_unlock( void );
 #endif
 #if USE_KTEST || defined(USE_UITEST)
 /* The tests: how many times the loop came round, which starts only when the start's steps are over */
@@ -484,8 +515,6 @@ LOCAL UW now_ms( void )
  * What a volume attached or gone changes -- a link drawn pale (虚身) or
  * not -- is shown in every window that has such a link.
  */
-IMPORT void knl_wmobj_moved( INT wid, BOOL resized );
-
 EXPORT void dt_draw_all( void )
 {
 	INT	i, n, *w;
@@ -1569,7 +1598,7 @@ LOCAL ER carry_duplicate( DTWIN *t, CONST TS_UUID *target, BOOL tmpl, TS_UUID *c
 	}
 	if ( name == NULL ) {
 		er = E_ABORT;
-	} else if ( ( er = om_store_copy(target, name, TRUE, copy) ) < E_OK ) {
+	} else if ( ( er = knl_obj_copy(target, name, TRUE, copy) ) < E_OK ) {
 		(void)wm_msg_put(( er == E_LIMIT ) ? "ディスクの空きが足りないため、実身を作れませんでした"
 						   : "実身を作れませんでした");
 		er = E_IO;
@@ -2899,7 +2928,7 @@ LOCAL ER open_req( T_DTREQ *rq )
 		{
 			/* read as stored: the program wrote it, past what the store kept of it */
 			SZ	psz = 0;
-			UB	*px = om_obj_record(&plink_now.parent, 0, &psz);
+			UB	*px = knl_obj_record(&plink_now.parent, 0, &psz);
 			T_TAD	*prec = NULL;
 			T_VOBJ	*pv = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
 
@@ -3571,7 +3600,7 @@ LOCAL void prog_icon( INT wid, CONST DTPROG *p )
 	SZ	size = 0;
 	INT	w = 0, h = 0;
 
-	file = om_obj_icon(&p->uuid, &size);
+	file = knl_obj_icon(&p->uuid, &size);
 	if ( file == NULL ) {
 		return;
 	}
@@ -4725,7 +4754,7 @@ EXPORT ER dt_open_as( DTWIN *from, CONST T_VOBJ *v, CONST UB *app )
  * object. One its applist names: unless the link keeps to its program
  * (起動固定), the one run last is written into the object's metadata as
  * the one it opens with from now, when it is opened by a double press
- * (om_link_ran). One offered for the object's kind leaves its default
+ * (knl_obj_link_ran). One offered for the object's kind leaves its default
  * as it is.
  */
 EXPORT void dt_exec( DTWIN *from, CONST T_VOBJ *v, INT index )
@@ -4735,7 +4764,7 @@ EXPORT void dt_exec( DTWIN *from, CONST T_VOBJ *v, INT index )
 
 	n = ( a != NULL ) ? dt_app_list(v, a, room, NULL) : 0;
 	if ( index >= 0 && index < n ) {
-		if ( a[index].listed ) (void)om_link_ran(v, a[index].raw);
+		if ( a[index].listed ) (void)knl_obj_link_ran(v, a[index].raw);
 		(void)dt_open_as(from, v, a[index].id);
 	} else if ( index == n && a != NULL && dt_stick_able(v) ) {
 		if ( from != NULL && from->used ) dt_stick_link(&from->id, &v->vobjid);
@@ -5289,7 +5318,7 @@ LOCAL void sysdef_names( void )
 		same = (BOOL)( nm[i].was[k] == 0 && on[k] == 0 );
 		Kfree(on);
 		if ( !same ) continue;
-		if ( om_store_rename(&u, (CONST UB *)nm[i].now) >= E_OK ) {
+		if ( knl_obj_rename(&u, (CONST UB *)nm[i].now) >= E_OK ) {
 			DLOG(APP, (UB *)"TessronOS desktop: %s renamed %s\n", nm[i].was, nm[i].now);
 		}
 	}
@@ -5380,8 +5409,6 @@ LOCAL void video_confirm( DTWIN *d )
  * than one; the outputs are set by writing OUTi lines there.
  */
 #define OUTS_REC	4096
-
-IMPORT void dt_identify( DTWIN *d, INT ms );	/* dtform.c */
 
 LOCAL void screen_redraw( void );
 
@@ -6807,7 +6834,8 @@ LOCAL void session_poll( void )
  * waiting a while for the screen of the lock to be up. From the task of
  * the power management, not the desktop's.
  */
-IMPORT void knl_pm_lock_hook( void (*fn)( BOOL wait ) ) __attribute__((weak));
+/* pm.c (x64). Weak: only a PC has it */
+#pragma weak knl_pm_lock_hook
 
 LOCAL void session_pm_lock( BOOL wait )
 {
@@ -6866,7 +6894,7 @@ LOCAL void desktop_run( void )
 		SZ	size = 0;
 		INT	w = 0, h = 0;
 
-		file = ( ts_str_to_uuid(SYSDEF_PROG_SYSENV, &gear) >= E_OK ) ? om_obj_icon(&gear, &size) : NULL;
+		file = ( ts_str_to_uuid(SYSDEF_PROG_SYSENV, &gear) >= E_OK ) ? knl_obj_icon(&gear, &size) : NULL;
 		if ( file != NULL && img_decode(file, size, &px, &w, &h) >= E_OK && px != NULL ) {
 			(void)wm_set_icon_default(px, w, h);
 			Kfree(px);
@@ -7309,6 +7337,7 @@ LOCAL void fq_drop_of( void )
 	dt_disk_release();
 	dt_func_release();
 	dt_sysnote_release();
+	win_tabs_free();
 }
 
 LOCAL CONST T_FQDESK	dt_fq_ops = { fq_task_of, fq_unsaved_of, fq_drop_of, dt_start };

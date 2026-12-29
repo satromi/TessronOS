@@ -28,7 +28,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 	switch (objtype) {
 	  case TN_TSK:
 		{
-			IMPORT ER knl_task_getname(ID id, UB **name);
 			ercd = knl_task_getname(objid, name);
 			break;
 		}
@@ -36,7 +35,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_SEMAPHORE
 	  case TN_SEM:
 		{
-			IMPORT ER knl_semaphore_getname(ID id, UB **name);
 			ercd = knl_semaphore_getname(objid, name);
 			break;
 		}
@@ -45,7 +43,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_EVENTFLAG
 	  case TN_FLG:
 		{
-			IMPORT ER knl_eventflag_getname(ID id, UB **name);
 			ercd = knl_eventflag_getname(objid, name);
 			break;
 		}
@@ -54,7 +51,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_MAILBOX
 	  case TN_MBX:
 		{
-			IMPORT ER knl_mailbox_getname(ID id, UB **name);
 			ercd = knl_mailbox_getname(objid, name);
 			break;
 		}
@@ -63,7 +59,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_MESSAGEBUFFER
 	  case TN_MBF:
 		{
-			IMPORT ER knl_messagebuffer_getname(ID id, UB **name);
 			ercd = knl_messagebuffer_getname(objid, name);
 			break;
 		}
@@ -72,7 +67,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_LEGACY_API && USE_RENDEZVOUS
 	  case TN_POR:
 		{
-			IMPORT ER knl_rendezvous_getname(ID id, UB **name);
 			ercd = knl_rendezvous_getname(objid, name);
 			break;
 		}
@@ -81,7 +75,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_MUTEX
 	  case TN_MTX:
 		{
-			IMPORT ER knl_mutex_getname(ID id, UB **name);
 			ercd = knl_mutex_getname(objid, name);
 			break;
 		}
@@ -90,7 +83,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_MEMORYPOOL
 	  case TN_MPL:
 		{
-			IMPORT ER knl_memorypool_getname(ID id, UB **name);
 			ercd = knl_memorypool_getname(objid, name);
 			break;
 		}
@@ -99,7 +91,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_FIX_MEMORYPOOL
 	  case TN_MPF:
 		{
-			IMPORT ER knl_fix_memorypool_getname(ID id, UB **name);
 			ercd = knl_fix_memorypool_getname(objid, name);
 			break;
 		}
@@ -108,7 +99,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_CYCLICHANDLER
 	  case TN_CYC:
 		{
-			IMPORT ER knl_cyclichandler_getname(ID id, UB **name);
 			ercd = knl_cyclichandler_getname(objid, name);
 			break;
 		}
@@ -117,7 +107,6 @@ LOCAL ER knl_object_getname( UINT objtype, ID objid, UB **name)
 #if USE_ALARMHANDLER
 	  case TN_ALM:
 		{
-			IMPORT ER knl_alarmhandler_getname(ID id, UB **name);
 			ercd = knl_alarmhandler_getname(objid, name);
 			break;
 		}

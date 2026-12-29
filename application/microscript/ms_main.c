@@ -34,10 +34,10 @@
 #include <ts/obatr.h>
 #include <ts/ui.h>
 #include <ts/dtreq.h>
+#include <ts/time.h>
+#include <ts/bytes.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
-
-IMPORT ER ts_get_mono( UD *p_ns );
 
 MSWIN	ms_win;
 MSFIG	ms_fig;
@@ -871,7 +871,7 @@ static void norm_name( const char *in, char *out, INT max )
 		INT	d = ms_utf8_dec((const UB *)in + i, n - i, &cp);
 
 		if ( d <= 0 ) break;
-		k += ms_utf8_enc(ms_norm_cp(cp), (UB *)out + k);
+		k += ts_utf8_put((UB *)out + k, ms_norm_cp(cp));
 		i += d;
 	}
 	out[k] = 0;
@@ -1195,7 +1195,7 @@ static void menu( const T_OBNTM *m )
 
 			/* "@X..." gives the item the letter X; the rest is its label */
 			j = ( ln >= 2 && l[0] == '@' ) ? 2 : 0;
-			for ( ; j < ln; j++ ) at += (size_t)ms_utf8_enc(l[j], labels + at);
+			for ( ; j < ln; j++ ) at += (size_t)ts_utf8_put(labels + at, l[j]);
 			labels[at++] = 0;
 		}
 		if ( labels != NULL ) {

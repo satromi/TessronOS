@@ -123,7 +123,7 @@ LOCAL void test_label( void )
 		   "{&quot;basic-text-editor&quot;:{&quot;name&quot;:&quot;基本文章編集&quot;,&quot;defaultOpen&quot;:true}}");
 	KT_ASSERT(om_store_label(v, buf, sizeof(buf)) > 0);
 	KT_ASSERT(same_z(buf, " (基本文章編集)"));
-	KT_ASSERT(om_link_default_app(v, want, sizeof(want)) > 0);
+	KT_ASSERT(knl_obj_link_default_app(v, want, sizeof(want)) > 0);
 	KT_ASSERT(same_z(want, "basic-text-editor"));
 
 	/* 起動アプリの固定: the link's own program, whatever the object says */
@@ -135,12 +135,12 @@ LOCAL void test_label( void )
 		   "&quot;defaultOpen&quot;:true,&quot;defaultOpenLock&quot;:true}}");
 	KT_ASSERT(om_store_label(v, buf, sizeof(buf)) > 0);
 	KT_ASSERT(same_z(buf, " (基本図形編集)"));
-	KT_ASSERT(om_link_default_app(v, want, sizeof(want)) > 0);
+	KT_ASSERT(knl_obj_link_default_app(v, want, sizeof(want)) > 0);
 	KT_ASSERT(same_z(want, "basic-figure-editor"));
 	/* not fixed: the object's own */
 	set_appl(v,
 		   "{&quot;basic-figure-editor&quot;:{&quot;name&quot;:&quot;基本図形編集&quot;,&quot;defaultOpen&quot;:true}}");
-	KT_ASSERT(om_link_default_app(v, want, sizeof(want)) > 0);
+	KT_ASSERT(knl_obj_link_default_app(v, want, sizeof(want)) > 0);
 	KT_ASSERT(same_z(want, "virtual-object-list"));
 
 	/* the icon beside the record, 32 by 32 */
@@ -159,11 +159,11 @@ LOCAL void test_open( void )
 
 	om_store_files("/boot");
 	id_of(ST_DOC, &id);
-	if ( om_store_refs(&id) < 0 ) KT_SKIP("no records on the disk");
+	if ( knl_obj_refs(&id) < 0 ) KT_SKIP("no records on the disk");
 	ready = TRUE;
 
 	/* every object is found by its metadata */
-	KT_ASSERT(om_store_objects(NULL, 0) > 20);
+	KT_ASSERT(knl_obj_objects(NULL, 0) > 20);
 }
 
 /* the links of a record's text, one for every link */
@@ -176,12 +176,12 @@ LOCAL void test_links( void )
 
 	if ( !ready ) KT_SKIP("no store");
 	id_of(ST_FIG, &id);
-	buf = om_store_read(&id, 0, &len);
+	buf = knl_obj_read(&id, 0, &len);
 	KT_ASSERT(buf != NULL);
 	if ( buf == NULL ) return;
 	KT_ASSERT(len > 0);
 	ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * 64);
-	n = om_store_links(buf, len, ids, 64);
+	n = knl_obj_links(buf, len, ids, 64);
 	KT_ASSERT(n >= 1);
 	{
 		TS_UUID	x;
@@ -190,7 +190,7 @@ LOCAL void test_links( void )
 		KT_ASSERT_EQ(ts_uuid_cmp(&ids[0], &x), 0);
 	}
 	/* a record that does not exist reads as nothing */
-	KT_ASSERT(om_store_read(&id, 7, &len) == NULL);
+	KT_ASSERT(knl_obj_read(&id, 7, &len) == NULL);
 	Kfree(ids);
 	Kfree(buf);
 }
@@ -216,31 +216,31 @@ LOCAL void test_relink( void )
 	id_of(ST_Y, &y);
 	id_of(ST_Z, &z);
 	/* counts high enough that losing one is not the floor */
-	om_store_bump(&x, 5);
-	om_store_bump(&y, 5);
-	rx = om_store_refs(&x);
-	ry = om_store_refs(&y);
-	rz = om_store_refs(&z);
+	knl_obj_bump(&x, 5);
+	knl_obj_bump(&y, 5);
+	rx = knl_obj_refs(&x);
+	ry = knl_obj_refs(&y);
+	rz = knl_obj_refs(&z);
 	KT_ASSERT(rx >= 5 && ry >= 5 && rz >= 0);
 
-	om_store_relink(NULL, (CONST UB *)a, la, (CONST UB *)b, lb);
-	KT_ASSERT_EQ(om_store_refs(&x), rx - 1);	/* two, then one */
-	KT_ASSERT_EQ(om_store_refs(&y), ry - 1);	/* one, then none */
-	KT_ASSERT_EQ(om_store_refs(&z), rz + 2);	/* none, then two */
+	knl_obj_relink(NULL, (CONST UB *)a, la, (CONST UB *)b, lb);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx - 1);	/* two, then one */
+	KT_ASSERT_EQ(knl_obj_refs(&y), ry - 1);	/* one, then none */
+	KT_ASSERT_EQ(knl_obj_refs(&z), rz + 2);	/* none, then two */
 
-	om_store_relink(NULL, (CONST UB *)b, lb, (CONST UB *)a, la);
-	KT_ASSERT_EQ(om_store_refs(&x), rx);
-	KT_ASSERT_EQ(om_store_refs(&y), ry);
-	KT_ASSERT_EQ(om_store_refs(&z), rz);
+	knl_obj_relink(NULL, (CONST UB *)b, lb, (CONST UB *)a, la);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx);
+	KT_ASSERT_EQ(knl_obj_refs(&y), ry);
+	KT_ASSERT_EQ(knl_obj_refs(&z), rz);
 
 	/* a record that is new, and one that is gone */
-	om_store_relink(NULL, NULL, 0, (CONST UB *)a, la);
-	KT_ASSERT_EQ(om_store_refs(&x), rx + 2);
-	om_store_relink(NULL, (CONST UB *)a, la, NULL, 0);
-	KT_ASSERT_EQ(om_store_refs(&x), rx);
+	knl_obj_relink(NULL, NULL, 0, (CONST UB *)a, la);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx + 2);
+	knl_obj_relink(NULL, (CONST UB *)a, la, NULL, 0);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx);
 
-	om_store_bump(&x, -5);
-	om_store_bump(&y, -5);
+	knl_obj_bump(&x, -5);
+	knl_obj_bump(&y, -5);
 }
 
 /* a count never goes below nought */
@@ -251,11 +251,11 @@ LOCAL void test_floor( void )
 
 	if ( !ready ) KT_SKIP("no store");
 	id_of(ST_Y, &y);
-	ry = om_store_refs(&y);
-	om_store_bump(&y, -1000);
-	KT_ASSERT_EQ(om_store_refs(&y), 0);
-	om_store_bump(&y, ry);
-	KT_ASSERT_EQ(om_store_refs(&y), ry);
+	ry = knl_obj_refs(&y);
+	knl_obj_bump(&y, -1000);
+	KT_ASSERT_EQ(knl_obj_refs(&y), 0);
+	knl_obj_bump(&y, ry);
+	KT_ASSERT_EQ(knl_obj_refs(&y), ry);
 }
 
 /*
@@ -298,10 +298,10 @@ LOCAL void test_copy_new( void )
 
 	if ( !ready ) KT_SKIP("no records on the disk");
 	id_of(ST_TEXT_BASE, &base);
-	KT_ASSERT_ER(om_store_copy(&base, (CONST UB *)"複製の試験", FALSE, &nid), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&base, (CONST UB *)"複製の試験", FALSE, &nid), E_OK);
 
 	/* its metadata: its own name, the template's programs and window */
-	meta = om_obj_meta(&nid, &len);
+	meta = knl_obj_meta(&nid, &len);
 	KT_ASSERT(meta != NULL);
 	if ( meta != NULL ) {
 		KT_ASSERT(holds(meta, len, "複製の試験"));
@@ -309,9 +309,9 @@ LOCAL void test_copy_new( void )
 		KT_ASSERT(!holds(meta, len, "\"file\""));
 		Kfree(meta);
 	}
-	names = om_store_apps(&nid, &nn);
+	names = knl_obj_apps(&nid, &nn);
 	KT_ASSERT(names != NULL && nn >= 1);
-	om_apps_free(names, nn);
+	knl_obj_apps_free(names, nn);
 
 	/* its applist written anew (付箋指定): two programs, the second the one it opens with */
 	{
@@ -319,30 +319,30 @@ LOCAL void test_copy_new( void )
 		CONST UB	*nms[2] = { (CONST UB *)"基本文章編集", (CONST UB *)"基本図形編集" };
 		UB		aid[OM_APP_ID];
 
-		KT_ASSERT_ER(om_store_set_apps(&nid, ids, nms, 2, 1), E_OK);
-		names = om_store_apps(&nid, &nn);
+		KT_ASSERT_ER(knl_obj_set_apps(&nid, ids, nms, 2, 1), E_OK);
+		names = knl_obj_apps(&nid, &nn);
 		KT_ASSERT_EQ(nn, 2);
 		KT_ASSERT(names != NULL && nn == 2 && names[0][0] == 0xE5 && names[1][0] == 0xE5);
-		om_apps_free(names, nn);
-		KT_ASSERT(om_store_default_app(&nid, aid, sizeof(aid)) > 0);
+		knl_obj_apps_free(names, nn);
+		KT_ASSERT(knl_obj_default_app(&nid, aid, sizeof(aid)) > 0);
 		KT_ASSERT(aid[6] == 'f');		/* basic-figure-editor */
-		KT_ASSERT(om_store_app_id(&nid, 0, aid, sizeof(aid)) > 0);
+		KT_ASSERT(knl_obj_app_id(&nid, 0, aid, sizeof(aid)) > 0);
 		KT_ASSERT(aid[6] == 't');
 		/* the one run last is the one it opens with (not 起動固定) */
-		KT_ASSERT_ER(om_store_set_default_app(&nid, (CONST UB *)"basic-text-editor"), E_OK);
-		KT_ASSERT(om_store_default_app(&nid, aid, sizeof(aid)) > 0);
+		KT_ASSERT_ER(knl_obj_set_default_app(&nid, (CONST UB *)"basic-text-editor"), E_OK);
+		KT_ASSERT(knl_obj_default_app(&nid, aid, sizeof(aid)) > 0);
 		KT_ASSERT(aid[6] == 't');
-		names = om_store_apps(&nid, &nn);
+		names = knl_obj_apps(&nid, &nn);
 		KT_ASSERT_EQ(nn, 2);
-		om_apps_free(names, nn);
-		KT_ASSERT_ER(om_store_set_default_app(&nid, (CONST UB *)"no-such-program"), E_NOEXS);
-		KT_ASSERT_ER(om_store_set_default_app(&nid, (CONST UB *)"basic-figure-editor"), E_OK);
-		KT_ASSERT(om_store_default_app(&nid, aid, sizeof(aid)) > 0);
+		knl_obj_apps_free(names, nn);
+		KT_ASSERT_ER(knl_obj_set_default_app(&nid, (CONST UB *)"no-such-program"), E_NOEXS);
+		KT_ASSERT_ER(knl_obj_set_default_app(&nid, (CONST UB *)"basic-figure-editor"), E_OK);
+		KT_ASSERT(knl_obj_default_app(&nid, aid, sizeof(aid)) > 0);
 		KT_ASSERT(aid[6] == 'f');
-		KT_ASSERT_ER(om_store_set_apps(&nid, ids, nms, 1, 0), E_OK);
-		names = om_store_apps(&nid, &nn);
+		KT_ASSERT_ER(knl_obj_set_apps(&nid, ids, nms, 1, 0), E_OK);
+		names = knl_obj_apps(&nid, &nn);
 		KT_ASSERT_EQ(nn, 1);
-		om_apps_free(names, nn);
+		knl_obj_apps_free(names, nn);
 	}
 
 	/*
@@ -363,16 +363,16 @@ LOCAL void test_copy_new( void )
 			}
 			ln[m++] = '"'; ln[m++] = 0x5C; ln[m] = 0;
 			nms[0] = ln;
-			KT_ASSERT_ER(om_store_set_apps(&nid, ids, nms, 1, 0), E_OK);
-			names = om_store_apps(&nid, &nn);
+			KT_ASSERT_ER(knl_obj_set_apps(&nid, ids, nms, 1, 0), E_OK);
+			names = knl_obj_apps(&nid, &nn);
 			KT_ASSERT(names != NULL && nn == 1 && same_z(names[0], (CONST char *)ln));
-			om_apps_free(names, nn);
+			knl_obj_apps_free(names, nn);
 			Kfree(ln);
 		}
 	}
 
 	/* its icon, the template's */
-	ic = om_obj_icon(&nid, &ilen);
+	ic = knl_obj_icon(&nid, &ilen);
 	KT_ASSERT(ic != NULL && ilen > 6);
 	if ( ic != NULL ) {
 		KT_ASSERT(ic[0] == 0 && ic[2] == 1);
@@ -380,18 +380,18 @@ LOCAL void test_copy_new( void )
 	}
 
 	/* nothing links to it yet */
-	KT_ASSERT_EQ(om_store_refs(&nid), 0);
-	if ( !om_store_counts(&nid) ) {
+	KT_ASSERT_EQ(knl_obj_refs(&nid), 0);
+	if ( !knl_obj_counts(&nid) ) {
 		/* a record with a link to it written: one, not two */
 		(void)ts_uuid_to_str(&nid, us, sizeof(us));
 		rl = 0;
 		for ( i = 0; "<link id=\""[i] != 0; i++ ) rec[rl++] = (UB)"<link id=\""[i];
 		for ( i = 0; us[i] != 0; i++ ) rec[rl++] = (UB)us[i];
 		for ( i = 0; "_0.xtad\"/>"[i] != 0; i++ ) rec[rl++] = (UB)"_0.xtad\"/>"[i];
-		om_store_relink(NULL, NULL, 0, rec, rl);
-		KT_ASSERT_EQ(om_store_refs(&nid), 1);
-		om_store_relink(NULL, rec, rl, NULL, 0);
-		KT_ASSERT_EQ(om_store_refs(&nid), 0);
+		knl_obj_relink(NULL, NULL, 0, rec, rl);
+		KT_ASSERT_EQ(knl_obj_refs(&nid), 1);
+		knl_obj_relink(NULL, rec, rl, NULL, 0);
+		KT_ASSERT_EQ(knl_obj_refs(&nid), 0);
 	}
 	KT_ASSERT_ER(ob_del_obj(&nid), E_OK);
 }
@@ -407,7 +407,7 @@ LOCAL BOOL opens_with( CONST T_VOBJ *v, CONST char *app )
 {
 	UB	got[OM_APP_ID];
 
-	return (BOOL)( om_link_default_app(v, got, sizeof(got)) > 0 && same_z(got, app) );
+	return (BOOL)( knl_obj_link_default_app(v, got, sizeof(got)) > 0 && same_z(got, app) );
 }
 
 LOCAL void test_open_app( void )
@@ -424,8 +424,8 @@ LOCAL void test_open_app( void )
 	if ( v == NULL ) return;
 	w = v + 1;
 	id_of(ST_TEXT_BASE, &base);
-	KT_ASSERT_ER(om_store_copy(&base, (CONST UB *)"起動の試験", FALSE, &nid), E_OK);
-	KT_ASSERT_ER(om_store_set_apps(&nid, ids, nms, 2, 0), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&base, (CONST UB *)"起動の試験", FALSE, &nid), E_OK);
+	KT_ASSERT_ER(knl_obj_set_apps(&nid, ids, nms, 2, 0), E_OK);
 	/* two links to it with no applist of their own, as the desktop makes them */
 	tad_vobj_clear(v);
 	tad_vobj_clear(v + 1);
@@ -433,52 +433,52 @@ LOCAL void test_open_app( void )
 	w->target = nid;
 
 	/* the one run last: 実行 with another program, and a double press opens with that */
-	KT_ASSERT(!om_link_locked(v));
+	KT_ASSERT(!knl_obj_link_locked(v));
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
-	KT_ASSERT_ER(om_link_ran(v, (CONST UB *)"basic-figure-editor"), E_OK);
+	KT_ASSERT_ER(knl_obj_link_ran(v, (CONST UB *)"basic-figure-editor"), E_OK);
 	KT_ASSERT(opens_with(v, "basic-figure-editor"));
 	KT_ASSERT(opens_with(w, "basic-figure-editor"));
-	KT_ASSERT_ER(om_link_ran(v, (CONST UB *)"basic-text-editor"), E_OK);
+	KT_ASSERT_ER(knl_obj_link_ran(v, (CONST UB *)"basic-text-editor"), E_OK);
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
-	KT_ASSERT_ER(om_link_ran(v, (CONST UB *)"no-such-program"), E_NOEXS);
+	KT_ASSERT_ER(knl_obj_link_ran(v, (CONST UB *)"no-such-program"), E_NOEXS);
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
 
 	/* fixed: to the one it opens with now, and so it stays */
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_OK);
-	KT_ASSERT(om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_OK);
+	KT_ASSERT(knl_obj_link_locked(v));
 	KT_ASSERT(TAD_VS(v->vapplist)[0] == '{');
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
-	KT_ASSERT_ER(om_link_ran(v, (CONST UB *)"basic-figure-editor"), E_OK);
-	KT_ASSERT(om_store_default_app(&nid, aid, sizeof(aid)) > 0 && same_z(aid, "basic-text-editor"));
+	KT_ASSERT_ER(knl_obj_link_ran(v, (CONST UB *)"basic-figure-editor"), E_OK);
+	KT_ASSERT(knl_obj_default_app(&nid, aid, sizeof(aid)) > 0 && same_z(aid, "basic-text-editor"));
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
 	/* run from the other link, which is not fixed: that one follows, the fixed one does not */
-	KT_ASSERT_ER(om_link_ran(w, (CONST UB *)"basic-figure-editor"), E_OK);
+	KT_ASSERT_ER(knl_obj_link_ran(w, (CONST UB *)"basic-figure-editor"), E_OK);
 	KT_ASSERT(opens_with(w, "basic-figure-editor"));
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
 
 	/* let go: the object's again, the one run last */
-	KT_ASSERT_ER(om_link_lock(v, FALSE), E_OK);
-	KT_ASSERT(!om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, FALSE), E_OK);
+	KT_ASSERT(!knl_obj_link_locked(v));
 	KT_ASSERT(opens_with(v, "basic-figure-editor"));
 
 	/* a link carrying an old copy of the applist is fixed to what the object opens with now */
 	set_appl(w,
 		   "{\"basic-text-editor\":{\"name\":\"基本文章編集\",\"defaultOpen\":true},"
 		   " \"basic-figure-editor\":{\"name\":\"基本図形編集\",\"defaultOpen\":false,\"defaultOpenLock\":true}}");
-	KT_ASSERT(!om_link_locked(w));
-	KT_ASSERT_ER(om_link_lock(w, TRUE), E_OK);
-	KT_ASSERT(om_link_locked(w));
+	KT_ASSERT(!knl_obj_link_locked(w));
+	KT_ASSERT_ER(knl_obj_link_lock(w, TRUE), E_OK);
+	KT_ASSERT(knl_obj_link_locked(w));
 	KT_ASSERT(opens_with(w, "basic-figure-editor"));
 	KT_ASSERT(same_z(TAD_VS(w->vapplist),
 		   "{\"basic-text-editor\":{\"name\":\"基本文章編集\",\"defaultOpen\":false},"
 		   "\"basic-figure-editor\":{\"name\":\"基本図形編集\",\"defaultOpen\":true,\"defaultOpenLock\":true}}"));
 
 	/* an object whose applist names nothing, and a link with none: nothing to fix */
-	KT_ASSERT_ER(om_store_set_apps(&nid, ids, nms, 0, -1), E_OK);
+	KT_ASSERT_ER(knl_obj_set_apps(&nid, ids, nms, 0, -1), E_OK);
 	tad_vobj_clear(v);
 	v->target = nid;
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_NOEXS);
-	KT_ASSERT(!om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_NOEXS);
+	KT_ASSERT(!knl_obj_link_locked(v));
 
 	KT_ASSERT_ER(ob_del_obj(&nid), E_OK);
 	tad_vobj_clear(v);
@@ -518,8 +518,8 @@ LOCAL void test_proc_open( void )
 	KT_ASSERT(rq != NULL && v != NULL && el != NULL);
 	if ( rq == NULL || v == NULL || el == NULL ) goto done;
 	id_of(ST_TEXT_BASE, &base);
-	KT_ASSERT_ER(om_store_copy(&base, (CONST UB *)"プロセスの仮身の試験", FALSE, &nid), E_OK);
-	KT_ASSERT_ER(om_store_set_apps(&nid, ids, nms, 2, 0), E_OK);	/* the object opens with 基本文章編集 */
+	KT_ASSERT_ER(knl_obj_copy(&base, (CONST UB *)"プロセスの仮身の試験", FALSE, &nid), E_OK);
+	KT_ASSERT_ER(knl_obj_set_apps(&nid, ids, nms, 2, 0), E_OK);	/* the object opens with 基本文章編集 */
 	(void)ts_uuid_to_str(&nid, us, sizeof(us));
 
 	/* fixed to 基本図形編集 in the process's record: opened with that one */
@@ -537,10 +537,10 @@ LOCAL void test_proc_open( void )
 	tad_vobj_clear(v);
 	v->target = rq->target;
 	KT_ASSERT_ER(dt_req_applist(rq, v), E_OK);
-	KT_ASSERT(om_link_locked(v));
+	KT_ASSERT(knl_obj_link_locked(v));
 	KT_ASSERT(opens_with(v, "basic-figure-editor"));
 	/* 実行 from it with 基本文章編集 does not move the object's default, nor the link */
-	KT_ASSERT_ER(om_link_ran(v, (CONST UB *)"basic-text-editor"), E_OK);
+	KT_ASSERT_ER(knl_obj_link_ran(v, (CONST UB *)"basic-text-editor"), E_OK);
 	KT_ASSERT(opens_with(v, "basic-figure-editor"));
 
 	/* not fixed: the object's own, whatever the link's copy says */
@@ -553,7 +553,7 @@ LOCAL void test_proc_open( void )
 	tad_vobj_clear(v);
 	v->target = nid;
 	KT_ASSERT_ER(dt_req_applist(rq, v), E_OK);
-	KT_ASSERT(!om_link_locked(v));
+	KT_ASSERT(!knl_obj_link_locked(v));
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
 
 	/* a link with no applist, and a request from a program that carries none: the object's own */
@@ -586,7 +586,7 @@ done:
  * program started as it is. The link's own entry comes first, whether
  * or not the link is fixed to its program; the object's otherwise. Data
  * longer than DT_DATA_MAX - 1 bytes is left out whole. A link fixed or
- * let go (om_link_lock) keeps its own data; a link of a process's
+ * let go (knl_obj_link_lock) keeps its own data; a link of a process's
  * window carries it with its request. A device object's applist names
  * システム環境設定 with the device's page, and a 写し of a page has
  * only the lines of that page's table read from it (cf_copy_lines).
@@ -642,43 +642,43 @@ LOCAL void test_app_data( void )
 	n += s_copy(js + n, "\"},\"basic-figure-editor\":{\"name\":\"基本図形編集\"}}}");
 	KT_ASSERT_ER(make_with((CONST char *)js, &nid), E_OK);
 	v->target = nid;
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && dl == 300 && d[299] == (UB)( 'a' + 299 % 26 ) && d[300] == 0);
 	if ( d != NULL ) Kfree(d);
 	/* and to no other program */
-	KT_ASSERT(om_link_app_data(v, (CONST UB *)"basic-figure-editor", &dl) == NULL && dl == 0);
+	KT_ASSERT(knl_obj_link_app_data(v, (CONST UB *)"basic-figure-editor", &dl) == NULL && dl == 0);
 
 	/* the link's own first, fixed or not; its quotes and backslashes read */
 	(void)tad_vobj_set(v, TAD_W_APPLIST, (CONST UB *)
 		   "{\"basic-text-editor\":{\"name\":\"基本文章編集\",\"defaultOpen\":true,\"data\":\"of-link \\\"q\\\" \\\\\"}}", -1);
-	KT_ASSERT(!om_link_locked(v));
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	KT_ASSERT(!knl_obj_link_locked(v));
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && same_z(d, "of-link \"q\" \\"));
 	if ( d != NULL ) Kfree(d);
 	/* fixed and let go: the link keeps its data, and opens as before */
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_OK);
-	KT_ASSERT(om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_OK);
+	KT_ASSERT(knl_obj_link_locked(v));
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && same_z(d, "of-link \"q\" \\"));
 	if ( d != NULL ) Kfree(d);
-	KT_ASSERT_ER(om_link_lock(v, FALSE), E_OK);
-	KT_ASSERT(!om_link_locked(v));
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	KT_ASSERT_ER(knl_obj_link_lock(v, FALSE), E_OK);
+	KT_ASSERT(!knl_obj_link_locked(v));
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && same_z(d, "of-link \"q\" \\"));
 	if ( d != NULL ) Kfree(d);
 	/* a link with no data of its own, fixed: the object's whole list, its data with it */
 	(void)tad_vobj_set(v, TAD_W_APPLIST, NULL, 0);
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_OK);
-	KT_ASSERT(om_link_locked(v));
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_OK);
+	KT_ASSERT(knl_obj_link_locked(v));
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && dl == 300);
 	if ( d != NULL ) Kfree(d);
 	/* data alone, no entry fixed: the data is the link's, the object's program opens */
 	(void)tad_vobj_set(v, TAD_W_APPLIST, (CONST UB *)"{\"basic-text-editor\":{\"data\":\"only\"}}", -1);
-	KT_ASSERT(!om_link_locked(v));
+	KT_ASSERT(!knl_obj_link_locked(v));
 	KT_ASSERT(opens_with(v, "basic-text-editor"));
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && same_z(d, "only"));
 	if ( d != NULL ) Kfree(d);
 
@@ -700,14 +700,14 @@ LOCAL void test_app_data( void )
 	KT_ASSERT(n > 5000);
 	(void)tad_vobj_set(v, TAD_W_APPLIST, big, n);
 	KT_ASSERT_EQ(v->vapplist_len, n);
-	d = om_link_app_data(v, (CONST UB *)"prog-99", &dl);
+	d = knl_obj_link_app_data(v, (CONST UB *)"prog-99", &dl);
 	KT_ASSERT(d != NULL && same_z(d, "page-99"));
 	if ( d != NULL ) Kfree(d);
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_OK);	/* the object's list, the link's data on its entries */
-	d = om_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_OK);	/* the object's list, the link's data on its entries */
+	d = knl_obj_link_app_data(v, (CONST UB *)"basic-text-editor", &dl);
 	KT_ASSERT(d != NULL && dl == 300);
 	if ( d != NULL ) Kfree(d);
-	d = om_link_app_data(v, (CONST UB *)"prog-99", &dl);		/* and the link's own entries that give data */
+	d = knl_obj_link_app_data(v, (CONST UB *)"prog-99", &dl);		/* and the link's own entries that give data */
 	KT_ASSERT(d != NULL && same_z(d, "page-99"));
 	if ( d != NULL ) Kfree(d);
 	ob_del_obj(&nid);
@@ -716,28 +716,28 @@ LOCAL void test_app_data( void )
 	tad_vobj_clear(v);
 	v->target = nid;
 	(void)tad_vobj_set(v, TAD_W_APPLIST, big, n);
-	KT_ASSERT_ER(om_link_lock(v, TRUE), E_OK);
-	KT_ASSERT(om_link_locked(v));
+	KT_ASSERT_ER(knl_obj_link_lock(v, TRUE), E_OK);
+	KT_ASSERT(knl_obj_link_locked(v));
 	KT_ASSERT(v->vapplist_len >= n);
 	for ( i = 0; i < 100; i += 33 ) {
 		UB	app[8] = "prog-00", want[8] = "page-00";
 
 		app[5] = want[5] = (UB)( '0' + i / 10 );
 		app[6] = want[6] = (UB)( '0' + i % 10 );
-		d = om_link_app_data(v, app, &dl);
+		d = knl_obj_link_app_data(v, app, &dl);
 		KT_ASSERT(d != NULL && same_z(d, (CONST char *)want));
 		if ( d != NULL ) Kfree(d);
 	}
 	KT_ASSERT_ER(ob_del_obj(&nid), E_OK);
 
 	/* a device: the screen's object opens システム環境設定's page of the screen */
-	meta = om_obj_meta(&ob_uuid_display, &size);
+	meta = knl_obj_meta(&ob_uuid_display, &size);
 	KT_ASSERT(meta != NULL);
 	if ( meta != NULL ) {
 		tad_vobj_clear(v);
 		v->target = ob_uuid_display;
 		KT_ASSERT(opens_with(v, "tessronos-sysenv"));
-		d = om_link_app_data(v, (CONST UB *)"tessronos-sysenv", &dl);
+		d = knl_obj_link_app_data(v, (CONST UB *)"tessronos-sysenv", &dl);
 		KT_ASSERT(d != NULL && same_z(d, "screen"));
 		if ( d != NULL ) Kfree(d);
 		Kfree(meta);
@@ -775,10 +775,10 @@ LOCAL void test_app_data( void )
 	tad_vobj_clear(v);
 	v->target = nid;
 	KT_ASSERT(opens_with(v, "tessronos-sysenv"));
-	d = om_link_app_data(v, (CONST UB *)"tessronos-sysenv", &dl);
+	d = knl_obj_link_app_data(v, (CONST UB *)"tessronos-sysenv", &dl);
 	KT_ASSERT(d != NULL && same_z(d, "colour"));
 	if ( d != NULL ) Kfree(d);
-	meta = om_obj_meta(&nid, &size);
+	meta = knl_obj_meta(&nid, &size);
 	KT_ASSERT(meta != NULL);
 	if ( meta != NULL ) {
 		KT_ASSERT(has_word(meta, size, "\"confcopy\""));
@@ -806,16 +806,16 @@ LOCAL void test_delete( void )
 	if ( !ready ) KT_SKIP("no store");
 	id_of(ST_FIG, &src);
 	id_of(ST_X, &x);
-	rx = om_store_refs(&x);
-	KT_ASSERT_ER(om_store_copy(&src, (CONST UB *)"copy", FALSE, &cp), E_OK);
-	KT_ASSERT_EQ(om_store_refs(&x), rx + 1);
-	KT_ASSERT_EQ(om_store_refs(&cp), 0);	/* no link to it until one is saved */
+	rx = knl_obj_refs(&x);
+	KT_ASSERT_ER(knl_obj_copy(&src, (CONST UB *)"copy", FALSE, &cp), E_OK);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx + 1);
+	KT_ASSERT_EQ(knl_obj_refs(&cp), 0);	/* no link to it until one is saved */
 
-	KT_ASSERT_ER(om_store_delete(&cp), E_OK);
-	KT_ASSERT_EQ(om_store_refs(&x), rx);
-	KT_ASSERT_EQ(om_store_refs(&cp), -1);
-	KT_ASSERT(om_store_read(&cp, 0, &len) == NULL);
-	KT_ASSERT_ER(om_store_delete(&cp), E_NOEXS);
+	KT_ASSERT_ER(knl_obj_delete(&cp), E_OK);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx);
+	KT_ASSERT_EQ(knl_obj_refs(&cp), -1);
+	KT_ASSERT(knl_obj_read(&cp, 0, &len) == NULL);
+	KT_ASSERT_ER(knl_obj_delete(&cp), E_NOEXS);
 }
 
 /*
@@ -829,12 +829,12 @@ LOCAL void test_recount( void )
 
 	if ( !ready ) KT_SKIP("no store");
 	id_of("019a4370-3819-79a2-9758-881e1e0de90a", &root);
-	KT_ASSERT_ER(om_store_recount(&root, 1, &total, &changed), E_OK);
+	KT_ASSERT_ER(knl_obj_recount(&root, 1, &total, &changed), E_OK);
 	KT_ASSERT(total > 20);
-	KT_ASSERT_ER(om_store_recount(&root, 1, &total, &changed), E_OK);
+	KT_ASSERT_ER(knl_obj_recount(&root, 1, &total, &changed), E_OK);
 	KT_ASSERT_EQ(changed, 0);
 	/* what the system holds is counted once, though nothing links to it */
-	KT_ASSERT(om_store_refs(&root) >= 1);
+	KT_ASSERT(knl_obj_refs(&root) >= 1);
 }
 
 /*
@@ -918,7 +918,7 @@ LOCAL void test_many( void )
 	id_of(ST_TEXT_BASE, &base);
 	for ( made = 0; made < MANY_N; made++ ) {
 		many_name(want, made);
-		if ( om_store_copy(&base, want, FALSE, &ids[made]) < E_OK ) break;
+		if ( knl_obj_copy(&base, want, FALSE, &ids[made]) < E_OK ) break;
 	}
 	KT_ASSERT_EQ(made, MANY_N);
 
@@ -956,12 +956,12 @@ LOCAL void test_many( void )
 	/* the document asked for first is the same one still */
 	KT_ASSERT(om_store_get(&doc, 0) == held);
 	/* and an object made now opens */
-	KT_ASSERT_ER(om_store_copy(&base, (CONST UB *)"多数の後の実身", FALSE, &extra), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&base, (CONST UB *)"多数の後の実身", FALSE, &extra), E_OK);
 	KT_ASSERT(om_store_get(&extra, 0) != NULL);
-	KT_ASSERT_ER(om_store_delete(&extra), E_OK);
+	KT_ASSERT_ER(knl_obj_delete(&extra), E_OK);
 	om_store_cap(0);
 	for ( i = 0; i < made; i++ ) {
-		(void)om_store_delete(&ids[i]);
+		(void)knl_obj_delete(&ids[i]);
 	}
 	Kfree(ids);
 }
@@ -1019,7 +1019,7 @@ LOCAL void test_pictures( void )
 	id_of(ST_TEXT_BASE, &base);
 	for ( made = 0; made < PIC_N; made++ ) {
 		many_name(want, 5000 + made);
-		if ( om_store_copy(&base, want, FALSE, &ids[made]) < E_OK ) break;
+		if ( knl_obj_copy(&base, want, FALSE, &ids[made]) < E_OK ) break;
 		pic_href(href[made], &ids[made]);
 		for ( k = 0; k < PIC_W * PIC_W; k++ ) fill[k] = 0xff000000 | (UW)( made * 0x050301 + 0x102030 );
 		if ( om_store_put_picture(href[made], fill, PIC_W, PIC_W) < E_OK ) break;
@@ -1063,7 +1063,7 @@ LOCAL void test_pictures( void )
 
 	om_store_picture_cap(0);
 	for ( i = 0; i < made; i++ ) {
-		(void)om_store_delete(&ids[i]);
+		(void)knl_obj_delete(&ids[i]);
 	}
 	Kfree(fill);
 }
@@ -1072,11 +1072,11 @@ LOCAL void test_pictures( void )
  * Names longer than any table of the store once held (64 bytes) and
  * names with what JSON escapes. A name of 100 letters of Japanese (300
  * bytes) is read whole by om_store_name, om_store_name_dup and
- * om_store_info_v; om_store_name with less room puts what fits, cut at
+ * knl_obj_info_v; om_store_name with less room puts what fits, cut at
  * a whole letter, and still answers the whole length. A name with '"', '\', a tab, a newline
  * and a control letter is written escaped as JSON writes it and read
  * back as it was, from the cache and from the disk. The cache follows
- * every rename, and a copy (om_store_copy) keeps a long name and the
+ * every rename, and a copy (knl_obj_copy) keeps a long name and the
  * special letters whole.
  */
 #define LN_LETTERS	100
@@ -1127,7 +1127,7 @@ LOCAL void test_long_name( void )
 	id_of(ST_TEXT_BASE, &base);
 
 	/* made with the long name: read whole every way */
-	KT_ASSERT_ER(om_store_copy(&base, nm, FALSE, &a), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&base, nm, FALSE, &a), E_OK);
 	r = om_store_name(&a, got, (INT)( nl + 64 ));
 	KT_ASSERT_EQ(r, (INT)nl);
 	KT_ASSERT(z_len(got) == nl && same_n(got, nm, nl));
@@ -1144,18 +1144,18 @@ LOCAL void test_long_name( void )
 		KT_ASSERT(glen == nl && z_len(meta) == nl && same_n(meta, nm, nl));
 		Kfree(meta);
 	}
-	KT_ASSERT_ER(om_store_info_v(&a, &iv), E_OK);
+	KT_ASSERT_ER(knl_obj_info_v(&a, &iv), E_OK);
 	KT_ASSERT(iv.name != NULL && z_len(iv.name) == nl && same_n(iv.name, nm, nl));
 	KT_ASSERT(iv.maker != NULL && iv.made != NULL && iv.updated != NULL && iv.accessed != NULL);
-	om_store_info_free(&iv);
+	knl_obj_info_free(&iv);
 	KT_ASSERT(iv.name == NULL);
 
 	/* renamed to the odd name: escaped on the disk, read back as it was */
-	KT_ASSERT_ER(om_store_rename(&a, (CONST UB *)odd), E_OK);
+	KT_ASSERT_ER(knl_obj_rename(&a, (CONST UB *)odd), E_OK);
 	r = om_store_name(&a, got, (INT)( nl + 64 ));
 	KT_ASSERT_EQ(r, (INT)z_len((CONST UB *)odd));
 	KT_ASSERT(same_z(got, odd));
-	meta = om_obj_meta(&a, &len);
+	meta = knl_obj_meta(&a, &len);
 	KT_ASSERT(meta != NULL);
 	if ( meta != NULL ) {
 		KT_ASSERT(holds(meta, len, odd_json));
@@ -1163,29 +1163,29 @@ LOCAL void test_long_name( void )
 	}
 	om_store_forget(&a);
 	KT_ASSERT(om_store_name(&a, got, (INT)( nl + 64 )) > 0 && same_z(got, odd));
-	KT_ASSERT_ER(om_store_info_v(&a, &iv), E_OK);
+	KT_ASSERT_ER(knl_obj_info_v(&a, &iv), E_OK);
 	KT_ASSERT(iv.name != NULL && same_z(iv.name, odd));
-	om_store_info_free(&iv);
+	knl_obj_info_free(&iv);
 
 	/* a copy keeps the odd name whole */
-	KT_ASSERT_ER(om_store_copy(&a, NULL, FALSE, &b), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&a, NULL, FALSE, &b), E_OK);
 	KT_ASSERT(om_store_name(&b, got, (INT)( nl + 64 )) > 0 && same_z(got, odd));
 	/* and one given the odd name too */
-	KT_ASSERT_ER(om_store_copy(&base, (CONST UB *)odd, FALSE, &c), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&base, (CONST UB *)odd, FALSE, &c), E_OK);
 	KT_ASSERT(om_store_name(&c, got, (INT)( nl + 64 )) > 0 && same_z(got, odd));
-	(void)om_store_delete(&c);
+	(void)knl_obj_delete(&c);
 
 	/* back to the long name: the cache follows; a copy of it keeps it whole */
-	KT_ASSERT_ER(om_store_rename(&a, nm), E_OK);
+	KT_ASSERT_ER(knl_obj_rename(&a, nm), E_OK);
 	KT_ASSERT_EQ(om_store_name(&a, got, (INT)( nl + 64 )), (INT)nl);
 	KT_ASSERT(same_n(got, nm, nl));
-	KT_ASSERT_ER(om_store_copy(&a, NULL, FALSE, &c), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&a, NULL, FALSE, &c), E_OK);
 	KT_ASSERT_EQ(om_store_name(&c, got, (INT)( nl + 64 )), (INT)nl);
 	KT_ASSERT(same_n(got, nm, nl));
-	(void)om_store_delete(&c);
+	(void)knl_obj_delete(&c);
 
-	(void)om_store_delete(&b);
-	(void)om_store_delete(&a);
+	(void)knl_obj_delete(&b);
+	(void)knl_obj_delete(&a);
 	Kfree(got);
 	Kfree(nm);
 }
@@ -1206,30 +1206,30 @@ LOCAL void test_delete_refused( void )
 	if ( !ready ) KT_SKIP("no store");
 	id_of(ST_FIG, &src);
 	id_of(ST_X, &x);
-	rx = om_store_refs(&x);
-	KT_ASSERT_ER(om_store_copy(&src, (CONST UB *)"copy kept", FALSE, &cp), E_OK);
+	rx = knl_obj_refs(&x);
+	KT_ASSERT_ER(knl_obj_copy(&src, (CONST UB *)"copy kept", FALSE, &cp), E_OK);
 	KT_ASSERT_ER(ob_lnk_obj(&cp), E_OK);
-	KT_ASSERT_EQ(om_store_refs(&cp), 1);
+	KT_ASSERT_EQ(knl_obj_refs(&cp), 1);
 	prt = knl_ob_prt_get(&cp);
 	KT_ASSERT(prt != NULL);
 	if ( prt == NULL ) return;
 	prt->attr |= OB_A_PERM;
 	KT_ASSERT_ER(ob_set_prt(&cp, prt), E_OK);
-	KT_ASSERT_ER(om_store_delete(&cp), E_OACV);
-	KT_ASSERT_EQ(om_store_refs(&cp), 1);
-	KT_ASSERT_EQ(om_store_refs(&x), rx + 1);
-	KT_ASSERT_ER(om_store_delete_sys(&cp), E_OACV);
-	KT_ASSERT_EQ(om_store_refs(&cp), 1);
+	KT_ASSERT_ER(knl_obj_delete(&cp), E_OACV);
+	KT_ASSERT_EQ(knl_obj_refs(&cp), 1);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx + 1);
+	KT_ASSERT_ER(knl_obj_delete_sys(&cp), E_OACV);
+	KT_ASSERT_EQ(knl_obj_refs(&cp), 1);
 	prt->attr &= ~(UINT)OB_A_PERM;
 	KT_ASSERT_ER(ob_set_prt(&cp, prt), E_OK);
 	Kfree(prt);
-	KT_ASSERT_ER(om_store_delete(&cp), E_OK);
-	KT_ASSERT_EQ(om_store_refs(&cp), -1);
-	KT_ASSERT_EQ(om_store_refs(&x), rx);
+	KT_ASSERT_ER(knl_obj_delete(&cp), E_OK);
+	KT_ASSERT_EQ(knl_obj_refs(&cp), -1);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx);
 	/* linked to by a record: not a 屑実身 */
-	KT_ASSERT(om_store_refs(&x) > 0);
-	KT_ASSERT_ER(om_store_delete(&x), E_OBJ);
-	KT_ASSERT_EQ(om_store_refs(&x), rx);
+	KT_ASSERT(knl_obj_refs(&x) > 0);
+	KT_ASSERT_ER(knl_obj_delete(&x), E_OBJ);
+	KT_ASSERT_EQ(knl_obj_refs(&x), rx);
 }
 
 EXPORT void ktest_store( void )

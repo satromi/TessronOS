@@ -39,7 +39,7 @@
 #include <ts/fs.h>
 #include <ts/tad.h>
 #include <ts/tadview.h>
-#include <ts/om.h>
+#include <ts/obrec.h>
 #include <ts/tsfsck.h>
 #include <ts/sbx.h>
 #include <ts/wm.h>
@@ -344,6 +344,14 @@ LOCAL BOOL cre_parent( CONST T_OBCRE *c, TS_UUID *parent )
 		    && ts_str_to_uuid((CONST char *)sh, parent) >= E_OK );
 }
 
+/* Whether a call of 〈機能〉 lends the caller the window (WM_FN_GRANT_*) */
+LOCAL BOOL win_granted( CONST TS_UUID *u, UINT what )
+{
+	CONST T_OBWIN	*win = knl_obwin();
+
+	return (BOOL)( win != NULL && win->granted(u, what) );
+}
+
 LOCAL ER svc_cre_obj( CONST T_OBCRE *pk_cre, TS_UUID *p_uuid )
 {
 	CRECOPY	*k;
@@ -358,7 +366,7 @@ LOCAL ER svc_cre_obj( CONST T_OBCRE *pk_cre, TS_UUID *p_uuid )
 
 		/* a window of its own under the window a call of 〈機能〉 it took lends it */
 		if ( ( knl_prc_sbx() & groups & TS_SBX_ALL ) != 0 && cre_parent(&k->c, &parent)
-		  && knl_wmfunc_granted(&parent, WM_FN_GRANT_SUB) ) {
+		  && win_granted(&parent, WM_FN_GRANT_SUB) ) {
 			groups = 0;
 		}
 		er = knl_sbx_may(groups, TSN_OB_CRE_OBJ);
@@ -645,6 +653,17 @@ LOCAL ER svc_dup_obj( CONST TS_UUID *uuid, CONST UB *name, TS_UUID *p_uuid )
 /* ---------------------------------------------------------------- records */
 
 /*
+ * The leave to look at another program's window, asked of the window
+ * manager, without which there are no windows
+ */
+LOCAL ER win_peek( CONST TS_UUID *u, INT recno )
+{
+	CONST T_OBWIN	*win = knl_obwin();
+
+	return ( win != NULL ) ? win->peek(u, recno) : E_OK;
+}
+
+/*
  * Another program's window's content object (OB_WR_CONTENT, design
  * 10.11.3) is read only by a program allowed to look at other programs'
  * windows: asked before the key's object is held, as peek_ok asks
@@ -657,7 +676,7 @@ LOCAL ER content_ok( ID key, INT recno )
 	  || knl_ob_key_type(key, &u) != OB_T_WINDOW ) {
 		return E_OK;
 	}
-	return knl_wmobj_peek(&u, recno);
+	return win_peek(&u, recno);
 }
 
 LOCAL ER svc_rea_rec( ID key, INT recno, D off, void *buf, SZ size, SZ *p_asize )
@@ -693,7 +712,7 @@ LOCAL ER peek_ok( ID key, INT recno )
 	if ( knl_ob_key_type(key, &u) != OB_T_WINDOW ) {
 		return E_OK;			/* not a window's, or no key: the write says so itself */
 	}
-	return knl_wmobj_peek(&u, recno);
+	return win_peek(&u, recno);
 }
 
 LOCAL ER svc_wri_rec( ID key, INT recno, D off, CONST void *buf, SZ size, SZ *p_asize )
@@ -1547,8 +1566,8 @@ LOCAL ID svc_ntf_evt( ID key, INT recno, CONST T_OBNTF *pk_ntf, ID port )
 		ER	er;
 
 		if ( ( n.events & ~lent & OB_E_ALL ) != 0 && knl_ob_key_type(key, &u) == OB_T_WINDOW
-		  && knl_wmfunc_granted(&u, WM_FN_GRANT_WIN)
-		  && ( er = knl_wmobj_peek(&u, OB_WR_OPE) ) < E_OK ) {
+		  && win_granted(&u, WM_FN_GRANT_WIN)
+		  && ( er = win_peek(&u, OB_WR_OPE) ) < E_OK ) {
 			return er;
 		}
 	}
@@ -1618,7 +1637,7 @@ LOCAL BOOL text_out( UB *room, INT max, CONST UB *s, SZ len )
 }
 
 /* What a link's band says, whole: asked again in twice the room while it fills the room (in memory to Kfree) */
-LOCAL UB *label_whole( CONST T_VOBJ *v, SZ *p_len )
+LOCAL UB *label_whole( CONST T_OBVIEW *view, CONST T_VOBJ *v, SZ *p_len )
 {
 	UB	*b;
 	INT	cap = 256, n;
@@ -1626,7 +1645,7 @@ LOCAL UB *label_whole( CONST T_VOBJ *v, SZ *p_len )
 	for ( ;; ) {
 		b = (UB *)Kmalloc(cap);
 		if ( b == NULL ) return NULL;
-		n = om_store_label(v, b, cap);
+		n = view->label(v, b, cap);
 		if ( n < 0 ) {
 			Kfree(b);
 			return NULL;
@@ -1641,6 +1660,7 @@ LOCAL UB *label_whole( CONST T_VOBJ *v, SZ *p_len )
 
 LOCAL INT svc_ref_vob( T_OBRVOB *pk, INT n )
 {
+	CONST T_OBVIEW	*view = knl_obview();
 	T_OBRVOB	*k;
 	INT		i;
 	CONST UW	*px;
@@ -1695,10 +1715,10 @@ LOCAL INT svc_ref_vob( T_OBRVOB *pk, INT n )
 		if ( k->er < E_OK ) {
 			/* not to be read by it, or not to be found: drawn as a 虚身, with what the link carries */
 			k->state = TV_ST_GONE;
-		} else {
+		} else if ( view != NULL ) {
 			if ( ( k->want & OB_VW_NAME ) != 0 ) {
 				SZ	nl = 0;
-				UB	*nm = om_store_name_dup(&k->vobj.target, &nl);
+				UB	*nm = view->name(&k->vobj.target, &nl);
 
 				k->name_len = ( nm != NULL ) ? (INT)nl : -1;
 				if ( nm != NULL && !text_out(k->name, k->name_max, nm, nl) ) k->state |= OB_VW_CUT;
@@ -1706,21 +1726,21 @@ LOCAL INT svc_ref_vob( T_OBRVOB *pk, INT n )
 			}
 			if ( ( k->want & OB_VW_LABEL ) != 0 ) {
 				SZ	ll = 0;
-				UB	*lb = label_whole(&k->vobj, &ll);
+				UB	*lb = label_whole(view, &k->vobj, &ll);
 
 				k->label_len = ( lb != NULL ) ? (INT)ll : -1;
 				if ( lb != NULL && !text_out(k->label, k->label_max, lb, ll) ) k->state |= OB_VW_CUT;
 				if ( lb != NULL ) Kfree(lb);
 			}
-			if ( ( k->want & OB_VW_PAPER ) != 0 && om_store_paper(&k->vobj.target, &k->paper) < E_OK ) {
+			if ( ( k->want & OB_VW_PAPER ) != 0 && view->paper(&k->vobj.target, &k->paper) < E_OK ) {
 				k->paper = TV_PAPER_LOOK;
 			}
 			if ( ( k->want & OB_VW_STATE ) != 0 ) {
-				k->state = om_store_state_on(&k->vobj,
+				k->state = view->state(&k->vobj,
 					( ts_uuid_cmp(&k->host, &zero) != 0 ) ? &k->host : NULL);
 			}
 			if ( ( k->want & OB_VW_ICON ) != 0 && k->icon != NULL
-			  && om_store_icon(&k->vobj, &px, &w, &h) >= E_OK && px != NULL ) {
+			  && view->icon(&k->vobj, &px, &w, &h) >= E_OK && px != NULL ) {
 				k->icon_w = w;
 				k->icon_h = h;
 				if ( (SZ)w * h <= (SZ)k->icon_max ) {
@@ -1728,7 +1748,7 @@ LOCAL INT svc_ref_vob( T_OBRVOB *pk, INT n )
 				} else {
 					k->state |= OB_VW_SHORT;
 				}
-				om_store_icon_done(px);
+				view->icon_done(px);
 			}
 		}
 		/* the answers only: what the process gave is left as it gave it */

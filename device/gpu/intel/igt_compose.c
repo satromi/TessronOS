@@ -53,9 +53,9 @@
 #include <tm/tmonitor.h>
 #include <tk/smem.h>
 #include <ts/disp.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/sysdepend.h"
-#include "../../../outer_kernel/wm/compose.h"
+#include "../../../lib/libcompose/compose.h"
 #include "igt.h"
 #include "igt_cp.h"
 #include <ts/dlog.h>
@@ -484,8 +484,6 @@ EXPORT INT igt_compose_used( void )
 #define CK_PITCH	( CK_W * 4 )
 #define CK_NBUF		3
 
-IMPORT void knl_wm_hold( BOOL hold );
-
 LOCAL struct {
 	UB	*back_c, *back_g;
 	UW	*ground;
@@ -633,14 +631,14 @@ LOCAL BOOL ck_scene( CONST char *name, CONST T_DPRECT *box, CONST T_CPWIN *w, IN
 	BOOL	same;
 
 	ck_junk();
-	knl_wm_hold(TRUE);
+	cp_hold(TRUE);
 	t0 = igt_now_us();
 	ck_cpu(box, w, n);
 	cpu_us = igt_now_us() - t0;
 	t0 = igt_now_us();
 	r = ck_gpu(box, w, n);
 	gpu_us = igt_now_us() - t0;
-	knl_wm_hold(FALSE);
+	cp_hold(FALSE);
 	for ( i = 0; i < np; i++ ) {
 		if ( c[i] == g[i] ) continue;
 		ndiff++;
@@ -684,7 +682,7 @@ LOCAL void ck_time( INT wd, INT ht, UD *p_gpu, UD *p_cpu )
 	ck_win(&w[0], 0, 10, 10, wd / 2 + 20, ht / 2 + 20);
 	ck_win(&w[1], 1, wd / 3, ht / 3, wd / 2, ht / 2);
 	for ( k = 0; k < 3; k++ ) {
-		knl_wm_hold(TRUE);
+		cp_hold(TRUE);
 		t0 = igt_now_us();
 		ck_cpu(&box, w, 2);
 		t = igt_now_us() - t0;
@@ -693,7 +691,7 @@ LOCAL void ck_time( INT wd, INT ht, UD *p_gpu, UD *p_cpu )
 		(void)ck_gpu(&box, w, 2);
 		t = igt_now_us() - t0;
 		if ( t < g ) g = t;
-		knl_wm_hold(FALSE);
+		cp_hold(FALSE);
 	}
 	*p_gpu = g;
 	*p_cpu = c;
@@ -845,7 +843,7 @@ LOCAL void rk_time( CONST T_DPRECT *box, CONST T_CPWIN *w, INT n, UD *p_gpu, UD 
 	INT	k;
 
 	for ( k = 0; k < 3; k++ ) {
-		knl_wm_hold(TRUE);
+		cp_hold(TRUE);
 		t0 = igt_now_us();
 		ck_cpu(box, w, n);
 		t = igt_now_us() - t0;
@@ -854,7 +852,7 @@ LOCAL void rk_time( CONST T_DPRECT *box, CONST T_CPWIN *w, INT n, UD *p_gpu, UD 
 		(void)ck_gpu(box, w, n);
 		t = igt_now_us() - t0;
 		if ( t < g ) g = t;
-		knl_wm_hold(FALSE);
+		cp_hold(FALSE);
 	}
 	*p_gpu = g;
 	*p_cpu = c;

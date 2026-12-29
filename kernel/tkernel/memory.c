@@ -18,6 +18,7 @@
 
 #include "kernel.h"
 #include "memory.h"
+#include "tk_ext.h"
 #include <tk/smem.h>
 
 /*

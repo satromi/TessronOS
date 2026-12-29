@@ -37,22 +37,12 @@
 
 #define LIST_PT		10		/* the letters of the list on paper */
 
-LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
-{
-	INT	i;
-
-	for ( i = 0; w[i] != 0; i++ ) {
-		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 LOCAL INT find( CONST UB *s, INT n, INT from, CONST char *w )
 {
 	INT	i;
 
 	for ( i = from; i < n; i++ ) {
-		if ( s[i] == (UB)w[0] && at_is(s + i, n - i, w) ) return i;
+		if ( s[i] == (UB)w[0] && ct_at_is(s + i, n - i, w) ) return i;
 	}
 	return -1;
 }
@@ -289,12 +279,12 @@ LOCAL INT axis_of( CONST UB *name, INT n )
 	INT	k;
 
 	for ( k = 0; xs[k] != NULL; k++ ) {
-		if ( mc_len((CONST UB *)xs[k]) == n && at_is(name, n, xs[k]) ) return 1;
+		if ( mc_len((CONST UB *)xs[k]) == n && ct_at_is(name, n, xs[k]) ) return 1;
 	}
 	for ( k = 0; ys[k] != NULL; k++ ) {
-		if ( mc_len((CONST UB *)ys[k]) == n && at_is(name, n, ys[k]) ) return 2;
+		if ( mc_len((CONST UB *)ys[k]) == n && ct_at_is(name, n, ys[k]) ) return 2;
 	}
-	if ( n == 6 && at_is(name, n, "points") ) return 3;
+	if ( n == 6 && ct_at_is(name, n, "points") ) return 3;
 	return 0;
 }
 

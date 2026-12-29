@@ -228,8 +228,6 @@ int __cxa_thread_atexit( void (*fn)( void * ), void *obj, void *dso )
 /* ---------------------------------------------------------------- threads */
 
 /* Run fn(arg) on the stack whose top is sp, and come back (pth_stack.S) */
-extern void *__ts_call_on_stack( void *sp, void *(*fn)( void * ), void *arg );
-
 #ifdef PTH_TCB_SELF
 /* The control block of variant II: its own address first (pth_cpu.h) */
 typedef struct {

@@ -24,6 +24,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <ts/bytes.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
@@ -182,27 +183,6 @@ INT ms_utf8_dec( const UB *s, INT n, UW *p_cp )
 	return k;
 }
 
-INT ms_utf8_enc( UW cp, UB *out )
-{
-	if ( cp < 0x80 ) { out[0] = (UB)cp; return 1; }
-	if ( cp < 0x800 ) {
-		out[0] = (UB)( 0xC0 | ( cp >> 6 ) );
-		out[1] = (UB)( 0x80 | ( cp & 0x3F ) );
-		return 2;
-	}
-	if ( cp < 0x10000 ) {
-		out[0] = (UB)( 0xE0 | ( cp >> 12 ) );
-		out[1] = (UB)( 0x80 | ( ( cp >> 6 ) & 0x3F ) );
-		out[2] = (UB)( 0x80 | ( cp & 0x3F ) );
-		return 3;
-	}
-	out[0] = (UB)( 0xF0 | ( cp >> 18 ) );
-	out[1] = (UB)( 0x80 | ( ( cp >> 12 ) & 0x3F ) );
-	out[2] = (UB)( 0x80 | ( ( cp >> 6 ) & 0x3F ) );
-	out[3] = (UB)( 0x80 | ( cp & 0x3F ) );
-	return 4;
-}
-
 /*
  * The script may be written in full width: letters, digits and signs of
  * the full width block are the plain ones, and so are a few signs from
@@ -278,7 +258,7 @@ void mb_putcp( MSBUF *b, UW cp )
 {
 	UB	u[4];
 
-	mb_putn(b, (const char *)u, ms_utf8_enc(cp, u));
+	mb_putn(b, (const char *)u, ts_utf8_put(u, cp));
 }
 
 void mb_printf( MSBUF *b, const char *fmt, ... )

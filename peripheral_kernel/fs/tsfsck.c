@@ -50,6 +50,7 @@
 #include <ts/tsfsck.h>
 #include <ts/json.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/vobjsz.h>
 #include "tstdlib.h"
 #include "tsfsfmt.h"
@@ -151,21 +152,6 @@ LOCAL void head6_check( CK *c, CKOBJ *o, CONST UB *buf );
 
 /* ---------------------------------------------------------------- bytes */
 
-LOCAL UH rd16( CONST UB *p )
-{
-	return (UH)((UW)p[0] | ((UW)p[1] << 8));
-}
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ((UD)rd32(p + 4) << 32);
-}
-
 LOCAL INT cmp_n( CONST UB *a, CONST UB *b, INT n )
 {
 	INT	i;
@@ -174,16 +160,6 @@ LOCAL INT cmp_n( CONST UB *a, CONST UB *b, INT n )
 		if ( a[i] != b[i] ) return ( a[i] < b[i] ) ? -1 : 1;
 	}
 	return 0;
-}
-
-LOCAL BOOL is_nil( CONST TS_UUID *u )
-{
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		if ( u->b[i] != 0 ) return FALSE;
-	}
-	return TRUE;
 }
 
 #define BLKS_FOR(len, per)	( ( (UD)(len) + (per) - 1 ) / (per) )
@@ -415,9 +391,9 @@ LOCAL INT visit( CK *c, INT tree, UD blk, CONST UB *lo, CONST UB *hi, INT depth 
 		Kfree(buf);
 		return -1;
 	}
-	n = (INT)rd16(buf + OFF_NKEYS);
+	n = (INT)ts_get_le16(buf + OFF_NKEYS);
 	level = buf[OFF_LEVEL];
-	if ( rd64(buf + HD_OWNER) != (UD)tree || rd64(buf + OFF_TREE) != (UD)tree ) {
+	if ( ts_get_le64(buf + HD_OWNER) != (UD)tree || ts_get_le64(buf + OFF_TREE) != (UD)tree ) {
 		found(c, TSFSCK_K_NODE, NULL, NULL, blk, tree, TSFSCK_W_WRONG, 1);
 		ok = FALSE;
 	}
@@ -446,9 +422,9 @@ LOCAL INT visit( CK *c, INT tree, UD blk, CONST UB *lo, CONST UB *hi, INT depth 
 			ok = FALSE;
 		}
 		t->last_leaf = blk;
-		t->leaf_next = rd64(buf + OFF_NEXT);
+		t->leaf_next = ts_get_le64(buf + OFF_NEXT);
 		for ( i = 0; i < n; i++ ) {
-			if ( !tree_add(t, ENT_KEY(buf, i), rd64(ENT_VAL(buf, i))) ) {
+			if ( !tree_add(t, ENT_KEY(buf, i), ts_get_le64(ENT_VAL(buf, i))) ) {
 				ok = FALSE;
 			}
 		}
@@ -459,7 +435,7 @@ LOCAL INT visit( CK *c, INT tree, UD blk, CONST UB *lo, CONST UB *hi, INT depth 
 	for ( k = -1; k < n; k++ ) {
 		INT	ch;
 
-		child = ( k < 0 ) ? rd64(buf + OFF_CHILD0) : rd64(ENT_VAL(buf, k));
+		child = ( k < 0 ) ? ts_get_le64(buf + OFF_CHILD0) : ts_get_le64(ENT_VAL(buf, k));
 		if ( child == 0 ) {
 			found(c, TSFSCK_K_NODE, NULL, NULL, blk, tree, TSFSCK_W_FORM, 1);
 			ok = FALSE;
@@ -622,11 +598,11 @@ LOCAL void check_heads( CK *c, UB *buf )
 			c->broken = TRUE;
 			continue;
 		}
-		o->flags = rd32(buf + OB_FLAGS);
-		o->refcnt = (INT)rd32(buf + OB_REFCNT);
-		o->pins = (INT)rd32(buf + OB_PINS);
-		if ( over(c->lim.max_rec, rd32(buf + OB_NPLACE)) || over(c->lim.max_res, rd32(buf + OB_NRES))
-		  || over(c->lim.max_link, rd32(buf + OB_NLINK)) || ( rd64(buf + OB_INLMAP) >> INL_UNITS ) != 0
+		o->flags = ts_get_le32(buf + OB_FLAGS);
+		o->refcnt = (INT)ts_get_le32(buf + OB_REFCNT);
+		o->pins = (INT)ts_get_le32(buf + OB_PINS);
+		if ( over(c->lim.max_rec, ts_get_le32(buf + OB_NPLACE)) || over(c->lim.max_res, ts_get_le32(buf + OB_NRES))
+		  || over(c->lim.max_link, ts_get_le32(buf + OB_NLINK)) || ( ts_get_le64(buf + OB_INLMAP) >> INL_UNITS ) != 0
 		  || ( o->flags & ~(UW)( KNOWN_FLAGS | ( c->v5 ? TSFSO_F_SPARE : 0 )
 					   | ( c->v6 ? TSFSO_F_FMT6 : 0 ) ) ) != 0 ) {
 			found(c, TSFSCK_K_HEAD, &o->u, NULL, o->blk, 0, TSFSCK_W_FORM, 1);
@@ -695,23 +671,23 @@ LOCAL void head6_check( CK *c, CKOBJ *o, CONST UB *buf )
 		}
 		for ( i = 0; i < 4; i++ ) {
 			t = buf + OB_TIMES + i * OB_T_SIZE;
-			sec = (D)rd64(t + OB_T_SEC);
-			if ( rd32(t + OB_T_NSEC) >= 1000000000U || rd32(t + OB_T_RESV) != 0
+			sec = (D)ts_get_le64(t + OB_T_SEC);
+			if ( ts_get_le32(t + OB_T_NSEC) >= 1000000000U || ts_get_le32(t + OB_T_RESV) != 0
 			  || sec < OB_T_MIN_SEC || sec > OB_T_MAX_SEC ) {
 				o->field |= 1 << TSFSCK_H_TIME;
 			}
 		}
-		if ( ( rd32(buf + OB_VALID) & ~CK_KNOWN_VALID ) != 0
-		  || ( ( rd32(buf + OB_VALID) & OB_V_PROT ) == 0
+		if ( ( ts_get_le32(buf + OB_VALID) & ~CK_KNOWN_VALID ) != 0
+		  || ( ( ts_get_le32(buf + OB_VALID) & OB_V_PROT ) == 0
 		    && !all_zero(buf + OB_OWNER, OB_VALID - OB_OWNER) )
 		  || !all_zero(buf + OB_CSUM, TSFSO_HEAD_SIZE - OB_CSUM) ) {
 			o->field |= 1 << TSFSCK_H_ZERO;
 		}
-		if ( ( rd32(buf + OB_INCOMPAT) & ~CK_KNOWN_OBJ_INCOMPAT ) != 0
-		  || ( rd32(buf + OB_ROCOMPAT) & ~CK_KNOWN_OBJ_ROCOMPAT ) != 0 ) {
+		if ( ( ts_get_le32(buf + OB_INCOMPAT) & ~CK_KNOWN_OBJ_INCOMPAT ) != 0
+		  || ( ts_get_le32(buf + OB_ROCOMPAT) & ~CK_KNOWN_OBJ_ROCOMPAT ) != 0 ) {
 			o->field |= 1 << TSFSCK_H_FEATURE;
 		}
-		o->sparse = (BOOL)( ( rd32(buf + OB_INCOMPAT) & TSFSO_I_SPARSE ) != 0 );
+		o->sparse = (BOOL)( ( ts_get_le32(buf + OB_INCOMPAT) & TSFSO_I_SPARSE ) != 0 );
 	}
 	for ( i = 0; i < 3; i++ ) {
 		if ( ( o->field & ( 1 << i ) ) != 0 ) {
@@ -723,7 +699,7 @@ LOCAL void head6_check( CK *c, CKOBJ *o, CONST UB *buf )
 /* Units of the inline area a place takes, checked against those taken before */
 LOCAL BOOL inline_take( CK *c, CKOBJ *o, CONST UB *pl, INT kind )
 {
-	UW	off = rd16(pl + PL_A), units = rd16(pl + PL_A + 2), u, k;
+	UW	off = ts_get_le16(pl + PL_A), units = ts_get_le16(pl + PL_A + 2), u, k;
 	UD	want;
 
 	if ( off < OB_INLINE || ( off - OB_INLINE ) % TSFSO_INLINE_UNIT != 0 ) {
@@ -731,7 +707,7 @@ LOCAL BOOL inline_take( CK *c, CKOBJ *o, CONST UB *pl, INT kind )
 		return FALSE;
 	}
 	u = ( off - OB_INLINE ) / TSFSO_INLINE_UNIT;
-	if ( units == 0 || u + units > INL_UNITS || rd64(pl + PL_BYTES) > (UD)units * TSFSO_INLINE_UNIT ) {
+	if ( units == 0 || u + units > INL_UNITS || ts_get_le64(pl + PL_BYTES) > (UD)units * TSFSO_INLINE_UNIT ) {
 		found(c, kind, &o->u, NULL, o->blk, 0, TSFSCK_W_SIZE, 1);
 		return FALSE;
 	}
@@ -817,8 +793,8 @@ LOCAL BOOL treen_node( CK *c, CKOBJ *o, UD blk, INT want, INT kind, BOOL first,
 		Kfree(b);
 		return FALSE;
 	}
-	n = (INT)rd32(b + XL_N);
-	lvl = (INT)rd32(b + XN_LEVEL);
+	n = (INT)ts_get_le32(b + XL_N);
+	lvl = (INT)ts_get_le32(b + XN_LEVEL);
 	if ( n < 1 || n > TSFSO_MAX_EXTENTS || lvl > CK_RUN_DEPTH || ( want >= 0 && lvl != want ) ) {
 		if ( first ) found(c, kind, &o->u, NULL, blk, 0, ( want >= 0 && lvl != want ) ? TSFSCK_W_WRONG
 										: TSFSCK_W_COUNT, 1);
@@ -827,9 +803,9 @@ LOCAL BOOL treen_node( CK *c, CKOBJ *o, UD blk, INT want, INT kind, BOOL first,
 		return FALSE;
 	}
 	for ( k = 0; k < n && ok; k++ ) {
-		l = rd64(b + XL_ENT + k * XL_ESZ);
-		p = rd64(b + XL_ENT + k * XL_ESZ + 8);
-		cnt = rd64(b + XL_ENT + k * XL_ESZ + 16);
+		l = ts_get_le64(b + XL_ENT + k * XL_ESZ);
+		p = ts_get_le64(b + XL_ENT + k * XL_ESZ + 8);
+		cnt = ts_get_le64(b + XL_ENT + k * XL_ESZ + 16);
 		if ( holes && lvl == 0 ) {
 			cnt &= ~TSFSO_RUN_UNWRITTEN;	/* taken, read as zeros */
 		}
@@ -879,8 +855,8 @@ LOCAL BOOL place_runs( CK *c, CKOBJ *o, CONST UB *pl, INT kind, BOOL first, CKRU
 	*p_have = 0;
 	switch ( pl[PL_FORM] ) {
 	case F_RUN:
-		p = rd64(pl + PL_A);
-		cnt = rd64(pl + PL_B);
+		p = ts_get_le64(pl + PL_A);
+		cnt = ts_get_le64(pl + PL_B);
 		if ( cnt == 0 ) return TRUE;
 		if ( cnt > c->sb.total_blocks ) {
 			if ( first ) found(c, kind, &o->u, NULL, p, 0, TSFSCK_W_SIZE, 1);
@@ -897,7 +873,7 @@ LOCAL BOOL place_runs( CK *c, CKOBJ *o, CONST UB *pl, INT kind, BOOL first, CKRU
 		}
 		return TRUE;
 	case F_TREE:
-		p = rd64(pl + PL_A);
+		p = ts_get_le64(pl + PL_A);
 		if ( first && !claim(c, p, kind, &o->u) ) {
 			return FALSE;
 		}
@@ -912,7 +888,7 @@ LOCAL BOOL place_runs( CK *c, CKOBJ *o, CONST UB *pl, INT kind, BOOL first, CKRU
 			Kfree(blk);
 			return FALSE;
 		}
-		cnt = rd32(blk + XL_N);
+		cnt = ts_get_le32(blk + XL_N);
 		if ( cnt > TSFSO_MAX_EXTENTS ) {
 			if ( first ) found(c, kind, &o->u, NULL, p, 0, TSFSCK_W_COUNT, 1);
 			c->broken = TRUE;
@@ -920,8 +896,8 @@ LOCAL BOOL place_runs( CK *c, CKOBJ *o, CONST UB *pl, INT kind, BOOL first, CKRU
 			return FALSE;
 		}
 		for ( i = 0; i < cnt && ok; i++ ) {
-			UD	l = rd64(blk + XL_ENT + i * XL_ESZ), q = rd64(blk + XL_ENT + i * XL_ESZ + 8);
-			UD	m = rd64(blk + XL_ENT + i * XL_ESZ + 16), j;
+			UD	l = ts_get_le64(blk + XL_ENT + i * XL_ESZ), q = ts_get_le64(blk + XL_ENT + i * XL_ESZ + 8);
+			UD	m = ts_get_le64(blk + XL_ENT + i * XL_ESZ + 16), j;
 
 			if ( l != *p_have || m == 0 || m > c->sb.total_blocks ) {
 				if ( first ) found(c, kind, &o->u, NULL, q, 0, TSFSCK_W_ORDER, 1);
@@ -941,9 +917,9 @@ LOCAL BOOL place_runs( CK *c, CKOBJ *o, CONST UB *pl, INT kind, BOOL first, CKRU
 		Kfree(blk);
 		return ok;
 	case F_TREEN:
-		ok = treen_node(c, o, rd64(pl + PL_A), -1, kind, first, p_have, &runs, s);
-		if ( ok && runs != rd64(pl + PL_B) ) {
-			if ( first ) found(c, kind, &o->u, NULL, rd64(pl + PL_A), (D)runs, TSFSCK_W_COUNT, 1);
+		ok = treen_node(c, o, ts_get_le64(pl + PL_A), -1, kind, first, p_have, &runs, s);
+		if ( ok && runs != ts_get_le64(pl + PL_B) ) {
+			if ( first ) found(c, kind, &o->u, NULL, ts_get_le64(pl + PL_A), (D)runs, TSFSCK_W_COUNT, 1);
 			c->broken = TRUE;
 			ok = FALSE;
 		}
@@ -977,7 +953,7 @@ LOCAL UD part_max( CK *c )
 LOCAL UB *part_runs_read( CK *c, CKOBJ *o, CONST UB *pl, INT off, BOOL first, SZ *p_len )
 {
 	CKRUNS	s;
-	UD	len = rd64(pl + PL_BYTES), have = 0, b;
+	UD	len = ts_get_le64(pl + PL_BYTES), have = 0, b;
 	UB	*out = NULL, *blk = NULL;
 	SZ	done = 0, n;
 	INT	k;
@@ -988,7 +964,7 @@ LOCAL UB *part_runs_read( CK *c, CKOBJ *o, CONST UB *pl, INT off, BOOL first, SZ
 		return NULL;
 	}
 	if ( have != BLKS_FOR(len, MB_PAY) || len > part_max(c) ) {
-		if ( first ) found(c, TSFSCK_K_PART, &o->u, NULL, rd64(pl + PL_A), off, TSFSCK_W_SIZE, 1);
+		if ( first ) found(c, TSFSCK_K_PART, &o->u, NULL, ts_get_le64(pl + PL_A), off, TSFSCK_W_SIZE, 1);
 		runs_free(&s);
 		return NULL;
 	}
@@ -1030,7 +1006,7 @@ LOCAL UB *part_runs_read( CK *c, CKOBJ *o, CONST UB *pl, INT off, BOOL first, SZ
 LOCAL UB *part_read( CK *c, CKOBJ *o, CONST UB *hdr, INT off, BOOL first, SZ *p_len )
 {
 	CONST UB	*pl = hdr + off;
-	UD		len = rd64(pl + PL_BYTES), start, cnt, i;
+	UD		len = ts_get_le64(pl + PL_BYTES), start, cnt, i;
 	UB		*out, *blk;
 	SZ		done = 0, n;
 
@@ -1048,7 +1024,7 @@ LOCAL UB *part_read( CK *c, CKOBJ *o, CONST UB *hdr, INT off, BOOL first, SZ *p_
 		}
 		out = (UB *)Kmalloc((SZ)len + 1);
 		if ( out != NULL ) {
-			knl_memcpy(out, hdr + rd16(pl + PL_A), (INT)len);
+			knl_memcpy(out, hdr + ts_get_le16(pl + PL_A), (INT)len);
 			*p_len = (SZ)len;
 		}
 		return out;
@@ -1065,8 +1041,8 @@ LOCAL UB *part_read( CK *c, CKOBJ *o, CONST UB *hdr, INT off, BOOL first, SZ *p_
 		if ( first ) found(c, TSFSCK_K_PART, &o->u, NULL, o->blk, off, TSFSCK_W_FORM, 1);
 		return NULL;
 	}
-	start = rd64(pl + PL_A);
-	cnt = rd64(pl + PL_B);
+	start = ts_get_le64(pl + PL_A);
+	cnt = ts_get_le64(pl + PL_B);
 	if ( cnt != BLKS_FOR(len, MB_PAY) || len > part_max(c) ) {
 		if ( first ) found(c, TSFSCK_K_PART, &o->u, NULL, start, off, TSFSCK_W_SIZE, 1);
 		return NULL;
@@ -1143,8 +1119,8 @@ LOCAL BOOL res_size_ok( CK *c, CONST UB *res, INT nres, SZ len )
 		if ( e[RS_EXT] != RSX_MARK ) {
 			continue;
 		}
-		off = rd32(e + RS_EXT + RSX_OFF);
-		n = rd32(e + RS_EXT + RSX_LEN);
+		off = ts_get_le32(e + RS_EXT + RSX_OFF);
+		n = ts_get_le32(e + RS_EXT + RSX_LEN);
 		if ( off != at || n > CK_EXT_MAX || off + n > sl ) {
 			return FALSE;
 		}
@@ -1159,9 +1135,9 @@ LOCAL BOOL tabs_read( CK *c, CKOBJ *o, CONST UB *hdr, BOOL first, CKTABS *t )
 	BOOL	ok = TRUE;
 
 	knl_memset(t, 0, sizeof(*t));
-	t->nplace = (INT)rd32(hdr + OB_NPLACE);
-	t->nres = (INT)rd32(hdr + OB_NRES);
-	t->nlink = (INT)rd32(hdr + OB_NLINK);
+	t->nplace = (INT)ts_get_le32(hdr + OB_NPLACE);
+	t->nres = (INT)ts_get_le32(hdr + OB_NRES);
+	t->nlink = (INT)ts_get_le32(hdr + OB_NLINK);
 	t->meta = part_read(c, o, hdr, OB_META, first, &t->metalen);
 	if ( t->meta == NULL ) ok = FALSE;
 	{
@@ -1218,17 +1194,17 @@ LOCAL void check_tables( CK *c, UB *hdr )
 
 			for ( k = 0; k < t.nplace; k++ ) {
 				CONST UB	*e = t.place + k * PE_SIZE;
-				UW		rid = rd32(e + PE_RID);
+				UW		rid = ts_get_le32(e + PE_RID);
 
-				if ( rid == 0 || rid <= last || rid >= rd32(hdr + OB_NEXTRID) ) {
+				if ( rid == 0 || rid <= last || rid >= ts_get_le32(hdr + OB_NEXTRID) ) {
 					found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_PLACE, TSFSCK_W_ORDER, 1);
 					ok = FALSE;
 				}
-				if ( rd32(e + PE_KIND) != TSFS_REC_XTAD && rd32(e + PE_KIND) != TSFS_REC_BIN ) {
+				if ( ts_get_le32(e + PE_KIND) != TSFS_REC_XTAD && ts_get_le32(e + PE_KIND) != TSFS_REC_BIN ) {
 					found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_PLACE, TSFSCK_W_FORM, 1);
 					ok = FALSE;
 				}
-				if ( rd64(e + PE_BYTES) != rd64(e + PE_PLACE + PL_BYTES) ) {
+				if ( ts_get_le64(e + PE_BYTES) != ts_get_le64(e + PE_PLACE + PL_BYTES) ) {
 					found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_PLACE, TSFSCK_W_SIZE, 1);
 					ok = FALSE;
 				}
@@ -1243,12 +1219,13 @@ LOCAL void check_tables( CK *c, UB *hdr )
 				for ( m = 0; m < k; m++ ) {
 					CONST UB	*f = t.res + m * RS_SIZE;
 
-					if ( rd32(e + RS_OWNER) == rd32(f + RS_OWNER) && rd32(e + RS_RESNO) == rd32(f + RS_RESNO) ) {
+					if ( ts_get_le32(e + RS_OWNER) == ts_get_le32(f + RS_OWNER)
+					  && ts_get_le32(e + RS_RESNO) == ts_get_le32(f + RS_RESNO) ) {
 						found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_RES, TSFSCK_W_ORDER, 1);
 						ok = FALSE;
 					}
 				}
-				if ( rd64(e + RS_BYTES) != rd64(e + RS_PLACE + PL_BYTES) ) {
+				if ( ts_get_le64(e + RS_BYTES) != ts_get_le64(e + RS_PLACE + PL_BYTES) ) {
 					found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_RES, TSFSCK_W_SIZE, 1);
 					ok = FALSE;
 				}
@@ -1262,7 +1239,7 @@ LOCAL void check_tables( CK *c, UB *hdr )
 					found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_LINK, TSFSCK_W_ORDER, 1);
 					ok = FALSE;
 				}
-				if ( ( rd32(e + LK_FLAGS) & LK_F_EXTERNAL ) != 0 ) {
+				if ( ( ts_get_le32(e + LK_FLAGS) & LK_F_EXTERNAL ) != 0 ) {
 					continue;		/* off the volume: not counted */
 				}
 				if ( !grow((void **)&c->lk, &c->maxlk, c->nlk + 1, sizeof(CKLNK)) ) {
@@ -1296,9 +1273,9 @@ LOCAL BOOL leaf_runs( CK *c, CKOBJ *o, CONST UB *blk, UD n, UD *p_have )
 	UD	k, i, l, p, cnt;
 
 	for ( k = 0; k < n; k++ ) {
-		l = rd64(blk + XL_ENT + k * XL_ESZ);
-		p = rd64(blk + XL_ENT + k * XL_ESZ + 8);
-		cnt = rd64(blk + XL_ENT + k * XL_ESZ + 16);
+		l = ts_get_le64(blk + XL_ENT + k * XL_ESZ);
+		p = ts_get_le64(blk + XL_ENT + k * XL_ESZ + 8);
+		cnt = ts_get_le64(blk + XL_ENT + k * XL_ESZ + 16);
 		if ( l != *p_have || cnt == 0 || cnt > c->sb.total_blocks ) {
 			found(c, TSFSCK_K_DATA, &o->u, NULL, p, 0, TSFSCK_W_ORDER, 1);
 			c->broken = TRUE;
@@ -1319,7 +1296,7 @@ LOCAL BOOL leaf_runs( CK *c, CKOBJ *o, CONST UB *blk, UD n, UD *p_have )
  */
 LOCAL BOOL tree2_runs( CK *c, CKOBJ *o, CONST UB *pl, UB *blk, UD *p_have )
 {
-	UD	idx = rd64(pl + PL_A), nl, k, leaf, cnt, first;
+	UD	idx = ts_get_le64(pl + PL_A), nl, k, leaf, cnt, first;
 	UB	*ib;
 	BOOL	ok = TRUE;
 
@@ -1337,7 +1314,7 @@ LOCAL BOOL tree2_runs( CK *c, CKOBJ *o, CONST UB *pl, UB *blk, UD *p_have )
 		Kfree(ib);
 		return FALSE;
 	}
-	nl = rd32(ib + XL_N);
+	nl = ts_get_le32(ib + XL_N);
 	if ( nl < 2 || nl > TSFSO_MAX_EXTENTS ) {
 		found(c, TSFSCK_K_DATA, &o->u, NULL, idx, 0, TSFSCK_W_COUNT, 1);
 		c->broken = TRUE;
@@ -1345,16 +1322,16 @@ LOCAL BOOL tree2_runs( CK *c, CKOBJ *o, CONST UB *pl, UB *blk, UD *p_have )
 		return FALSE;
 	}
 	for ( k = 0; k < nl && ok; k++ ) {
-		first = rd64(ib + XL_ENT + k * XL_ESZ);
-		leaf = rd64(ib + XL_ENT + k * XL_ESZ + 8);
-		cnt = rd64(ib + XL_ENT + k * XL_ESZ + 16);
+		first = ts_get_le64(ib + XL_ENT + k * XL_ESZ);
+		leaf = ts_get_le64(ib + XL_ENT + k * XL_ESZ + 8);
+		cnt = ts_get_le64(ib + XL_ENT + k * XL_ESZ + 16);
 		ok = claim(c, leaf, TSFSCK_K_DATA, &o->u);
 		if ( ok && !mread(c, leaf, blk, TSFSBLK_MAGIC_TBL) ) {
 			found(c, TSFSCK_K_DATA, &o->u, NULL, leaf, 0, TSFSCK_W_DAMAGED, 1);
 			c->broken = TRUE;
 			ok = FALSE;
 		}
-		if ( ok && ( rd32(blk + XL_N) != cnt || cnt == 0 || first != *p_have
+		if ( ok && ( ts_get_le32(blk + XL_N) != cnt || cnt == 0 || first != *p_have
 			     || ( k + 1 < nl && cnt != TSFSO_MAX_EXTENTS ) || cnt > TSFSO_MAX_EXTENTS ) ) {
 			found(c, TSFSCK_K_DATA, &o->u, NULL, leaf, 0, TSFSCK_W_COUNT, 1);
 			c->broken = TRUE;
@@ -1389,12 +1366,12 @@ LOCAL void spare_check( CK *c, CKOBJ *o, CONST UB *hdr, CONST CKTABS *t )
 		for ( k = 0; t->place != NULL && k < t->nplace; k++ ) {
 			CONST UB	*e = t->place + k * PE_SIZE;
 
-			if ( rd32(e + PE_RID) == (UW)rd64(sp + PL_A) ) break;
+			if ( ts_get_le32(e + PE_RID) == (UW)ts_get_le64(sp + PL_A) ) break;
 		}
 		if ( t->place != NULL && k == t->nplace ) {
 			found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_SPARE, TSFSCK_W_WRONG, 1);
 			c->broken = TRUE;
-		} else if ( t->place != NULL && rd64(t->place + k * PE_SIZE + PE_BYTES) > rd64(sp + PL_BYTES) ) {
+		} else if ( t->place != NULL && ts_get_le64(t->place + k * PE_SIZE + PE_BYTES) > ts_get_le64(sp + PL_BYTES) ) {
 			found(c, TSFSCK_K_TABLE, &o->u, NULL, o->blk, OB_SPARE, TSFSCK_W_SIZE, 1);
 			c->broken = TRUE;
 		}
@@ -1419,7 +1396,7 @@ LOCAL void spare_check( CK *c, CKOBJ *o, CONST UB *hdr, CONST CKTABS *t )
 /* A data part's place: its units, or its blocks claimed and the runs looked at */
 LOCAL void data_place( CK *c, CKOBJ *o, CONST UB *pl, UB *blk )
 {
-	UD	len = rd64(pl + PL_BYTES), have = 0, need, i, k, n, l, p, cnt;
+	UD	len = ts_get_le64(pl + PL_BYTES), have = 0, need, i, k, n, l, p, cnt;
 
 	switch ( pl[PL_FORM] ) {
 	case F_NONE:
@@ -1432,10 +1409,10 @@ LOCAL void data_place( CK *c, CKOBJ *o, CONST UB *pl, UB *blk )
 		if ( !inline_take(c, o, pl, TSFSCK_K_DATA) ) c->broken = TRUE;
 		return;
 	case F_RUN:
-		n = ( rd64(pl + PL_B) > 0 ) ? 1 : 0;
+		n = ( ts_get_le64(pl + PL_B) > 0 ) ? 1 : 0;
 		break;
 	case F_TREE:
-		p = rd64(pl + PL_A);
+		p = ts_get_le64(pl + PL_A);
 		if ( !claim(c, p, TSFSCK_K_DATA, &o->u) ) {
 			return;
 		}
@@ -1444,7 +1421,7 @@ LOCAL void data_place( CK *c, CKOBJ *o, CONST UB *pl, UB *blk )
 			c->broken = TRUE;
 			return;
 		}
-		n = rd32(blk + XL_N);
+		n = ts_get_le32(blk + XL_N);
 		if ( n > TSFSO_MAX_EXTENTS ) {
 			found(c, TSFSCK_K_DATA, &o->u, NULL, p, 0, TSFSCK_W_COUNT, 1);
 			c->broken = TRUE;
@@ -1481,12 +1458,12 @@ LOCAL void data_place( CK *c, CKOBJ *o, CONST UB *pl, UB *blk )
 	for ( k = 0; k < n; k++ ) {
 		if ( pl[PL_FORM] == F_RUN ) {
 			l = 0;
-			p = rd64(pl + PL_A);
-			cnt = rd64(pl + PL_B);
+			p = ts_get_le64(pl + PL_A);
+			cnt = ts_get_le64(pl + PL_B);
 		} else {
-			l = rd64(blk + XL_ENT + k * XL_ESZ);
-			p = rd64(blk + XL_ENT + k * XL_ESZ + 8);
-			cnt = rd64(blk + XL_ENT + k * XL_ESZ + 16);
+			l = ts_get_le64(blk + XL_ENT + k * XL_ESZ);
+			p = ts_get_le64(blk + XL_ENT + k * XL_ESZ + 8);
+			cnt = ts_get_le64(blk + XL_ENT + k * XL_ESZ + 16);
 		}
 		if ( l != have || cnt == 0 || cnt > c->sb.total_blocks ) {
 			found(c, TSFSCK_K_DATA, &o->u, NULL, p, 0, TSFSCK_W_ORDER, 1);
@@ -1516,14 +1493,14 @@ LOCAL void data_read( CK *c, CKOBJ *o, CONST UB *pl, UB *blk, UB *buf )
 		UD	nl, j;
 
 		if ( ib == NULL ) return;
-		if ( ts_jrnl_read(c->vol, rd64(pl + PL_A), ib) >= E_OK ) {
-			nl = rd32(ib + XL_N);
+		if ( ts_jrnl_read(c->vol, ts_get_le64(pl + PL_A), ib) >= E_OK ) {
+			nl = ts_get_le32(ib + XL_N);
 			for ( j = 0; j < nl && j < TSFSO_MAX_EXTENTS; j++ ) {
-				if ( ts_jrnl_read(c->vol, rd64(ib + XL_ENT + j * XL_ESZ + 8), blk) < E_OK ) continue;
-				n = rd32(blk + XL_N);
+				if ( ts_jrnl_read(c->vol, ts_get_le64(ib + XL_ENT + j * XL_ESZ + 8), blk) < E_OK ) continue;
+				n = ts_get_le32(blk + XL_N);
 				for ( k = 0; k < n && k < TSFSO_MAX_EXTENTS; k++ ) {
-					p = rd64(blk + XL_ENT + k * XL_ESZ + 8);
-					cnt = rd64(blk + XL_ENT + k * XL_ESZ + 16);
+					p = ts_get_le64(blk + XL_ENT + k * XL_ESZ + 8);
+					cnt = ts_get_le64(blk + XL_ENT + k * XL_ESZ + 16);
 					for ( i = 0; i < cnt && p + i < c->sb.total_blocks; i++ ) {
 						c->checked++;
 						if ( knl_tsfsblk_raw_read(c->vol, p + i, buf) < E_OK ) {
@@ -1558,15 +1535,15 @@ LOCAL void data_read( CK *c, CKOBJ *o, CONST UB *pl, UB *blk, UB *buf )
 	}
 	if ( pl[PL_FORM] == F_RUN ) {
 		n = 1;
-	} else if ( pl[PL_FORM] == F_TREE && ts_jrnl_read(c->vol, rd64(pl + PL_A), blk) >= E_OK ) {
-		n = rd32(blk + XL_N);
+	} else if ( pl[PL_FORM] == F_TREE && ts_jrnl_read(c->vol, ts_get_le64(pl + PL_A), blk) >= E_OK ) {
+		n = ts_get_le32(blk + XL_N);
 		if ( n > TSFSO_MAX_EXTENTS ) return;
 	} else {
 		return;
 	}
 	for ( k = 0; k < n; k++ ) {
-		p = ( pl[PL_FORM] == F_RUN ) ? rd64(pl + PL_A) : rd64(blk + XL_ENT + k * XL_ESZ + 8);
-		cnt = ( pl[PL_FORM] == F_RUN ) ? rd64(pl + PL_B) : rd64(blk + XL_ENT + k * XL_ESZ + 16);
+		p = ( pl[PL_FORM] == F_RUN ) ? ts_get_le64(pl + PL_A) : ts_get_le64(blk + XL_ENT + k * XL_ESZ + 8);
+		cnt = ( pl[PL_FORM] == F_RUN ) ? ts_get_le64(pl + PL_B) : ts_get_le64(blk + XL_ENT + k * XL_ESZ + 16);
 		for ( i = 0; i < cnt && p + i < c->sb.total_blocks; i++ ) {
 			c->checked++;
 			if ( knl_tsfsblk_raw_read(c->vol, p + i, buf) < E_OK ) {
@@ -1615,7 +1592,7 @@ LOCAL void check_data( CK *c, UB *hdr )
 		}
 		tabs_free(&t);
 		/* every unit a part sits in has to be taken in the map */
-		if ( ( o->inl & ~rd64(hdr + OB_INLMAP) ) != 0 ) {
+		if ( ( o->inl & ~ts_get_le64(hdr + OB_INLMAP) ) != 0 ) {
 			found(c, TSFSCK_K_HEAD, &o->u, NULL, o->blk, 0, TSFSCK_W_SHARED, 1);
 			c->broken = TRUE;
 		}
@@ -1656,7 +1633,7 @@ LOCAL BOOL records_agree( CK *c, CONST UB *j, INT len, CONST UB *place, INT npla
 			goto out;
 		}
 		rid = (UW)js_get_num(&it, "rid", 0);
-		for ( k = 0; k < nplace && rd32(place + k * PE_SIZE + PE_RID) != rid; k++ ) ;
+		for ( k = 0; k < nplace && ts_get_le32(place + k * PE_SIZE + PE_RID) != rid; k++ ) ;
 		if ( k == nplace || seen[k] ) {
 			goto out;
 		}
@@ -1717,7 +1694,7 @@ LOCAL void check_info( CK *c, UB *hdr )
 	for ( k = 0; k < 4; k++ ) {
 		CKOBJ	*o = obj_find(c, roots[k]);
 
-		if ( !is_nil(roots[k]) && ( o == NULL || o->orphan ) && c->tree[TSFSBT_OBJ].ok ) {
+		if ( !ts_uuid_is_zero(roots[k]) && ( o == NULL || o->orphan ) && c->tree[TSFSBT_OBJ].ok ) {
 			found(c, TSFSCK_K_SUPER, roots[k], NULL, 0, k, 2, 1);
 		}
 	}
@@ -1915,14 +1892,15 @@ LOCAL void scan_objects( CK *c, UB *buf, UB *map )
 				}
 				knl_memcpy(it.u.b, buf + OB_UUID, 16);
 				it.v = blk;
-				if ( whole && ( tree_find(ix, &it.u) != NULL || ( rd32(buf + OB_FLAGS) & TSFSO_F_ORPHAN ) == 0 ) ) {
+				if ( whole && ( tree_find(ix, &it.u) != NULL
+				  || ( ts_get_le32(buf + OB_FLAGS) & TSFSO_F_ORPHAN ) == 0 ) ) {
 					continue;
 				}
 				if ( !obj_add(c, &it, !whole) ) {
 					c->broken = TRUE;
 					return;
 				}
-				c->obj[c->nobj - 1].gen = rd64(buf + 40);
+				c->obj[c->nobj - 1].gen = ts_get_le64(buf + 40);
 			}
 		}
 	}

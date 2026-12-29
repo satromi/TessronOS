@@ -23,12 +23,15 @@
 
 #include "kernel.h"
 #include "../../../sysdepend.h"
+#include "../../cpu_ext.h"
 #include "../../../../tkernel/task.h"
 #include "../../../../tkernel/ready_queue.h"
 #include "../../../../tkernel/timer.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "../../../../tkernel/slice.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include <tm/tmonitor.h>
+#include "sysdepend/x64/pcpm.h"
 
 /*
  * Per-CPU data (design 8.2). The GS base of each processor points at its
@@ -83,103 +86,13 @@ EXPORT volatile UD	knl_klock_since = 0;
 EXPORT volatile UD	knl_klock_count = 0;
 
 #if CNF_KLOCK_STAT
-/*
- * What the lock costs, place by place (design 8.6.2, include/ts/klstat.h).
- * Kept under the lock itself, so nothing here needs to be atomic.
- */
-#include <ts/klstat.h>
-#include <ts/time.h>
-
-#define KL_SITES	96
-
-LOCAL T_KLSITE	kl_site[KL_SITES];
-LOCAL T_KLSITE	kl_all;
-LOCAL T_KLSITE	kl_rest;		/* places that found the table full */
-LOCAL INT	kl_nsite = 0;
-LOCAL T_KLSITE	*kl_held;		/* where the lock was taken from now */
-LOCAL UD	kl_since;		/* and when */
-
+/* The counter the lock's cost is measured by */
 Inline UD kl_now( void )
 {
 	return ReadSysCounterSync();
 }
 
-/* The bins' upper edges in ticks, worked out once (knl_cntfrq is known by the first holding) */
-LOCAL UD	kl_edge[KL_HIST_N - 1];
-
-LOCAL INT kl_bin( UD ticks )
-{
-	INT	k;
-
-	if ( kl_edge[0] == 0 ) {
-		for ( k = 0; k < KL_HIST_N - 1; k++ ) {
-			kl_edge[k] = (UD)knl_cntfrq * ( (UD)1 << k ) / 1000000U;
-			if ( kl_edge[k] == 0 ) kl_edge[k] = 1;
-		}
-	}
-	for ( k = 0; k < KL_HIST_N - 1 && ticks >= kl_edge[k]; k++ ) ;
-	return k;
-}
-
-LOCAL void kl_note_hold( T_KLSITE *s, UD held )
-{
-	INT	b = kl_bin(held);
-
-	if ( held > s->hold_max ) s->hold_max = held;
-	if ( held > kl_all.hold_max ) kl_all.hold_max = held;
-	s->hold_hist[b]++;
-	kl_all.hold_hist[b]++;
-}
-
-LOCAL T_KLSITE *kl_site_of( UBINT pc )
-{
-	INT	i;
-
-	for ( i = 0; i < kl_nsite; i++ ) {
-		if ( kl_site[i].pc == pc ) return &kl_site[i];
-	}
-	if ( kl_nsite == KL_SITES ) {
-		return &kl_rest;
-	}
-	kl_site[kl_nsite].pc = pc;
-	return &kl_site[kl_nsite++];
-}
-
-EXPORT void knl_klock_stat_clear( void )
-{
-	UINT	s = knl_lock_kernel();
-
-	knl_memset(kl_site, 0, sizeof(kl_site));
-	knl_memset(&kl_all, 0, sizeof(kl_all));
-	knl_memset(&kl_rest, 0, sizeof(kl_rest));
-	kl_nsite = 0;
-	kl_held = &kl_rest;			/* this taking is not counted */
-	knl_unlock_kernel(s);
-}
-
-EXPORT INT knl_klock_stat( T_KLSITE *all, T_KLSITE *sites, INT n )
-{
-	UINT	s = knl_lock_kernel();
-	INT	i, k, got, used[KL_SITES];
-
-	if ( all != NULL ) *all = kl_all;
-	got = kl_nsite;
-	for ( i = 0; i < kl_nsite; i++ ) used[i] = 0;
-	for ( k = 0; sites != NULL && k < n && k < kl_nsite; k++ ) {
-		INT	best = -1;
-
-		for ( i = 0; i < kl_nsite; i++ ) {
-			if ( !used[i] && ( best < 0 || kl_site[i].wait + kl_site[i].hold
-						       > kl_site[best].wait + kl_site[best].hold ) ) {
-				best = i;
-			}
-		}
-		used[best] = 1;
-		sites[k] = kl_site[best];
-	}
-	knl_unlock_kernel(s);
-	return got;
-}
+#include "tkernel/klstat.h"
 #endif
 
 EXPORT UINT knl_lock_kernel( void )
@@ -653,8 +566,6 @@ EXPORT INT knl_stop_others( void )
 }
 
 /* SGI_CALL: the machine goes to sleep, this processor parks (kernel/sysdepend/x64/pm.c) */
-IMPORT void	knl_pm_park_here( void );
-
 LOCAL void knl_ipi_park_handler( UINT intno, UW iar )
 {
 	knl_apic_eoi();
@@ -763,41 +674,8 @@ LOCAL INT knl_pick_prc( TCB *tcb, CONST T_PRCSET *free )
  *	others of its priority, as many of them as wait, and the processors
  *	are assigned again. Everything is decided holding the kernel lock.
  */
-IMPORT UB	__dt_text_start[], __dt_text_end[];
-
 LOCAL TMEB	slice_tmeb;
 LOCAL BOOL	slice_armed = FALSE;
-
-/* Whether t takes turns at all: a task of a process, or one of the desktop */
-LOCAL BOOL slice_taker( TCB *t )
-{
-	UBINT	a = (UBINT)t->task;
-
-	if ( t->owner > 0 && ( t->tskatr & TA_RNG3 ) >= TA_RNG2 ) {
-		return TRUE;
-	}
-	return (BOOL)( a >= (UBINT)__dt_text_start && a < (UBINT)__dt_text_end );
-}
-
-/* t's turn (ms), 0 when it is not made to give way */
-LOCAL UW slice_ms( TCB *t )
-{
-	BOOL	rt;
-
-	if ( !slice_taker(t) ) {
-		return 0;
-	}
-	rt = (BOOL)( ext_tskpri(t->priority) <= CNF_RT_PRI_LAST );
-	if ( t->slice_set ) {
-		return ( t->slicetime == 0 && !rt ) ? CNF_SLICE_MS : t->slicetime;
-	}
-	return rt ? 0 : CNF_SLICE_MS;
-}
-
-Inline UD slice_cyc( UW ms )
-{
-	return knl_cntfrq / 1000 * ms;
-}
 
 /* Whether a ready task of t's priority that is no processor's choice (sch_task) could run on processor i */
 LOCAL INT slice_waiters( TCB *t, INT i )
@@ -979,7 +857,6 @@ EXPORT void knl_sched_ipi_flush( void )
  */
 IMPORT UD	knl_gdt[];			/* boot.S */
 IMPORT UB	knl_gdt_desc[];
-IMPORT void	knl_idt_load( void );		/* interrupt.c */
 
 /* The processor's own APIC ID, before its Local APIC is set up: CPUID's */
 LOCAL UW cpu_apic_id( void )
@@ -1154,8 +1031,6 @@ IMPORT UB	knl_tramp_gdt[], knl_tramp_pm32[], knl_tramp_lm64[];
 
 #define TRAMP_OFF(sym)	( (UBINT)(sym) - (UBINT)knl_tramp_start )
 
-IMPORT void	knl_apic_sleep_quiet( void );	/* apic.c */
-
 LOCAL UD	tramp_pa;
 
 /*
@@ -1261,8 +1136,6 @@ LOCAL BOOL tramp_setup( void )
  * an idle processor was interrupted on that one, and the frame to return
  * to is near its top.
  */
-IMPORT void	*knl_pm_wake_stack( INT i );	/* kernel/sysdepend/x64/pm.c */
-
 EXPORT UD knl_smp_wake_vector( void (*entry)( INT ) )
 {
 	UB	*t;
@@ -1274,9 +1147,6 @@ EXPORT UD knl_smp_wake_vector( void (*entry)( INT ) )
 	*(UD *)( t + TRAMP_OFF(knl_tramp_arg) ) = 0;
 	return tramp_pa;
 }
-
-IMPORT UW	knl_pm_back_count( void );	/* kernel/sysdepend/x64/pm.c */
-IMPORT void	knl_pm_cpu_lost( void );
 
 /*
  * The other processors started as at start-up, one by one, each going on

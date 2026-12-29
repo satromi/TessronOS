@@ -33,12 +33,12 @@
 #include <sys/types.h>
 #include <errno.h>
 #include <string.h>
+#include "../libts/ts_random.h"
+#include "cxxrt_int.h"
 
 #define RND_BASE	0x3800		/* between the eventfds and the sockets */
 #define RND_MAX		16
 #define RND_CHUNK	65536		/* bytes asked of the object at a time */
-
-extern ID	ts_random_key( void );
 
 /* The file layer's look at a path (include/ts/fs.h, declared as ts_syscalls.c has it) */
 typedef struct {
@@ -50,9 +50,6 @@ typedef struct {
 } RND_FSTAT;
 
 IMPORT ER	fs_stat( CONST char *path, RND_FSTAT *st );
-/* A path a restricted process was refused, said on the console (ts_syscalls.c) */
-IMPORT void	ts_sbx_path_refused( const char *what, const char *path, INT er );
-IMPORT void	ts_sbx_path_ends( const char *what, const char *path );
 
 #define RND_IFMT	0xF000
 #define RND_IFCHR	0x2000		/* FS_IFCHR */

@@ -40,8 +40,7 @@
 #include <tm/tmonitor.h>
 #include <tk/tkernel.h>
 #include "sysdepend.h"
-
-IMPORT UBINT	knl_igfx_mmio( void );			/* disp_igfx.c */
+#include "disp_pc.h"
 
 #define AUX_CTL_A		0x64010
 #define AUX_CTL(ch)		( AUX_CTL_A + 0x100 * (ch) )

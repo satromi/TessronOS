@@ -355,8 +355,6 @@ LOCAL void undo_point( T_DDED *d, BOOL typing )
  * paragraph, or between two things that are not text -- a text node is
  * made for them.
  */
-LOCAL BOOL same_word( CONST UB *a, CONST char *b );
-
 LOCAL BOOL put_words( T_DDED *d, INT pi, INT pos, CONST UB *s, INT n )
 {
 	T_TAD		*rec = rec_of(d);
@@ -378,7 +376,7 @@ LOCAL BOOL put_words( T_DDED *d, INT pi, INT pos, CONST UB *s, INT n )
 			T_TADNODE	*e = r->node;
 
 			while ( e != NULL && !( e->kind == TAD_ND_ELEM
-					      && same_word(e->name, "combchar") ) ) {
+					      && tv_same_word(e->name, "combchar") ) ) {
 				e = e->parent;
 			}
 			if ( e != NULL && e->parent != NULL ) {
@@ -1027,20 +1025,6 @@ LOCAL CONST char *CONST nm_plain[] = {
 	"s", "mesh", "invert", "noprint", "attend", "sup", "sub", "font", NULL
 };
 
-LOCAL BOOL same_word( CONST UB *a, CONST char *b )
-{
-	INT	i;
-
-	if ( a == NULL ) {
-		return FALSE;
-	}
-	for ( i = 0; b[i] != 0 && a[i] == (UB)b[i]; i++ ) {
-		;
-	}
-
-	return (BOOL)( b[i] == 0 && a[i] == 0 );
-}
-
 /*
  * An attribute the elements looked for must also have, while it is set:
  * <font rotation> is 回転, and taking 回転 off takes away only those
@@ -1060,7 +1044,7 @@ LOCAL BOOL named( CONST T_TADNODE *nd, CONST char *CONST *names )
 		return FALSE;
 	}
 	for ( i = 0; names[i] != NULL; i++ ) {
-		if ( same_word(nd->name, names[i]) ) {
+		if ( tv_same_word(nd->name, names[i]) ) {
 			return TRUE;
 		}
 	}
@@ -1382,7 +1366,7 @@ LOCAL void face_used( CONST UB *face )
 	INT	i, k, at = de_nrecent;
 
 	for ( i = 0; i < de_nrecent; i++ ) {
-		if ( same_word(de_recent[i], (CONST char *)face) ) {
+		if ( tv_same_word(de_recent[i], (CONST char *)face) ) {
 			at = i;
 			break;
 		}
@@ -1422,7 +1406,7 @@ LOCAL void font_sel( T_DDED *d, CONST char *attr, CONST UB *value )
 {
 	CONST char	*attrs[3];
 
-	if ( same_word((CONST UB *)attr, "face") && has_sel(d) ) {
+	if ( tv_same_word((CONST UB *)attr, "face") && has_sel(d) ) {
 		face_used(value);
 	}
 	attrs[0] = attr;
@@ -1662,13 +1646,13 @@ LOCAL T_TADNODE *head_setting( T_TADNODE *pn, CONST char *name,
 		if ( c->kind != TAD_ND_ELEM ) {
 			continue;
 		}
-		if ( same_word(c->name, name)
+		if ( tv_same_word(c->name, name)
 		  && ( attr == NULL || tad_attr(c, attr) != NULL ) ) {
 			return c;
 		}
-		if ( c->first != NULL || same_word(c->name, "br")
-		  || same_word(c->name, "link") || same_word(c->name, "image")
-		  || same_word(c->name, "tab") ) {
+		if ( c->first != NULL || tv_same_word(c->name, "br")
+		  || tv_same_word(c->name, "link") || tv_same_word(c->name, "image")
+		  || tv_same_word(c->name, "tab") ) {
 			return NULL;
 		}
 	}
@@ -2140,7 +2124,7 @@ LOCAL T_TADNODE *first_named( T_TAD *rec, CONST char *name )
 	T_TADNODE	*n;
 
 	for ( n = tad_walk(rec, NULL); n != NULL; n = tad_walk(rec, n) ) {
-		if ( n->kind == TAD_ND_ELEM && same_word(n->name, name) ) {
+		if ( n->kind == TAD_ND_ELEM && tv_same_word(n->name, name) ) {
 			return n;
 		}
 	}
@@ -2194,7 +2178,7 @@ LOCAL T_TADNODE *overlay_def( T_TAD *rec, INT n )
 	for ( c = ( body != NULL ) ? body->first : NULL; c != NULL; c = c->next ) {
 		CONST UB	*nv;
 
-		if ( c->kind == TAD_ND_ELEM && same_word(c->name, "paper-overlay-define")
+		if ( c->kind == TAD_ND_ELEM && tv_same_word(c->name, "paper-overlay-define")
 		  && ( nv = tad_attr(c, "N") ) != NULL && word_num(nv) == n * 1000 ) {
 			return c;
 		}
@@ -2249,7 +2233,7 @@ LOCAL BOOL overlay_read( T_TADNODE *def, UB **place,
 		if ( p->kind != TAD_ND_ELEM ) {
 			continue;
 		}
-		if ( same_word(p->name, "tab-format") ) {
+		if ( tv_same_word(p->name, "tab-format") ) {
 			CONST UB	*h = tad_attr(p, "height");
 
 			if ( h != NULL && h[0] == 'a' && h[1] == 'b' && h[2] == 's' ) {
@@ -2257,7 +2241,7 @@ LOCAL BOOL overlay_read( T_TADNODE *def, UB **place,
 			}
 			continue;
 		}
-		if ( !same_word(p->name, "p") ) {
+		if ( !tv_same_word(p->name, "p") ) {
 			continue;
 		}
 		for ( c = p->first; c != NULL; c = c->next ) {
@@ -2270,13 +2254,13 @@ LOCAL BOOL overlay_read( T_TADNODE *def, UB **place,
 					}
 					fb_put(&fb, c->text[i]);
 				}
-			} else if ( same_word(c->name, "page-number") ) {
+			} else if ( tv_same_word(c->name, "page-number") ) {
 				fb_put(&fb, '%');
 				fb_put(&fb, 'P');
 				if ( tad_attr(c, "num") != NULL ) {
 					*p_start = word_num(tad_attr(c, "num")) / 1000;
 				}
-			} else if ( same_word(c->name, "variable") && tad_attr(c, "id") != NULL ) {
+			} else if ( tv_same_word(c->name, "variable") && tad_attr(c, "id") != NULL ) {
 				INT	id = word_num(tad_attr(c, "id")) / 1000, v;
 
 				for ( v = 0; v < N_HFVAR && hf_vars[v].id != id; v++ ) ;
@@ -2284,7 +2268,7 @@ LOCAL BOOL overlay_read( T_TADNODE *def, UB **place,
 					fb_put(&fb, '%');
 					fb_put(&fb, hf_vars[v].letter);
 				}
-			} else if ( same_word(c->name, "text")
+			} else if ( tv_same_word(c->name, "text")
 				 && tad_attr(c, "align") != NULL ) {
 				CONST UB	*a = tad_attr(c, "align");
 
@@ -2441,18 +2425,18 @@ LOCAL void header_footer( T_DDED *d )
 	for ( c = body->first; c != NULL; c = next ) {
 		next = c->next;
 		if ( c->kind == TAD_ND_ELEM
-		  && ( ( same_word(c->name, "paper-overlay-define")
+		  && ( ( tv_same_word(c->name, "paper-overlay-define")
 			 && ( c == h0 || c == h1 ) )
-		       || ( same_word(c->name, "docoverlay")
+		       || ( tv_same_word(c->name, "docoverlay")
 			    && tad_attr(c, "active") != NULL ) ) ) {
 			tad_node_remove(c);
 		}
 	}
 	/* after the paper and its margins, before the text */
 	for ( at = body->first; at != NULL; at = at->next ) {
-		if ( at->kind == TAD_ND_ELEM && !same_word(at->name, "paper")
-		  && !same_word(at->name, "docmargin") && !same_word(at->name, "docScale")
-		  && !same_word(at->name, "docscale") ) {
+		if ( at->kind == TAD_ND_ELEM && !tv_same_word(at->name, "paper")
+		  && !tv_same_word(at->name, "docmargin") && !tv_same_word(at->name, "docScale")
+		  && !tv_same_word(at->name, "docscale") ) {
 			break;
 		}
 	}
@@ -2555,7 +2539,7 @@ LOCAL T_TADNODE *dir_node( T_TAD *rec )
 	T_TADNODE	*body = tad_body(rec), *n;
 
 	for ( n = ( body != NULL ) ? body->first : NULL; n != NULL; n = n->next ) {
-		if ( n->kind == TAD_ND_ELEM && same_word(n->name, "text")
+		if ( n->kind == TAD_ND_ELEM && tv_same_word(n->name, "text")
 		  && tad_attr(n, "direction") != NULL ) {
 			return n;
 		}
@@ -2605,9 +2589,9 @@ LOCAL void set_direction( T_DDED *d, BOOL vert )
 					continue;
 				}
 				if ( at->kind == TAD_ND_ELEM
-				  && ( same_word(at->name, "paper") || same_word(at->name, "docmargin")
-				    || same_word(at->name, "docScale") || same_word(at->name, "docView")
-				    || same_word(at->name, "docDraw") || same_word(at->name, "text") ) ) {
+				  && ( tv_same_word(at->name, "paper") || tv_same_word(at->name, "docmargin")
+				    || tv_same_word(at->name, "docScale") || tv_same_word(at->name, "docView")
+				    || tv_same_word(at->name, "docDraw") || tv_same_word(at->name, "text") ) ) {
 					continue;
 				}
 				break;
@@ -3328,10 +3312,10 @@ LOCAL void mark_tell( T_DDED *d, CONST T_TVMARK *m )
 		return;
 	}
 	if ( m->kind == TV_MARK_RUN ) {
-		if ( same_word(nd->name, "docmemo") ) {
+		if ( tv_same_word(nd->name, "docmemo") ) {
 			say_after(line, sizeof(line), "内容: ", tad_attr(nd, "text"), "(なし)");
 			d->host->tell(d, "文章メモ", (CONST char *)line);
-		} else if ( same_word(nd->name, "page-number") ) {
+		} else if ( tv_same_word(nd->name, "page-number") ) {
 			INT	at = 0;
 
 			at = say_attr(line, at, sizeof(line), nd, "step");
@@ -3532,7 +3516,7 @@ EXPORT void de_mark_follow( INT sx, INT sy )
 			}
 			was[i] = 0;
 		}
-		if ( same_word(was, (CONST char *)tabs) ) {
+		if ( tv_same_word(was, (CONST char *)tabs) ) {
 			return;
 		}
 		if ( !mk_moved ) {
@@ -3546,7 +3530,7 @@ EXPORT void de_mark_follow( INT sx, INT sy )
 		CONST UB	*old = tad_attr(mk.node, name);
 
 		num_word(to_units(d, letters * CHAR_PX), 0, num);
-		if ( old != NULL && same_word(old, (CONST char *)num) ) {
+		if ( old != NULL && tv_same_word(old, (CONST char *)num) ) {
 			return;
 		}
 		if ( old == NULL && letters == 0 ) {
@@ -4668,7 +4652,7 @@ EXPORT BOOL de_xml_commit( T_DDED *d )
 		return FALSE;
 	}
 	for ( p = ( body != NULL ) ? body->first : NULL; p != NULL; p = p->next ) {
-		if ( !same_word(p->name, "p") ) {
+		if ( !tv_same_word(p->name, "p") ) {
 			continue;		/* the lines are the paragraphs */
 		}
 		if ( lines++ > 0 && n < cap ) {

@@ -32,15 +32,13 @@
 #include <tk/syscall.h>
 #include <ts/uapp.h>
 #include <ts/ob.h>
+#include <ts/uuid.h>
 #include <string.h>
 #include <errno.h>
 #include "wpaproc.h"
+#include "wps_int.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
-
-extern int	wps_serve( const unsigned char *in, int n, unsigned char *out );
-extern ER	ts_get_random( void *buf, SZ len );
-extern void	wps_libc_init( void );
 
 #define CB_WAIT_READS	5	/* reads of a second each a CBRET is waited for */
 

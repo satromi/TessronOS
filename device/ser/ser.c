@@ -11,20 +11,18 @@
  *	ser.c
  *	The serial ports, as devices "sera", "serb", ... (design 10.5)
  *
- *	Every port here is a PL011. Which there are comes from the device
- *	tree on QEMU virt (each /pl011@ node, the console's first) and from
- *	the board's own table on the Raspberry Pi 5: the three pin debug
- *	UART and UART0 of the RP1 on the 40 pin header. The Raspberry Pi 4
- *	has UART0 of the BCM2711 on the header (pins 8 and 10, given back
- *	by the Bluetooth with dtoverlay=disable-bt), which is its console.
+ *	What the ports are and which there are is not here: the registers of
+ *	the machine's kind of UART are in pl011.h or x86_64/ns16550.h, and
+ *	the ports are found and given to knl_ser_add by ser_pl011.c or
+ *	x86_64/ser_16550.c.
  *
  *	What comes in is taken off the port's FIFO by its interrupt into a
- *	ring of SER_RING bytes, where a read finds it. A port without an
- *	interrupt the driver can use -- the RP1's, whose interrupts come
- *	through the RP1's own controller -- is read when a read asks, and a
- *	read that waits looks again every SER_POLL_MS. What goes out is
- *	written into the FIFO as there is room; the console's port is the
- *	one the monitor writes on too, and the two are not kept apart.
+ *	ring of SER_RING bytes, where a read finds it; a read empties the
+ *	FIFO itself as well, for what came without an interrupt. A port
+ *	without an interrupt the driver can use is read when a read asks,
+ *	and a read that waits looks again every SER_POLL_MS. What goes out is
+ *	written as there is room; the console's port is the one the monitor
+ *	writes on too, and the two are not kept apart.
  */
 
 #include <sys/machine.h>
@@ -34,51 +32,18 @@
 #include <ts/ser.h>
 #include <ts/ob.h>
 #include <ts/dlog.h>
+#include "../../lib/libtm/libtm.h"
+#include "serport.h"
+#include "../devhook.h"
+#ifdef CPU_CORE_X86_64
+#include "x86_64/ns16550.h"
+#else
+#include "pl011.h"
+#endif
 
-#define SER_RING	4096		/* bytes kept of what came in */
 #define SER_POLL_MS	10
 
-/* PL011 */
-#define PL_DR		0x00
-#define PL_FR		0x18
-#define PL_IBRD		0x24
-#define PL_FBRD		0x28
-#define PL_LCRH		0x2c
-#define PL_CR		0x30
-#define PL_IFLS		0x34
-#define PL_IMSC		0x38
-#define PL_ICR		0x44
-#define PL_PERIPHID0	0xFE0
-
-#define FR_BUSY		0x0008
-#define FR_RXFE		0x0010
-#define FR_TXFF		0x0020
-#define LCRH_FEN	0x0010
-#define LCRH_WLEN_8	0x0060
-#define CR_UARTEN	0x0001
-#define CR_TXE		0x0100
-#define CR_RXE		0x0200
-#define IM_RX		0x0010		/* the FIFO passed its mark */
-#define IM_RT		0x0040		/* bytes have waited in it */
-
 #define FLG_RX		0x0001
-
-typedef struct {
-	UB		devnm[L_DEVNM + 1];
-	UBINT		base;		/* registers */
-	UINT		intno;		/* 0: polled */
-	UW		clock;		/* what the divisor is taken from, 0: unknown */
-	T_SERINFO	info;
-	UB		ring[SER_RING];
-	UW		head, tail;	/* taken at head, put at tail */
-	T_SPLOCK	lk;		/* the ring, against the handler on another processor */
-	ID		flgid;		/* something came in */
-	ID		txmtx;		/* one writer at a time */
-	TMO		rcvtmo;
-	ID		devid;
-	T_OBEDGE	rx_edge;	/* what came in, told (ts/ob.h): armed by a read that found nothing */
-	volatile UW	rx_kick;	/* the edge to be kicked once the ring's lock is let go */
-} SERPORT;
 
 /*
  * The ports, as many as the machine has: each is allocated when it is
@@ -86,22 +51,11 @@ typedef struct {
  * is put in place (the one before is kept), so that the interrupt
  * handler walks it without a lock.
  */
-LOCAL SERPORT	**ser_tbl = NULL;
-LOCAL INT	ser_n = 0, ser_cap = 0;
+EXPORT SERPORT	**knl_ser_tbl = NULL;
+EXPORT INT	knl_ser_n = 0;
+LOCAL INT	ser_cap = 0;
 
-#define SER_AT(i)	( ser_tbl[(i)] )
-
-IMPORT UBINT	tm_uart_base;
-
-LOCAL UW rd( SERPORT *p, UW off )
-{
-	return in_w(p->base + off);
-}
-
-LOCAL void wr( SERPORT *p, UW off, UW v )
-{
-	out_w(p->base + off, v);
-}
+#define SER_AT(i)	( knl_ser_tbl[(i)] )
 
 /* ---------------------------------------------------------------- what came in */
 
@@ -110,10 +64,9 @@ LOCAL INT drain_locked( SERPORT *p )
 {
 	INT	n = 0;
 	UW	next;
+	UB	c;
 
-	while ( ( rd(p, PL_FR) & FR_RXFE ) == 0 ) {
-		UB	c = (UB)rd(p, PL_DR);
-
+	while ( ser_hw_get(p, &c) ) {
 		next = ( p->tail + 1 ) % SER_RING;
 		if ( next == p->head ) {
 			p->info.lost++;		/* full: the newest is dropped */
@@ -136,7 +89,7 @@ LOCAL INT drain_locked( SERPORT *p )
 LOCAL void ser_kick( SERPORT *p )
 {
 	if ( __atomic_exchange_n(&p->rx_kick, 0, __ATOMIC_SEQ_CST) != 0 ) {
-		knl_ob_edge_kick(&p->rx_edge);
+		knl_dev_edge_kick(&p->rx_edge);
 	}
 }
 
@@ -189,12 +142,6 @@ LOCAL INT take( SERPORT *p, UB *buf, INT max )
 }
 
 /*
- * The monitor's input, when the console's port is ours: what the ring
- * holds, the FIFO taken in first so that it works with interrupts off.
- */
-IMPORT INT	(*tm_getc_hook)( void );
-
-/*
  * Whether the port named devnm is the console's: what the kernel and
  * its monitor say goes over it, so that it is the administrators' alone
  * (its device object, obdev.c, and sr_opn_prt)
@@ -204,7 +151,7 @@ EXPORT BOOL knl_ser_console( CONST UB *devnm )
 	INT	i, k;
 
 	if ( devnm == NULL ) return FALSE;
-	for ( i = 0; i < ser_n; i++ ) {
+	for ( i = 0; i < knl_ser_n; i++ ) {
 		CONST UB	*n = SER_AT(i)->devnm;
 
 		for ( k = 0; k < L_DEVNM && n[k] != 0 && n[k] == devnm[k]; k++ ) ;
@@ -215,12 +162,16 @@ EXPORT BOOL knl_ser_console( CONST UB *devnm )
 	return FALSE;
 }
 
+/*
+ * The monitor's input, when the console's port is ours: what the ring
+ * holds, the FIFO taken in first so that it works with interrupts off.
+ */
 LOCAL INT console_getc( void )
 {
 	INT	i;
 	UB	c;
 
-	for ( i = 0; i < ser_n; i++ ) {
+	for ( i = 0; i < knl_ser_n; i++ ) {
 		if ( SER_AT(i)->info.console ) {
 			(void)drain(SER_AT(i));
 			return ( take(SER_AT(i), &c, 1) == 1 ) ? (INT)c : -1;
@@ -229,11 +180,12 @@ LOCAL INT console_getc( void )
 	return -1;
 }
 
+/* Ports may share an interrupt: each that has something is emptied */
 LOCAL void ser_inthdr( UINT intno, UW iar )
 {
 	INT	i, n;
 
-	for ( i = 0; i < ser_n; i++ ) {
+	for ( i = 0; i < knl_ser_n; i++ ) {
 		SERPORT	*p = SER_AT(i);
 
 		if ( p->intno != intno ) {
@@ -243,7 +195,7 @@ LOCAL void ser_inthdr( UINT intno, UW iar )
 		n = drain_locked(p);
 		SpinUnlock(&p->lk);
 		ser_kick(p);
-		wr(p, PL_ICR, IM_RX | IM_RT);
+		ser_hw_ack(p);
 		if ( n > 0 ) {
 			tk_set_flg(p->flgid, FLG_RX);
 		}
@@ -260,7 +212,7 @@ LOCAL BOOL ser_look( void )
 	BOOL	any = FALSE;
 	INT	i;
 
-	for ( i = 0; i < ser_n; i++ ) {
+	for ( i = 0; i < knl_ser_n; i++ ) {
 		SERPORT	*p = SER_AT(i);
 
 		if ( p->info.polled && __atomic_load_n(&p->rx_edge.armed, __ATOMIC_SEQ_CST) != 0 ) {
@@ -339,41 +291,27 @@ LOCAL void ser_write( SERPORT *p, CONST UB *buf, INT size )
 
 	tk_loc_mtx(p->txmtx, TMO_FEVR);
 	for ( i = 0; i < size; i++ ) {
-		while ( ( rd(p, PL_FR) & FR_TXFF ) != 0 ) {
-			;			/* the FIFO is full */
-		}
-		wr(p, PL_DR, buf[i]);
+		ser_hw_put(p, buf[i]);
 	}
 	tk_unl_mtx(p->txmtx);
 }
 
-/*
- * The speed set: the divisor is the clock over sixteen times the speed,
- * kept in six fractional bits, which clk * 4 / speed gives at once. The
- * console's port stays as the monitor set it up.
- */
+/* The speed set. The console's port stays as the monitor set it up */
 LOCAL ER ser_speed( SERPORT *p, UW speed )
 {
-	UW	div;
+	ER	er;
 
-	if ( speed < 300 || speed > 4000000 ) {
+	if ( speed < 300 || speed > SER_SPEED_MAX ) {
 		return E_PAR;
 	}
 	if ( p->info.console ) {
 		return ( speed == p->info.speed ) ? E_OK : E_NOSPT;
 	}
-	if ( p->clock != 0 ) {
-		tk_loc_mtx(p->txmtx, TMO_FEVR);
-		while ( ( rd(p, PL_FR) & FR_BUSY ) != 0 ) {
-			;
-		}
-		wr(p, PL_CR, 0);
-		div = (UW)( ( (UD)p->clock * 4 ) / speed );
-		wr(p, PL_IBRD, div / 64);
-		wr(p, PL_FBRD, div % 64);
-		wr(p, PL_LCRH, LCRH_WLEN_8 | LCRH_FEN);	/* takes the divisor in */
-		wr(p, PL_CR, CR_UARTEN | CR_TXE | CR_RXE);
-		tk_unl_mtx(p->txmtx);
+	tk_loc_mtx(p->txmtx, TMO_FEVR);
+	er = ser_hw_speed(p, speed);
+	tk_unl_mtx(p->txmtx);
+	if ( er < E_OK ) {
+		return er;
 	}
 	p->info.speed = speed;
 	return E_OK;
@@ -457,26 +395,6 @@ LOCAL INT ser_event( INT evttyp, void *evtinf, void *exinf )
 
 /* ---------------------------------------------------------------- start-up */
 
-LOCAL void put_label( SERPORT *p, CONST char *what, UD pa )
-{
-	CONST char	*hex = "0123456789abcdef";
-	INT		n = 0, k;
-
-	while ( what[n] != 0 && n < SER_LABEL_MAX - 14 ) {
-		p->info.label[n] = (UB)what[n];
-		n++;
-	}
-	p->info.label[n++] = ' ';
-	p->info.label[n++] = '0';
-	p->info.label[n++] = 'x';
-	for ( k = 36; k >= 0; k -= 4 ) {
-		if ( ( pa >> k ) != 0 || k == 0 ) {
-			p->info.label[n++] = (UB)hex[( pa >> k ) & 0xF];
-		}
-	}
-	p->info.label[n] = 0;
-}
-
 /* The name of the port at place n: "sera" to "serz", then "seraa" on */
 LOCAL void ser_name( INT n, UB *out )
 {
@@ -498,45 +416,51 @@ LOCAL void ser_name( INT n, UB *out )
 	out[3 + k] = 0;
 }
 
-/* One port set up and registered as the next name */
-LOCAL ER port_add( UD pa, UINT intno, UW clock, CONST char *what, BOOL polled )
+/*
+ * One port set up and registered as the next name (serport.h)
+ */
+EXPORT ER knl_ser_add( UBINT base, UINT intno, UW clock, CONST UB *label, BOOL console )
 {
 	SERPORT	*p;
 	T_DDEV	ddev;
 	T_CMTX	cmtx;
 	T_CFLG	cflg;
+	INT	i;
 
-	if ( ser_n == ser_cap ) {
-		INT	cap = ( ser_cap > 0 ) ? ser_cap * 2 : 4, i;
+	if ( knl_ser_n == ser_cap ) {
+		INT	cap = ( ser_cap > 0 ) ? ser_cap * 2 : 4;
 		SERPORT	**t = (SERPORT **)Kcalloc((SZ)cap, sizeof(SERPORT *));
 
 		if ( t == NULL ) {
 			return E_NOMEM;
 		}
-		for ( i = 0; i < ser_n; i++ ) {
-			t[i] = ser_tbl[i];
+		for ( i = 0; i < knl_ser_n; i++ ) {
+			t[i] = knl_ser_tbl[i];
 		}
 		__sync_synchronize();
-		ser_tbl = t;			/* the table before is not freed */
+		knl_ser_tbl = t;			/* the table before is not freed */
 		ser_cap = cap;
 	}
-	if ( ser_tbl[ser_n] == NULL ) {
-		ser_tbl[ser_n] = (SERPORT *)Kcalloc(1, sizeof(SERPORT));
-		if ( ser_tbl[ser_n] == NULL ) {
+	if ( knl_ser_tbl[knl_ser_n] == NULL ) {
+		knl_ser_tbl[knl_ser_n] = (SERPORT *)Kcalloc(1, sizeof(SERPORT));
+		if ( knl_ser_tbl[knl_ser_n] == NULL ) {
 			return E_NOMEM;
 		}
 	}
-	p = ser_tbl[ser_n];
+	p = knl_ser_tbl[knl_ser_n];
 	knl_memset(p, 0, sizeof(*p));
-	p->base = DEV_BASE(pa);
-	p->intno = polled ? 0 : intno;
+	p->base = base;
+	p->intno = intno;
 	p->clock = clock;
 	p->rcvtmo = TMO_POL;
-	p->info.console = (BOOL)( p->base == tm_uart_base );
+	p->info.console = console;
 	p->info.polled = (BOOL)( p->intno == 0 );
 	p->info.speed = 115200;
-	put_label(p, what, pa);
-	ser_name(ser_n, p->devnm);
+	for ( i = 0; label[i] != 0 && i < SER_LABEL_MAX - 1; i++ ) {
+		p->info.label[i] = label[i];
+	}
+	p->info.label[i] = 0;
+	ser_name(knl_ser_n, p->devnm);
 
 	cmtx.exinf = NULL;
 	cmtx.mtxatr = TA_TFIFO;
@@ -545,24 +469,17 @@ LOCAL ER port_add( UD pa, UINT intno, UW clock, CONST char *what, BOOL polled )
 	cflg.flgatr = TA_TFIFO | TA_WMUL;
 	cflg.iflgptn = 0;
 	p->flgid = tk_cre_flg(&cflg);
-	(void)knl_ob_edge_add(&p->rx_edge, NULL, p->devnm, 1, p->info.polled ? ser_look : NULL);
+	(void)knl_dev_edge_add(&p->rx_edge, p->devnm, 1, p->info.polled ? ser_look : NULL);
 	if ( p->txmtx <= 0 || p->flgid <= 0 ) {
 		return E_LIMIT;
 	}
 
-	/* the FIFOs on, the port on; what is already set up stays */
-	if ( ( rd(p, PL_CR) & CR_UARTEN ) == 0 ) {
-		wr(p, PL_LCRH, LCRH_WLEN_8 | LCRH_FEN);
-		wr(p, PL_CR, CR_UARTEN | CR_TXE | CR_RXE);
-	}
-	wr(p, PL_IMSC, 0);
-	wr(p, PL_ICR, 0x7FF);
-	ser_n++;			/* counted before the interrupt can come */
+	ser_hw_setup(p, !p->info.console);
+	knl_ser_n++;			/* counted before the interrupt can come */
 	if ( !p->info.polled ) {
-		wr(p, PL_IFLS, 0);		/* a mark of an eighth */
 		knl_define_inthdr((INT)p->intno, TA_HLNG, (FP)ser_inthdr);
 		EnableInt(p->intno, INTPRI_DEVICE);
-		wr(p, PL_IMSC, IM_RX | IM_RT);
+		ser_hw_int(p, TRUE);
 	}
 
 	ddev.exinf   = p;
@@ -578,97 +495,22 @@ LOCAL ER port_add( UD pa, UINT intno, UW clock, CONST char *what, BOOL polled )
 	ddev.eventfn = (FP)ser_event;
 	p->devid = tk_def_dev(p->devnm, &ddev, NULL);
 	if ( p->devid <= 0 ) {
-		if ( !p->info.polled ) {
-			wr(p, PL_IMSC, 0);
+		ser_hw_int(p, FALSE);
+		if ( !p->info.polled && !SER_INT_SHARED ) {
 			DisableInt(p->intno);
 		}
-		ser_n--;
+		knl_ser_n--;
 		return (ER)p->devid;
 	}
-	DLOG(SYS, (UB *)"TessronOS: %s %s%s\n", p->devnm, p->info.label,
-		  p->info.console ? " (console)" : "");
+	if ( SER_INT_SHARED ) {
+		DLOG(SYS, (UB *)"TessronOS: %s %s, interrupt %d%s\n", p->devnm, p->info.label,
+			  (INT)p->intno, p->info.console ? " (console)" : "");
+	} else {
+		DLOG(SYS, (UB *)"TessronOS: %s %s%s\n", p->devnm, p->info.label,
+			  p->info.console ? " (console)" : "");
+	}
 	if ( p->info.console ) {
 		tm_getc_hook = console_getc;	/* the monitor reads through us now */
 	}
 	return E_OK;
-}
-
-#ifdef QEMU_VIRT
-IMPORT UD	knl_pl011_pa[];
-IMPORT UW	knl_pl011_int[];
-IMPORT INT	knl_pl011_n;
-
-#define QEMU_PL011_CLOCK	24000000	/* apb_pclk of the machine's UARTs */
-#endif
-
-#ifdef RPI5
-IMPORT ER rp1_uart_init( UW baud );
-
-#define RP1_UART_CLOCK		50000000
-#endif
-
-#ifdef RPI4
-#include "sysdepend/sysdepend.h"
-#endif
-
-/*
- * Every port of the machine, the console's first so that it is "sera".
- */
-EXPORT INT knl_ser_init( void )
-{
-#ifdef QEMU_VIRT
-	INT	i;
-
-	if ( knl_pl011_n == 0 ) {
-		(void)port_add(PL011_UART0_PA, PL011_UART0_INTNO, QEMU_PL011_CLOCK,
-			       "PL011", FALSE);
-	}
-	for ( i = 0; i < knl_pl011_n; i++ ) {
-		if ( knl_pl011_pa[i] == DBG_UART_PA ) {
-			(void)port_add(knl_pl011_pa[i], knl_pl011_int[i], QEMU_PL011_CLOCK,
-				       "PL011", FALSE);
-		}
-	}
-	for ( i = 0; i < knl_pl011_n; i++ ) {
-		if ( knl_pl011_pa[i] != DBG_UART_PA && knl_pl011_pa[i] != 0 ) {
-			(void)port_add(knl_pl011_pa[i], knl_pl011_int[i], QEMU_PL011_CLOCK,
-				       "PL011", ( knl_pl011_int[i] == 0 ));
-		}
-	}
-#endif
-#ifdef RPI5
-	BOOL	rp1_console = (BOOL)( tm_uart_base == RP1_UART0_BASE );
-
-	if ( rp1_console ) {
-		(void)port_add(RP1_UART0_PA, 0, RP1_UART_CLOCK, "RP1 UART0", TRUE);
-	}
-	(void)port_add(PL011_UART10_PA, PL011_UART10_INTNO, PL011_UART10_CLOCK,
-		       "debug UART", FALSE);
-	if ( !rp1_console && CNF_RP1_UART0 ) {
-		ER	er;
-
-#if CNF_BOOT_TRACE
-		tm_printf((UB *)"TessronOS: > rp1 uart0\n");
-#endif
-		er = rp1_uart_init(115200);
-		if ( er >= E_OK ) {
-			(void)port_add(RP1_UART0_PA, 0, RP1_UART_CLOCK, "RP1 UART0", TRUE);
-		} else {
-			DLOG(SYS, (UB *)"TessronOS: RP1 UART0 not set up (%d)\n", (INT)er);
-		}
-	}
-#endif
-#ifdef RPI4
-	{
-		/* the UART's clock as the firmware set it (init_uart_clock), 48MHz unless told */
-		UW	clk = 0;
-
-		if ( knl_fw_value(TAG_GET_CLOCK_RATE, FW_CLOCK_UART, &clk) < E_OK
-		  || clk < 1000000 || clk > 200000000 ) {
-			clk = PL011_UART0_CLOCK;
-		}
-		(void)port_add(PL011_UART0_PA, PL011_UART0_INTNO, clk, "UART0", FALSE);
-	}
-#endif
-	return ser_n;
 }

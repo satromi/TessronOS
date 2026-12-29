@@ -41,6 +41,7 @@
 #include <ts/proc.h>
 #include <ts/json.h>
 #include <ts/obatr.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 
 #define ANSWER_MS	5000
@@ -56,13 +57,6 @@ typedef struct {
 
 static OPENED	*opened;
 static INT	nopened, opencap;
-
-static BOOL uuid_zero( const TS_UUID *u )
-{
-	static const TS_UUID	zero;
-
-	return (BOOL)( memcmp(u, &zero, sizeof(zero)) == 0 );
-}
 
 /* A process's number, as its object's metadata says it (tessronos.process.pid) */
 INT ms_pid_of( const TS_UUID *pu )
@@ -106,7 +100,7 @@ static OPENED *remember( BOOL tool, const TS_UUID *target, const char *name, con
 		if ( !o->used ) { if ( free_at < 0 ) free_at = i; continue; }
 		if ( o->tool == tool && ( tool ? strcmp(o->name, name) == 0
 					       : memcmp(&o->target, target, sizeof(TS_UUID)) == 0 ) ) {
-			if ( !uuid_zero(proc) ) o->proc = *proc;
+			if ( !ts_uuid_is_zero(proc) ) o->proc = *proc;
 			o->unseen = (BOOL)( o->unseen || unseen );
 			return o;
 		}
@@ -151,7 +145,7 @@ ER ms_vopen_obj( const TS_UUID *target, BOOL unseen, INT *p_pid )
 	er = tl_obj_open_proc(ms_tl(), target, unseen ? TL_O_UNSEEN : 0, &pu);
 	if ( er < E_OK ) return er;
 	(void)remember(FALSE, target, NULL, &pu, unseen);
-	if ( !uuid_zero(&pu) ) *p_pid = ms_pid_of(&pu);
+	if ( !ts_uuid_is_zero(&pu) ) *p_pid = ms_pid_of(&pu);
 	return E_OK;
 }
 
@@ -168,7 +162,7 @@ ER ms_vopen_tool( const char *name, INT *p_pid )
 	er = ask(&rq, name, &pu);
 	if ( er < E_OK ) return er;
 	(void)remember(TRUE, NULL, name, &pu, FALSE);
-	if ( !uuid_zero(&pu) ) *p_pid = ms_pid_of(&pu);
+	if ( !ts_uuid_is_zero(&pu) ) *p_pid = ms_pid_of(&pu);
 	return E_OK;
 }
 
@@ -203,7 +197,7 @@ static BOOL proc_alive( const TS_UUID *pu )
 	ID	k, pid = 0;
 	INT	i;
 
-	if ( uuid_zero(pu) || ob_ref_obj(pu, &r) < E_OK ) return FALSE;
+	if ( ts_uuid_is_zero(pu) || ob_ref_obj(pu, &r) < E_OK ) return FALSE;
 	k = ob_opn_obj(pu, OB_OP_ATRRD);
 	if ( k <= 0 ) return TRUE;
 	if ( ob_get_atv(k, (const UB *)"tessronos.process.pid", b, sizeof(b) - 1, &asz) >= E_OK

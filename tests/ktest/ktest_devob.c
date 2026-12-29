@@ -791,8 +791,8 @@ LOCAL void test_wall_link( void )
 	if ( ob_lst_lnk(&box, NULL, pic, 2, &n) < E_OK || n < 1 ) KT_SKIP("no picture in 壁紙");
 	if ( !knl_usres_sys(SYSROLE_CONF_LOOK, &look) ) KT_SKIP("no look of the person at the machine");
 	KT_ASSERT_ER(ts_uuid_to_str(&look, id, sizeof(id)), E_OK);
-	rec0 = om_obj_record(&look, 0, &size0);
-	rec1 = om_obj_record(&look, 1, &size1);
+	rec0 = knl_obj_record(&look, 0, &size0);
+	rec1 = knl_obj_record(&look, 1, &size1);
 	KT_ASSERT(rec0 != NULL && rec1 != NULL);
 	if ( rec0 == NULL || rec1 == NULL ) {
 		if ( rec0 != NULL ) Kfree(rec0);
@@ -802,8 +802,8 @@ LOCAL void test_wall_link( void )
 	dhad = wm_dev_conf_get("WALLPAPER", dwas, sizeof(dwas));
 
 	/* the line alone */
-	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, (CONST UB *)look_plain, (SZ)knl_strlen(look_plain)), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, (CONST UB *)look_lines,
+	KT_ASSERT_ER(knl_obj_record_put(&look, 0, OB_RT_TAD, 0, (CONST UB *)look_plain, (SZ)knl_strlen(look_plain)), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, (CONST UB *)look_lines,
 				       (SZ)knl_strlen(look_lines)), E_OK);
 	KT_ASSERT(!knl_conf_link_get(id, CF_ROLE_WALL, &got));
 	(void)ts_uuid_to_str(&pic[0], us, sizeof(us));
@@ -843,8 +843,8 @@ LOCAL void test_wall_link( void )
 	if ( dhad ) KT_ASSERT(knl_strcmp(dnow, dwas) == 0);
 
 	/* as it was */
-	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, rec0, size0), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, rec1, size1), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&look, 0, OB_RT_TAD, 0, rec0, size0), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, rec1, size1), E_OK);
 	Kfree(rec0);
 	Kfree(rec1);
 	(void)wm_look_apply();
@@ -869,9 +869,9 @@ LOCAL void test_look_take( void )
 	if ( ob_lst_lnk(&box, NULL, pic, 1, &n) < E_OK || n < 1 ) KT_SKIP("no picture in 壁紙");
 	if ( !knl_usres_sys(SYSROLE_CONF_LOOK, &look) ) KT_SKIP("no look of the person at the machine");
 	KT_ASSERT_ER(ts_uuid_to_str(&look, id, sizeof(id)), E_OK);
-	rec0 = om_obj_record(&look, 0, &size0);
-	rec1 = om_obj_record(&look, 1, &size1);
-	drec0 = om_obj_record(&conf, 0, &dsize0);
+	rec0 = knl_obj_record(&look, 0, &size0);
+	rec1 = knl_obj_record(&look, 1, &size1);
+	drec0 = knl_obj_record(&conf, 0, &dsize0);
 	KT_ASSERT(rec0 != NULL && rec1 != NULL && drec0 != NULL);
 	if ( rec0 == NULL || rec1 == NULL || drec0 == NULL ) {
 		if ( rec0 != NULL ) Kfree(rec0);
@@ -888,8 +888,8 @@ LOCAL void test_look_take( void )
 	KT_ASSERT_ER(wm_dev_conf_put("SCHEME", "2"), E_OK);
 	KT_ASSERT_ER(wm_dev_conf_put("WALLPAPER", line), E_OK);
 	KT_ASSERT_ER(knl_conf_link_put(SYSDEF_CONF_DEV, CF_ROLE_WALL, &pic[0], "壁紙："), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, (CONST UB *)look_plain, (SZ)knl_strlen(look_plain)), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, (CONST UB *)look_lines,
+	KT_ASSERT_ER(knl_obj_record_put(&look, 0, OB_RT_TAD, 0, (CONST UB *)look_plain, (SZ)knl_strlen(look_plain)), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, (CONST UB *)look_lines,
 				       (SZ)knl_strlen(look_lines)), E_OK);
 
 	KT_ASSERT_ER(knl_look_take_machine(&look), E_OK);
@@ -900,9 +900,9 @@ LOCAL void test_look_take( void )
 	KT_ASSERT(knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_WALL, &got) && ts_uuid_cmp(&got, &pic[0]) == 0);
 
 	/* as it was */
-	KT_ASSERT_ER(om_obj_record_put(&look, 0, OB_RT_TAD, 0, rec0, size0), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, rec1, size1), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, drec0, dsize0), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&look, 0, OB_RT_TAD, 0, rec0, size0), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&look, 1, OB_RT_SYSDATA, 0, rec1, size1), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 0, OB_RT_TAD, 0, drec0, dsize0), E_OK);
 	KT_ASSERT_ER(wm_dev_conf_put("SCHEME", shad ? swas : ""), E_OK);
 	KT_ASSERT_ER(wm_dev_conf_put("WALLPAPER", whad ? wwas : ""), E_OK);
 	Kfree(rec0);
@@ -933,7 +933,7 @@ LOCAL void test_sys_find( void )
 	KT_ASSERT(!knl_sys_find("system.nosuch", NULL, &got));
 
 	/* the relationship taken off, as a root made before has it: given back at the start */
-	rec0 = om_obj_record(&root, 0, &size);
+	rec0 = knl_obj_record(&root, 0, &size);
 	KT_ASSERT(rec0 != NULL);
 	if ( rec0 == NULL ) return;
 	cut = (UB *)Kmalloc(size + 1);
@@ -954,14 +954,14 @@ LOCAL void test_sys_find( void )
 		cut[k++] = rec0[i++];
 	}
 	KT_ASSERT(k < (INT)size);
-	KT_ASSERT_ER(om_obj_record_put(&root, 0, OB_RT_TAD, 0, cut, (SZ)k), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&root, 0, OB_RT_TAD, 0, cut, (SZ)k), E_OK);
 	KT_ASSERT(!knl_conf_link_get(SYSDEF_SYSTEM_BOX, "system.fonts", &got));
 	KT_ASSERT(knl_sys_find("system.fonts", SYSDEF_FONT_BOX, &got) && ts_uuid_cmp(&got, &fonts) == 0);
 	knl_sys_mark();
 	KT_ASSERT(knl_conf_link_get(SYSDEF_SYSTEM_BOX, "system.fonts", &got) && ts_uuid_cmp(&got, &fonts) == 0);
 
 	/* as it was */
-	KT_ASSERT_ER(om_obj_record_put(&root, 0, OB_RT_TAD, 0, rec0, size), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&root, 0, OB_RT_TAD, 0, rec0, size), E_OK);
 	Kfree(cut);
 	Kfree(rec0);
 }
@@ -989,7 +989,7 @@ LOCAL void test_sys_put_back( void )
 	static CONST char rel[] = "relationship=\"" SYSROLE_PROCS "\"";
 
 	KT_ASSERT_ER(ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &root), E_OK);
-	rec0 = om_obj_record(&root, 0, &size);
+	rec0 = knl_obj_record(&root, 0, &size);
 	KT_ASSERT(rec0 != NULL);
 	if ( rec0 == NULL ) return;
 
@@ -1017,7 +1017,7 @@ LOCAL void test_sys_put_back( void )
 	for ( i = 0; i < (INT)size; i++ ) {
 		if ( i < a || i >= e ) cut[k++] = rec0[i];
 	}
-	KT_ASSERT_ER(om_obj_record_put(&root, 0, OB_RT_TAD, 0, cut, (SZ)k), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&root, 0, OB_RT_TAD, 0, cut, (SZ)k), E_OK);
 	KT_ASSERT(!knl_conf_link_get(SYSDEF_SYSTEM_BOX, SYSROLE_PROCS, &got));
 
 	knl_sys_mark();				/* returns: the element counted and written */
@@ -1025,7 +1025,7 @@ LOCAL void test_sys_put_back( void )
 	KT_ASSERT(knl_sys_find(SYSROLE_PROCS, NULL, &got) && ts_uuid_cmp(&got, &ob_uuid_proc) == 0);
 
 	/* as it was */
-	KT_ASSERT_ER(om_obj_record_put(&root, 0, OB_RT_TAD, 0, rec0, size), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&root, 0, OB_RT_TAD, 0, rec0, size), E_OK);
 	Kfree(cut);
 	Kfree(rec0);
 }
@@ -1077,9 +1077,9 @@ LOCAL BOOL box_made( CONST TS_UUID *near, UINT mode, TS_UUID *out )
 	c.prt = prt;
 	if ( ob_cre_obj(&c, out) < E_OK ) return FALSE;
 	/* a box's record 0 is a figure of links: the one tmp has, empty or not */
-	rec = om_obj_record(near, 0, &rsz);
+	rec = knl_obj_record(near, 0, &rsz);
 	if ( rec == NULL ) return FALSE;
-	er = om_obj_record_put(out, 0, OB_RT_TAD, 0, rec, rsz);
+	er = knl_obj_record_put(out, 0, OB_RT_TAD, 0, rec, rsz);
 	Kfree(rec);
 	return er >= E_OK;
 }
@@ -1102,8 +1102,8 @@ LOCAL void test_clear_guard( void )
 	KT_ASSERT(box_made(&tmp, 0700, &shut_box));
 	KT_ASSERT(( knl_ob_permit_on(&open_box, &knl_ob_crd_users) & OB_OP_WRITE ) != 0);
 	KT_ASSERT(( knl_ob_permit_on(&shut_box, &knl_ob_crd_users) & OB_OP_WRITE ) == 0);
-	KT_ASSERT_ER(om_obj_link_add(&open_box, &fonts), E_OK);
-	KT_ASSERT_ER(om_obj_link_add(&shut_box, &fonts), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&open_box, &fonts), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&shut_box, &fonts), E_OK);
 	KT_ASSERT_ER(knl_conf_link_add(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &open_box, "ktest"), E_OK);
 	KT_ASSERT_ER(knl_conf_link_add(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &shut_box, "ktest"), E_OK);
 	knl_sys_clear_start(path);
@@ -1113,7 +1113,7 @@ LOCAL void test_clear_guard( void )
 	/* as it was */
 	KT_ASSERT_ER(knl_conf_link_drop(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &open_box), E_OK);
 	KT_ASSERT_ER(knl_conf_link_drop(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &shut_box), E_OK);
-	KT_ASSERT_ER(om_obj_links_set(&shut_box, NULL, 0), E_OK);
+	KT_ASSERT_ER(knl_obj_links_set(&shut_box, NULL, 0), E_OK);
 	(void)ob_del_obj(&open_box);
 	(void)ob_del_obj(&shut_box);
 }
@@ -1124,7 +1124,7 @@ LOCAL void test_clear_start( void )
 	UB	*rec0, *rec1, *cut0, *cut1;
 	SZ	s0 = 0, s1 = 0;
 	char	path[FS_PATH_MAX];
-	INT	n = -1, k0, k1;
+	INT	n = -1, had = -1, k0, k1;
 	static CONST char role[] = " relationship=\"" CF_ROLE_CLEAR "\"";
 	static CONST char line[] = "CLEAR_LIST\t1\n";
 
@@ -1134,14 +1134,16 @@ LOCAL void test_clear_start( void )
 	KT_ASSERT(knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &got) && ts_uuid_cmp(&got, &tmp) == 0);
 	KT_ASSERT_ER(knl_obfile_path_of(&tmp, (UB *)path, sizeof(path)), E_OK);
 
-	/* something put in tmp, gone when the volume is attached */
-	KT_ASSERT_ER(om_obj_link_add(&tmp, &fonts), E_OK);
-	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK && n == 1);
+	/* something put in tmp, beside what earlier tests left there, all gone when the volume is attached */
+	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &had) >= E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&tmp, &fonts), E_OK);
+	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK);
+	KT_ASSERT_EQ(n, had + 1);
 	knl_sys_clear_start(path);
 	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK && n == 0);
 
-	rec0 = om_obj_record(&conf, 0, &s0);
-	rec1 = om_obj_record(&conf, 1, &s1);
+	rec0 = knl_obj_record(&conf, 0, &s0);
+	rec1 = knl_obj_record(&conf, 1, &s1);
 	cut0 = (UB *)Kmalloc(s0 + 1);
 	cut1 = (UB *)Kmalloc(s1 + 1);
 	KT_ASSERT(rec0 != NULL && rec1 != NULL && cut0 != NULL && cut1 != NULL);
@@ -1151,10 +1153,10 @@ LOCAL void test_clear_start( void )
 	KT_ASSERT(k0 < (INT)s0 && k1 < (INT)s1);
 
 	/* as R1.110 has it: no list, no line; tmp put in the list, and the line written */
-	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, cut0, (SZ)k0), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&conf, 1, OB_RT_SYSDATA, 0, cut1, (SZ)k1), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 0, OB_RT_TAD, 0, cut0, (SZ)k0), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 1, OB_RT_SYSDATA, 0, cut1, (SZ)k1), E_OK);
 	KT_ASSERT(!knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &got));
-	KT_ASSERT_ER(om_obj_link_add(&tmp, &fonts), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&tmp, &fonts), E_OK);
 	knl_sys_clear_start(path);
 	KT_ASSERT(knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &got) && ts_uuid_cmp(&got, &tmp) == 0);
 	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK && n == 0);
@@ -1165,17 +1167,17 @@ LOCAL void test_clear_start( void )
 	}
 
 	/* the list made, and tmp taken out of it: left so, and tmp kept */
-	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, cut0, (SZ)k0), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&conf, 1, OB_RT_SYSDATA, 0, rec1, s1), E_OK);
-	KT_ASSERT_ER(om_obj_link_add(&tmp, &fonts), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 0, OB_RT_TAD, 0, cut0, (SZ)k0), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 1, OB_RT_SYSDATA, 0, rec1, s1), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&tmp, &fonts), E_OK);
 	knl_sys_clear_start(path);
 	KT_ASSERT(!knl_conf_link_get(SYSDEF_CONF_DEV, CF_ROLE_CLEAR, &got));
 	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK && n == 1);
-	KT_ASSERT_ER(om_obj_links_set(&tmp, NULL, 0), E_OK);
+	KT_ASSERT_ER(knl_obj_links_set(&tmp, NULL, 0), E_OK);
 
 	/* as it was */
-	KT_ASSERT_ER(om_obj_record_put(&conf, 0, OB_RT_TAD, 0, rec0, s0), E_OK);
-	KT_ASSERT_ER(om_obj_record_put(&conf, 1, OB_RT_SYSDATA, 0, rec1, s1), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 0, OB_RT_TAD, 0, rec0, s0), E_OK);
+	KT_ASSERT_ER(knl_obj_record_put(&conf, 1, OB_RT_SYSDATA, 0, rec1, s1), E_OK);
 out:
 	if ( rec0 != NULL ) Kfree(rec0);
 	if ( rec1 != NULL ) Kfree(rec1);

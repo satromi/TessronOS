@@ -9,7 +9,7 @@
 
 /*
  *	lockup.h
- *	Finding the machine stopped, and the watchdog (design 14.10)
+ *	Finding the machine stopped, and the watchdog (design 4.7)
  *
  *	Every processor takes an interrupt of its own virtual timer twice a
  *	second and marks itself alive (lockup.c). Each of them looks at the
@@ -39,16 +39,17 @@
 #define LK_SILENT_S		10	/* the desktop's loop away this long: reported */
 
 /*
- * The desktop's caretaker kicks the watchdog every second or so; once
- * it has, kicks that stop for LK_KICK_S count as the machine stopped.
- * knl_wdog_kick_stop takes the desktop off the watch (it is ending).
- */
-/*
  * The machine going off finishes within ms from now, or is turned off (fin
  * 0) or started again (fin -1) as it stands. Called again, the time moves;
  * with ms 0 the limit is taken away (the going off was cancelled).
  */
 IMPORT void knl_off_limit( UW ms, INT fin );
+
+/*
+ * The desktop's caretaker kicks the watchdog every second or so; once
+ * it has, kicks that stop for LK_KICK_S count as the machine stopped.
+ * knl_wdog_kick_stop takes the desktop off the watch (it is ending).
+ */
 IMPORT void knl_wdog_kick( void );
 IMPORT void knl_wdog_kick_stop( void );
 

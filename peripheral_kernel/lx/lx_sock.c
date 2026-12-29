@@ -42,6 +42,32 @@
 #include <ts/time.h>
 #include <tm/tmonitor.h>
 
+/*
+ * Options lwIP's headers have no names for (make NETSTACK=lwip), or
+ * only with a feature of it built in. The numbers are BSD's; lwIP
+ * answers one it does not know with ENOPROTOOPT, and so does the call.
+ */
+#if !TS_NETSTACK_NETBSD
+#ifndef IPPROTO_ICMPV6
+#define IPPROTO_ICMPV6		58
+#endif
+#ifndef ICMP6_FILTER
+#define ICMP6_FILTER		18
+#endif
+#ifndef IP_ADD_MEMBERSHIP
+#define IP_ADD_MEMBERSHIP	3
+#define IP_DROP_MEMBERSHIP	4
+#endif
+#ifndef IP_MULTICAST_IF
+#define IP_MULTICAST_TTL	5
+#define IP_MULTICAST_IF		6
+#define IP_MULTICAST_LOOP	7
+#endif
+#ifndef IP_RECVTOS
+#define IP_RECVTOS		9
+#endif
+#endif
+
 /* errno of the network, the same on every architecture */
 #define LX_ENOTSOCK		88
 #define LX_EDESTADDRREQ		89
@@ -696,17 +722,6 @@ LOCAL BINT ux_path_id( CONST char *path, UD *p_ino, TS_UUID *p_dev )
 	return 0;
 }
 
-LOCAL BOOL same_bytes( CONST void *a, CONST void *b, INT n )
-{
-	CONST UB *x = (CONST UB *)a, *y = (CONST UB *)b;
-	INT	i;
-
-	for ( i = 0; i < n; i++ ) {
-		if ( x[i] != y[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 /* The name of nm in the table, bound or listening, under the lock */
 LOCAL UXNAME *ux_find( CONST UXNAME *nm )
 {
@@ -714,8 +729,8 @@ LOCAL UXNAME *ux_find( CONST UXNAME *nm )
 
 	for ( p = ux_names; p != NULL; p = p->next ) {
 		if ( p->abstract != nm->abstract ) continue;
-		if ( p->abstract ? ( p->len == nm->len && same_bytes(p->name, nm->name, nm->len) )
-				 : ( p->ino == nm->ino && same_bytes(&p->dev, &nm->dev, sizeof(TS_UUID)) ) ) {
+		if ( p->abstract ? ( p->len == nm->len && knl_lx_same(p->name, nm->name, nm->len) )
+				 : ( p->ino == nm->ino && knl_lx_same(&p->dev, &nm->dev, sizeof(TS_UUID)) ) ) {
 			return p;
 		}
 	}
@@ -2080,11 +2095,13 @@ LOCAL BOOL opt_ts( INT level, INT name, INT *p_level, INT *p_name )
 		{ 33, IP_MULTICAST_TTL }, { 34, IP_MULTICAST_LOOP }, { 35, IP_ADD_MEMBERSHIP },
 		{ 36, IP_DROP_MEMBERSHIP },
 	};
+#if TS_NETSTACK_NETBSD		/* lwIP is built without IPv6 */
 	LOCAL CONST UH	ip6[][2] = {
 		{ 16, IPV6_UNICAST_HOPS }, { 17, IPV6_MULTICAST_IF }, { 18, IPV6_MULTICAST_HOPS },
 		{ 19, IPV6_MULTICAST_LOOP }, { 20, IPV6_JOIN_GROUP }, { 21, IPV6_LEAVE_GROUP },
 		{ 26, IPV6_V6ONLY }, { 51, IPV6_RECVHOPLIMIT }, { 66, IPV6_RECVTCLASS }, { 67, IPV6_TCLASS },
 	};
+#endif
 	CONST UH	(*t)[2];
 	INT		n, i;
 
@@ -2092,7 +2109,9 @@ LOCAL BOOL opt_ts( INT level, INT name, INT *p_level, INT *p_name )
 	  case LSOL_SOCKET:	t = sol; n = sizeof(sol) / sizeof(sol[0]); *p_level = SOL_SOCKET; break;
 	  case LSOL_TCP:	t = tcp; n = sizeof(tcp) / sizeof(tcp[0]); *p_level = IPPROTO_TCP; break;
 	  case LSOL_IP:		t = ip; n = sizeof(ip) / sizeof(ip[0]); *p_level = IPPROTO_IP; break;
+#if TS_NETSTACK_NETBSD
 	  case LSOL_IPV6:	t = ip6; n = sizeof(ip6) / sizeof(ip6[0]); *p_level = IPPROTO_IPV6; break;
+#endif
 	  default:		return FALSE;
 	}
 	for ( i = 0; i < n; i++ ) {

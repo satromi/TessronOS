@@ -101,14 +101,11 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
-#include <ts/proc.h>
 #include <ts/ob.h>
 #include "sndhw.h"
-
-IMPORT void knl_usb_lock( void );
-IMPORT void knl_usb_unlock( void );
-IMPORT UW   knl_usb_ms( void );
-IMPORT void knl_usb_kick( void );
+#include "snd_ext.h"
+#include "../devhook.h"
+#include "../usb/usbdev.h"
 
 #define NCH_FIRST	16		/* channels the table starts with; it doubles when full */
 #define BUF_DEFAULT	32768
@@ -380,10 +377,12 @@ EXPORT void knl_snd_loopback( BOOL on )
 }
 
 /* The backends that play, in the order "auto" takes their outputs */
-LOCAL CONST SNDHW *CONST play_hws[] = {
+#define PLAY_BTA	1		/* the Bluetooth stack's, NULL until it registers them */
+#define PLAY_LEA	2
+LOCAL CONST SNDHW *play_hws[] = {
 	&knl_uac_hw,
-	&knl_bta_hw,
-	&knl_lea_hw,
+	NULL,
+	NULL,
 #ifdef RPI5
 	&knl_i2s_hw,
 	&knl_hdmi_hw,
@@ -393,6 +392,12 @@ LOCAL CONST SNDHW *CONST play_hws[] = {
 #endif
 };
 #define NPLAY_HW	( (INT)( sizeof(play_hws) / sizeof(play_hws[0]) ) )
+
+EXPORT void knl_snd_bt_regist( CONST SNDHW *bta, CONST SNDHW *lea )
+{
+	play_hws[PLAY_BTA] = bta;
+	play_hws[PLAY_LEA] = lea;
+}
 
 /* s copied into the room of n bytes, cut at a whole letter; TRUE when it fitted */
 LOCAL BOOL cut_copy( UB *dst, INT n, CONST UB *s )
@@ -658,6 +663,9 @@ LOCAL INT all_outputs( void )
 	outl.len = 0;
 	outl.nomem = FALSE;
 	for ( b = 0; b < NPLAY_HW && er >= E_OK; b++ ) {
+		if ( play_hws[b] == NULL ) {
+			continue;
+		}
 		outl.cur = play_hws[b];
 		er = ( play_hws[b]->outs != NULL ) ? play_hws[b]->outs(&outl)
 		   : ( play_hws[b]->outputs != NULL ) ? legacy_outs(play_hws[b]) : E_OK;
@@ -752,8 +760,8 @@ LOCAL CONST SNDHW *hw_record( void )
 	if ( knl_uac_hw.can_record() ) {
 		return &knl_uac_hw;
 	}
-	if ( knl_bta_hw.can_record() ) {
-		return &knl_bta_hw;		/* earphones' microphone, on the hands-free profile */
+	if ( play_hws[PLAY_BTA] != NULL && play_hws[PLAY_BTA]->can_record() ) {
+		return play_hws[PLAY_BTA];	/* earphones' microphone, on the hands-free profile */
 	}
 #ifdef RPI5
 	if ( knl_i2s_hw.can_record() ) {
@@ -855,7 +863,7 @@ LOCAL void chan_free( CHAN *c )
 /* Who is asking: its process, or the task itself outside any process */
 LOCAL ID requester( void )
 {
-	ID	pid = ts_get_pid();
+	ID	pid = knl_dev_pid();
 
 	return ( pid > 0 ) ? pid : -tk_get_tid();
 }
@@ -863,13 +871,7 @@ LOCAL ID requester( void )
 LOCAL BOOL requester_gone( ID key )
 {
 	if ( key > 0 ) {
-		T_RPRC	r;
-
-		/*
-		 * one ending, or ended and not yet waited for by its parent, is
-		 * gone too: it asks nothing of the device any more
-		 */
-		return ( ts_ref_prc(key, &r) < E_OK || r.state != PS_RUNNING );
+		return !knl_dev_prc_running(key);
 	} else {
 		T_RTSK	r;
 
@@ -924,7 +926,7 @@ none:
  */
 LOCAL ID ses_of_key( ID key )
 {
-	ID	sid = ( key > 0 ) ? knl_ses_of(key) : OB_SES_SYSTEM;
+	ID	sid = ( key > 0 ) ? knl_dev_ses_of(key) : OB_SES_SYSTEM;
 
 	return ( sid < 0 ) ? OB_SES_SYSTEM : sid;
 }
@@ -937,7 +939,7 @@ LOCAL ID ses_of_key( ID key )
  */
 LOCAL BOOL chan_audible( CONST CHAN *c )
 {
-	return ( c->ses == OB_SES_SYSTEM || c->ses == knl_ses_front() );
+	return ( c->ses == OB_SES_SYSTEM || c->ses == knl_dev_ses_front() );
 }
 
 /* The requester's channel, set up at its first request (NULL: no memory for one) */
@@ -1290,7 +1292,7 @@ LOCAL UB *prog_name_dup( CONST UB *prog, SZ *p_len )
 	UB	*nm;
 
 	knl_memcpy(&u, prog, 16);
-	nm = knl_ob_name(&u, p_len, NULL);
+	nm = knl_dev_obj_name(&u, p_len);
 	if ( nm != NULL && *p_len == 0 ) {
 		Kfree(nm);
 		nm = NULL;
@@ -1320,7 +1322,7 @@ LOCAL UB *mix_name_dup( CONST SDMixApp *a, SZ *p_len )
 	UB	*nm = NULL;
 
 	if ( a->pid > 0 ) {
-		nm = knl_prc_name_dup(a->pid, p_len);
+		nm = knl_dev_prc_name_dup(a->pid, p_len);
 	} else if ( !prog_none(a->prog) ) {
 		nm = prog_name_dup(a->prog, p_len);
 	}
@@ -1923,11 +1925,11 @@ LOCAL void outputs_look( void );
  * machine to set: from a session behind it is refused (E_OACV), as is
  * any other change of it a person makes there, while what a program
  * plays stays its own to set (design 8.7.8). A task of the kernel and a
- * process of the system's set it (knl_ses_at_front).
+ * process of the system's set it (knl_dev_at_front).
  */
 LOCAL ER snd_front( void )
 {
-	return knl_ses_at_front(ts_get_pid()) ? E_OK : E_OACV;
+	return knl_dev_at_front(knl_dev_pid()) ? E_OK : E_OACV;
 }
 
 EXPORT ER knl_snd_select( CONST UB *id )
@@ -2553,7 +2555,7 @@ LOCAL void mix_look( void )
 	if ( h != mix_seen ) {
 		mix_seen = h;
 		if ( knl_obedge_came(&mix_edge) ) {
-			knl_ob_edge_kick(&mix_edge);
+			knl_dev_edge_kick(&mix_edge);
 		}
 	}
 }
@@ -2614,7 +2616,7 @@ LOCAL void outputs_look( void )
 	if ( sig != out_sig ) {
 		out_sig = sig;
 		if ( knl_obedge_came(&out_edge) ) {
-			knl_ob_edge_kick(&out_edge);
+			knl_dev_edge_kick(&out_edge);
 		}
 	}
 }
@@ -3005,7 +3007,7 @@ LOCAL ER proc_read( CHAN *c, T_DEVREQ *req )
 			SDMixApp	*a = &m->app[k];
 
 			if ( a->pid > 0 ) {
-				(void)knl_prc_name(a->pid, a->name, SND_NAME_MAX);
+				(void)knl_dev_prc_name(a->pid, a->name, SND_NAME_MAX);
 			} else if ( !prog_none(a->prog) && prog_name(a->prog, a->name) ) {
 				;
 			} else {
@@ -3418,7 +3420,7 @@ LOCAL ER snd_exec( T_DEVREQ *req, TMO tmout, void *exinf )
 	/* the program it is of, asked before the lock: the process table has its own */
 	knl_memset(&prog, 0, sizeof(prog));
 	if ( key > 0 ) {
-		(void)knl_prc_uuid(key, NULL, &prog);
+		(void)knl_dev_prc_prog(key, &prog);
 	}
 	req->asize = 0;
 	lock();
@@ -3479,8 +3481,8 @@ EXPORT ER knl_snd_init( void )
 	if ( snd_ready ) {
 		return E_OK;
 	}
-	(void)knl_ob_edge_add(&out_edge, &ob_uuid_system, NULL, OB_SYS_SOUND, NULL);
-	(void)knl_ob_edge_add(&mix_edge, NULL, (CONST UB *)SND_DEVNM, OB_SND_MIX, NULL);
+	(void)knl_dev_edge_add(&out_edge, NULL, OB_SYS_SOUND, NULL);
+	(void)knl_dev_edge_add(&mix_edge, (CONST UB *)SND_DEVNM, OB_SND_MIX, NULL);
 #ifdef RPI5
 	knl_i2s_init();
 	knl_hdmi_init();

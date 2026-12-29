@@ -88,6 +88,7 @@
 #include <ts/disp.h>
 #include <ts/time.h>
 #include "usbdev.h"
+#include "usb_ext.h"
 
 #define HID_FIRST	8		/* interfaces the table has room for at first; it grows */
 #define HID_RING	64		/* events waiting to be taken */
@@ -396,8 +397,6 @@ LOCAL ID		hid_mtxid = 0;
  */
 LOCAL ID		hid_dev_mtx = 0;
 
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
-
 LOCAL void dlock( void )
 {
 	(void)tk_loc_mtx(hid_dev_mtx, TMO_FEVR);
@@ -456,30 +455,80 @@ LOCAL T_HIDATTR		hid_attr = { 0, 0, 12, 7, 0, 1, 1, 0, 0, 0, 1, 800, 100, 0, 0, 
  * happened matters more than what happened a while ago.
  */
 /*
- * The window manager's compositor, told the pointer moved: it lays the
- * pointer where it now is at its next build, whatever the program that
- * reads the events is busy with. Not there when there are no windows.
+ * What the window layer does for the input layer (usb_ext.h), NULL until
+ * it is registered and in a build without windows: a table that is never
+ * changed, put in whole.
  */
-IMPORT void knl_wm_pointer_hint( void ) __attribute__((weak));
+LOCAL CONST T_HIDHOOK	*hid_hook = NULL;
+
+EXPORT void knl_hid_hook( CONST T_HIDHOOK *h )
+{
+	__atomic_store_n(&hid_hook, h, __ATOMIC_RELEASE);
+}
+
+LOCAL CONST T_HIDHOOK *hook_of( void )
+{
+	return __atomic_load_n(&hid_hook, __ATOMIC_ACQUIRE);
+}
 
 /*
- * 強制終了 (outer_kernel/wm/fquit.c): every event is shown to it before
- * the ring, with the keys as the keyboard's layout made them. Shift+Pause
- * and Ctrl+Shift+Pause, and everything while its window is up, are its
- * own and go no further: it answers whether it took the event. Taken
- * here, they work whatever the reader of the ring is doing. Not there
- * without windows.
+ * The compositor told the pointer moved: it lays the pointer where it
+ * now is at its next build, whatever the program that reads the events
+ * is busy with.
  */
-IMPORT BOOL knl_fq_input( CONST T_HIDEV *ev, BOOL inj ) __attribute__((weak));
-
-/* Whether 強制終了's window takes every event, the desktop reading none */
-IMPORT BOOL knl_fq_grabbing( void ) __attribute__((weak));
-
 LOCAL void moved_hint( CONST T_HIDEV *ev )
 {
-	if ( ev->type == HID_EV_MOVE && knl_wm_pointer_hint != NULL ) {
-		knl_wm_pointer_hint();
+	CONST T_HIDHOOK	*h = hook_of();
+
+	if ( ev->type == HID_EV_MOVE && h != NULL ) {
+		h->moved();
 	}
+}
+
+/*
+ * Every event is shown to 強制終了 before the ring, with the keys as the
+ * keyboard's layout made them. Shift+Pause and Ctrl+Shift+Pause, and
+ * everything while its window is up, are its own and go no further: TRUE
+ * when it took the event. Taken here, they work whatever the reader of
+ * the ring is doing.
+ */
+LOCAL BOOL event_taken( CONST T_HIDEV *ev, BOOL inj )
+{
+	CONST T_HIDHOOK	*h = hook_of();
+
+	return ( h != NULL ) ? h->event(ev, inj) : FALSE;
+}
+
+/* Whether 強制終了's window takes every event, the desktop reading none */
+LOCAL BOOL event_grabbing( void )
+{
+	CONST T_HIDHOOK	*h = hook_of();
+
+	return ( h != NULL ) ? h->grabbing() : FALSE;
+}
+
+/* A key's number as the keys given others make it (キー配列) */
+LOCAL UINT key_remap( UINT code )
+{
+	CONST T_HIDHOOK	*h = hook_of();
+
+	return ( h != NULL ) ? h->remap(code) : code;
+}
+
+/* The modifier bits of modifier keys given another number */
+LOCAL UINT key_mods_away( void )
+{
+	CONST T_HIDHOOK	*h = hook_of();
+
+	return ( h != NULL ) ? h->mods_away() : 0;
+}
+
+/* The kana layout in use */
+LOCAL INT key_kana( void )
+{
+	CONST T_HIDHOOK	*h = hook_of();
+
+	return ( h != NULL ) ? h->kana() : KM_KANA_JIS;
 }
 
 /* What a pointer event is, for the shaping when it is taken (touch_shape) */
@@ -542,7 +591,7 @@ LOCAL void ring_put_as( CONST T_HIDEV *ev, BOOL inj, UINT src, UB tch, INT px )
 	 * go here; their end is passed on as not a touch, so the shaping
 	 * makes nothing of what it had of them.
 	 */
-	if ( tch == TCH_TWO && knl_fq_grabbing != NULL && knl_fq_grabbing() ) {
+	if ( tch == TCH_TWO && event_grabbing() ) {
 		if ( ev->code != TW_END && ev->code != TW_CANCEL ) {
 			hid_count.events++;
 			tk_unl_mtx(hid_mtxid);
@@ -557,7 +606,7 @@ LOCAL void ring_put_as( CONST T_HIDEV *ev, BOOL inj, UINT src, UB tch, INT px )
 		tap_src[tap_seq % HID_TAP] = src;
 		tap_seq++;
 	}
-	if ( tch != TCH_TWO && knl_fq_input != NULL && knl_fq_input(ev, inj) ) {
+	if ( tch != TCH_TWO && event_taken(ev, inj) ) {
 		hid_count.events++;
 		tk_unl_mtx(hid_mtxid);
 		moved_hint(ev);
@@ -612,7 +661,7 @@ LOCAL void ring_put( CONST HIDDEV *d, CONST T_HIDEV *ev )
 	T_HIDEV	e = *ev;
 
 	if ( e.type == HID_EV_KEY_DOWN || e.type == HID_EV_KEY_UP ) {
-		UINT	to = km_remap(e.code);
+		UINT	to = key_remap(e.code);
 
 		if ( to != e.code ) {
 			if ( to >= 0xE0 && to <= 0xE7 ) {
@@ -624,7 +673,7 @@ LOCAL void ring_put( CONST HIDDEV *d, CONST T_HIDEV *ev )
 			e.code = to;
 		}
 	}
-	e.mods = ( e.mods & ~km_mods_away() ) | km_held;
+	e.mods = ( e.mods & ~key_mods_away() ) | km_held;
 	ring_put_as(&e, FALSE, d->id, TCH_NO, 0);
 }
 
@@ -633,7 +682,7 @@ LOCAL void ring_put_ptr( CONST HIDDEV *d, CONST T_HIDEV *ev, UB tch )
 {
 	T_HIDEV	e = *ev;
 
-	e.mods = ( e.mods & ~km_mods_away() ) | km_held;
+	e.mods = ( e.mods & ~key_mods_away() ) | km_held;
 	ring_put_as(&e, FALSE, d->id, tch, ( tch != TCH_NO ) ? touch_px(d->tdiag10) : 0);
 }
 
@@ -3910,7 +3959,7 @@ LOCAL BOOL sim_key( CONST T_HIDEV *ev )
 {
 	UINT	c = ev->code;
 
-	if ( km_kana() != KM_KANA_NICOLA || km_thumbs != 0 ) {
+	if ( key_kana() != KM_KANA_NICOLA || km_thumbs != 0 ) {
 		return FALSE;
 	}
 	if ( ( ev->mods & 0xDD ) != 0 ) {
@@ -3995,7 +4044,7 @@ LOCAL void sim_thumb_up( UINT bit )
  */
 LOCAL BOOL thumb_shape( T_HIDEV *ev )
 {
-	INT	k = km_kana();
+	INT	k = key_kana();
 	UINT	bit;
 
 	if ( k != KM_KANA_TRON && k != KM_KANA_NICOLA ) {
@@ -4257,15 +4306,20 @@ LOCAL T_HIDEV	tc_tap;
 LOCAL INT	tc_px;			/* the screen it touched: view pixels in 100 mm (touch_px) */
 
 /* Whether a touch there presses at once: read from the window manager's table, never waited for */
-IMPORT BOOL knl_wm_press_now( INT x, INT y ) __attribute__((weak));
+LOCAL BOOL tc_press_now( INT x, INT y )
+{
+	CONST T_HIDHOOK	*h = hook_of();
 
-/* Whether the menu's shape is to be shown, by the pointer's layer (outer_kernel/wm/pointer.c) */
-IMPORT void knl_pt_hold( BOOL on ) __attribute__((weak));
+	return ( h != NULL ) ? h->press_now(x, y) : FALSE;
+}
 
+/* Whether the menu's shape is to be shown, by the pointer's layer */
 LOCAL void tc_hold_shown( BOOL on )
 {
-	if ( knl_pt_hold != NULL ) {
-		knl_pt_hold(on);
+	CONST T_HIDHOOK	*h = hook_of();
+
+	if ( h != NULL ) {
+		h->hold(on);
 	}
 }
 
@@ -4569,7 +4623,7 @@ LOCAL void touch_shape( CONST T_HIDEV *ev, UB tch )
 		tc_rx = ev->x;
 		tc_ry = ev->y;
 		tc_px = sh_px;
-		if ( knl_wm_press_now != NULL && knl_wm_press_now(ev->x, ev->y) ) {
+		if ( tc_press_now(ev->x, ev->y) ) {
 			tc_tapped = FALSE;
 			tc_button(HID_EV_BTN_DOWN, 0, ev->when);
 			tc_state = TC_DRAG;
@@ -5056,6 +5110,7 @@ LOCAL void screens_take( CONST T_DISPSPEC *spec )
  * the main one or above it, or to the main screen when its own was taken
  * away or moved (knl_disp_follow).
  */
+/* weak: a board without a display driver has none */
 IMPORT BOOL knl_disp_follow( INT *p_x, INT *p_y, T_DISPRECT *on ) __attribute__((weak));
 
 EXPORT void knl_hid_screen_changed( void )

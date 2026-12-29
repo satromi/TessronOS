@@ -51,6 +51,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/fs.h>
+#include <ts/bytes.h>
 #include <ts/blk.h>
 #include <ts/proc.h>
 #include <ts/dlog.h>
@@ -292,28 +293,6 @@ typedef struct {
 
 /* open files a volume has room to note at first; more doubles the room */
 #define FAT_OFILE_INIT		16
-
-/* ---------------------------------------------------------------- little endian */
-
-LOCAL UH rd16( CONST UB *p )
-{
-	return (UH)((UW)p[0] | ((UW)p[1] << 8));
-}
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL void wr16( UB *p, UH v )
-{
-	p[0] = (UB)v; p[1] = (UB)(v >> 8);
-}
-
-LOCAL void wr32( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)(v >> 8); p[2] = (UB)(v >> 16); p[3] = (UB)(v >> 24);
-}
 
 /* ---------------------------------------------------------------- sector I/O */
 
@@ -651,12 +630,12 @@ LOCAL ER fat_get( FATVOL *v, UD clus, UD *p_val )
 	  case 16:
 		er = fat_byte(v, 0, clus * 2, &p);
 		if ( er < EX_OK ) return er;
-		*p_val = rd16(p);
+		*p_val = ts_get_le16(p);
 		break;
 	  default:
 		er = fat_byte(v, 0, clus * 4, &p);
 		if ( er < EX_OK ) return er;
-		*p_val = rd32(p) & CLUS_MASK;
+		*p_val = ts_get_le32(p) & CLUS_MASK;
 		break;
 	}
 
@@ -729,14 +708,14 @@ LOCAL ER fat_set( FATVOL *v, UD clus, UD val )
 		  case 16:
 			er = fat_byte(v, i, clus * 2, &p);
 			if ( er < EX_OK ) return er;
-			wr16(p, (UH)val);
+			ts_put_le16(p, (UH)val);
 			v->dirty = TRUE;
 			break;
 		  default:
 			er = fat_byte(v, i, clus * 4, &p);
 			if ( er < EX_OK ) return er;
 			/* the top four bits of an entry are reserved */
-			wr32(p, (rd32(p) & ~CLUS_MASK) | (UW)(val & CLUS_MASK));
+			ts_put_le32(p, (ts_get_le32(p) & ~CLUS_MASK) | (UW)(val & CLUS_MASK));
 			v->dirty = TRUE;
 			break;
 		}
@@ -857,7 +836,7 @@ LOCAL ER fat1_get( FATVOL *v, UW *p_val )
 
 	er = fat_byte(v, 0, ( v->fat_bits == 16 ) ? 2 : 4, &p);
 	if ( er < EX_OK ) return er;
-	*p_val = ( v->fat_bits == 16 ) ? rd16(p) : rd32(p);
+	*p_val = ( v->fat_bits == 16 ) ? ts_get_le16(p) : ts_get_le32(p);
 
 	return EX_OK;
 }
@@ -871,8 +850,8 @@ LOCAL ER fat1_set( FATVOL *v, UW val )
 	for ( i = 0; i < v->num_fats; i++ ) {
 		er = fat_byte(v, i, ( v->fat_bits == 16 ) ? 2 : 4, &p);
 		if ( er < EX_OK ) return er;
-		if ( v->fat_bits == 16 ) wr16(p, (UH)val);
-		else wr32(p, val);
+		if ( v->fat_bits == 16 ) ts_put_le16(p, (UH)val);
+		else ts_put_le32(p, val);
 		v->dirty = TRUE;
 	}
 
@@ -945,12 +924,12 @@ LOCAL ER fsi_write( FATVOL *v )
 	er = buf_load(v, v->fsi_sect);
 	if ( er < EX_OK ) return er;
 	p = v->buf;
-	if ( rd32(p) != FSI_LEAD_SIG || rd32(p + 484) != FSI_STRUC_SIG ) {
+	if ( ts_get_le32(p) != FSI_LEAD_SIG || ts_get_le32(p + 484) != FSI_STRUC_SIG ) {
 		v->fsi_sect = 0;		/* no longer one: left alone */
 		return EX_OK;
 	}
-	wr32(p + FSI_FREE_OFF, ( v->free_known ) ? (UW)v->free_cnt : FSI_UNKNOWN);
-	wr32(p + FSI_NEXT_OFF, clus_valid(v, v->free_hint) ? (UW)v->free_hint : FSI_UNKNOWN);
+	ts_put_le32(p + FSI_FREE_OFF, ( v->free_known ) ? (UW)v->free_cnt : FSI_UNKNOWN);
+	ts_put_le32(p + FSI_NEXT_OFF, clus_valid(v, v->free_hint) ? (UW)v->free_hint : FSI_UNKNOWN);
 	v->dirty = TRUE;
 	er = buf_flush(v);
 	if ( er >= EX_OK ) {
@@ -1296,15 +1275,15 @@ LOCAL BOOL name_eq( CONST UB *a, CONST UB *b )
 LOCAL UD ent_clus( FATVOL *v, CONST UB *e )
 {
 	if ( v->fat_bits != 32 ) {
-		return (UD)rd16(e + 26);
+		return (UD)ts_get_le16(e + 26);
 	}
-	return (UD)rd16(e + 26) | ((UD)rd16(e + 20) << 16);
+	return (UD)ts_get_le16(e + 26) | ((UD)ts_get_le16(e + 20) << 16);
 }
 
 LOCAL void ent_set_clus( FATVOL *v, UB *e, UD c )
 {
-	wr16(e + 26, (UH)c);
-	wr16(e + 20, (UH)(c >> 16));
+	ts_put_le16(e + 26, (UH)c);
+	ts_put_le16(e + 20, (UH)(c >> 16));
 }
 
 LOCAL ER dir_find_83( FATVOL *v, UD dirclus, CONST UB *name83, UD *p_sect, UINT *p_off );
@@ -1620,7 +1599,7 @@ LOCAL ER dir_next( FATVOL *v, UD dirclus, UD *p_idx, UB *name, INT namemax,
 			if ( have_lfn && seq >= 1 && seq <= LFN_MAX_ENT ) {
 				base = (seq - 1) * LFN_CHARS_PER_ENT;
 				for ( k = 0; k < LFN_CHARS_PER_ENT; k++ ) {
-					uni[base + k] = rd16(e + lfn_off[k]);
+					uni[base + k] = ts_get_le16(e + lfn_off[k]);
 				}
 			}
 			continue;
@@ -1976,7 +1955,7 @@ LOCAL ER dir_create( FATVOL *v, UD dirclus, CONST UB *name, INT len, UB attr,
 			e[11] = ATTR_LONG_NAME;
 			e[13] = sum;
 			for ( k = 0; k < LFN_CHARS_PER_ENT; k++ ) {
-				wr16(e + lfn_off[k], uni[(i - 1) * LFN_CHARS_PER_ENT + k]);
+				ts_put_le16(e + lfn_off[k], uni[(i - 1) * LFN_CHARS_PER_ENT + k]);
 			}
 		}
 		v->dirty = TRUE;
@@ -2001,14 +1980,14 @@ LOCAL ER dir_create( FATVOL *v, UD dirclus, CONST UB *name, INT len, UB attr,
 			knl_memcpy(e, name83, 11);
 			e[11] = attr;
 			e[12] = (UB)(ntflags | xnt);	/* lower case base and extension */
-			wr16(e + 14, time); wr16(e + 16, date);
-			wr16(e + 22, time); wr16(e + 24, date);
+			ts_put_le16(e + 14, time); ts_put_le16(e + 16, date);
+			ts_put_le16(e + 22, time); ts_put_le16(e + 24, date);
 			if ( tmpl != NULL ) {
 				knl_memcpy(e + 13, tmpl + 13, 7);	/* creation time and date, access date */
 				knl_memcpy(e + 22, tmpl + 22, 4);	/* time and date of the last write */
 			}
 			ent_set_clus(v, e, clus);
-			wr32(e + 28, (UW)size);
+			ts_put_le32(e + 28, (UW)size);
 		}
 		v->dirty = TRUE;
 	}
@@ -2205,7 +2184,7 @@ LOCAL ER path_walk( FATVOL *v, CONST char *path, UD *p_clus, UD *p_size, UINT *p
 			UB *e = v->buf + off;
 
 			*p_attr = e[11];
-			*p_size = rd32(e + 28);
+			*p_size = ts_get_le32(e + 28);
 			*p_clus = ent_clus(v, e);
 			if ( p_sect != NULL ) { *p_sect = sect; *p_off = off; }
 		}
@@ -2387,7 +2366,7 @@ LOCAL ER chk_file( FATVOL *v, CHK *ck, UD sect, UINT off )
 	if ( er < EX_OK ) return er;
 	e = v->buf + off;
 	c = ent_clus(v, e);
-	size = rd32(e + 28);
+	size = ts_get_le32(e + 28);
 	if ( c != 0 ) {
 		er = chk_chain(v, ck, c, &n);
 		if ( er < EX_OK ) return er;
@@ -2421,9 +2400,9 @@ LOCAL ER chk_file( FATVOL *v, CHK *ck, UD sect, UINT off )
 	er = buf_load(v, sect);
 	if ( er < EX_OK ) return er;
 	e = v->buf + off;
-	if ( ent_clus(v, e) != c || rd32(e + 28) != size ) {
+	if ( ent_clus(v, e) != c || ts_get_le32(e + 28) != size ) {
 		ent_set_clus(v, e, c);
-		wr32(e + 28, (UW)size);
+		ts_put_le32(e + 28, (UW)size);
 		v->dirty = TRUE;
 	}
 
@@ -2755,7 +2734,7 @@ EXPORT ER knl_fat_verify( T_MOUNT *m, void *arg )
 		UD	off = ( v->fat_bits == 16 ) ? 2 : 4;
 
 		if ( sect_read(v, v->fat_sect + off / SECTOR_SIZE, a) < E_OK ) { er = EX_IO; goto out; }
-		w = ( v->fat_bits == 16 ) ? rd16(a + off % SECTOR_SIZE) : rd32(a + off % SECTOR_SIZE);
+		w = ( v->fat_bits == 16 ) ? ts_get_le16(a + off % SECTOR_SIZE) : ts_get_le32(a + off % SECTOR_SIZE);
 		r->mark = (BOOL)( (w & ( ( v->fat_bits == 16 ) ? FAT16_CLEAN : FAT32_CLEAN )) == 0 );
 	} else if ( v->bs_state != 0 ) {
 		if ( sect_read(v, 0, a) < E_OK ) { er = EX_IO; goto out; }
@@ -2874,15 +2853,15 @@ LOCAL ER fat_mount( T_MOUNT *m )
 
 	if ( sect_read(v, 0, bpb) < E_OK ) { er = EX_IO; goto err; }
 
-	bytes_per_sec = rd16(bpb + 11);
+	bytes_per_sec = ts_get_le16(bpb + 11);
 	v->sec_per_clus = bpb[13];
-	rsvd            = rd16(bpb + 14);
+	rsvd            = ts_get_le16(bpb + 14);
 	v->num_fats     = bpb[16];
-	root_ents       = rd16(bpb + 17);
-	tot_sec         = rd16(bpb + 19);
-	if ( tot_sec == 0 ) tot_sec = rd32(bpb + 32);
-	fat_sz          = rd16(bpb + 22);
-	if ( fat_sz == 0 ) fat_sz = rd32(bpb + 36);
+	root_ents       = ts_get_le16(bpb + 17);
+	tot_sec         = ts_get_le16(bpb + 19);
+	if ( tot_sec == 0 ) tot_sec = ts_get_le32(bpb + 32);
+	fat_sz          = ts_get_le16(bpb + 22);
+	if ( fat_sz == 0 ) fat_sz = ts_get_le32(bpb + 36);
 
 	/*
 	 * A sector that is not a boot sector of a FAT volume (the MBR of a
@@ -2934,7 +2913,7 @@ LOCAL ER fat_mount( T_MOUNT *m )
 	if ( v->fat_bits == 32 ) {
 		/* no fixed root area: the root is a chain like any directory */
 		if ( root_ents != 0 ) { er = EX_INVAL; goto err; }
-		v->root_clus = rd32(bpb + 44);
+		v->root_clus = ts_get_le32(bpb + 44);
 		if ( !clus_valid(v, v->root_clus) ) { er = EX_INVAL; goto err; }
 	} else {
 		if ( root_ents == 0 ) { er = EX_INVAL; goto err; }
@@ -2943,12 +2922,12 @@ LOCAL ER fat_mount( T_MOUNT *m )
 
 	/* the free count and where to look for a free cluster, from FSInfo */
 	if ( v->fat_bits == 32 ) {
-		UD	fsi = rd16(bpb + 48);
+		UD	fsi = ts_get_le16(bpb + 48);
 
 		if ( fsi >= 1 && fsi < rsvd && sect_read(v, fsi, bpb) >= E_OK
-		  && rd32(bpb) == FSI_LEAD_SIG && rd32(bpb + 484) == FSI_STRUC_SIG
-		  && rd32(bpb + 508) == FSI_TRAIL_SIG ) {
-			UD	cnt = rd32(bpb + FSI_FREE_OFF), next = rd32(bpb + FSI_NEXT_OFF);
+		  && ts_get_le32(bpb) == FSI_LEAD_SIG && ts_get_le32(bpb + 484) == FSI_STRUC_SIG
+		  && ts_get_le32(bpb + 508) == FSI_TRAIL_SIG ) {
+			UD	cnt = ts_get_le32(bpb + FSI_FREE_OFF), next = ts_get_le32(bpb + FSI_NEXT_OFF);
 
 			v->fsi_sect = fsi;
 			if ( cnt <= v->nclus ) {
@@ -3187,7 +3166,7 @@ LOCAL ER fat_open( T_MOUNT *m, CONST char *path, UINT oflags, T_FILE *f )
 			er = buf_load(v, sect);
 			if ( er < EX_OK ) goto exit;
 			ent_set_clus(v, v->buf + off, 0);
-			wr32(v->buf + off + 28, 0);
+			ts_put_le32(v->buf + off + 28, 0);
 			v->dirty = TRUE;
 			er = buf_flush(v);
 			if ( er < EX_OK ) goto exit;
@@ -3250,9 +3229,9 @@ LOCAL ER ent_put( FATVOL *v, T_FILE *f )
 
 	fat_now(&date, &time);
 	ent_set_clus(v, v->buf + f->dir_off, f->ino);
-	wr32(v->buf + f->dir_off + 28, (UW)f->size);
-	wr16(v->buf + f->dir_off + 22, time);
-	wr16(v->buf + f->dir_off + 24, date);
+	ts_put_le32(v->buf + f->dir_off + 28, (UW)f->size);
+	ts_put_le16(v->buf + f->dir_off + 22, time);
+	ts_put_le16(v->buf + f->dir_off + 24, date);
 	v->dirty = TRUE;
 	return EX_OK;
 }
@@ -3646,7 +3625,7 @@ LOCAL ER fat_stat( T_MOUNT *m, CONST char *path, T_FSTAT *st )
 		st->ino   = clus;
 		st->mtime = 0;
 		if ( sect != 0 && buf_load(v, sect) >= EX_OK ) {
-			st->mtime = fat_to_tron(rd16(v->buf + off + 24), rd16(v->buf + off + 22));
+			st->mtime = fat_to_tron(ts_get_le16(v->buf + off + 24), ts_get_le16(v->buf + off + 22));
 		}
 	}
 
@@ -3677,8 +3656,8 @@ LOCAL ER fat_utime( T_MOUNT *m, CONST char *path, UD mtime )
 	if ( er >= EX_OK ) er = vol_touch(v);
 	if ( er >= EX_OK ) er = buf_load(v, sect);
 	if ( er >= EX_OK ) {
-		wr16(v->buf + off + 22, time);
-		wr16(v->buf + off + 24, date);
+		ts_put_le16(v->buf + off + 22, time);
+		ts_put_le16(v->buf + off + 24, date);
 		v->dirty = TRUE;
 		er = buf_flush(v);
 	}
@@ -3707,7 +3686,7 @@ LOCAL INT fat_getdents( T_FILE *f, T_DIRENT *buf, INT nent )
 			UB *e = v->buf + off;
 
 			buf[n].mode = (( e[11] & ATTR_DIRECTORY ) != 0) ? FS_IFDIR : FS_IFREG;
-			buf[n].size = (( e[11] & ATTR_DIRECTORY ) != 0) ? 0 : rd32(e + 28);
+			buf[n].size = (( e[11] & ATTR_DIRECTORY ) != 0) ? 0 : ts_get_le32(e + 28);
 			buf[n].ino  = ent_clus(v, e);
 		}
 		n++;
@@ -3757,13 +3736,13 @@ LOCAL ER fat_mkdir( T_MOUNT *m, CONST char *path )
 
 		knl_memset(e, ' ', 11); e[0] = '.';
 		e[11] = ATTR_DIRECTORY;
-		wr16(e + 22, time); wr16(e + 24, date);
+		ts_put_le16(e + 22, time); ts_put_le16(e + 24, date);
 		ent_set_clus(v, e, newclus);
 
 		e += DIRENT_SIZE;
 		knl_memset(e, ' ', 11); e[0] = '.'; e[1] = '.';
 		e[11] = ATTR_DIRECTORY;
-		wr16(e + 22, time); wr16(e + 24, date);
+		ts_put_le16(e + 22, time); ts_put_le16(e + 24, date);
 		ent_set_clus(v, e, parent);
 	}
 	v->dirty = TRUE;

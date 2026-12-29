@@ -17,7 +17,7 @@
  *	(tools/netbsd/build.sh, WIFI=1), and when the Arm build has the
  *	Wi-Fi simulator (WIFI_SIM=1, design 9.6.12), whose station has the
  *	chip's name. Its entry points (rump_tswifi_*) are what the Wi-Fi
- *	manager (device/net/wifi/wifi.c) drives the card with; each enters
+ *	manager (peripheral_kernel/network/wifi/wifi.c) drives the card with; each enters
  *	the rump kernel as a thread of it for the time it runs. (The x64
  *	PC's Wi-Fi is OpenBSD's layer, device/net/wifi/obsd, design 9.6.9.)
  *

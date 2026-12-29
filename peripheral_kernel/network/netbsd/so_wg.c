@@ -31,6 +31,7 @@
 #include <tk/tkernel.h>
 #include <ts/ob.h>
 #include <ts/conf.h>
+#include <ts/bytes.h>
 #include "so_nb.h"
 #include <ts/dlog.h>
 
@@ -51,12 +52,6 @@ LOCAL BOOL	wg_up = FALSE;
 LOCAL ER	wg_last = E_OK;
 LOCAL ID	wg_mtx = 0;
 
-LOCAL INT hexv( char c )
-{
-	return ( c >= '0' && c <= '9' ) ? c - '0' : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
-	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
-}
-
 /* The word at *pp in hexadecimal, exactly n bytes; the word passed */
 LOCAL BOOL hex_word( CONST char **pp, UB *out, INT n )
 {
@@ -65,7 +60,7 @@ LOCAL BOOL hex_word( CONST char **pp, UB *out, INT n )
 
 	while ( *p == ' ' ) p++;
 	for ( i = 0; i < n; i++ ) {
-		INT	h = hexv(p[0]), l = ( h >= 0 ) ? hexv(p[1]) : -1;
+		INT	h = ts_hexval(p[0]), l = ( h >= 0 ) ? ts_hexval(p[1]) : -1;
 
 		if ( l < 0 ) return FALSE;
 		out[i] = (UB)( h * 16 + l );
@@ -84,7 +79,7 @@ LOCAL BOOL hex_word_net( CONST char **pp, UW *pa )
 	UB	*o = (UB *)pa;
 
 	for ( i = 0; i < 4; i++ ) {
-		INT	h = hexv(p[0]), l = ( h >= 0 ) ? hexv(p[1]) : -1;
+		INT	h = ts_hexval(p[0]), l = ( h >= 0 ) ? ts_hexval(p[1]) : -1;
 
 		if ( l < 0 ) return FALSE;
 		o[i] = (UB)( h * 16 + l );

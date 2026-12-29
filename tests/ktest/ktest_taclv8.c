@@ -2146,7 +2146,7 @@ LOCAL void test_hold( void )
 	hold_run(&s, "kt保持の相手", 1);
 
 	/* renamed */
-	KT_ASSERT_ER(om_store_rename(&o, (CONST UB *)"kt保持の改名"), E_OK);
+	KT_ASSERT_ER(knl_obj_rename(&o, (CONST UB *)"kt保持の改名"), E_OK);
 	hold_run(&s, "kt保持の改名", 2);
 
 	/* moved: its link taken out of one box and put in another */
@@ -2160,7 +2160,7 @@ LOCAL void test_hold( void )
 	hold_run(&s, "kt保持の改名", 3);
 
 	/* 新版作成 (as the desktop does it): a copy under the same name; the script keeps to the one it holds */
-	KT_ASSERT_ER(om_store_copy(&o, (CONST UB *)"kt保持の改名", FALSE, &nv), E_OK);
+	KT_ASSERT_ER(knl_obj_copy(&o, (CONST UB *)"kt保持の改名", FALSE, &nv), E_OK);
 	hold_run(&s, "kt保持の改名", 4);
 	KT_ASSERT_EQ(touched(&nv), 3);
 	KT_ASSERT_EQ(touched(&o), 4);

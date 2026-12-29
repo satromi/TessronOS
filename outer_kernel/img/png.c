@@ -29,13 +29,9 @@
 
 #include <ts/tvport.h>
 #include <ts/img.h>
+#include <ts/bytes.h>
 
 #define PNG_MAX_SIDE	8192		/* larger than any screen this runs on */
-
-LOCAL UW be32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
-}
 
 /* The eight bytes every PNG starts with */
 LOCAL CONST UB	png_sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
@@ -83,7 +79,7 @@ LOCAL ER walk( CONST UB *data, SZ size, PNGHEAD *hd, UB **p_z, SZ *p_zlen )
 
 	hd->npal = 0;
 	while ( at + 12 <= size ) {
-		UW	len = be32(data + at);
+		UW	len = ts_get_be32(data + at);
 		CONST UB *type = data + at + 4;
 		CONST UB *body = data + at + 8;
 
@@ -94,8 +90,8 @@ LOCAL ER walk( CONST UB *data, SZ size, PNGHEAD *hd, UB **p_z, SZ *p_zlen )
 			if ( len < 13 ) {
 				goto bad;
 			}
-			hd->w = be32(body);
-			hd->h = be32(body + 4);
+			hd->w = ts_get_be32(body);
+			hd->h = ts_get_be32(body + 4);
 			hd->depth = body[8];
 			hd->kind = body[9];
 			hd->interlace = body[12];
@@ -215,8 +211,8 @@ EXPORT ER img_png_size( CONST UB *data, SZ size, INT *p_w, INT *p_h )
 	if ( !is_png(data) ) {
 		return E_PAR;
 	}
-	if ( p_w != NULL ) *p_w = (INT)be32(data + 16);
-	if ( p_h != NULL ) *p_h = (INT)be32(data + 20);
+	if ( p_w != NULL ) *p_w = (INT)ts_get_be32(data + 16);
+	if ( p_h != NULL ) *p_h = (INT)ts_get_be32(data + 20);
 
 	return E_OK;
 }
@@ -366,21 +362,13 @@ LOCAL UW png_crc( UW crc, CONST UB *p, SZ n )
 	return crc;
 }
 
-LOCAL void put32( UB *p, UW v )
-{
-	p[0] = (UB)( v >> 24 );
-	p[1] = (UB)( v >> 16 );
-	p[2] = (UB)( v >> 8 );
-	p[3] = (UB)v;
-}
-
 /* A chunk: its length, its kind, what it holds, and the check of both */
 LOCAL SZ chunk( UB *out, CONST char *kind, CONST UB *data, SZ n )
 {
 	UW	crc;
 	SZ	i;
 
-	put32(out, (UW)n);
+	ts_put_be32(out, (UW)n);
 	for ( i = 0; i < 4; i++ ) {
 		out[4 + i] = (UB)kind[i];
 	}
@@ -388,7 +376,7 @@ LOCAL SZ chunk( UB *out, CONST char *kind, CONST UB *data, SZ n )
 		out[8 + i] = data[i];
 	}
 	crc = png_crc(0xFFFFFFFFU, out + 4, n + 4) ^ 0xFFFFFFFFU;
-	put32(out + 8 + n, crc);
+	ts_put_be32(out + 8 + n, crc);
 
 	return n + 12;
 }
@@ -434,7 +422,7 @@ LOCAL UB *stored( CONST UB *raw, SZ rawlen, SZ *p_len )
 		a = ( a + raw[i] ) % 65521U;
 		b = ( b + a ) % 65521U;
 	}
-	put32(z + o, ( b << 16 ) | a);
+	ts_put_be32(z + o, ( b << 16 ) | a);
 	o += 4;
 	*p_len = o;
 
@@ -487,8 +475,8 @@ EXPORT ER img_png_encode( CONST UW *px, INT w, INT h, UB **p_out, SZ *p_len )
 		return E_NOMEM;
 	}
 	knl_memcpy(out, png_sig, 8);
-	put32(hd, (UW)w);
-	put32(hd + 4, (UW)h);
+	ts_put_be32(hd, (UW)w);
+	ts_put_be32(hd + 4, (UW)h);
 	hd[8] = 8;		/* bits a sample */
 	hd[9] = 6;		/* red, green, blue and opacity */
 	hd[10] = 0;

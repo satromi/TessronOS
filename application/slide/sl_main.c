@@ -59,6 +59,7 @@
 #include <ts/wm.h>
 #include <ts/tvvop.h>
 #include <ts/tvwork.h>
+#include <ts/tvwin.h>
 #include "../dtask.h"
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
@@ -172,12 +173,6 @@ static UD now_ns( void )
 
 /* The words of the next request and the last answer, as long as they are (dtask.h) */
 static DTASK	g_dq;
-
-/* A request to the desktop, its panels over this window; the answer waited for */
-static ER ask_desktop( T_DTREQ *rq, T_DTANS *an, INT wait_ms )
-{
-	return dq_ask(&g_dq, rq, an, &g_win, wait_ms);
-}
 
 /* ---------------------------------------------------------------- the player */
 
@@ -771,13 +766,7 @@ static void released( CONST T_OBNTM *m )
 /* The window's work area as it is now */
 static void work_size( void )
 {
-	T_OBWPOS	wp;
-	SZ		asz = 0;
-
-	if ( ob_rea_rec(g_kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
-		g_w = wp.wright - wp.wleft;
-		g_h = wp.wbottom - wp.wtop;
-	}
+	tv_work_size(g_kw, &g_w, &g_h);
 	g_ui.w = g_w;
 	g_ui.h = g_h;
 }

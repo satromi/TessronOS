@@ -31,11 +31,11 @@
 
 #include "kernel.h"
 #include "../../../sysdepend.h"
+#include "../../cpu_ext.h"
 #include "cpu_task.h"
+#include "sysman/svc_gate.h"
 
 #define USER_HALF_END	U64(0x0000800000000000)
-
-IMPORT UBINT knl_svc_gateway( T_EXCFRAME *frame );
 
 /* Whether the task may read [va, va + len) of its space (at most two pages) */
 LOCAL BOOL user_readable( UD root, UBINT va, UBINT len )

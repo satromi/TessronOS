@@ -305,7 +305,7 @@ IMPORT ER   knl_look_may( void );
 IMPORT void knl_look_keep_scheme( UINT n );
 IMPORT void knl_look_keep_wall( CONST TS_UUID *u, INT mode );
 
-/* 機器の設定: a Bluetooth device paired, its object holding the keys (device/bt), one link each */
+/* 機器の設定: a Bluetooth device paired, its object holding the keys (peripheral_kernel/bt), one link each */
 #define CF_ROLE_BTDEV	"tessronos.btdevice"
 
 /*

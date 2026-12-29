@@ -39,6 +39,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <pthread.h>
+#include "cxxrt_int.h"
 
 #define PAGE	4096UL
 

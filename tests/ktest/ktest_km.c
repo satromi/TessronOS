@@ -44,6 +44,8 @@
 #include <ts/keymap.h>
 #include <ts/conf.h>
 #include "../../outer_kernel/wm/wmobj.h"
+#include "../../outer_kernel/wm/wminput.h"
+#include "../../device/usb/usb_ext.h"
 
 #define RUN_TMO		60000
 
@@ -660,13 +662,7 @@ LOCAL void test_selftest( void )
 
 /* ---------------------------------------------------------------- thumbs together */
 
-IMPORT INT  knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name );
-IMPORT void knl_hid_ext_detach( INT hd );
-IMPORT void knl_hid_ext_report( INT hd, CONST UB *r, INT len );
-
 LOCAL INT	th_hd;
-
-IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
 
 /* The keys held, as a keyboard's report says */
 LOCAL void th_keys( UB k1, UB k2 )

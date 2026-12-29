@@ -150,7 +150,7 @@ test() {
 	[ -f "$WORK/libnir.a" ] || build
 	hshim
 	gcc -O1 -g0 -std=gnu11 -Wall -Wno-unused-function -I"$TOP/tools/mesa/hostshim" \
-		-c -o "$WORK/compose_host.o" "$TOP/outer_kernel/wm/compose.c"
+		-c -o "$WORK/compose_host.o" "$TOP/lib/libcompose/compose.c"
 	gcc -O1 -g0 -std=gnu11 -Wall -Wno-unused-function -I"$TOP/tools/mesa/hostshim" \
 		-c -o "$WORK/host_compose.o" "$TOP/tools/mesa/hostshim/host_compose.c"
 	gcc $HOST_CFLAGS -I"$TOP/tools/mesa" $MESA_INC -I"$TOP/tools/mesa/hostshim" \

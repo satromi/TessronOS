@@ -45,6 +45,7 @@
 #include <stdarg.h>
 #include <ts/tacl.h>
 #include <ts/dtreq.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 #include "route_int.h"
 
@@ -148,7 +149,6 @@ LOCAL UINT	note_seq;
 LOCAL UD	scan_at;		/* ui_now ms: when the routes put to this user are looked for again */
 LOCAL TS_UUID	me;			/* the user this manager acts for */
 
-LOCAL BOOL same( CONST TS_UUID *a, CONST TS_UUID *b );
 LOCAL void rlog( ID key, CONST char *fmt, ... );
 
 LOCAL void part_drop( RPART *p )
@@ -163,7 +163,7 @@ LOCAL void part_check( CONST TS_UUID *r, CONST RSTATE *st )
 	INT	i;
 
 	for ( i = 0; i < MAX_ROUTES; i++ ) {
-		if ( !parts[i].used || !same(&parts[i].route, r) ) continue;
+		if ( !parts[i].used || !ts_uuid_same(&parts[i].route, r) ) continue;
 		if ( strcmp(st->state, RT_RUN) != 0 || parts[i].step != st->cur || st->cur < 1 || st->cur > st->n
 		  || strcmp(st->s[st->cur - 1].status, ROUTE_ST_RUN) != 0 ) {
 			part_drop(&parts[i]);
@@ -177,8 +177,8 @@ LOCAL void part_watch( CONST TS_UUID *r, INT step, CONST TS_UUID *part )
 	INT	i, free_at = -1;
 
 	for ( i = 0; i < MAX_ROUTES; i++ ) {
-		if ( parts[i].used && same(&parts[i].route, r) ) {
-			if ( parts[i].step == step && same(&parts[i].part, part) ) return;
+		if ( parts[i].used && ts_uuid_same(&parts[i].route, r) ) {
+			if ( parts[i].step == step && ts_uuid_same(&parts[i].part, part) ) return;
 			part_drop(&parts[i]);
 		}
 		if ( !parts[i].used && free_at < 0 ) free_at = i;
@@ -205,11 +205,6 @@ LOCAL void wake_on( UD when )
 	wake_in(( when > now ) ? when - now : 0);
 }
 
-LOCAL BOOL same( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 LOCAL ID watch_obj( CONST TS_UUID *u, UINT ev )
 {
 	T_OBNTF	req;
@@ -232,7 +227,7 @@ LOCAL BOOL was_begun( CONST TS_UUID *r, INT step )
 	INT	i;
 
 	for ( i = 0; i < MAX_ROUTES; i++ ) {
-		if ( begun[i].used && begun[i].step == step && same(&begun[i].route, r) ) return TRUE;
+		if ( begun[i].used && begun[i].step == step && ts_uuid_same(&begun[i].route, r) ) return TRUE;
 	}
 	return FALSE;
 }
@@ -242,7 +237,7 @@ LOCAL void set_begun( CONST TS_UUID *r, INT step )
 	INT	i, free_at = -1;
 
 	for ( i = 0; i < MAX_ROUTES; i++ ) {
-		if ( begun[i].used && same(&begun[i].route, r) ) {
+		if ( begun[i].used && ts_uuid_same(&begun[i].route, r) ) {
 			begun[i].step = step;		/* one step of a route under way at a time */
 			return;
 		}
@@ -260,7 +255,7 @@ LOCAL void forget_route( CONST TS_UUID *r )
 	INT	i;
 
 	for ( i = 0; i < MAX_ROUTES; i++ ) {
-		if ( begun[i].used && same(&begun[i].route, r) ) begun[i].used = FALSE;
+		if ( begun[i].used && ts_uuid_same(&begun[i].route, r) ) begun[i].used = FALSE;
 	}
 }
 
@@ -269,7 +264,7 @@ LOCAL RKID *kid_of( CONST TS_UUID *r )
 	INT	i;
 
 	for ( i = 0; i < MAX_KIDS; i++ ) {
-		if ( kid[i].used && same(&kid[i].route, r) ) return &kid[i];
+		if ( kid[i].used && ts_uuid_same(&kid[i].route, r) ) return &kid[i];
 	}
 	return NULL;
 }
@@ -309,7 +304,7 @@ LOCAL RASK *ask_of( CONST TS_UUID *r )
 	INT	i;
 
 	for ( i = 0; i < MAX_ASKS; i++ ) {
-		if ( ask[i].used && same(&ask[i].route, r) ) return &ask[i];
+		if ( ask[i].used && ts_uuid_same(&ask[i].route, r) ) return &ask[i];
 	}
 	return NULL;
 }
@@ -1062,7 +1057,7 @@ LOCAL RNOTE *note_of( CONST TS_UUID *r, INT step )
 	INT	i;
 
 	for ( i = 0; i < (INT)( sizeof(notes) / sizeof(notes[0]) ); i++ ) {
-		if ( notes[i].used && notes[i].step == step && same(&notes[i].route, r) ) return &notes[i];
+		if ( notes[i].used && notes[i].step == step && ts_uuid_same(&notes[i].route, r) ) return &notes[i];
 	}
 	return NULL;
 }
@@ -1211,9 +1206,9 @@ LOCAL BOOL put_to_me( CONST TS_UUID *u )
 		if ( ( er < E_OK && er != E_LIMIT ) || asz <= cap ) return FALSE;
 		cap = asz;
 	}
-	if ( !same(&prt->owner, &me) ) {
+	if ( !ts_uuid_same(&prt->owner, &me) ) {
 		for ( i = 0; i < prt->nacl && !yes; i++ ) {
-			yes = (BOOL)( prt->acl[i].kind == OB_ACE_USER && same(&prt->acl[i].who, &me)
+			yes = (BOOL)( prt->acl[i].kind == OB_ACE_USER && ts_uuid_same(&prt->acl[i].who, &me)
 				      && ( prt->acl[i].ops & OB_OP_READ ) != 0 );
 		}
 	}
@@ -1368,7 +1363,7 @@ LOCAL void round_all( void )
 		INT	free_at = -1;
 
 		for ( w = 0; w < MAX_ROUTES; w++ ) {
-			if ( watch[w].used && same(&watch[w].route, &ids[i]) ) break;
+			if ( watch[w].used && ts_uuid_same(&watch[w].route, &ids[i]) ) break;
 			if ( !watch[w].used && free_at < 0 ) free_at = w;
 		}
 		if ( w >= MAX_ROUTES && free_at >= 0 ) {

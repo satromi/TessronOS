@@ -23,7 +23,7 @@
  *	error, the inbound window (where a card finds memory) and the
  *	outbound window (where the processor finds the cards), the far end
  *	let go, and the link waited for. Then the generic walk
- *	(kernel/sysman/pcie.c) numbers the bus, sizes and places the cards'
+ *	(device/pci/pcie.c) numbers the bus, sizes and places the cards'
  *	windows, and this file answers its configuration reads and writes.
  *
  *	Configuration space is not one flat window. The root port's own
@@ -71,6 +71,7 @@
 #include <ts/pcie.h>
 #include <ts/board.h>
 #include "sysdepend.h"
+#include "../../../device/pci/pcie_int.h"
 
 /* ---------------------------------------------------------------- registers */
 
@@ -374,6 +375,12 @@ LOCAL void vl805_load( CONST T_PCIDEV *d )
 		  "version now %08x\n", d->bus, d->dev, d->fn, (INT)er,
 		  knl_pcie_cfg_in(d->bus, d->dev, d->fn, VL805_VERSION, 4));
 }
+
+/* No message interrupts: a card raises its INTA */
+EXPORT CONST T_PCIHOST	knl_pcihost = {
+	.inta		= 32 + PCIE_INTA_SPI,
+	.cpu_offset	= &knl_pcie_cpu_offset,
+};
 
 /* ---------------------------------------------------------------- start-up */
 

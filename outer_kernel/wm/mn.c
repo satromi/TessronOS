@@ -43,6 +43,7 @@
 #include <ts/wm.h>
 #include <ts/uuid.h>
 #include <ts/sysdef.h>
+#include "wmlayer.h"
 #include <ts/dlog.h>
 
 /*
@@ -596,7 +597,7 @@ LOCAL ER read_def( MNMENU *m, INT k, CONST TS_UUID *def, CONST DEFPATH *up )
 	}
 	path.def = def;
 	path.up = up;
-	rec = om_obj_record(def, 0, &size);
+	rec = knl_obj_record(def, 0, &size);
 	if ( rec == NULL ) {
 		return E_NOEXS;
 	}

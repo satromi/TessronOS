@@ -64,17 +64,6 @@ LOCAL BOOL same( CONST UB *a, INT an, CONST UB *b, INT bn )
 	return TRUE;
 }
 
-/* Whether the bytes at s (n of them left) begin with w */
-LOCAL BOOL at_is( CONST UB *s, INT n, CONST char *w )
-{
-	INT	i;
-
-	for ( i = 0; w[i] != 0; i++ ) {
-		if ( i >= n || s[i] != (UB)w[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 LOCAL UB *dup_bytes( CONST UB *s, INT n )
 {
 	UB	*d = (UB *)mc_alloc(n + 1);
@@ -118,30 +107,6 @@ EXPORT INT mc_u8_get( CONST UB *s, INT n, UINT *p_c )
 	}
 	*p_c = v;
 	return len;
-}
-
-EXPORT INT mc_u8_put( UINT c, UB *o )
-{
-	if ( c < 0x80 ) {
-		o[0] = (UB)c;
-		return 1;
-	}
-	if ( c < 0x800 ) {
-		o[0] = (UB)( 0xC0 | ( c >> 6 ) );
-		o[1] = (UB)( 0x80 | ( c & 0x3F ) );
-		return 2;
-	}
-	if ( c < 0x10000 ) {
-		o[0] = (UB)( 0xE0 | ( c >> 12 ) );
-		o[1] = (UB)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-		o[2] = (UB)( 0x80 | ( c & 0x3F ) );
-		return 3;
-	}
-	o[0] = (UB)( 0xF0 | ( c >> 18 ) );
-	o[1] = (UB)( 0x80 | ( ( c >> 12 ) & 0x3F ) );
-	o[2] = (UB)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-	o[3] = (UB)( 0x80 | ( c & 0x3F ) );
-	return 4;
 }
 
 EXPORT INT mc_letters( CONST UB *s, INT n )
@@ -997,7 +962,7 @@ LOCAL INT starts( CONST UB *s, INT n, CONST char *w )
 {
 	INT	l = mc_len((CONST UB *)w);
 
-	return at_is(s, n, w) ? l : 0;
+	return ct_at_is(s, n, w) ? l : 0;
 }
 
 LOCAL BOOL has_wild( CONST UB *s, INT n )
@@ -1058,7 +1023,7 @@ EXPORT ER mc_cond_make( MCCOND *k, INT type, CONST UB *s, INT n )
 	}
 	a = s + l;
 	an = n - l;
-	if ( ( k->op == MC_OP_EQ || k->op == MC_OP_NE ) && !at_is(s, n, "==") && type != MC_T_NUM ) {
+	if ( ( k->op == MC_OP_EQ || k->op == MC_OP_NE ) && !ct_at_is(s, n, "==") && type != MC_T_NUM ) {
 		k->wild = has_wild(a, an);
 	}
 	if ( type == MC_T_NUM && an > 0 && !k->wild ) {

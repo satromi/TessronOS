@@ -29,6 +29,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/fs.h>
+#include <ts/bytes.h>
 #include "fsname.h"
 #include <ts/blk.h>
 #include <ts/tsfsblk.h>
@@ -43,26 +44,6 @@
 #define TSFS_SB_LABEL	40
 #define TSFS_SB_TOPUUID	224		/* the object it opens with */
 #define TSFS_SB_CRC	4092
-
-LOCAL UW le16( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 );
-}
-
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
-LOCAL UD le64( CONST UB *p )
-{
-	return (UD)le32(p) | ( (UD)le32(p + 4) << 32 );
-}
-
-LOCAL UW be16( CONST UB *p )
-{
-	return ( (UW)p[0] << 8 ) | (UW)p[1];
-}
 
 LOCAL BOOL same_bytes( CONST UB *p, CONST char *s, INT n )
 {
@@ -109,15 +90,15 @@ LOCAL void put_label( UB *dst, INT max, CONST UB *src, INT n )
  */
 LOCAL BOOL fat_of( CONST UB *b, T_FSPROBE *p )
 {
-	UW	bps = le16(b + 11), spc = b[13], rsvd = le16(b + 14), nfat = b[16];
-	UW	rootent = le16(b + 17), tot = le16(b + 19), fatsz = le16(b + 22);
+	UW	bps = ts_get_le16(b + 11), spc = b[13], rsvd = ts_get_le16(b + 14), nfat = b[16];
+	UW	rootent = ts_get_le16(b + 17), tot = ts_get_le16(b + 19), fatsz = ts_get_le16(b + 22);
 	UW	data, nclus;
 
-	if ( le16(b + 510) != 0xAA55 && !( b[0] == 0xEB || b[0] == 0xE9 ) ) {
+	if ( ts_get_le16(b + 510) != 0xAA55 && !( b[0] == 0xEB || b[0] == 0xE9 ) ) {
 		return FALSE;
 	}
-	if ( tot == 0 ) tot = le32(b + 32);
-	if ( fatsz == 0 ) fatsz = le32(b + 36);
+	if ( tot == 0 ) tot = ts_get_le32(b + 32);
+	if ( fatsz == 0 ) fatsz = ts_get_le32(b + 36);
 	if ( bps != 512 || spc == 0 || ( spc & ( spc - 1 ) ) != 0 || rsvd == 0 || nfat == 0
 	  || fatsz == 0 || tot == 0 || ( b[21] != 0xF0 && b[21] < 0xF8 ) ) {
 		return FALSE;
@@ -152,12 +133,12 @@ LOCAL BOOL fat_of( CONST UB *b, T_FSPROBE *p )
 /* The BTRON file system's system header at one place: the disk ID, either way round, and a format of it */
 LOCAL BOOL btron_at( CONST UB *h )
 {
-	UW	id = le16(h), fmt;
+	UW	id = ts_get_le16(h), fmt;
 
 	if ( id == 0x42FE || id == 0x52FE ) {		/* the semi-standard form, low byte first */
-		fmt = le16(h + 2);
-	} else if ( be16(h) == 0x42FE || be16(h) == 0x52FE ) {	/* the standard form */
-		fmt = be16(h + 2);
+		fmt = ts_get_le16(h + 2);
+	} else if ( ts_get_be16(h) == 0x42FE || ts_get_be16(h) == 0x52FE ) {	/* the standard form */
+		fmt = ts_get_be16(h + 2);
 	} else {
 		return FALSE;
 	}
@@ -183,8 +164,8 @@ LOCAL void probe_bytes( CONST UB *b, INT len, INT blksz, BOOL parted, T_FSPROBE 
 		for ( i = 0; i < 2; i++ ) {
 			CONST UB *c = b + i * 4096;
 
-			if ( same_bytes(c, TSFSBLK_MAGIC, 8) && le32(c + TSFS_SB_CRC) == ts_crc32c(c, TSFS_SB_CRC)
-			  && ( sb == NULL || le64(c + TSFS_SB_GEN) > le64(sb + TSFS_SB_GEN) ) ) {
+			if ( same_bytes(c, TSFSBLK_MAGIC, 8) && ts_get_le32(c + TSFS_SB_CRC) == ts_crc32c(c, TSFS_SB_CRC)
+			  && ( sb == NULL || ts_get_le64(c + TSFS_SB_GEN) > ts_get_le64(sb + TSFS_SB_GEN) ) ) {
 				sb = c;
 			}
 		}
@@ -218,7 +199,7 @@ LOCAL void probe_bytes( CONST UB *b, INT len, INT blksz, BOOL parted, T_FSPROBE 
 			return;
 		}
 	}
-	if ( len >= 1024 + 128 && le16(b + 1024 + 56) == 0xEF53 ) {
+	if ( len >= 1024 + 128 && ts_get_le16(b + 1024 + 56) == 0xEF53 ) {
 		p->kind = FS_KIND_EXT;
 		put_str(p->name, sizeof(p->name), "ext2/3/4");
 		put_label(p->label, sizeof(p->label), b + 1024 + 120, 16);
@@ -253,7 +234,7 @@ LOCAL void probe_bytes( CONST UB *b, INT len, INT blksz, BOOL parted, T_FSPROBE 
 		}
 	}
 	/* a partition table: the volumes are in the partitions */
-	if ( parted && len >= 512 && le16(b + 510) == 0xAA55 ) {
+	if ( parted && len >= 512 && ts_get_le16(b + 510) == 0xAA55 ) {
 		p->kind = FS_KIND_PARTED;
 		put_str(p->name, sizeof(p->name), "partitioned");
 		return;
@@ -276,7 +257,7 @@ LOCAL void probe_bytes( CONST UB *b, INT len, INT blksz, BOOL parted, T_FSPROBE 
  */
 LOCAL void exfat_label( ID dd, UB *buf, T_FSPROBE *p )
 {
-	UW	heap = le32(buf + 88), root = le32(buf + 96);
+	UW	heap = ts_get_le32(buf + 88), root = ts_get_le32(buf + 96);
 	UINT	spcsh = buf[109], i;
 	SZ	asz;
 
@@ -293,7 +274,7 @@ LOCAL void exfat_label( ID dd, UB *buf, T_FSPROBE *p )
 			INT	j, b;
 
 			for ( j = 0; j < buf[i + 1]; j++ ) {
-				nm[j] = (UH)le16(buf + i + 2 + j * 2);
+				nm[j] = (UH)ts_get_le16(buf + i + 2 + j * 2);
 			}
 			b = knl_fs_utf16_to_8(nm, buf[i + 1], p->label, (INT)sizeof(p->label) - 1);
 			p->label[( b > 0 ) ? b : 0] = 0;

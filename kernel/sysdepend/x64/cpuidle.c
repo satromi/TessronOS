@@ -59,21 +59,10 @@
 #include "tkernel/wait.h"
 #include "tkernel/time_calls.h"
 #include <ts/pcie.h>
-
-IMPORT void	(*knl_timer_fire_hook)( CBACK cb, void *arg );	/* timer.c */
-IMPORT INT	knl_nvme_power_text( char *t );			/* device/nvme/nvme.c */
-IMPORT INT	knl_usb_pm_text( char *t );			/* device/usb/usbman.c */
-IMPORT INT	knl_igfx_wm_text( char *t );			/* device/disp/x86_64/disp_igfx.c */
-IMPORT void	knl_igfx_dc_pause( BOOL pause );		/* device/disp/x86_64/disp_igfx_psr.c */
-IMPORT UW	knl_igfx_dc_setting( void );
-IMPORT UD	knl_apic_next_event( void );		/* apic.c */
-IMPORT void	knl_apic_idle_tick( UD tsc );
-IMPORT BOOL	knl_apic_any_pending( void );
-IMPORT UD	knl_get_mono_ns( void );			/* sys_timer.c */
-IMPORT volatile UW	knl_idle_irq[256];		/* apic.c */
-IMPORT volatile UW	knl_idle_tmr[3];
-IMPORT BOOL	knl_hwp_init( void );			/* hwp.c */
-IMPORT void	knl_hwp_cpu_apply( void );
+#include "../../../device/nvme/nvme.h"
+#include "../../../device/usb/usbdev.h"
+#include "../../../device/disp/x86_64/disp_pc.h"
+#include "pcpm.h"
 
 #define MSR_POWER_CTL		0x1fc
 #define MSR_PKG_CST_CONFIG	0x0e2

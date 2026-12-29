@@ -27,6 +27,7 @@
 #include <tk/tkernel.h>
 #include <tk/smem.h>
 #include <ts/img.h>
+#include <ts/bytes.h>
 
 #define JPG_MAX_SIDE	8192
 
@@ -67,11 +68,6 @@ typedef struct {
 	INT	nc, w, h, hmax, vmax, mcux, mcuy, restart;
 	BOOL	sof;
 } JPG;
-
-LOCAL UINT be16( CONST UB *p )
-{
-	return ( (UINT)p[0] << 8 ) | p[1];
-}
 
 /* ---------------------------------------------------------------- tables */
 
@@ -271,8 +267,8 @@ LOCAL ER read_sof( JPG *j, CONST UB *s, INT len )
 	if ( len < 6 || s[0] != 8 ) {
 		return E_NOSPT;			/* not eight bits a sample */
 	}
-	j->h = (INT)be16(s + 1);
-	j->w = (INT)be16(s + 3);
+	j->h = (INT)ts_get_be16(s + 1);
+	j->w = (INT)ts_get_be16(s + 3);
 	j->nc = s[5];
 	if ( j->w <= 0 || j->h <= 0 || j->w > JPG_MAX_SIDE || j->h > JPG_MAX_SIDE ) {
 		return E_NOSPT;
@@ -313,7 +309,7 @@ LOCAL ER read_dqt( JPG *j, CONST UB *s, INT len )
 			return E_PAR;
 		}
 		for ( i = 0; i < 64; i++ ) {
-			j->q[tq][i] = (UH)( pq ? be16(s + at + i * 2) : s[at + i] );
+			j->q[tq][i] = (UH)( pq ? ts_get_be16(s + at + i * 2) : s[at + i] );
 		}
 		at += 64 * ( pq + 1 );
 	}
@@ -523,7 +519,7 @@ LOCAL ER walk( JPG *j, CONST UB *data, SZ size, BOOL decode_too )
 			p += 2;
 			continue;
 		}
-		len = (INT)be16(p + 2);
+		len = (INT)ts_get_be16(p + 2);
 		if ( len < 2 || p + 2 + len > end ) {
 			return E_PAR;
 		}
@@ -545,7 +541,7 @@ LOCAL ER walk( JPG *j, CONST UB *data, SZ size, BOOL decode_too )
 			if ( read_dqt(j, p + 4, len - 2) < E_OK ) return E_PAR;
 			break;
 		case 0xDD:
-			if ( len >= 4 ) j->restart = (INT)be16(p + 4);
+			if ( len >= 4 ) j->restart = (INT)ts_get_be16(p + 4);
 			break;
 		case 0xDA: {
 			CONST UB	*next;

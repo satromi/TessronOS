@@ -22,6 +22,7 @@
 
 #include "lx/lx.h"
 #include "obj/obj.h"
+#include "../../lib/libtm/tm_log.h"
 #include <ts/proc.h>
 #include <ts/psx.h>
 #include <ts/umem.h>
@@ -126,10 +127,6 @@ EXPORT BINT lx_uname( UD ubuf, UD a1, UD a2, UD a3, UD a4, UD a5 )
 	return knl_lx_cpout(ubuf, u, sizeof(u)) ? 0 : -LX_EFAULT;
 }
 
-IMPORT UD   knl_pf_free_count( INT zone );		/* sysman/pfalloc.c */
-IMPORT UD   knl_pf_total_count( INT zone );
-IMPORT void knl_obprc_load( UD la[3], INT *p_nprc );	/* obj/obprc.c */
-
 /*
  * sysinfo: the time since the start, the load averages and the number of
  * processes as /proc/loadavg gives them, and the memory as /proc/meminfo
@@ -170,8 +167,6 @@ EXPORT BINT lx_sysinfo( UD ubuf, UD a1, UD a2, UD a3, UD a4, UD a5 )
 #define LRUSAGE_SELF		0
 #define LRUSAGE_CHILDREN	( (UD)-1 )
 #define LRUSAGE_THREAD		1
-
-IMPORT ER knl_prc_faults( ID pid, UD out[3] );		/* proc.c */
 
 EXPORT BINT lx_getrusage( UD who, UD uru, UD a2, UD a3, UD a4, UD a5 )
 {
@@ -413,9 +408,6 @@ LOCAL BINT mem_move( UD dst, UD src, UD len )
 	return 0;
 }
 
-IMPORT ER	knl_prc_mem_prot( void *adr, SZ size, UINT *p_prot );		/* proc.c */
-IMPORT BOOL	knl_lx_img_prot( LXPRC *lp, UBINT va, UD len, UINT *p_prot );	/* lx_load.c */
-
 /*
  * What the stretch [old, old + size) allows (TS_MEM_*), which the pages
  * mremap puts in its place keep, as Linux's moved mapping keeps its
@@ -655,7 +647,7 @@ LOCAL void rem_out( UD urem, D left )
 	(void)knl_lx_cpout(urem, ts, sizeof(ts));
 }
 
-LOCAL BINT ts_in( UD uts, D *p_ns )
+EXPORT BINT knl_lx_ts_in( UD uts, D *p_ns )
 {
 	D	ts[2];
 
@@ -668,7 +660,7 @@ LOCAL BINT ts_in( UD uts, D *p_ns )
 EXPORT BINT lx_nanosleep( UD ureq, UD urem, UD a2, UD a3, UD a4, UD a5 )
 {
 	D	ns, left;
-	BINT	r = ts_in(ureq, &ns);
+	BINT	r = knl_lx_ts_in(ureq, &ns);
 
 	if ( r < 0 ) return r;
 	r = sleep_ns(ns, &left);
@@ -681,7 +673,7 @@ EXPORT BINT lx_nanosleep( UD ureq, UD urem, UD a2, UD a3, UD a4, UD a5 )
 EXPORT BINT lx_clock_nanosleep( UD clk, UD flags, UD ureq, UD urem, UD a4, UD a5 )
 {
 	D	ns, now;
-	BINT	r = ts_in(ureq, &ns);
+	BINT	r = knl_lx_ts_in(ureq, &ns);
 
 	if ( r < 0 ) return r;
 	if ( ( flags & TIMER_ABSTIME ) != 0 ) {
@@ -768,9 +760,6 @@ EXPORT BINT lx_sched_getaffinity( UD pid, UD len, UD umask, UD a3, UD a4, UD a5 
 #define LPRIO_PROCESS	0
 #define LPRIO_PGRP	1
 #define LPRIO_USER	2
-
-IMPORT ER  knl_prc_nice( ID pid, INT *p_nice, PRI *p_base );	/* proc.c */
-IMPORT ER  knl_prc_set_nice( ID pid, INT nice );
 
 /* Whether the caller acts as an administrator (design 8.7), the system's processes too */
 LOCAL BOOL me_admin( void )
@@ -918,9 +907,6 @@ EXPORT BINT lx_setpriority( UD which, UD who, UD prio, UD a3, UD a4, UD a5 )
 #define SYSLOG_SIZE_UNREAD	9
 #define SYSLOG_SIZE_BUFFER	10
 #define KLOG_WAIT_MS		100
-
-IMPORT UD  tm_log_at( void );			/* lib/libtm/libtm.c */
-IMPORT INT tm_log_size( void );
 
 LOCAL UD	klog_clear = 0;		/* where READ_ALL starts: bytes ever written when it was cleared */
 LOCAL UD	klog_rd = 0;		/* where READ goes on from */

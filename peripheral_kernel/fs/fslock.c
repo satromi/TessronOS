@@ -52,6 +52,7 @@
 #include <tk/tkernel.h>
 #include <ts/fs.h>
 #include <ts/fswait.h>
+#include "fs_int.h"
 
 #define LK_REC		1		/* a record lock of a process */
 #define LK_OFD		2		/* a record lock of an open file */

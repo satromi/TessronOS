@@ -39,8 +39,8 @@
 #include <ts/time.h>
 #include <ts/dlog.h>
 #include <ts/sysnote.h>
-
-IMPORT INT knl_obfile_shut( BOOL finish );	/* obfile.c: the volumes of objects, the machine going off */
+#include "../obj/obj.h"
+#include "fs_int.h"
 
 #define FS_MAX_FIMP	16
 
@@ -80,7 +80,6 @@ LOCAL UW		fs_file_gen[FS_MAX_FILE];	/* each entry's uses: an open file's identit
 
 /* Pipes are open files of a mount that no path reaches (pipefs.c) */
 LOCAL T_MOUNT		fs_pipe_mount;
-IMPORT ER		knl_pipe_init( void );
 
 /*
  * What keeps the contents of files past their being open, by their
@@ -195,11 +194,6 @@ LOCAL T_FILE *fd_get( INT fd )
 }
 
 LOCAL void mount_reap( T_MOUNT *m );
-
-/* fslock.c: the locks of a file, by its mount and number */
-IMPORT void knl_fslk_close( void *m, UD ino, ID pid );
-IMPORT void knl_fslk_last( void *m, UD ino, T_FILE *f );
-IMPORT ER   knl_fslk_op( void *m, UD ino, T_FILE *f, INT cmd, T_FSLOCK *lk, ID owner, D start, D end );
 
 /*
  * The file an open file is of, as the locks know it: its mount and its
@@ -1403,8 +1397,6 @@ EXPORT ER knl_fs_give( CONST INT *fds, INT n, ID from, ID to, INT *out )
  * A pipe: two open files of the pipe fimp, the reading end in fd[0], the
  * writing end in fd[1], owned by owner.
  */
-IMPORT ER knl_pipe_make( T_FILE *rd, T_FILE *wr );
-
 EXPORT ER knl_fs_pipe_as( INT fd[2], ID owner )
 {
 	T_FILE	*r = NULL, *w = NULL;

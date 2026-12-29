@@ -21,8 +21,8 @@
 
 #include "ktest.h"
 #include <ts/btbk.h>
+#include "ktest_bkdata.h"
 
-IMPORT CONST UB kt_bk_vol[], kt_bk_vol_end[];
 IMPORT CONST UB kt_bk_fig[], kt_bk_fig_end[];
 IMPORT CONST UB kt_bk_box[], kt_bk_box_end[];
 IMPORT CONST UB kt_bk_doc[], kt_bk_doc_end[];

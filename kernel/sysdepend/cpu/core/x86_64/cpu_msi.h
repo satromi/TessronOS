@@ -11,7 +11,7 @@
  *	cpu_msi.h (x86-64)
  *	Message signalled interrupts: what a PCI Express function writes to
  *	raise one. The PCI side of it (the MSI and MSI-X capabilities,
- *	sysman/pcie.c) is the same on every machine; this says only the
+ *	device/pci/) is the same on every machine; this says only the
  *	address and the data.
  *
  *	A message is a write to the Local APIC's window at 0xFEE00000 with

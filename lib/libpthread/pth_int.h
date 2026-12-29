@@ -111,4 +111,7 @@ void	pth_init_main( void *stk_lo, void *stk_hi, void *tls );
 int	pth_mutex_lock_dl( pthread_mutex_t *m, uint64_t dl );
 void	pth_emutls_free( PTH *me );
 
+/* pth_stack.S: fn(arg) called on the stack that ends at sp */
+void	*__ts_call_on_stack( void *sp, void *(*fn)( void * ), void *arg );
+
 #endif /* __PTH_INT_H__ */

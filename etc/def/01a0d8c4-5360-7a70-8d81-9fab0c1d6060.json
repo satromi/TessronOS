@@ -19,7 +19,7 @@
       "id": "tessronos-screenreader",
       "kind": "accessory",
       "name": "画面読み上げ",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": true,
       "builtin": false,
       "base": [],

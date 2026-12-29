@@ -158,7 +158,7 @@ LOCAL ER conf_put( CONST char *text )
 	TS_UUID	u;
 
 	if ( !knl_sys_find(SYSROLE_CONF_FUNC, SYSDEF_CONF_FUNC, &u) ) return E_NOEXS;
-	return om_obj_record_put(&u, 1, 15, 0, (CONST UB *)text, (SZ)s_len(text));
+	return knl_obj_record_put(&u, 1, 15, 0, (CONST UB *)text, (SZ)s_len(text));
 }
 
 /* ---------------------------------------------------------------- the tests */
@@ -239,15 +239,15 @@ LOCAL void test_setup( void )
 	KT_ASSERT(knl_sys_find(SYSROLE_PROGS, SYSDEF_PROG_BOX, &fd_box));
 	KT_ASSERT_ER(make_prog(fd_json_a, &fd_pa), E_OK);
 	KT_ASSERT_ER(make_prog(fd_json_b, &fd_pb), E_OK);
-	fd_have_a = (BOOL)( om_obj_link_add(&fd_box, &fd_pa) >= E_OK );
-	fd_have_b = (BOOL)( om_obj_link_add(&fd_box, &fd_pb) >= E_OK );
+	fd_have_a = (BOOL)( knl_obj_link_add(&fd_box, &fd_pa) >= E_OK );
+	fd_have_b = (BOOL)( knl_obj_link_add(&fd_box, &fd_pb) >= E_OK );
 	KT_ASSERT(fd_have_a && fd_have_b);
 	dt_prog_reread();
 	KT_ASSERT(dt_prog_find((CONST UB *)"ktfn-a") != NULL && dt_prog_find((CONST UB *)"ktfn-b") != NULL);
 
 	/* 機能の設定 as it is, kept to be put back */
 	if ( knl_sys_find(SYSROLE_CONF_FUNC, SYSDEF_CONF_FUNC, &cu) ) {
-		fd_conf = om_obj_record(&cu, 1, &sz);
+		fd_conf = knl_obj_record(&cu, 1, &sz);
 		fd_conf_sz = sz;
 		fd_conf_had = TRUE;
 	}
@@ -443,7 +443,7 @@ LOCAL ER svc_prog( CONST char *said, TS_UUID *prog )
 	fs_close(fd);
 	if ( buf != NULL ) Kfree(buf);
 	if ( key > 0 ) (void)ob_cls_obj(key);
-	if ( er >= E_OK ) er = om_obj_link_add(&fd_box, prog);
+	if ( er >= E_OK ) er = knl_obj_link_add(&fd_box, prog);
 	if ( er < E_OK ) (void)ob_del_obj(prog);
 	return er;
 }
@@ -580,12 +580,12 @@ LOCAL void test_teardown( void )
 	TS_UUID	cu;
 
 	if ( fd_have_s ) {
-		(void)om_obj_link_del(&fd_box, &fd_ps);
+		(void)knl_obj_link_del(&fd_box, &fd_ps);
 		(void)ob_del_obj(&fd_ps);
 		fd_have_s = FALSE;
 	}
 	if ( fd_have_o ) {
-		(void)om_obj_link_del(&fd_box, &fd_po);
+		(void)knl_obj_link_del(&fd_box, &fd_po);
 		(void)ob_del_obj(&fd_po);
 		fd_have_o = FALSE;
 	}
@@ -597,14 +597,14 @@ LOCAL void test_teardown( void )
 	(void)ob_del_obj(&fd_head);
 	(void)ob_del_obj(&fd_q);
 	fd_kw = 0;
-	if ( fd_have_a ) (void)om_obj_link_del(&fd_box, &fd_pa);
-	if ( fd_have_b ) (void)om_obj_link_del(&fd_box, &fd_pb);
+	if ( fd_have_a ) (void)knl_obj_link_del(&fd_box, &fd_pa);
+	if ( fd_have_b ) (void)knl_obj_link_del(&fd_box, &fd_pb);
 	(void)ob_del_obj(&fd_pa);
 	(void)ob_del_obj(&fd_pb);
 	fd_have_a = fd_have_b = FALSE;
 	if ( fd_up || fd_desk ) dt_prog_reread();
 	if ( fd_conf_had && knl_sys_find(SYSROLE_CONF_FUNC, SYSDEF_CONF_FUNC, &cu) ) {
-		(void)om_obj_record_put(&cu, 1, 15, 0, ( fd_conf != NULL ) ? fd_conf : (UB *)"", fd_conf_sz);
+		(void)knl_obj_record_put(&cu, 1, 15, 0, ( fd_conf != NULL ) ? fd_conf : (UB *)"", fd_conf_sz);
 	}
 	if ( fd_conf != NULL ) Kfree(fd_conf);
 	fd_conf = NULL;

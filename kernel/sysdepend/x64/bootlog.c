@@ -64,8 +64,10 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
-#include <ts/fs.h>
 #include <ts/usb.h>
+#include "boot_ext.h"
+#include "sysdepend/acpi/acpi.h"
+#include "../../../device/usb/x86_64/xhci_pc.h"
 
 #define LOG_SZ		( 512 * 1024 )
 #define HEAD_SZ		( 256 * 1024 )	/* the start of the console, kept whatever follows */
@@ -73,14 +75,17 @@
 #define DIR		"/boot/EFI/TESSRON"
 #define LOGDIR		"/tslog/TESSRON"
 
+/* The file layer; put in before the machine's devices are started, and never changed */
+LOCAL CONST T_BOOTLOGFS	*bl_fs = NULL;
+
+EXPORT void knl_bootlog_hook( CONST T_BOOTLOGFS *h )
+{
+	__atomic_store_n(&bl_fs, h, __ATOMIC_RELEASE);
+}
+
 LOCAL UB	ring[LOG_SZ];
 LOCAL UB	head[HEAD_SZ];
 LOCAL UD	ring_head = 0;		/* bytes said since the start */
-
-IMPORT unsigned char	knl_bootdisk_note[];
-IMPORT void		knl_exc_stop_all( void );	/* exc_hdl.c */
-IMPORT int		knl_acpica_report( char *buf, int max );	/* acpica.c */
-IMPORT INT		knl_gfx_report( char *buf, INT max );		/* gfxdump.c */
 
 #define ACPI_TXT_SZ	( 512 * 1024 )
 
@@ -161,10 +166,6 @@ LOCAL void tx_add( TXT *t, INT n )
 
 #define tx(t, ...)	tx_add((t), tm_sprintf(txb, (CONST UB *)__VA_ARGS__))
 
-IMPORT unsigned char	knl_logvol_name[];	/* bootdisk.c: "" when the disk has no TSLOG */
-IMPORT unsigned char	knl_bootvol_name[];
-IMPORT BOOL		knl_bootdisk_again( void );	/* bootdisk.c */
-
 /*
  * The disk started from taken out and put back: /boot and /tslog mounted
  * again on it, wherever it is now
@@ -173,35 +174,26 @@ LOCAL void boot_again( void )
 {
 	ER	er;
 
-	if ( knl_bootvol_name[0] == '\0' || knl_fs_mount_of((CONST char *)knl_bootvol_name, NULL) ) {
+	if ( knl_bootvol_name[0] == '\0' || bl_fs->mounted((CONST char *)knl_bootvol_name) ) {
 		return;				/* never mounted, or there as it was */
 	}
 	if ( !knl_bootdisk_again() ) {
 		return;				/* still out */
 	}
 	if ( knl_logvol_name[0] != '\0'
-	  && fs_attach("fatfs", (CONST char *)knl_logvol_name, "/tslog", 0) < E_OK ) {
+	  && bl_fs->mount((CONST char *)knl_logvol_name, "/tslog") < E_OK ) {
 		knl_logvol_name[0] = '\0';
 	}
-	er = fs_attach("fatfs", (CONST char *)knl_bootvol_name, "/boot", 0);
+	er = bl_fs->mount((CONST char *)knl_bootvol_name, "/boot");
 	DLOG(SYS, (UB *)"bootlog: /boot on %s again (%d)\n", (CONST char *)knl_bootvol_name, (INT)er);
 }
 
 LOCAL ER put_one( CONST char *dir, CONST char *name, CONST UB *a, INT alen, CONST UB *b, INT blen )
 {
 	char	path[64];
-	INT	fd;
-	ER	er = E_OK;
 
 	tm_sprintf((UB *)path, (CONST UB *)"%s/%s", dir, name);
-	fd = fs_open(path, O_WRONLY | O_CREAT | O_TRUNC);
-	if ( fd < 0 ) {
-		return (ER)fd;
-	}
-	if ( alen > 0 && fs_write(fd, a, alen) != alen ) er = E_IO;
-	if ( er >= E_OK && blen > 0 && fs_write(fd, b, blen) != blen ) er = E_IO;
-	fs_close(fd);
-	return er;
+	return bl_fs->put(path, a, alen, b, blen);
 }
 
 /* A record written to /boot/EFI/TESSRON, and to TESSRON of the records' partition when there is one */
@@ -261,9 +253,6 @@ LOCAL CONST char *speed_name( UINT s )
 	default:			return "?";
 	}
 }
-
-IMPORT INT knl_xhci_pc_ports( INT hcidx, UW *portsc, UB *major, INT max, UH *version );
-IMPORT INT knl_xhci_pc_regs( INT hcidx, UW *w, INT max );
 
 /* the speed field of PORTSC, as the default speed IDs of xHCI have it */
 LOCAL CONST char *port_speed( UW v )
@@ -368,7 +357,8 @@ LOCAL void config_text( TXT *t, CONST UB *c, INT total )
 	}
 }
 
-IMPORT INT	knl_msc_report( char *buf, INT max ) __attribute__((weak));	/* device/usb/msc.c */
+/* device/usb/msc.c; weak: the records are written without the USB storage too */
+IMPORT INT	knl_msc_report( char *buf, INT max ) __attribute__((weak));
 
 LOCAL ER write_usb( TXT *t, UW secs )
 {
@@ -456,8 +446,7 @@ LOCAL void keep_last( CONST char *dir )
 
 	tm_sprintf((UB *)from, (CONST UB *)"%s/KERNEL.TXT", dir);
 	tm_sprintf((UB *)to, (CONST UB *)"%s/KERNEL1.TXT", dir);
-	(void)fs_unlink(to);
-	(void)fs_rename(from, to);
+	bl_fs->move(from, to);
 }
 
 LOCAL void write_all( UW secs, BOOL always, TMO tmo )
@@ -481,9 +470,9 @@ LOCAL void write_all( UW secs, BOOL always, TMO tmo )
 		return;
 	}
 	boot_again();
-	(void)fs_mkdir("/boot/EFI");
-	if ( knl_logvol_name[0] != '\0' ) (void)fs_mkdir(LOGDIR);
-	(void)fs_mkdir(DIR);
+	bl_fs->mkdir("/boot/EFI");
+	if ( knl_logvol_name[0] != '\0' ) bl_fs->mkdir(LOGDIR);
+	bl_fs->mkdir(DIR);
 	if ( !w_kept ) {
 		keep_last(DIR);
 		if ( knl_logvol_name[0] != '\0' ) keep_last(LOGDIR);
@@ -513,7 +502,7 @@ LOCAL void write_all( UW secs, BOOL always, TMO tmo )
 		}
 	}
 	a = write_kernel(&t, secs);
-	fs_sync();
+	bl_fs->sync();
 	Kfree(t.p);
 	DLOG(SYS, (UB *)"bootlog: %s/KERNEL.TXT %s, USB.TXT %s (%d s)\n", DIR,
 		  ( a >= E_OK ) ? "written" : "NOT written", ( b >= E_OK ) ? "written" : "NOT written", secs);
@@ -636,7 +625,7 @@ EXPORT void knl_bootlog_final( CONST char *why )
 	 * file call waits for that: it is left for the next writing of the
 	 * bootlog task, not done on the way to the machine going off or asleep.
 	 */
-	if ( knl_bootvol_name[0] != '\0' && !knl_fs_mount_of((CONST char *)knl_bootvol_name, NULL) ) {
+	if ( knl_bootvol_name[0] != '\0' && !bl_fs->mounted((CONST char *)knl_bootvol_name) ) {
 		DLOG(SYS, (UB *)"bootlog: the machine %s: /boot is not mounted, these records not written\n", why);
 		return;
 	}
@@ -657,8 +646,8 @@ EXPORT void knl_bootlog_unmount( void )
 
 	if ( !started ) return;
 	if ( w_sem > 0 && tk_loc_mtx(w_sem, 2000) < E_OK ) return;
-	if ( knl_logvol_name[0] != '\0' ) b = fs_detach("/tslog");
-	a = fs_detach("/boot");
+	if ( knl_logvol_name[0] != '\0' ) b = bl_fs->unmount("/tslog");
+	a = bl_fs->unmount("/boot");
 	DLOG(SYS, (UB *)"bootlog: /boot unmounted (%d), /tslog (%d)\n", (INT)a, (INT)b);
 }
 

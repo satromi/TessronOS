@@ -30,6 +30,11 @@
 #include <ts/tsfsck.h>
 #include <ts/proc.h>
 #include <ts/time.h>
+#include "kernel.h"
+#include "tkernel/pfalloc.h"
+#if TS_NETSTACK_NETBSD
+#include "network/netbsd/rumpglue.h"
+#endif
 
 /* An object's name on a volume of the native store, read from its metadata for a test */
 LOCAL UB	rnam_meta[1024], rnam[64];
@@ -2268,12 +2273,6 @@ LOCAL void test_scrub( void )
  * times more, every page is back. The object written again is read
  * again, not taken from an image kept of it.
  */
-IMPORT UD knl_pf_free_count( INT zone );
-IMPORT BOOL knl_pt_reclaim( void );
-#if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
-#endif
-
 LOCAL UD sh_free( void )
 {
 #if TS_NETSTACK_NETBSD

@@ -62,8 +62,9 @@
 #include <ts/gpio.h>
 #include <ts/board.h>
 #include <ts/cpuclk.h>
-#include <ts/sysnote.h>
+#include "../../../device/devhook.h"
 #include "sysdepend.h"
+#include "fan.h"
 
 #define FAN_PIN		45
 
@@ -377,7 +378,7 @@ EXPORT ER knl_fan_init( void )
 	}
 	if ( rp1_gpio_set_dir(FAN_PIN, GPIO_DIR_OUT) < E_OK ) {
 		DLOG(SYS, (UB *)"fan: the RP1's pins are not there; the fan is left at full speed\n");
-		knl_sys_note(SN_WARN, "fan.full", NULL, NULL, "ファンの回転数を調節できません",
+		knl_dev_note(SN_WARN, "fan.full", DN_NONE, "ファンの回転数を調節できません",
 			     "ファンを制御できないため、ファンは全速で回ったままです。\n"
 			     "コンピュータはこのまま使えますが、音が大きくなります。\n"
 			     "続けて起きるときは、コンピュータを再起動してください。");

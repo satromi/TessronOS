@@ -26,12 +26,11 @@
 #include <ts/ob.h>
 #include <ts/fs.h>
 #include <ts/xf.h>
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
-
-IMPORT INT knl_obmem_stat( UD *p_pages, UD *p_mapped, ID pid, UD *p_pid_pages );
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
+#include "../../peripheral_kernel/obj/obj.h"
 #if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
+#include "network/netbsd/rumpglue.h"
 #endif
 
 #define PROG		"/boot/CXXPROG.ELF"

@@ -45,7 +45,7 @@
  *	of the one that took the link out (al_task). Should that be lost
  *	(no memory), the entry is dropped the next time the object's second
  *	names change (al_prune). Changes are made under the object's lock
- *	(om_obj_lock), the caller holding the boxes' (objfs.c); the box and
+ *	(knl_obj_lock), the caller holding the boxes' (objfs.c); the box and
  *	the object are bumped (knl_ob_chg_bump) after, so that the names
  *	kept of the box are read again.
  */
@@ -54,7 +54,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/ob.h>
-#include <ts/om.h>
+#include <ts/obrec.h>
 #include <ts/xf.h>
 #include <ts/uuid.h>
 #include "../obj/obj.h"
@@ -584,7 +584,7 @@ EXPORT ER knl_objal_add( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name )
 	if ( name == NULL || name[0] == 0 || knl_strlen((CONST char *)name) > AL_NAME_MAX ) {
 		return E_PAR;
 	}
-	er = om_obj_lock(u);
+	er = knl_obj_lock(u);
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -593,15 +593,15 @@ EXPORT ER knl_objal_add( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name )
 		al_prune(&s, u);
 		linked = box_links_to(box, u);
 		if ( !linked ) {
-			er = om_obj_link_add(box, u);
+			er = knl_obj_link_add(box, u);
 			if ( er >= E_OK ) er = no_add(&s, box);
 		}
 		if ( er >= E_OK ) er = al_add(&s, box, name);
 		if ( er >= E_OK ) er = al_write(u, &s);
-		if ( er < E_OK && !linked ) (void)om_obj_link_del(box, u);
+		if ( er < E_OK && !linked ) (void)knl_obj_link_del(box, u);
 		al_free(&s);
 	}
-	om_obj_unlock(u);
+	knl_obj_unlock(u);
 	knl_ob_chg_bump(box);
 	return er;
 }
@@ -611,7 +611,7 @@ EXPORT ER knl_objal_own( CONST TS_UUID *box, CONST TS_UUID *u )
 	ALSET	s;
 	ER	er;
 
-	er = om_obj_lock(u);
+	er = knl_obj_lock(u);
 	if ( er < E_OK ) {
 		return er;
 	}
@@ -623,7 +623,7 @@ EXPORT ER knl_objal_own( CONST TS_UUID *box, CONST TS_UUID *u )
 		}
 		al_free(&s);
 	}
-	om_obj_unlock(u);
+	knl_obj_unlock(u);
 	knl_ob_chg_bump(box);
 	return er;
 }
@@ -639,7 +639,7 @@ LOCAL ER al_rename( CONST TS_UUID *u, CONST UB *name, BOOL file, ALSET *s )
 	ER	er;
 
 	/* the name is in the object: changed with the system's right, the box's asked by objfs before */
-	er = file ? xf_rename_sys(u, name) : om_store_rename_sys(u, name);
+	er = file ? xf_rename_sys(u, name) : knl_obj_rename_sys(u, name);
 	if ( er >= E_OK ) {
 		n = knl_ob_meta_all(u, 0, &meta, &cap);
 		if ( n < 0 ) {
@@ -660,21 +660,21 @@ EXPORT INT knl_objal_del( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name, 
 	TS_UUID	other;
 	ER	er;
 
-	er = om_obj_lock(u);
+	er = knl_obj_lock(u);
 	if ( er < E_OK ) {
 		return er;
 	}
 	er = al_read(u, &s);
 	if ( er < E_OK ) {
-		om_obj_unlock(u);
+		knl_obj_unlock(u);
 		return er;
 	}
 	al_prune(&s, u);
 	if ( s.na == 0 && s.nn == 0 ) {
 		/* no second name anywhere: the link goes, as always */
 		al_free(&s);
-		om_obj_unlock(u);
-		er = om_obj_link_del(box, u);
+		knl_obj_unlock(u);
+		er = knl_obj_link_del(box, u);
 		return ( er < E_OK ) ? er : 1;
 	}
 	if ( name != NULL ) {
@@ -685,20 +685,20 @@ EXPORT INT knl_objal_del( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name, 
 			al_take(&s, i);
 			if ( al_noown(&s, box) && al_count(&s, box) == 0 ) {
 				no_take(&s, box);
-				er = om_obj_link_del(box, u);	/* the box's last name of it */
+				er = knl_obj_link_del(box, u);	/* the box's last name of it */
 				r = 1;
 			}
 			if ( er >= E_OK ) er = al_write(u, &s);
 		}
 	} else {
-		links = om_store_refs(u);
+		links = knl_obj_refs(u);
 		owns = links - s.nn;		/* boxes that show the own name */
 		if ( owns > 1 ) {
 			/* shown by its own name elsewhere: only this box stops */
 			if ( al_count(&s, box) > 0 ) {
 				er = no_add(&s, box);
 			} else {
-				er = om_obj_link_del(box, u);
+				er = knl_obj_link_del(box, u);
 				r = 1;
 			}
 		} else if ( ( i = al_index(&s, box, NULL) ) >= 0 ) {
@@ -711,7 +711,7 @@ EXPORT INT knl_objal_del( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name, 
 			}
 		} else {
 			/* its last own name, second names only in other boxes: one of them becomes its own */
-			er = om_obj_link_del(box, u);
+			er = knl_obj_link_del(box, u);
 			r = 1;
 			if ( er >= E_OK && s.na > 0 ) {
 				other = s.a[0].b;
@@ -725,7 +725,7 @@ EXPORT INT knl_objal_del( CONST TS_UUID *box, CONST TS_UUID *u, CONST UB *name, 
 		if ( er >= E_OK ) er = al_write(u, &s);
 	}
 	al_free(&s);
-	om_obj_unlock(u);
+	knl_obj_unlock(u);
 	knl_ob_chg_bump(box);
 	return ( er < E_OK ) ? er : r;
 }
@@ -773,7 +773,7 @@ LOCAL void al_gone( CONST TS_UUID *box, CONST TS_UUID *u )
 	if ( ac_get(u, &any, NULL) && !any ) {
 		return;
 	}
-	if ( om_obj_lock(u) < E_OK ) {
+	if ( knl_obj_lock(u) < E_OK ) {
 		return;
 	}
 	if ( al_read(u, &s) >= E_OK ) {
@@ -788,7 +788,7 @@ LOCAL void al_gone( CONST TS_UUID *box, CONST TS_UUID *u )
 		}
 		al_free(&s);
 	}
-	om_obj_unlock(u);
+	knl_obj_unlock(u);
 }
 
 /*

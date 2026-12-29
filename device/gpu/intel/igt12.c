@@ -45,8 +45,7 @@
 #include <ts/pcie.h>
 #include "igt12.h"
 #include <ts/dlog.h>
-
-IMPORT void	knl_bootlog_soon( void );	/* bootlog.c */
+#include "sysdepend/x64/boot_ext.h"
 
 #define R_GGC		0x108040
 #define R_DSMBASE	0x1080c0

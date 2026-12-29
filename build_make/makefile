@@ -89,12 +89,12 @@ $(BT_MBED_OBJS): CFLAGS += $(BT_MBED_FLAGS)
 # だけその印を外す。扱うのは通常のメモリ(裏の画面と窓の画素)だけで、整列の検査
 # (SCTLR_EL1.A)も切ってあるので、16 バイトのロード・ストアを 4 バイトずつに分けさせる
 # -mstrict-align も外す(docs/design/10-display.md)
-$(OBJDIR)/outer_kernel/wm/compose_simd.o: CFLAGS := $(filter-out -mgeneral-regs-only -mstrict-align,$(CFLAGS))
+$(OBJDIR)/lib/libcompose/compose_simd.o: CFLAGS := $(filter-out -mgeneral-regs-only -mstrict-align,$(CFLAGS))
 
 # LC3 の符号化(lib/liblc3)は浮動小数点で計算する。呼ぶのは TA_FPU で作った符号化のタスクだけ
-# (device/bt/bt_lea.c、docs/design/06-device.md 6.8)なので、このファイル群だけ
+# (peripheral_kernel/bt/bt_lea.c、docs/design/06-device.md 6.8)なので、このファイル群だけ
 # -mgeneral-regs-only を外す。-ffreestanding と -fno-builtin も外し、fabsf・sqrtf・floorf などを
-# 命令にさせる。数学の関数のライブラリは結ばず、命令にならないものは device/bt/lc3_fmath.c が持つ
+# 命令にさせる。数学の関数のライブラリは結ばず、命令にならないものは peripheral_kernel/bt/lc3_fmath.c が持つ
 $(LC3_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only -ffreestanding -fno-builtin,$(CFLAGS)) $(LC3_FLAGS)
 
 # TARGET を切り替えたら再リンクする(成果物名が共通のため)
@@ -132,10 +132,16 @@ $(NETBSD_OBJ): $(NETBSD_BUILD) $(wildcard $(TOP)/peripheral_kernel/network/netbs
 	@OUT=$(patsubst %/,%,$(dir $(NETBSD_OBJ))) MARCH=$(ARCH_MARCH) $(if $(filter 1,$(WG)),WG=1 NBSRC=$(HOME)/netbsd/netbsd-11.0-wg$(if $(filter x86_64,$(ARCH)),-x64)) $(SHARED_X) bash $(NETBSD_BUILD) all
 endif
 
+# After the link, tools/layer_check.py looks for references from a lower layer to an upper one
+# that tools/layer_allow.txt does not list (design 2.1). When there are any, the .elf is removed
+# so that the next make does not take it as done. Without python3 the check is skipped
 $(EXE_FILE).elf: $(OBJS) $(EXTRA_OBJS) $(LNKFILE) $(TARGET_STAMP)
 	@echo 'LD  $@'
 	@$(SHARED_S) $(LD) $(LDFLAGS) -o $@ $(OBJS) $(EXTRA_OBJS) -lgcc
 	@$(SIZE) $@
+	@if command -v python3 >/dev/null 2>&1; then \
+	  python3 $(TOP)/tools/layer_check.py $(TOP)/tools/layer_allow.txt $(OBJDIR) $(CROSS)nm $(OBJS) || { rm -f $@; exit 1; }; \
+	else echo 'LAYER skipped: no python3'; fi
 
 $(EXE_FILE).img: $(EXE_FILE).elf
 	@echo 'IMG $@'
@@ -223,6 +229,8 @@ HTTP_PORT ?= 2180
 # 利用者モードの網は IPv4 とともに IPv6 も持ち(ipv4=on,ipv6=on。ipv6=on だけでは IPv4 が切られる)、ルータ広告で fec0::/64 を配り、試験機からの
 # [fec0::2] をホストの ::1 に繋ぐ。ktest_so がそこへ繋ぐ
 ECHO6_PORT ?= 2190
+# the group v8 (tests/ktest/ktest_v8*.c): what is given to make for it goes to every file of it
+V8_OBJS := $(patsubst $(TOP)/%.c,$(OBJDIR)/%.o,$(wildcard $(TOP)/tests/ktest/ktest_v8*.c))
 ifeq ($(NET),user)
 QEMU_WIN ?= /mnt/c/Program Files/qemu/qemu-system-aarch64.exe
 ifneq ($(shell "$(QEMU)" -M none -netdev help 2>/dev/null | tr -d '\r' | grep -x user),user)
@@ -239,7 +247,7 @@ ifeq ($(SSH),1)
 $(OBJDIR)/tests/ktest/ktest_xfc.o: CFLAGS += -DKT_SSH_PORT=2222
 $(OBJDIR)/tests/ktest/ktest_psx.o: CFLAGS += -DKT_SSH_PORT=2222
 endif
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_NET_USER=1
+$(V8_OBJS): CFLAGS += -DKT_NET_USER=1
 $(OBJDIR)/tests/ktest/ktest_lx.o: CFLAGS += -DKT_NET_USER=1
 # ktest_so は利用者モードの網があれば、DHCP と名前の問い合わせと時刻合わせ、IPv6 のアドレスの自動設定と
 # AAAA とホストへの IPv6 の接続も確かめる
@@ -247,20 +255,20 @@ $(OBJDIR)/tests/ktest/ktest_so.o: CFLAGS += -DKT_NET_USER=1 -DKT_ECHO6_PORT=$(EC
 # KT_WT_HOST=<address>: test_blink_webtransport opens the page of tools/browser/wt_echo_server.py
 # (tessron-chromium) run on the host at that address, as the machine reaches it (WSL: its own address)
 ifneq ($(KT_WT_HOST),)
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_WT_HOST='"$(KT_WT_HOST)"'
+$(V8_OBJS): CFLAGS += -DKT_WT_HOST='"$(KT_WT_HOST)"'
 endif
 # KT_SITE=<URL>: ktest_v8 only opens that page with the browser and takes the screen
 # (a site looked at on its own, BUILD_ID of its own)
 ifneq ($(KT_SITE),)
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_SITE='"$(KT_SITE)"'
+$(V8_OBJS): CFLAGS += -DKT_SITE='"$(KT_SITE)"'
 # KT_SITE_WAIT=<ms>: the second screen that long after the first (3000 when not given)
 ifneq ($(KT_SITE_WAIT),)
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_SITE_WAIT=$(KT_SITE_WAIT)
+$(V8_OBJS): CFLAGS += -DKT_SITE_WAIT=$(KT_SITE_WAIT)
 endif
 # KT_SITE_CLICK=<x>,<y>[,<x>,<y>...]: after the first screen, the left button pressed and let go at
 # those points of the screen (one each 4 s), and the screen taken after each (SITEC1.PPM...)
 ifneq ($(KT_SITE_CLICK),)
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_SITE_CLICK=$(KT_SITE_CLICK)
+$(V8_OBJS): CFLAGS += -DKT_SITE_CLICK=$(KT_SITE_CLICK)
 endif
 endif
 else
@@ -274,16 +282,20 @@ TEST_SERVER :=
 endif
 # KT_V8=<name>,<name>: ktest_v8 runs only those of its tests (make ... KT_V8=test_blink_media)
 ifneq ($(KT_V8),)
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_V8='"$(KT_V8)"'
+$(V8_OBJS): CFLAGS += -DKT_V8='"$(KT_V8)"'
+endif
+# KT_BR_WAIT=<s>: ktest_v8 waits that long for the browser to be ready (120 s if not given; for a slow CPU)
+ifneq ($(KT_BR_WAIT),)
+$(V8_OBJS): CFLAGS += -DKT_BR_WAIT=$(KT_BR_WAIT)
 endif
 # KT_BR_GPU=1: ktest_v8 starts the browser rastering the page on the GPU, softpipe too (its line gpu=on)
 ifeq ($(KT_BR_GPU),1)
-$(OBJDIR)/tests/ktest/ktest_v8.o: CFLAGS += -DKT_BR_GPU=1
+$(V8_OBJS): CFLAGS += -DKT_BR_GPU=1
 endif
 # NET と FTP_PORT(と KT_SITE・KT_SITE_WAIT・KT_SITE_CLICK・KT_V8)が変われば、それを見る試験(ktest_svcio・ktest_xfc・ktest_ms・ktest_v8)を作り直す
 NET_STAMP := $(OBJDIR)/net.stamp
-$(shell mkdir -p $(OBJDIR); [ "$$(cat $(NET_STAMP) 2>/dev/null)" = "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU):$(KT_WT_HOST)" ] || echo "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU):$(KT_WT_HOST)" > $(NET_STAMP))
-$(OBJDIR)/tests/ktest/ktest_svcio.o $(OBJDIR)/tests/ktest/ktest_xfc.o $(OBJDIR)/tests/ktest/ktest_ms.o $(OBJDIR)/tests/ktest/ktest_v8.o $(OBJDIR)/tests/ktest/ktest_so.o: $(NET_STAMP)
+$(shell mkdir -p $(OBJDIR); [ "$$(cat $(NET_STAMP) 2>/dev/null)" = "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU):$(KT_BR_WAIT):$(KT_WT_HOST)" ] || echo "$(NET):$(FTP_PORT):$(FTP_ACT_PORT):$(KT_SITE):$(KT_SITE_WAIT):$(KT_SITE_CLICK):$(KT_V8):$(KT_BR_GPU):$(KT_BR_WAIT):$(KT_WT_HOST)" > $(NET_STAMP))
+$(OBJDIR)/tests/ktest/ktest_svcio.o $(OBJDIR)/tests/ktest/ktest_xfc.o $(OBJDIR)/tests/ktest/ktest_ms.o $(V8_OBJS) $(OBJDIR)/tests/ktest/ktest_so.o: $(NET_STAMP)
 # force-legacy=false: virtio-mmio を現行仕様(version 2)にする
 # 二つ目のシリアルポート(serb)は何にも繋がず、試験が UART の折り返しで使う
 TEST_DRIVE := -serial null \
@@ -516,7 +528,7 @@ include tls.mk
 # 〈機能〉の項目の登録と呼出し(lib/libtv/tv_func.c)と中身の読み(lib/libshc)は TV_USER で結ぶ
 # ほかのプログラムのウインドウの部品の操作は lib/libtacl(ts/tacl.h)
 MS_DIR      := $(TOP)/application/microscript
-MS_SRCS     := $(MS_DIR)/$(UARCH_DIR)ms_co.S $(MS_DIR)/ms_libc.c $(MS_DIR)/ms_xml.c $(MS_DIR)/ms_fig.c 	       $(MS_DIR)/ms_lex.c $(MS_DIR)/ms_parse.c $(MS_DIR)/ms_run.c $(MS_DIR)/ms_rtlib.c 	       $(MS_DIR)/ms_stage.c $(MS_DIR)/ms_main.c $(MS_DIR)/ms_jis.c $(MS_DIR)/ms_vobj.c $(MS_DIR)/ms_shared.c $(MS_DIR)/ms_ime.c $(MS_DIR)/ms_net.c $(MS_DIR)/ms_win.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtacl/tacl.c $(TOP)/lib/libshc/shc_rt.c $(TOP)/lib/libshc/shc_wr.c $(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c $(TOP)/peripheral_kernel/sysman/uuidtext.c
+MS_SRCS     := $(MS_DIR)/$(UARCH_DIR)ms_co.S $(MS_DIR)/ms_libc.c $(MS_DIR)/ms_xml.c $(MS_DIR)/ms_fig.c 	       $(MS_DIR)/ms_lex.c $(MS_DIR)/ms_parse.c $(MS_DIR)/ms_run.c $(MS_DIR)/ms_rtlib.c 	       $(MS_DIR)/ms_stage.c $(MS_DIR)/ms_main.c $(MS_DIR)/ms_jis.c $(MS_DIR)/ms_vobj.c $(MS_DIR)/ms_shared.c $(MS_DIR)/ms_ime.c $(MS_DIR)/ms_net.c $(MS_DIR)/ms_win.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtv/tv_win.c $(TOP)/lib/libtacl/tacl.c $(TOP)/lib/libshc/shc_rt.c $(TOP)/lib/libshc/shc_wr.c $(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c $(TOP)/lib/libuuid/uuidtext.c
 # lib/libts の libc.c は使わない: 同じ関数を newlib が持ち、最適化すると自分を呼ぶ
 MS_LIBTS    := $(TOP)/lib/libts/$(UARCH_DIR)crt0.S $(TOP)/lib/libts/$(UARCH_DIR)svc_stub.S $(TOP)/lib/libts/ts_random.c \
 	       $(TOP)/lib/libts/ts_admin.c
@@ -682,11 +694,16 @@ $(USERENV_REC): $(USERENV_ELF)
 SYSENV_ELF   := $(UOBJ)/sysenv.elf
 SYSENV_REC   := $(UOBJ)/rec/01a0d8c4-52b6-7b52-9d72-3e8fa01b2c42_1.bin
 
-$(SYSENV_ELF): $(ENV_HDRS) $(TOP)/application/sysenv/sysenv.c $(TOP)/include/ts/look.h \
-		$(TOP)/lib/libtv/tv_vop.c $(TOP)/include/ts/tvvop.h $(TOP)/lib/libtv/tv_page.c $(TOP)/include/ts/tvpage.h
+SYSENV_DIR   := $(TOP)/application/sysenv
+SYSENV_SRCS  := $(addprefix $(SYSENV_DIR)/, sysenv.c se_prog.c se_power.c se_screen.c se_look.c \
+		se_dev.c se_cpu.c se_sound.c se_users.c se_font.c se_page.c) \
+		$(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_page.c
+
+$(SYSENV_ELF): $(ENV_HDRS) $(SYSENV_SRCS) $(SYSENV_DIR)/sysenv_int.h $(TOP)/application/dtask.h \
+		$(TOP)/include/ts/look.h $(TOP)/include/ts/tvvop.h $(TOP)/include/ts/tvpage.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
-	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(UI_SRCS) $(TOP)/application/sysenv/sysenv.c $(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_page.c -lc -lgcc
+	@$(CC) $(ENV_CFLAGS) -o $@ $(MS_LIBTS) $(UI_SRCS) $(SYSENV_SRCS) -lc -lgcc
 
 $(SYSENV_REC): $(SYSENV_ELF)
 	@mkdir -p $(dir $@)
@@ -713,8 +730,8 @@ ENV_RECS     := $(NETENV_REC) $(USERENV_REC) $(SYSENV_REC) $(SNDMIX_REC)
 CAL_DIR      := $(TOP)/application/calendar
 CAL_SRCS     := $(CAL_DIR)/cal_tad.c $(CAL_DIR)/cal_main.c $(TOP)/lib/libui/ui_libc.c \
 		$(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c \
-		$(TOP)/outer_kernel/tad/tad_lnkvol.c $(TOP)/peripheral_kernel/sysman/uuidtext.c \
-		$(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_work.c
+		$(TOP)/lib/libtad/tad_lnkvol.c $(TOP)/lib/libuuid/uuidtext.c \
+		$(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_win.c $(TOP)/lib/libtv/tv_tray.c $(TOP)/lib/libtv/tv_rec.c
 CAL_ELF      := $(UOBJ)/calendar.elf
 CAL_REC      := $(UOBJ)/rec/01a0d8c4-52d4-7b31-9c42-5d6e7f809a12_1.bin
 
@@ -736,7 +753,7 @@ EXTRA_RECS += $(CAL_REC)
 # (newlib だけのプログラムなのでメモリの錠 rtp_mlock.c も結ぶ)。
 # プログラム実身のレコード1で、メタデータとレコード0は etc/def にある(設計書 11.36)
 CE_DIR      := $(TOP)/application/codeedit
-CE_SRCS     := $(addprefix $(CE_DIR)/,ce_main.c ce_tree.c ce_text.c ce_edit.c ce_sync.c ce_term.c ce_find.c) $(LTERM_SRCS) $(LTERM_PTY_SRCS) 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c 		$(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/librtplay/rtp_mlock.c 		$(TOP)/peripheral_kernel/sysman/uuidtext.c $(TOP)/lib/libposix/$(UARCH_DIR)psx_stub.S
+CE_SRCS     := $(addprefix $(CE_DIR)/,ce_main.c ce_tree.c ce_text.c ce_edit.c ce_sync.c ce_term.c ce_find.c) $(LTERM_SRCS) $(LTERM_PTY_SRCS) 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c 		$(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/librtplay/rtp_mlock.c 		$(TOP)/lib/libuuid/uuidtext.c $(TOP)/lib/libposix/$(UARCH_DIR)psx_stub.S
 CE_ELF      := $(UOBJ)/codeedit.elf
 CE_REC      := $(UOBJ)/rec/01a0d8c4-5620-7a01-8b12-3c4d5e6f5620_1.bin
 
@@ -758,21 +775,21 @@ EXTRA_RECS += $(CE_REC)
 # パネルは lib/libui。newlib を使う。
 # プログラム実身のレコード1(設計書 11.11)
 SL_DIR       := $(TOP)/application/slide
-TV_LIB_SRCS  := $(TOP)/outer_kernel/tad/tad.c $(TOP)/outer_kernel/tad/tad_link.c \
+TV_LIB_SRCS  := $(TOP)/lib/libtad/tad.c $(TOP)/lib/libtad/tad_link.c \
 		$(TOP)/outer_kernel/tad/tad_edit.c $(TOP)/outer_kernel/tad/tad_pat.c \
-		$(TOP)/outer_kernel/tad/tad_view.c $(TOP)/application/doc/docview.c \
+		$(TOP)/outer_kernel/tad/tad_trig.c $(TOP)/outer_kernel/tad/tad_view.c $(TOP)/application/doc/docview.c \
 		$(TOP)/application/fig/figview.c $(TOP)/application/fig/figgeom.c \
 		$(TOP)/outer_kernel/om/om_vdraw.c $(TOP)/outer_kernel/dp/dp_pat.c \
-		$(TOP)/outer_kernel/img/img_scale.c $(TOP)/peripheral_kernel/sysman/uuidtext.c \
+		$(TOP)/outer_kernel/img/img_scale.c $(TOP)/lib/libuuid/uuidtext.c \
 		$(TOP)/lib/libtv/tv_fn.c $(TOP)/lib/libtv/tv_src.c
-SL_SRCS      := $(SL_DIR)/sl_deck.c $(SL_DIR)/sl_main.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_work.c \
+SL_SRCS      := $(SL_DIR)/sl_deck.c $(SL_DIR)/sl_main.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_win.c \
 		$(TOP)/lib/librtad/rt_num.c $(TOP)/lib/librtad/rt_prog.c $(TOP)/lib/librtad/rt_run.c \
 		$(TOP)/lib/librtplay/rtplay.c $(TOP)/lib/librtplay/rtp_mlock.c \
 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
 SL_ELF       := $(UOBJ)/slide.elf
 SL_REC       := $(UOBJ)/rec/01a0d8c4-52d5-7c42-8d53-6e7f8091ab23_1.bin
 
-$(SL_ELF): $(APP_HDRS) $(MS_LIBTS) $(SL_SRCS) $(TOP)/outer_kernel/tad/tad_local.h $(TOP)/include/ts/tvwork.h \
+$(SL_ELF): $(APP_HDRS) $(MS_LIBTS) $(SL_SRCS) $(TOP)/lib/libtad/tad_local.h $(TOP)/include/ts/tvwork.h \
 	    $(TOP)/lib/librtad/rt_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
@@ -795,11 +812,11 @@ SHC_HDRS     := $(TOP)/include/ts/shc.h $(TOP)/include/ts/tvshc.h
 FG_DIR       := $(TOP)/application/fig
 FG_SRCS      := $(FG_DIR)/fg_main.c $(FG_DIR)/fg_edit.c $(FG_DIR)/fg_link.c $(FG_DIR)/fg_text.c $(FG_DIR)/fg_tool.c $(FG_DIR)/figedit.c $(FG_DIR)/figtool.c $(FG_DIR)/figcanvas.c $(FG_DIR)/figpat.c $(FG_DIR)/fg_pat.c \
 		$(TOP)/outer_kernel/img/png.c $(TOP)/outer_kernel/img/deflate.c $(TOP)/outer_kernel/img/inflate.c \
-		$(TOP)/application/doc/docedit.c $(TOP)/application/doc/docfind.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_list.c $(TOP)/lib/libtv/tv_vop.c $(SHC_SRCS) $(TOP)/lib/libtv/tv_shc.c $(TOP)/lib/libtv/tv_shcq.c 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
+		$(TOP)/application/doc/docedit.c $(TOP)/application/doc/docfind.c $(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_win.c $(TOP)/lib/libtv/tv_tray.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_list.c $(TOP)/lib/libtv/tv_vop.c $(SHC_SRCS) $(TOP)/lib/libtv/tv_shc.c $(TOP)/lib/libtv/tv_shcq.c 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
 FG_ELF       := $(UOBJ)/figedit.elf
 FG_REC       := $(UOBJ)/rec/01a0d6d1-08d2-7344-a6e2-6cede408d684_1.bin
 
-$(FG_ELF): $(APP_HDRS) $(MS_LIBTS) $(FG_SRCS) $(SHC_HDRS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h $(TOP)/include/ts/tvwork.h 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+$(FG_ELF): $(APP_HDRS) $(MS_LIBTS) $(FG_SRCS) $(SHC_HDRS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h $(TOP)/include/ts/tvwork.h 	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(FG_SRCS) -lc -lgcc
@@ -816,13 +833,13 @@ EXTRA_RECS += $(FG_REC)
 DC_DIR       := $(TOP)/application/doc
 DC_SRCS      := $(DC_DIR)/dc_main.c $(DC_DIR)/dc_host.c $(DC_DIR)/dc_link.c $(DC_DIR)/docedit.c $(DC_DIR)/docfind.c $(DC_DIR)/docmenu.c $(TOP)/application/fig/figedit.c \
 		$(TOP)/outer_kernel/img/png.c $(TOP)/outer_kernel/img/deflate.c $(TOP)/outer_kernel/img/inflate.c \
-		$(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_vop.c $(SHC_SRCS) $(TOP)/lib/libtv/tv_shc.c $(TOP)/lib/libtv/tv_shcq.c \
+		$(TV_LIB_SRCS) $(TOP)/lib/libtv/tv_app.c $(TOP)/lib/libtv/tv_win.c $(TOP)/lib/libtv/tv_tray.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_vop.c $(SHC_SRCS) $(TOP)/lib/libtv/tv_shc.c $(TOP)/lib/libtv/tv_shcq.c \
 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c
 DC_ELF       := $(UOBJ)/docedit.elf
 DC_REC       := $(UOBJ)/rec/01a0d6d1-08d1-781f-8f58-35c45aeacef9_1.bin
 
 $(DC_ELF): $(APP_HDRS) $(MS_LIBTS) $(DC_SRCS) $(SHC_HDRS) $(DC_DIR)/dc.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/docmenu.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h $(TOP)/include/ts/tvwork.h \
-	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(DC_SRCS) -lc -lgcc
@@ -840,7 +857,7 @@ EXTRA_RECS += $(DC_REC)
 FC_DIR       := $(TOP)/application/fnconv
 FC_SRCS      := $(FC_DIR)/fc_main.c $(FC_DIR)/fc_conv.c $(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtv/tv_work.c $(SHC_SRCS) \
 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c \
-		$(TOP)/peripheral_kernel/sysman/uuidtext.c
+		$(TOP)/lib/libuuid/uuidtext.c
 FC_ELF       := $(UOBJ)/fnconv.elf
 FC_REC       := $(UOBJ)/rec/01a0d8c4-5b60-7a51-8b62-9fab0c1d5b60_1.bin
 
@@ -865,7 +882,7 @@ CB_ELF       := $(UOBJ)/vobjlist.elf
 CB_REC       := $(UOBJ)/rec/01a0d6d1-08d3-72ef-ad1e-323b44cc2172_1.bin
 
 $(CB_ELF): $(APP_HDRS) $(MS_LIBTS) $(CB_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h \
-	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(CB_SRCS) -lc -lgcc
@@ -884,7 +901,7 @@ BB_SRCS      := $(BB_DIR)/bb_main.c $(FG_SRCS)
 BB_ELF       := $(UOBJ)/basebox.elf
 BB_REC       := $(UOBJ)/rec/01a0d6d1-08d4-7809-bc38-c7d99aa28f29_1.bin
 
-$(BB_ELF): $(APP_HDRS) $(MS_LIBTS) $(BB_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h 	    $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h 	    $(TOP)/include/ts/tadview.h $(TOP)/include/ts/dtreq.h 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+$(BB_ELF): $(APP_HDRS) $(MS_LIBTS) $(BB_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h 	    $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h 	    $(TOP)/include/ts/tadview.h $(TOP)/include/ts/dtreq.h 	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(BB_SRCS) -lc -lgcc
@@ -903,7 +920,7 @@ AB_SRCS      := $(AB_DIR)/ab_main.c $(FG_SRCS)
 AB_ELF       := $(UOBJ)/accbox.elf
 AB_REC       := $(UOBJ)/rec/01a0d6d1-08d5-7125-a6e5-6790429ce3a8_1.bin
 
-$(AB_ELF): $(APP_HDRS) $(MS_LIBTS) $(AB_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h 	    $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h 	    $(TOP)/include/ts/tadview.h $(TOP)/include/ts/dtreq.h 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+$(AB_ELF): $(APP_HDRS) $(MS_LIBTS) $(AB_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h 	    $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h 	    $(TOP)/include/ts/tadview.h $(TOP)/include/ts/dtreq.h 	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(AB_SRCS) -lc -lgcc
@@ -926,7 +943,7 @@ BC_REC       := $(UOBJ)/rec/01a0d8c4-5b92-7c53-8d64-9fab0c1d5b92_1.bin
 $(BC_ELF): $(APP_HDRS) $(MS_LIBTS) $(BC_SRCS) $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h $(TOP)/include/ts/figtool.h \
 	    $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvapp.h \
 	    $(TOP)/include/ts/tadview.h $(TOP)/include/ts/dtreq.h \
-	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(BC_SRCS) -lc -lgcc
@@ -985,7 +1002,7 @@ ST_SRCS      := $(ST_DIR)/st_list.c $(FG_SRCS)
 ST_DEPS      := $(APP_HDRS) $(MS_LIBTS) $(ST_SRCS) $(ST_DIR)/st.h $(FG_DIR)/fg.h $(TOP)/include/ts/figedit.h \
 		$(TOP)/include/ts/figtool.h $(TOP)/include/ts/docedit.h $(TOP)/include/ts/tadlnk.h \
 		$(TOP)/include/ts/tvapp.h $(TOP)/include/ts/tadview.h $(TOP)/include/ts/dtreq.h \
-		$(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+		$(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 TR_ELF       := $(UOBJ)/trashobj.elf
 TR_REC       := $(UOBJ)/rec/01a0d6d1-08d6-7896-adb0-7469517f6b4b_1.bin
 SR_ELF       := $(UOBJ)/objsearch.elf
@@ -1041,7 +1058,7 @@ TRV_SRCS     := $(TRV_DIR)/trv_main.c $(TV_LIB_SRCS) 		$(TOP)/outer_kernel/img/p
 TRV_ELF      := $(UOBJ)/trayview.elf
 TRV_REC      := $(UOBJ)/rec/01a0d8c4-5430-7a31-8b42-5c6d7e8f5430_1.bin
 
-$(TRV_ELF): $(APP_HDRS) $(MS_LIBTS) $(TRV_SRCS) $(TOP)/include/ts/ui.h $(TOP)/include/ts/tray.h 	    $(TOP)/include/ts/tadview.h $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+$(TRV_ELF): $(APP_HDRS) $(MS_LIBTS) $(TRV_SRCS) $(TOP)/include/ts/ui.h $(TOP)/include/ts/tray.h 	    $(TOP)/include/ts/tadview.h $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(TRV_SRCS) -lc -lgcc
@@ -1056,11 +1073,11 @@ EXTRA_RECS += $(TRV_REC)
 # プロセスを起こす。パネルはデータボックスの定義を lib/libui で開き、保護は自分で ob_set_prt する。
 # 機能付箋と起動固定はデスクトップに頼む。newlib を使う。プログラム実身のレコード1(設計書 18.15)
 RI_DIR       := $(TOP)/application/realinfo
-RI_SRCS      := $(RI_DIR)/ri_main.c $(TOP)/outer_kernel/tad/tad.c $(TOP)/outer_kernel/tad/tad_link.c 		$(TOP)/peripheral_kernel/sysman/uuidtext.c $(TOP)/lib/libtv/tv_fn.c 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libjson/json.c
+RI_SRCS      := $(RI_DIR)/ri_main.c $(TOP)/lib/libtad/tad.c $(TOP)/lib/libtad/tad_link.c 		$(TOP)/lib/libuuid/uuidtext.c $(TOP)/lib/libtv/tv_fn.c $(TOP)/lib/libtv/tv_tray.c 		$(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c $(TOP)/lib/libjson/json.c
 RI_ELF       := $(UOBJ)/realinfo.elf
 RI_REC       := $(UOBJ)/rec/01a0d8c4-5432-7c53-8d64-7e8f90a15432_1.bin
 
-$(RI_ELF): $(APP_HDRS) $(MS_LIBTS) $(RI_SRCS) $(TOP)/include/ts/ui.h $(TOP)/include/ts/dtreq.h 	    $(TOP)/outer_kernel/tad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
+$(RI_ELF): $(APP_HDRS) $(MS_LIBTS) $(RI_SRCS) $(TOP)/include/ts/ui.h $(TOP)/include/ts/dtreq.h 	    $(TOP)/lib/libtad/tad_local.h $(USER_LD) $(TOP)/include/ts/svc.h
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(ENV_CFLAGS) -DTV_USER -o $@ $(MS_LIBTS) $(RI_SRCS) -lc -lgcc
@@ -1080,7 +1097,7 @@ DOP_SRCS     := $(TOP)/application/diskop/dop_main.c $(TOP)/lib/libui/ui_libc.c 
 DOP_ELF      := $(UOBJ)/diskop.elf
 DOP_REC      := $(UOBJ)/rec/01a0d8c4-53e8-7d61-8e71-4b5c6d7e53e8_1.bin
 DF_SRCS      := $(TOP)/application/diskfix/df_main.c $(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c \
-		$(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/peripheral_kernel/sysman/uuidtext.c
+		$(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libuuid/uuidtext.c
 DF_ELF       := $(UOBJ)/diskfix.elf
 DF_REC       := $(UOBJ)/rec/01a0d8c4-53e0-7a31-8c42-5d6e7f8053e0_1.bin
 DISK_DEPS    := $(APP_HDRS) $(MS_LIBTS) $(TOP)/include/ts/ui.h $(TOP)/include/ts/dtreq.h \
@@ -1152,7 +1169,7 @@ EXTRA_RECS += $(MW_REC)
 KANA_DIR     := $(TOP)/application/kanatype
 KBMAP_SRCS   := $(TOP)/lib/libkbmap/kbmap.c $(TOP)/lib/libkbmap/kbmap_tab.c
 KANA_SRCS    := $(KANA_DIR)/kp_eng.c $(KANA_DIR)/kp_main.c $(KBMAP_SRCS) $(TOP)/lib/libui/ui_libc.c \
-		$(TOP)/lib/libui/ui.c $(TOP)/lib/libjson/json.c
+		$(TOP)/lib/libui/ui.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_win.c
 KANA_ELF     := $(UOBJ)/kanatype.elf
 KANA_REC     := $(UOBJ)/rec/01a0d8c4-52f0-7a01-8b12-3c4d5e6f7a90_1.bin
 
@@ -1314,7 +1331,7 @@ MC_SRCS      := $(addprefix $(MC_DIR)/,mc_main.c mc_card.c mc_list.c mc_edit.c m
 		$(MC_ENG) $(TOP)/application/calc/calc_tad.c $(TOP)/application/calendar/cal_tad.c \
 		$(LIBBPK_DIR)/bpk_tron.c $(LIBBPK_DIR)/bpk_jis.c $(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c \
 		$(TOP)/lib/libui/ui.c $(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_vop.c \
-		$(TOP)/lib/libtv/tv_work.c
+		$(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_win.c $(TOP)/lib/libtv/tv_tray.c
 MC_ELF       := $(UOBJ)/mcard.elf
 MC_REC       := $(UOBJ)/rec/01a0d8c4-5330-7a51-8c62-7d8e9fab3030_1.bin
 
@@ -1336,7 +1353,7 @@ EXTRA_RECS += $(MC_REC)
 TC_DIR       := $(TOP)/application/techo
 TC_SRCS      := $(addprefix $(TC_DIR)/,tc_main.c tc_draw.c tc_edit.c tc_db.c) \
 		$(TOP)/application/calendar/cal_tad.c $(TOP)/lib/libui/ui_libc.c $(TOP)/lib/libui/ui.c \
-		$(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_work.c
+		$(TOP)/lib/libui/ui_prn.c $(TOP)/lib/libjson/json.c $(TOP)/lib/libtv/tv_work.c $(TOP)/lib/libtv/tv_win.c $(TOP)/lib/libtv/tv_tray.c
 TC_ELF       := $(UOBJ)/techo.elf
 TC_REC       := $(UOBJ)/rec/01a0d8c4-53c0-7a11-8b22-3c4d5e6f53c0_1.bin
 
@@ -1451,7 +1468,7 @@ endif
 CALC_V8      ?= $(BROWSER)
 CALC_DIR     := $(TOP)/application/calc
 CALC_COBJ    := $(patsubst %,$(UOBJ)/calc/%.o,calc_main calc_draw calc_edit calc_panel calc_obj calc_chart calc_test \
-		calc_print calc_tad cal_tad ui ui_prn json tad_lnkvol uuidtext tv_vop tv_work shc_rt shc_wr shc_rd shc_req)
+		calc_print calc_tad cal_tad ui ui_prn json tad_lnkvol uuidtext tv_vop tv_work tv_win tv_tray tv_rec shc_rt shc_wr shc_rd shc_req)
 CALC_HDRS    := $(CALC_DIR)/calc.h $(CALC_DIR)/calc_tad.h $(CALC_DIR)/calc_eng.h $(CALC_DIR)/calc_cases.h \
 		$(TOP)/application/calendar/cal_tad.h $(TOP)/include/ts/tadlnk.h $(TOP)/include/ts/tvvop.h $(TOP)/include/ts/tvwork.h $(TOP)/include/ts/shc.h $(APP_HDRS)
 CALC_CFLAGS  := $(TSPOSIX_CFLAGS) -Wall -Wno-unused-parameter -Wno-format-truncation -Wno-stringop-truncation
@@ -1484,7 +1501,7 @@ $(UOBJ)/calc/json.o: $(TOP)/lib/libjson/json.c $(APP_HDRS)
 	@echo 'CC  $@'
 	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
 
-$(UOBJ)/calc/tad_lnkvol.o: $(TOP)/outer_kernel/tad/tad_lnkvol.c $(TOP)/include/ts/tadlnk.h $(APP_HDRS)
+$(UOBJ)/calc/tad_lnkvol.o: $(TOP)/lib/libtad/tad_lnkvol.c $(TOP)/include/ts/tadlnk.h $(APP_HDRS)
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
@@ -1499,12 +1516,17 @@ $(UOBJ)/calc/tv_work.o: $(TOP)/lib/libtv/tv_work.c $(TOP)/include/ts/tvwork.h $(
 	@echo 'CC  $@'
 	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
 
+$(UOBJ)/calc/tv_win.o $(UOBJ)/calc/tv_tray.o $(UOBJ)/calc/tv_rec.o: $(UOBJ)/calc/tv_%.o: $(TOP)/lib/libtv/tv_%.c $(APP_HDRS)
+	@mkdir -p $(dir $@)
+	@echo 'CC  $@'
+	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
+
 $(UOBJ)/calc/shc_%.o: $(TOP)/lib/libshc/shc_%.c $(TOP)/include/ts/shc.h $(TOP)/include/ts/tvport.h $(APP_HDRS)
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(CALC_CFLAGS) -DTV_USER -c -o $@ $<
 
-$(UOBJ)/calc/uuidtext.o: $(TOP)/peripheral_kernel/sysman/uuidtext.c $(APP_HDRS)
+$(UOBJ)/calc/uuidtext.o: $(TOP)/lib/libuuid/uuidtext.c $(APP_HDRS)
 	@mkdir -p $(dir $@)
 	@echo 'CC  $@'
 	@$(CC) $(CALC_CFLAGS) -c -o $@ $<
@@ -1553,7 +1575,7 @@ TACL_CSRC    := $(wildcard $(TACL_DIR)/*.c)
 TACL_CXSRC   := $(filter-out $(TACL_DIR)/tacl_v8.cc,$(wildcard $(TACL_DIR)/*.cc))
 TACL_LSRC    := $(wildcard $(TOP)/lib/libtacl/*.c) $(TOP)/lib/libjson/json.c $(TOP)/lib/libui/ui.c \
 		$(TOP)/lib/libtv/tv_func.c $(TOP)/lib/libtv/tv_vop.c $(TOP)/lib/libshc/shc_rt.c $(TOP)/lib/libshc/shc_wr.c \
-		$(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c $(TOP)/peripheral_kernel/sysman/uuidtext.c \
+		$(TOP)/lib/libshc/shc_rd.c $(TOP)/lib/libshc/shc_req.c $(TOP)/lib/libuuid/uuidtext.c \
 		$(TOP)/lib/libtxc/txc.c $(TOP)/lib/libtxc/txc_tab.c $(TOP)/lib/libbpk/bpk_tron.c $(TOP)/lib/libbpk/bpk_jis.c 		$(LTERM_PTY_SRCS) $(TOP)/application/lterm/lterm.c
 TACL_COBJ    := $(patsubst $(TACL_DIR)/%.c,$(UOBJ)/tacl/%.o,$(TACL_CSRC)) \
 		$(patsubst $(TACL_DIR)/%.cc,$(UOBJ)/tacl/%.o,$(TACL_CXSRC)) \
@@ -1652,7 +1674,7 @@ TSFS_TOOLS  := $(TOP)/tools/mktsfs $(wildcard $(TOP)/tools/tsfs_py/*.py)
 # 版(R1.000 の形: R、桁数の決まらない整数、点、3桁)。プログラムの版はプログラム実身の
 # メタデータ tessronos.program.version に書く(etc/def)。TS_VERSION はシステムの版で、
 # システムの実身の OB_SYS_INFO に VERSION として出る
-TS_VERSION   ?= R1.600
+TS_VERSION   ?= R1.700
 VER_STAMP    := $(OBJDIR)/version.stamp
 $(shell mkdir -p $(OBJDIR); [ -f $(VER_STAMP) ] && [ "$$(cat $(VER_STAMP))" = "$(TS_VERSION)" ] || echo "$(TS_VERSION)" > $(VER_STAMP))
 $(OBJDIR)/peripheral_kernel/obj/obsys.o: $(VER_STAMP)
@@ -2052,6 +2074,15 @@ $(SD_ZIP): $(SD_IMG)
 sdzip: $(SD_ZIP)
 
 .PHONY: sysup sdzip
+
+# プロセスのアプリの出力先(UOBJ)は KTEST の有無で分かれないが、調査用の出力(DLOG)の指定は変わる。
+# 前に作ったものと指定が違えば、アプリとそのライブラリを作り直す。DLOG を使わない mbed TLS と ssh は除く
+APP_DLOG_STAMP := $(UOBJ)/dlog.stamp
+$(shell mkdir -p $(UOBJ); [ -f $(APP_DLOG_STAMP) ] && [ "$$(cat $(APP_DLOG_STAMP))" = "$(DLOG_CFLAGS)" ] || echo "$(DLOG_CFLAGS)" > $(APP_DLOG_STAMP))
+APP_DLOG_OBJS := $(filter-out $(UOBJ)/lib/tls/% $(UOBJ)/ssh/%,$(shell find $(UOBJ) -name '*.o' -o -name '*.elf'))
+ifneq ($(APP_DLOG_OBJS),)
+$(APP_DLOG_OBJS): $(APP_DLOG_STAMP)
+endif
 
 clean:
 	rm -rf obj $(filter-out obj,$(OBJ_ROOT)) $(EXE_FILE).elf $(EXE_FILE).img $(EXE_FILE).map $(EXE_FILE).lst

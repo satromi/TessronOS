@@ -28,6 +28,7 @@
  */
 
 #include "kernel.h"
+#include "tk_ext.h"
 #include <tm/tmonitor.h>
 #include <tk/syslib.h>
 #include <ts/dlog.h>

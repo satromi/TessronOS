@@ -34,6 +34,7 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include <dirent.h>
+#include "wps_int.h"
 
 #define HEAP_MAX	( (SZ)64 * 1024 * 1024 )
 #define PAGE		4096

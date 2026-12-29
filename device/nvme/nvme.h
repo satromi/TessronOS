@@ -55,6 +55,12 @@ IMPORT void	knl_nvme_report( void );
  */
 IMPORT void	knl_nvme_shutdown( void );
 
+/* The controllers looked for: how many */
+IMPORT INT	knl_nvme_init( void );
+
+/* Their power states, a line for the record */
+IMPORT INT	knl_nvme_power_text( char *t );
+
 #if USE_KTEST
 /*
  * For the tests: the next command on the I/O queue of devnm is written

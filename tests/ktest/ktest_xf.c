@@ -130,7 +130,7 @@ LOCAL UB *file_of( CONST TS_UUID *u, T_JSON *f )
 	UB	*meta;
 	SZ	size = 0;
 
-	meta = om_obj_meta(u, &size);
+	meta = knl_obj_meta(u, &size);
 	if ( meta != NULL && ( js_parse(meta, (INT)size, &root) < E_OK
 			    || js_get(&root, "tessronos", &tf) < E_OK || js_get(&tf, "file", f) < E_OK ) ) {
 		Kfree(meta);
@@ -180,7 +180,7 @@ LOCAL ER make_box( TS_UUID *box )
 	c.json = (CONST UB *)m;
 	c.jsonsz = s_len(m);
 	er = ob_cre_obj(&c, box);
-	if ( er >= E_OK ) er = om_obj_record_put(box, 0, OB_RT_TAD, 0, (CONST UB *)r, s_len(r));
+	if ( er >= E_OK ) er = knl_obj_record_put(box, 0, OB_RT_TAD, 0, (CONST UB *)r, s_len(r));
 	return er;
 }
 
@@ -201,13 +201,13 @@ LOCAL void test_text( void )
 	KT_ASSERT(file_member(&u, "mtime", v, sizeof(v)) > 0 && v[4] == '-');
 
 	/* and not in the records: record 0 shows the lines, record 1 is the file */
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL && !has(rec, (INT)size, "<info") && has(rec, (INT)size, "二行目 &lt;tag&gt;"));
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT_EQ(xf_data_rec(&u), 1);
 
 	/* the icon of the template of the program it opens in */
-	rec = om_obj_icon(&u, &size);
+	rec = knl_obj_icon(&u, &size);
 	KT_ASSERT(rec != NULL && size > 6 && rec[0] == 0 && rec[2] == 1);
 	if ( rec != NULL ) Kfree(rec);
 
@@ -232,7 +232,7 @@ LOCAL void test_xmltad( void )
 	KT_ASSERT_ER(ob_ref_obj(&u, &r), E_OK);
 	KT_ASSERT_EQ(r.nrec, 1);
 	KT_ASSERT_EQ(xf_data_rec(&u), 0);
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL && (INT)size == s_len(xtad) && same_bytes(rec, (CONST UB *)xtad, (INT)size));
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT(file_member(&u, "mediatype", v, sizeof(v)) > 0 && same_str(v, "application/x-xmltad"));
@@ -254,12 +254,12 @@ LOCAL void test_exec( void )
 	OUT	o;
 
 	KT_ASSERT_ER(take("tool.bin", elf, sizeof(elf), NULL, &u), E_OK);
-	meta = om_obj_meta(&u, &size);
+	meta = knl_obj_meta(&u, &size);
 	KT_ASSERT(meta != NULL && js_parse(meta, (INT)size, &root) >= E_OK
 		  && js_get(&root, "tessronos", &tf) >= E_OK && js_get(&tf, "exec", &ex) >= E_OK
 		  && js_get_num(&ex, "record", -1) == 1);
 	if ( meta != NULL ) Kfree(meta);
-	meta = om_obj_icon(&u, &size);			/* no program opens it: no icon */
+	meta = knl_obj_icon(&u, &size);			/* no program opens it: no icon */
 	KT_ASSERT(meta == NULL);
 	if ( meta != NULL ) Kfree(meta);
 	knl_memset(&o, 0, sizeof(o));
@@ -292,12 +292,12 @@ LOCAL void test_box( void )
 	KT_ASSERT(om_store_name(&b, v, sizeof(v)) > 0 && same_str(v, "renamed"));
 
 	/* a link added twice is there once; taken out, it is gone */
-	KT_ASSERT_ER(om_obj_link_add(&box, &a), E_OK);
-	rec = om_obj_record(&box, 0, &size);
-	n = ( rec != NULL ) ? om_store_links(rec, size, ids, 4) : -1;
+	KT_ASSERT_ER(knl_obj_link_add(&box, &a), E_OK);
+	rec = knl_obj_record(&box, 0, &size);
+	n = ( rec != NULL ) ? knl_obj_links(rec, size, ids, 4) : -1;
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT_EQ(n, 2);
-	KT_ASSERT_ER(om_obj_link_del(&box, &a), E_OK);
+	KT_ASSERT_ER(knl_obj_link_del(&box, &a), E_OK);
 	KT_ASSERT_ER(xf_find(&box, (CONST UB *)"First.txt", &got), E_NOEXS);
 
 	(void)ob_del_obj(&a);
@@ -355,7 +355,7 @@ LOCAL void test_gone( void )
 	req.id = 12;
 	KT_ASSERT(ob_ntf_evt(key, OB_REC_ANY, &req, port) > 0);
 
-	KT_ASSERT_ER(om_obj_link_del(&box, &u), E_OK);
+	KT_ASSERT_ER(knl_obj_link_del(&box, &u), E_OK);
 	KT_ASSERT(told(port, OB_E_CHANGE, &u, &recno));
 	KT_ASSERT_EQ(recno, -1);
 	KT_ASSERT(ob_ref_obj(&u, &r) >= E_OK && r.refcnt == 0);
@@ -432,7 +432,7 @@ LOCAL void test_long_rename( void )
 	KT_ASSERT_ER(xf_find(&box, fn, &got_u), E_OK);
 	KT_ASSERT_EQ(ts_uuid_cmp(&got_u, &u), 0);
 	Kfree(fn);
-	(void)om_obj_link_del(&box, &u);
+	(void)knl_obj_link_del(&box, &u);
 	(void)ob_del_obj(&u);
 	(void)ob_del_obj(&box);
 }
@@ -473,19 +473,19 @@ LOCAL void test_tadjs( void )
 	KT_ASSERT_ER(ob_ref_obj(&u, &r), E_OK);	/* under the UUID it came with */
 	KT_ASSERT_EQ(r.nrec, 2);
 	KT_ASSERT(kt_name_is(&u, "持込み"));
-	rec = om_obj_record(&u, 1, &size);
+	rec = knl_obj_record(&u, 1, &size);
 	KT_ASSERT(rec != NULL && (INT)size == s_len(r1) && same_bytes(rec, (CONST UB *)r1, (INT)size));
 	if ( rec != NULL ) Kfree(rec);
 
 	/* its metadata as it came, with where it came from put in */
-	meta = om_obj_meta(&u, &size);
+	meta = knl_obj_meta(&u, &size);
 	KT_ASSERT(meta != NULL && has(meta, (INT)size, "basic-text-editor"));
 	if ( meta != NULL ) Kfree(meta);
 	KT_ASSERT(file_member(&u, "source", v, sizeof(v)) > 0 && same_str(v, "fat"));
 	KT_ASSERT(file_member(&u, "name", v, sizeof(v)) > 0 && same_str(v, TJ_UUID "_0.xtad"));
 
 	/* taken in without an icon, as the set had none */
-	rec = om_obj_icon(&u, &size);
+	rec = knl_obj_icon(&u, &size);
 	KT_ASSERT(rec == NULL);
 	if ( rec != NULL ) Kfree(rec);
 
@@ -494,7 +494,7 @@ LOCAL void test_tadjs( void )
 	KT_ASSERT_ER(xf_import_tadjs("/boot/XFTJS", &u, "fat", NULL, NULL), E_OK);
 	KT_ASSERT_ER(ob_ref_obj(&u, &r), E_OK);
 	KT_ASSERT_EQ(r.nrec, 2);
-	rec = om_obj_icon(&u, &size);
+	rec = knl_obj_icon(&u, &size);
 	KT_ASSERT(rec != NULL && (INT)size == (INT)sizeof(ico) && same_bytes(rec, ico, (INT)size));
 	if ( rec != NULL ) Kfree(rec);
 	(void)fs_unlink("/boot/XFTJS/" TJ_UUID ".ico");

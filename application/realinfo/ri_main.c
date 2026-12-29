@@ -74,6 +74,8 @@
 #include <ts/dtreq.h>
 #include <ts/sysdef.h>
 #include <ts/uuid.h>
+#include <ts/tvwin.h>
+#include <ts/bytes.h>
 #include "../dtask.h"
 #include "../tacl/tacl_ids.h"
 #include "../tacl/tacl_seal.h"
@@ -205,11 +207,6 @@ static void say( CONST char *s )
 	DLOG(APP, (CONST UB *)line);
 }
 
-static BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( memcmp(a, b, sizeof(TS_UUID)) == 0 );
-}
-
 /* ---------------------------------------------------------------- words */
 
 static INT put( UB *b, INT n, INT max, CONST char *s )
@@ -304,13 +301,13 @@ static void who_name( CONST TS_UUID *u, UB *b, INT max )
 {
 	char	t[TS_UUID_STRLEN + 1];
 
-	if ( same_uuid(u, &nobody) ) {
+	if ( ts_uuid_same(u, &nobody) ) {
 		(void)put(b, 0, max, "なし");
-	} else if ( same_uuid(u, &u_system) ) {
+	} else if ( ts_uuid_same(u, &u_system) ) {
 		(void)put(b, 0, max, "システム");
-	} else if ( same_uuid(u, &g_admin) ) {
+	} else if ( ts_uuid_same(u, &g_admin) ) {
 		(void)put(b, 0, max, "管理者");
-	} else if ( same_uuid(u, &u_person) || same_uuid(u, &g_users) ) {
+	} else if ( ts_uuid_same(u, &u_person) || ts_uuid_same(u, &g_users) ) {
 		(void)put(b, 0, max, "利用者");
 	} else if ( name_of(u, b, max) <= 0 ) {
 		ts_uuid_text(u, t);
@@ -389,11 +386,11 @@ static INT who_add( WHO *w, INT n, CONST TS_UUID *u, UINT kind )
 {
 	INT	i;
 
-	if ( same_uuid(u, &nobody) ) {
+	if ( ts_uuid_same(u, &nobody) ) {
 		return n;
 	}
 	for ( i = 0; i < n; i++ ) {
-		if ( w[i].kind == kind && same_uuid(&w[i].u, u) ) {
+		if ( w[i].kind == kind && ts_uuid_same(&w[i].u, u) ) {
 			return n;
 		}
 	}
@@ -1118,29 +1115,9 @@ static T_TAD *tray_frag( void )
 	return NULL;
 }
 
-/*
- * The tray whole (tr_get_stsv), malloc'd: asked with room for what it
- * said it takes, again while a set put in meanwhile makes it more
- */
-static T_TRSTSV *tray_stsv( void )
-{
-	T_TRSTSV	*s;
-	ER		n = tr_get_stsv(NULL, 0), got;
-
-	while ( n > 0 ) {
-		s = (T_TRSTSV *)malloc((size_t)n);
-		if ( s == NULL ) return NULL;
-		got = tr_get_stsv(s, n);
-		if ( got >= E_OK && got <= n ) return s;
-		free(s);
-		n = got;
-	}
-	return NULL;
-}
-
 static BOOL tray_has( void )
 {
-	T_TRSTSV *s = tray_stsv();
+	T_TRSTSV *s = tv_tray_stsv();
 	BOOL	has = FALSE;
 
 	if ( s != NULL && s->hand > 0 && s->hand <= s->nlevel
@@ -1165,9 +1142,9 @@ static void paste_tags( void )
 		for ( i = 0; i < n; i++ ) {
 			if ( tad_lnk_get(frag, i, lv) < E_OK ) continue;
 			for ( k = 0; k < np; k++ ) {
-				BOOL	is = same_uuid(&all[k].uuid, &lv->target);
+				BOOL	is = ts_uuid_same(&all[k].uuid, &lv->target);
 
-				for ( b = 0; !is && b < all[k].nbase; b++ ) is = same_uuid(&all[k].base[b], &lv->target);
+				for ( b = 0; !is && b < all[k].nbase; b++ ) is = ts_uuid_same(&all[k].base[b], &lv->target);
 				if ( is ) {
 					app_add(all[k].id, all[k].name);
 					got++;
@@ -1228,9 +1205,9 @@ static void drop_in( void )
 	np = progs_read(&all);
 	for ( i = 0; i < d->n; i++ ) {
 		for ( k = 0; k < np; k++ ) {
-			BOOL	is = same_uuid(&all[k].uuid, &d->v[i].target);
+			BOOL	is = ts_uuid_same(&all[k].uuid, &d->v[i].target);
 
-			for ( b = 0; !is && b < all[k].nbase; b++ ) is = same_uuid(&all[k].base[b], &d->v[i].target);
+			for ( b = 0; !is && b < all[k].nbase; b++ ) is = ts_uuid_same(&all[k].base[b], &d->v[i].target);
 			if ( is ) break;
 		}
 		if ( k < np ) {
@@ -1296,7 +1273,7 @@ static void button( INT num )
 		}
 		/* one entry for each: given again, it is the rights that change */
 		for ( i = 0; i < g_prt->nacl; i++ ) {
-			if ( g_prt->acl[i].kind == w.kind && same_uuid(&g_prt->acl[i].who, &w.u) ) break;
+			if ( g_prt->acl[i].kind == w.kind && ts_uuid_same(&g_prt->acl[i].who, &w.u) ) break;
 		}
 		if ( i == g_prt->nacl ) {
 			T_OBPRT	*np = prt_room(g_prt, g_prt->nacl + 1, g_prt->nrmask);
@@ -1563,7 +1540,7 @@ static void link_read( void )
 	free(g_link_apl);
 	g_link_apl = NULL;
 	g_link_tacl = FALSE;
-	g_from_link = (BOOL)( !same_uuid(&arg.parent, &nobody) && !same_uuid(&arg.vobjid, &nobody) );
+	g_from_link = (BOOL)( !ts_uuid_same(&arg.parent, &nobody) && !ts_uuid_same(&arg.vobjid, &nobody) );
 	g_obj_script = is_script(&g_obj);
 	if ( !g_from_link ) return;
 	lv = (T_VOBJ *)calloc(1, sizeof(T_VOBJ));

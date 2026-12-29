@@ -84,6 +84,7 @@ SRCS += kernel/sysdepend/rpi5/hw_setting.c \
 	kernel/sysdepend/rpi5/pcie_rc.c \
 	kernel/sysdepend/rpi/mbox.c \
 	kernel/sysdepend/rpi5/objtest.c \
+	kernel/sysdepend/rpi/objtest.c \
 	kernel/sysdepend/rpi5/sndtest.c \
 	kernel/sysdepend/rpi5/hevctest.c \
 	kernel/sysdepend/rpi5/fan.c \
@@ -95,6 +96,7 @@ SRCS += kernel/sysdepend/rpi5/hw_setting.c \
 	device/gpio/gpio_rp1.c \
 	device/ser/uart_rp1.c \
 	device/ser/ser.c \
+	device/ser/ser_pl011.c \
 	device/bt/bt_uart.c \
 	device/net/eth_rp1.c \
 	device/net/netdev.c \
@@ -110,7 +112,6 @@ SRCS += kernel/sysdepend/rpi5/hw_setting.c \
 	device/usb/uac.c \
 	device/usb/uvc.c \
 	$(SRCS_BT) \
-	device/usb/uusb.c \
 	device/snd/snd.c \
 	device/cam/cam.c \
 	device/hevc/hevc.c \

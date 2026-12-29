@@ -287,6 +287,9 @@ int  th_net_leave( const char *host );
  */
 #define TH_J_SHCREQ	16
 
+/* What a job of TH_J_FETCH does (tacl_net.c), in its thread: until *stop is set */
+int  tn_fetch( const TH_JOBREQ *q, volatile int *stop, int *status, char **head, unsigned char **body, long *blen );
+
 /* The job started: its number (> 0), or an error. The strings and bytes of q are copied */
 int  th_job_start( const TH_JOBREQ *q );
 /*

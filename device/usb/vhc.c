@@ -76,8 +76,6 @@ LOCAL struct usb_pipe	vhc_pipe[VHC_PIPES];
 LOCAL BOOL		vhc_added;
 LOCAL ID		vhc_lock;	/* the queues, between the tests and the manager: a mutex (TA_INHERIT) */
 
-IMPORT void	knl_klock_hold( INT d );	/* peripheral_kernel/sysman/proc.c */
-
 LOCAL void q_lock( void )
 {
 	tk_loc_mtx(vhc_lock, TMO_FEVR);

@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <ts/wm.h>
 #include <ts/hid.h>
+#include <ts/tvwin.h>
 
 #define LIST_MAX	4096
 #define IME_GROUND	0x00FFFFFFU
@@ -172,12 +173,8 @@ void ms_ime_commit( void )
 /* The list's bar worked (OB_CAND_PREV and above): the converter's list turned that many pages with the page keys */
 static BOOL page_turn( UINT code )
 {
-	INT	r = -1, steps;
+	INT	r = tv_cand_turn(kid, code, first, total, kmode, &out);
 
-	for ( steps = ob_cand_pages(code, first, total); steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
-		r = kc_hid_key(kid, ( steps > 0 ) ? OB_CAND_PGDN : OB_CAND_PGUP, 0, kmode, &out);
-		if ( r < 0 || r == KC_NOTMINE ) break;
-	}
 	if ( r >= 0 && r != KC_NOTMINE ) take(r);
 	return (BOOL)( r >= 0 && r != KC_NOTMINE );
 }

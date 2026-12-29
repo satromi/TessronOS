@@ -48,8 +48,11 @@
 #include <tm/tmonitor.h>
 #include <ts/ob.h>
 #include <ts/hid.h>
-#include "obj/obj.h"
+#include "../../../device/devhook.h"
+#include "../../../lib/libjson/oj_put.h"
 #include "acpi.h"
+#include "../../../device/usb/usb_ext.h"
+#include "sysdepend/x64/pcpm.h"
 
 #define PW_TEXT		512
 #define BAT_POLL_MS	30000
@@ -210,7 +213,7 @@ LOCAL BOOL refresh( PWDEV *p )
 LOCAL void tell( PWDEV *p )
 {
 	if ( refresh(p) ) {
-		knl_obdev_post(&p->uuid, OB_PW_STATE, OB_E_CHANGE, NULL);
+		knl_dev_obj_post(&p->uuid, OB_PW_STATE, OB_E_CHANGE);
 	}
 }
 
@@ -299,7 +302,7 @@ LOCAL void add( INT kind, void *dev, CONST char *name )
 	}
 	p->used = TRUE;
 	(void)refresh(p);
-	er = knl_obdev_add(p->name, NULL, ( kind == K_BATTERY ) ? &bat_ops : ( kind == K_AC ) ? &ac_ops
+	er = knl_dev_obj_add(p->name, NULL, ( kind == K_BATTERY ) ? &bat_ops : ( kind == K_AC ) ? &ac_ops
 			   : ( kind == K_LID ) ? &lid_ops : &btn_ops, p, &p->uuid);
 	if ( er < E_OK ) {
 		p->used = FALSE;
@@ -341,9 +344,6 @@ LOCAL void add( INT kind, void *dev, CONST char *name )
  * array may send (the Windows button, the rotation lock, the tablet
  * and laptop modes) are said on the console and left.
  */
-IMPORT INT	knl_hid_ext_attach( BOOL kbd, CONST UB *rd, INT rdlen, CONST UB *name );
-IMPORT void	knl_hid_ext_report( INT hd, CONST UB *r, INT len );
-IMPORT void	knl_acpi_power_button_array( void );	/* acpi_os.c */
 
 #define BA_DSM_REV	1
 #define BA_DSM_FUNCS	0		/* the functions there are, a bit each */
@@ -452,8 +452,6 @@ LOCAL void ba_start( void )
 /* ---------------------------------------------------------------- the firmware's word */
 
 /* From the interpreter's task for notifications */
-IMPORT void	knl_pm_lid( BOOL open );	/* kernel/sysdepend/x64/pm.c */
-
 EXPORT void knl_acpi_os_notify( void *dev, unsigned int value )
 {
 	INT	i;

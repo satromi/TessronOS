@@ -46,6 +46,9 @@ IMPORT void	rump_unschedule( void );
 IMPORT void	knl_rump_unsched( INT *p_nlocks );
 IMPORT void	knl_rump_sched( INT nlocks );
 
+/* The pages the stack keeps for itself */
+IMPORT UD	knl_rump_pages( void );
+
 /* The system call numbers of NetBSD used by so_api.c (sys/sys/syscall.h) */
 #define NB_SYS_read		3
 #define NB_SYS_write		4

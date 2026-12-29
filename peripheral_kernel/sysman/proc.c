@@ -47,6 +47,7 @@
 #include <ts/proc.h>
 #include <ts/fs.h>
 #include <ts/tsfs.h>
+#include <ts/tsfsobj.h>
 #include <ts/ob.h>
 #include <ts/so.h>
 #include <ts/wm.h>
@@ -56,15 +57,16 @@
 #include <ts/usb.h>
 #include <ts/psx.h>
 #include <ts/sbx.h>
-#include "pfalloc.h"
-#include "space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
+#include "sysman.h"
 #include "lx/lx.h"
 #include "umem.h"
 #include "../obj/obj.h"
 #include "cpu_ufault.h"
+#include "sysdepend/cpu/cpu_ext.h"
+#include "dev/gpu_ext.h"
 #include <ts/dlog.h>
-
-IMPORT INT knl_prc_pri_nice( PRI pri );	/* below: the nice value of a priority */
 
 #define PRC_END_FORCE_MS	3000	/* the machine going off: for those ended by force to be gone */
 
@@ -395,6 +397,9 @@ EXPORT ER knl_proc_init( void )
 		return E_OK;
 	}
 	QueInit(&prc_all);
+#ifdef PF_FREE_CHECK
+	__atomic_store_n(&knl_pf_pid_hook, ts_get_pid, __ATOMIC_RELEASE);
+#endif
 
 	cmtx.exinf = NULL;
 	cmtx.mtxatr = TA_TFIFO;
@@ -471,9 +476,6 @@ LOCAL void tk_objs_end( ID pid )
 	}
 }
 
-IMPORT void knl_dp_prc_end( ID pid );		/* svc_gate.c: its environments of memory */
-IMPORT void knl_obmem_prc_end( ID pid );	/* obj/obmem.c: the shared memory mapped into it */
-
 /*
  * What a process has open in the layers above -- its keys to objects,
  * the windows it made, its environments of memory to draw in, its
@@ -485,44 +487,24 @@ IMPORT void knl_obmem_prc_end( ID pid );	/* obj/obmem.c: the shared memory mappe
 
 LOCAL void prc_close_all( ID pid )
 {
+	CONST T_OBWIN	*win = knl_obwin();
+
 	if ( pid <= 0 ) {
 		return;
 	}
 	knl_lx_prc_end(pid);		/* its Linux descriptors: those of the file layer go below */
 	knl_ob_prc_end(pid);
 	knl_obmem_prc_end(pid);		/* after its keys: what only it held then goes */
-	knl_wmobj_prc_end(pid);
-	knl_dp_prc_end(pid);
+	if ( win != NULL ) {
+		win->prc_end(pid);
+		win->draw_end(pid);
+	}
 	knl_fs_prc_end(pid);
 	knl_so_prc_end(pid);
 	knl_gpu_prc_end(pid);
 	knl_sr_prc_end(pid);
 	knl_us_prc_end(pid);
 	tk_objs_end(pid);
-}
-
-/*
- * The locks of the kernel's layers each task holds whose holding the
- * core does not know of or does not undo as the task stops -- a
- * volume's, the USB manager's, the input layer's, a disk's, the network
- * stack's --, counted by the layers as they take and give them back.
- * A task of the system that is stopped from outside (the desktop's, as
- * it is started again, fquit.c) is stopped only while it holds none.
- */
-LOCAL INT	tsk_klocks[CNF_MAX_TSKID];
-
-EXPORT void knl_klock_hold( INT d )
-{
-	ID	tid = tk_get_tid();
-
-	if ( tid > 0 && tid <= CNF_MAX_TSKID ) {
-		(void)__atomic_add_fetch(&tsk_klocks[tid - 1], d, __ATOMIC_SEQ_CST);
-	}
-}
-
-EXPORT INT knl_klock_held( ID tid )
-{
-	return ( tid > 0 && tid <= CNF_MAX_TSKID ) ? __atomic_load_n(&tsk_klocks[tid - 1], __ATOMIC_SEQ_CST) : 0;
 }
 
 /* The message queue's semaphore each task waits for in ts_snd_msg or ts_rcv_msg, 0 none (msg_sem_wait) */
@@ -1156,10 +1138,6 @@ EXPORT ER knl_prc_so_setlimit( ID pid, INT cur, INT max, BOOL raise )
 	return er;
 }
 
-#ifdef __x86_64__
-IMPORT UW knl_tlb_abandoned( INT *p_cpu );	/* mmu.c: requests of translations answered late */
-#endif
-
 /*
  * What is said as processes end: the pages written while free
  * (PF_FREE_CHECK), and, on x86-64, the processors that answered a
@@ -1219,9 +1197,6 @@ LOCAL void prc_reaper( INT stacd, void *exinf )
 #define PRC_MEMLOG_MS		30000
 #define PRC_MEMLOG_MIN		( 64ULL << 20 )
 #define PRC_MEMLOG_MAX		16		/* processes in one look */
-
-IMPORT UD knl_gpu_prc_pages( ID pid, INT *p_bos );	/* device/gpu/gpu_svc.c */
-IMPORT INT knl_obmem_stat( UD *p_pages, UD *p_mapped, ID pid, UD *p_pid_pages );	/* obj/obmem.c */
 
 typedef struct {
 	ID	pid;
@@ -1392,9 +1367,6 @@ typedef struct {
 #define IMG_FILE(img)	( ( (img)->path != NULL ) ? (img)->path : (img)->name )
 
 LOCAL ID cre_prc( CONST PRCIMG *img, CONST T_CPRC *pk_cprc, CONST T_SPAWN *sp, ID rsv );
-
-IMPORT INT  knl_json_find( CONST UB *j, INT len, CONST char *key );	/* fs/tsfs.c */
-IMPORT void knl_json_get_str( CONST UB *j, INT len, CONST char *key, UB *out, INT max );
 
 /*
  * Whether the program of img is a TessronOS or a Linux one (design
@@ -4028,8 +4000,6 @@ EXPORT ER knl_prc_space_call( ID pid, ER (*fn)( void *space, void *arg ), void *
 
 	return er;
 }
-
-IMPORT UBINT	knl_pt_l0_k_pa;
 
 /*
  * The pages of a knl_vmap area are not one run of memory: each is found

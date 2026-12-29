@@ -45,6 +45,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/fs.h>
+#include <ts/bytes.h>
 #include <ts/proc.h>
 #include "fsname.h"
 #include <ts/dlog.h>
@@ -198,13 +199,6 @@ typedef struct {
 	UD	size;
 } EXDIR;
 
-LOCAL UH rd16( CONST UB *p ) { return (UH)( p[0] | ( p[1] << 8 ) ); }
-LOCAL UW rd32( CONST UB *p ) { return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 ); }
-LOCAL UD rd64( CONST UB *p ) { return (UD)rd32(p) | ( (UD)rd32(p + 4) << 32 ); }
-LOCAL void wr16( UB *p, UH v ) { p[0] = (UB)v; p[1] = (UB)( v >> 8 ); }
-LOCAL void wr32( UB *p, UW v ) { wr16(p, (UH)v); wr16(p + 2, (UH)( v >> 16 )); }
-LOCAL void wr64( UB *p, UD v ) { wr32(p, (UW)v); wr32(p + 4, (UW)( v >> 32 )); }
-
 LOCAL UD now_ms( void )
 {
 	SYSTIM	t;
@@ -347,7 +341,7 @@ LOCAL ER vol_touch( EXVOL *v )
 	}
 	er = c_get(v, 0, CC_DATA, TRUE, &p);
 	if ( er < EX_OK ) return er;
-	wr16(p + BS_FLAGS, (UH)( rd16(p + BS_FLAGS) | VF_DIRTY ));
+	ts_put_le16(p + BS_FLAGS, (UH)( ts_get_le16(p + BS_FLAGS) | VF_DIRTY ));
 	er = dev_write(v, 0, p, 1);
 	if ( er >= EX_OK ) v->marked = TRUE;
 	return er;
@@ -365,7 +359,7 @@ LOCAL ER vol_clean( EXVOL *v )
 	}
 	er = c_get(v, 0, CC_DATA, TRUE, &p);
 	if ( er < EX_OK ) return er;
-	wr16(p + BS_FLAGS, (UH)( rd16(p + BS_FLAGS) & ~VF_DIRTY ));
+	ts_put_le16(p + BS_FLAGS, (UH)( ts_get_le16(p + BS_FLAGS) & ~VF_DIRTY ));
 	p[BS_PCT] = v->free_known ? (UB)( ( (UD)v->clus_cnt - v->free_cnt ) * 100 / v->clus_cnt ) : 0xFF;
 	er = dev_write(v, 0, p, 1);
 	if ( er >= EX_OK ) v->marked = FALSE;
@@ -392,7 +386,7 @@ LOCAL ER fat_get( EXVOL *v, UW c, UW *pv )
 
 	er = c_get(v, (UD)v->fat_off + v->fat_active + ( off >> SECT_SHIFT ), CC_FAT, TRUE, &p);
 	if ( er < EX_OK ) return er;
-	*pv = rd32(p + ( off & ( SECT - 1 ) ));
+	*pv = ts_get_le32(p + ( off & ( SECT - 1 ) ));
 	return EX_OK;
 }
 
@@ -404,7 +398,7 @@ LOCAL ER fat_set( EXVOL *v, UW c, UW val )
 
 	er = c_get(v, (UD)v->fat_off + ( off >> SECT_SHIFT ), CC_FAT, TRUE, &p);
 	if ( er < EX_OK ) return er;
-	wr32(p + ( off & ( SECT - 1 ) ), val);
+	ts_put_le32(p + ( off & ( SECT - 1 ) ), val);
 	c_mark(v, CC_FAT);
 	return EX_OK;
 }
@@ -786,7 +780,7 @@ LOCAL ER set_read( EXVOL *v, EXS *d, UD idx, INT nent, BOOL *pok )
 		knl_memcpy(v->set + i * ENT, p, ENT);
 	}
 	*pok = (BOOL)( v->set[0] == ET_FILE && v->set[ENT] == ET_STREAM
-		    && rd16(v->set + 2) == set_checksum(v->set, nent) );
+		    && ts_get_le16(v->set + 2) == set_checksum(v->set, nent) );
 	return EX_OK;
 }
 
@@ -797,7 +791,7 @@ LOCAL ER set_write( EXVOL *v, EXS *d, UD idx, INT nent )
 	UB	*p;
 	ER	er;
 
-	wr16(v->set + 2, set_checksum(v->set, nent));
+	ts_put_le16(v->set + 2, set_checksum(v->set, nent));
 	for ( i = 0; i < nent; i++ ) {
 		er = ent_at(v, d, idx + (UD)i, TRUE, &p);
 		if ( er < EX_OK ) return er;
@@ -813,11 +807,11 @@ LOCAL void ent_decode( EXVOL *v, UD idx, INT nent, EXENT *e )
 
 	e->idx = idx;
 	e->nent = nent;
-	e->attr = rd16(v->set + 4);
-	e->first = rd32(st + 20);
+	e->attr = ts_get_le16(v->set + 4);
+	e->first = ts_get_le32(st + 20);
 	e->nofat = (BOOL)( ( st[1] & SF_NOFAT ) != 0 );
-	e->size = rd64(st + 24);
-	e->valid = rd64(st + 8);
+	e->size = ts_get_le64(st + 24);
+	e->valid = ts_get_le64(st + 8);
 	e->others = FALSE;
 	for ( i = 2; i < nent; i++ ) {
 		if ( v->set[i * ENT] != ET_NAME ) e->others = TRUE;
@@ -833,7 +827,7 @@ LOCAL INT set_name( EXVOL *v, INT nent, UH *out )
 
 		if ( v->set[i * ENT] != ET_NAME ) continue;
 		for ( j = 0; j < NAME_PER_ENT && k < len; j++ ) {
-			out[k++] = rd16(v->set + i * ENT + 2 + j * 2);
+			out[k++] = ts_get_le16(v->set + i * ENT + 2 + j * 2);
 		}
 	}
 	return k;
@@ -893,7 +887,7 @@ LOCAL ER dir_find( EXVOL *v, EXS *d, CONST UH *nm, INT n, EXENT *e )
 
 		er = set_next(v, d, &idx, e);
 		if ( er < EX_OK ) return er;
-		if ( v->set[ENT + 3] != n || rd16(v->set + ENT + 4) != h ) continue;
+		if ( v->set[ENT + 3] != n || ts_get_le16(v->set + ENT + 4) != h ) continue;
 		k = set_name(v, e->nent, v->nm16b);
 		if ( k != n ) continue;
 		for ( i = 0; i < n && v->upcase[nm[i]] == v->upcase[v->nm16b[i]]; i++ ) ;
@@ -958,18 +952,19 @@ LOCAL ER node_put( EXVOL *v, ENODE *n )
 	flags = v->set[ENT + 1];
 	flags = (UH)( ( flags & ~( SF_NOFAT | SF_ALLOC ) ) | SF_ALLOC | ( n->s.nofat ? SF_NOFAT : 0 ) );
 	v->set[ENT + 1] = (UB)flags;
-	wr64(v->set + ENT + 8, n->valid);
-	wr32(v->set + ENT + 20, n->s.first);
-	wr64(v->set + ENT + 24, n->size);
+	ts_put_le64(v->set + ENT + 8, n->valid);
+	ts_put_le32(v->set + ENT + 20, n->s.first);
+	ts_put_le64(v->set + ENT + 24, n->size);
 	if ( n->touched ) {
 		SYSTIM	t;
 		UW	ts;
 
-		ts = ( tk_get_tim(&t) >= E_OK ) ? ts_of_tron(( ( (UD)(UW)t.hi << 32 ) | t.lo ) / 1000) : rd32(v->set + 12);
-		wr32(v->set + 12, ts);
+		ts = ( tk_get_tim(&t) >= E_OK ) ? ts_of_tron(( ( (UD)(UW)t.hi << 32 ) | t.lo ) / 1000)
+		: ts_get_le32(v->set + 12);
+		ts_put_le32(v->set + 12, ts);
 		v->set[21] = 0;
 		v->set[23] = 0x80;
-		wr32(v->set + 16, ts);		/* LastAccessed */
+		ts_put_le32(v->set + 16, ts);		/* LastAccessed */
 		v->set[24] = 0x80;
 	}
 	er = set_write(v, &d, n->idx, nent);
@@ -1171,9 +1166,9 @@ LOCAL ER dir_grow( EXVOL *v, EXDIR *d )
 		if ( er < EX_OK ) return er;
 		if ( !ok ) return EX_IO;
 		v->set[ENT + 1] = (UB)( SF_ALLOC | ( d->s.nofat ? SF_NOFAT : 0 ) );
-		wr64(v->set + ENT + 8, d->size);
-		wr32(v->set + ENT + 20, d->s.first);
-		wr64(v->set + ENT + 24, d->size);
+		ts_put_le64(v->set + ENT + 8, d->size);
+		ts_put_le32(v->set + ENT + 20, d->s.first);
+		ts_put_le64(v->set + ENT + 24, d->size);
 		er = set_write(v, &pd, d->idx, nent);
 	}
 	return er;
@@ -1220,7 +1215,7 @@ LOCAL INT set_make( EXVOL *v, UW attr, UW first, BOOL nofat, UD size, UD valid, 
 	knl_memset(v->set, 0, (SZ)nent * ENT);
 	e0[0] = ET_FILE;
 	e0[1] = (UB)( nent - 1 );
-	wr16(e0 + 4, (UH)attr);
+	ts_put_le16(e0 + 4, (UH)attr);
 	if ( times != NULL ) {
 		knl_memcpy(e0 + 8, times, 24 - 8 + 3);
 	} else {
@@ -1228,23 +1223,23 @@ LOCAL INT set_make( EXVOL *v, UW attr, UW first, BOOL nofat, UD size, UD valid, 
 		UW	ts = ( tk_get_tim(&t) >= E_OK ) ? ts_of_tron(( ( (UD)(UW)t.hi << 32 ) | t.lo ) / 1000)
 							: ts_of_tron(0);
 
-		wr32(e0 + 8, ts);
-		wr32(e0 + 12, ts);
-		wr32(e0 + 16, ts);
+		ts_put_le32(e0 + 8, ts);
+		ts_put_le32(e0 + 12, ts);
+		ts_put_le32(e0 + 16, ts);
 		e0[22] = e0[23] = e0[24] = 0x80;
 	}
 	e1[0] = ET_STREAM;
 	e1[1] = (UB)( SF_ALLOC | ( nofat ? SF_NOFAT : 0 ) );
 	e1[3] = (UB)n;
-	wr16(e1 + 4, name_hash(v, nm, n));
-	wr64(e1 + 8, valid);
-	wr32(e1 + 20, first);
-	wr64(e1 + 24, size);
+	ts_put_le16(e1 + 4, name_hash(v, nm, n));
+	ts_put_le64(e1 + 8, valid);
+	ts_put_le32(e1 + 20, first);
+	ts_put_le64(e1 + 24, size);
 	for ( i = 0; i < n; i++ ) {
 		UB	*e = v->set + ( 2 + i / NAME_PER_ENT ) * ENT;
 
 		e[0] = ET_NAME;
-		wr16(e + 2 + ( i % NAME_PER_ENT ) * 2, nm[i]);
+		ts_put_le16(e + 2 + ( i % NAME_PER_ENT ) * 2, nm[i]);
 	}
 	for ( i = 0; i < nnames; i++ ) {
 		v->set[( 2 + i ) * ENT] = ET_NAME;
@@ -1318,7 +1313,7 @@ LOCAL ER upcase_load( EXVOL *v, UW first, UD bytes, UW want_sum, BOOL *pgood )
 			er = c_get(v, clus_sect(v, c) + s, CC_DIR, TRUE, &p);
 			if ( er < EX_OK ) return er;
 			for ( k = 0; k < SECT && got < bytes; k += 2, got += 2 ) {
-				UH	u = rd16(p + k);
+				UH	u = ts_get_le16(p + k);
 
 				sum = ( ( sum & 1 ) ? 0x80000000U : 0 ) + ( sum >> 1 ) + p[k];
 				sum = ( ( sum & 1 ) ? 0x80000000U : 0 ) + ( sum >> 1 ) + p[k + 1];
@@ -1376,14 +1371,14 @@ LOCAL ER ex_mount( T_MOUNT *m )
 	for ( i = 0; i < 8; i++ ) {
 		if ( b[3 + i] != (UB)"EXFAT   "[i] ) goto err;
 	}
-	if ( rd16(b + 510) != 0xAA55 ) goto err;
+	if ( ts_get_le16(b + 510) != 0xAA55 ) goto err;
 
 	/* the boot region's checksum: of 11 sectors, the flags and the percentage left out */
 	for ( sum_i = 0; sum_i < 11 * SECT; sum_i++ ) {
 		if ( sum_i == BS_FLAGS || sum_i == BS_FLAGS + 1 || sum_i == BS_PCT ) continue;
 		sum = ( ( sum & 1 ) ? 0x80000000U : 0 ) + ( sum >> 1 ) + b[sum_i];
 	}
-	if ( sum != rd32(b + 11 * SECT) ) {
+	if ( sum != ts_get_le32(b + 11 * SECT) ) {
 		DLOG(FS, (UB *)"exfatfs: the boot region's checksum does not hold\n");
 		goto err;
 	}
@@ -1392,15 +1387,15 @@ LOCAL ER ex_mount( T_MOUNT *m )
 		er = EX_NOTSUP;
 		goto err;
 	}
-	v->vol_len = rd64(b + BS_VOLLEN);
-	v->fat_off = rd32(b + BS_FATOFF);
-	v->fat_len = rd32(b + BS_FATLEN);
-	v->heap_off = rd32(b + BS_HEAPOFF);
-	v->clus_cnt = rd32(b + BS_CLUSCNT);
-	v->root_first = rd32(b + BS_ROOT);
+	v->vol_len = ts_get_le64(b + BS_VOLLEN);
+	v->fat_off = ts_get_le32(b + BS_FATOFF);
+	v->fat_len = ts_get_le32(b + BS_FATLEN);
+	v->heap_off = ts_get_le32(b + BS_HEAPOFF);
+	v->clus_cnt = ts_get_le32(b + BS_CLUSCNT);
+	v->root_first = ts_get_le32(b + BS_ROOT);
 	v->spc_sh = b[BS_SPCSH];
 	v->csize = (UD)SECT << v->spc_sh;
-	flags = rd16(b + BS_FLAGS);
+	flags = ts_get_le16(b + BS_FLAGS);
 	if ( v->clus_cnt == 0 || v->clus_cnt > 0xFFFFFFF5U || !clus_ok(v, v->root_first)
 	  || ( (UD)v->clus_cnt + 2 ) * 4 > (UD)v->fat_len * SECT
 	  || (UD)v->heap_off + ( (UD)v->clus_cnt << v->spc_sh ) > v->vol_len ) {
@@ -1451,12 +1446,12 @@ LOCAL ER ex_mount( T_MOUNT *m )
 		if ( er < EX_OK ) goto err;
 		if ( p[0] == ET_END ) break;
 		if ( p[0] == ET_BITMAP && ( p[1] & 1 ) == 0 ) {
-			v->bm_first = rd32(p + 20);
-			v->bm_size = rd64(p + 24);
+			v->bm_first = ts_get_le32(p + 20);
+			v->bm_size = ts_get_le64(p + 24);
 		} else if ( p[0] == ET_UPCASE ) {
-			up_sum = rd32(p + 4);
-			up_first = rd32(p + 20);
-			up_len = rd64(p + 24);
+			up_sum = ts_get_le32(p + 4);
+			up_first = ts_get_le32(p + 20);
+			up_len = ts_get_le64(p + 24);
 		}
 	}
 	if ( !clus_ok(v, v->bm_first) || v->bm_size < ( (UD)v->clus_cnt + 7 ) / 8 || !clus_ok(v, up_first) ) {
@@ -2018,7 +2013,7 @@ LOCAL void fill_stat( EXVOL *v, CONST EXENT *e, UW pfirst, T_FSTAT *st )
 
 	st->mode = ( ( e->attr & ATTR_DIR ) != 0 ) ? FS_IFDIR | FS_IRWXU : FS_IFREG | FS_IRWXU;
 	st->size = ( ( e->attr & ATTR_DIR ) != 0 ) ? 0 : size;
-	st->mtime = tron_of_ts(rd32(v->set + 12), v->set[21], v->set[23]);
+	st->mtime = tron_of_ts(ts_get_le32(v->set + 12), v->set[21], v->set[23]);
 	st->ino = ino_of(e, pfirst);
 }
 
@@ -2069,7 +2064,7 @@ LOCAL ER ex_utime( T_MOUNT *m, CONST char *path, UD mtime )
 				if ( er >= EX_OK ) er = set_read(v, &d.s, e.idx, e.nent, &isroot);
 			}
 			if ( er >= EX_OK ) {
-				wr32(v->set + 12, ts_of_tron(mtime));
+				ts_put_le32(v->set + 12, ts_of_tron(mtime));
 				v->set[21] = 0;
 				v->set[23] = 0x80;
 				er = set_write(v, &d.s, e.idx, e.nent);

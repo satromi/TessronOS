@@ -1013,7 +1013,10 @@ typedef struct {
  *			records linked to is linked to that much less. Only
  *			a 屑実身 (no link reaches it, and the system does not
  *			hold it): E_OBJ for another; E_OACV when the asking
- *			process may not delete it
+ *			process may not delete it, with how DT_HOW_ADMIN when
+ *			an administrator could: nobody is asked for the
+ *			password here, so that the program asks once
+ *			(DT_RQ_ADMIN) for all it has to delete
  *   DT_RQ_RECOUNT	屑実身操作's 再探索: every count of links made again
  *			from the records, the objects the system holds counted
  *			once each. text answers "TOTAL<tab>CHANGED": how many
@@ -1043,6 +1046,7 @@ typedef struct {
 #define DT_HOW_TOOL_REMADE 13
 #define DT_HOW_AGAIN	14
 #define DT_HOW_TOOL_AGAIN DT_HOW_AGAIN
+#define DT_HOW_ADMIN	25
 
 /*
  * ディスク操作 (application/diskop, design 11.26): what the program asks

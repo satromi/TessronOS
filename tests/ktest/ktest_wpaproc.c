@@ -22,13 +22,7 @@
 #include <ts/ob.h>
 #include <ts/uuid.h>
 #include "tstdlib.h"
-
-IMPORT int knl_wpa_psk( const char *pass, int pass_len, const unsigned char *ssid,
-			int ssid_len, unsigned char *pmk );
-IMPORT int knl_wpa_classify( const unsigned char *ies, int ies_len, int privacy );
-IMPORT int knl_wpa_sae_pt( const unsigned char *ssid, int ssid_len, const char *pass, int pass_len,
-			   unsigned char *pt, int *pt_len );
-IMPORT int knl_wpa_state( void );
+#include "../../peripheral_kernel/network/wifi/wpa/wpa_glue.h"
 
 /* IEEE Std 802.11-2020 J.4.2: "password", "IEEE" */
 LOCAL CONST UB	pmk_ieee[32] = {

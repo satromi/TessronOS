@@ -449,3 +449,27 @@ EXPORT void knl_klk_unlock( KLOCK *l )
 }
 
 #endif /* KLK_FINE */
+
+/*
+ * The locks of the kernel's layers each task holds whose holding the
+ * core does not know of or does not undo as the task stops -- a
+ * volume's, the USB manager's, the input layer's, a disk's, the network
+ * stack's --, counted by the layers as they take and give them back.
+ * A task of the system that is stopped from outside (the desktop's, as
+ * it is started again, fquit.c) is stopped only while it holds none.
+ */
+LOCAL INT	tsk_klocks[CNF_MAX_TSKID];
+
+EXPORT void knl_klock_hold( INT d )
+{
+	ID	tid = tk_get_tid();
+
+	if ( tid > 0 && tid <= CNF_MAX_TSKID ) {
+		(void)__atomic_add_fetch(&tsk_klocks[tid - 1], d, __ATOMIC_SEQ_CST);
+	}
+}
+
+EXPORT INT knl_klock_held( ID tid )
+{
+	return ( tid > 0 && tid <= CNF_MAX_TSKID ) ? __atomic_load_n(&tsk_klocks[tid - 1], __ATOMIC_SEQ_CST) : 0;
+}

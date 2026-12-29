@@ -38,7 +38,7 @@
  *	RTS not asserted, so that the controller starts as it does from
  *	power on rather than looking for the speed.
  *
- *	Then the controller's task (bt.c) runs this file's prep: the UART at
+ *	Then the controller's task (peripheral_kernel/bt/bt.c) runs this file's prep: the UART at
  *	115200 baud with its flow control, the interrupt, and the controller's
  *	start with its patch (bt_bcm.c), which also routes the chip's SCO to
  *	the HCI. The interrupt handler takes the bytes out of the FIFO and the
@@ -60,8 +60,10 @@
 #include <ts/sysnote.h>
 #include "sysdepend.h"
 #include "../usb/usbdev.h"
-#include "btint.h"
+#include "bthci.h"
 #include "bt_bcm.h"
+#include "bt_ext.h"
+#include <ts/bytes.h>
 
 #define BU_SOC_PATH	"/soc@107c000000"
 #define BU_UART_PATH	"/soc@107c000000/serial@7d50c000"
@@ -168,11 +170,6 @@ LOCAL void bu_wr( INT r, UW v )
 
 /* ---------------------------------------------------------------- the device tree */
 
-LOCAL UW bu_be32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
-}
-
 LOCAL BOOL bu_has( CONST char *path, CONST char *prop, CONST char *s )
 {
 	CONST UB	*v;
@@ -196,8 +193,8 @@ LOCAL UD bu_soc_pa( CONST char *path )
 	v = knl_dtb_prop(path, "reg", &len);
 	if ( v == NULL || len < 8 ) return 0;
 	if ( knl_dtb_ranges(BU_SOC_PATH, "ranges", 0, &child, &parent, &size) < E_OK ) return 0;
-	if ( bu_be32(v) < child || bu_be32(v) - child >= size ) return 0;
-	return parent + ( bu_be32(v) - child );
+	if ( ts_get_be32(v) < child || ts_get_be32(v) - child >= size ) return 0;
+	return parent + ( ts_get_be32(v) - child );
 }
 
 LOCAL BOOL bu_probe( void )
@@ -217,11 +214,11 @@ LOCAL BOOL bu_probe( void )
 	bu.pa = bu_soc_pa(BU_UART_PATH);
 	bu.clk_hz = knl_dtb_u32(BU_UART_PATH, "clock-frequency", 0);
 	v = knl_dtb_prop(BU_UART_PATH, "interrupts", &len);
-	if ( bu.pa == 0 || bu.clk_hz < 16 * BU_INIT_BAUD || v == NULL || len < 12 || bu_be32(v) != 0 ) {
+	if ( bu.pa == 0 || bu.clk_hz < 16 * BU_INIT_BAUD || v == NULL || len < 12 || ts_get_be32(v) != 0 ) {
 		DLOG(BT, (UB *)"bt: uart: %s: no address, clock or shared peripheral interrupt\n", BU_UART_PATH);
 		return FALSE;
 	}
-	bu.intno = 32 + bu_be32(v + 4);
+	bu.intno = 32 + ts_get_be32(v + 4);
 	bu.max_baud = knl_dtb_u32(BU_BT_PATH, "max-speed", BU_INIT_BAUD);
 	if ( bu.max_baud > bu.clk_hz / 16 ) bu.max_baud = bu.clk_hz / 16;
 	v = knl_dtb_prop(BU_BT_PATH, "local-bd-address", &len);
@@ -289,8 +286,8 @@ LOCAL BOOL bu_power( void )
 		DLOG(BT, (UB *)"bt: uart: %s has no shutdown-gpios\n", BU_BT_PATH);
 		return FALSE;
 	}
-	pin = bu_be32(v + 4);
-	if ( bu_be32(v) != knl_dtb_u32(BU_GPIO_PATH, "phandle", 0) || pin >= 32 || ( bu_be32(v + 8) & 1 ) != 0 ) {
+	pin = ts_get_be32(v + 4);
+	if ( ts_get_be32(v) != knl_dtb_u32(BU_GPIO_PATH, "phandle", 0) || pin >= 32 || ( ts_get_be32(v + 8) & 1 ) != 0 ) {
 		DLOG(BT, (UB *)"bt: uart: the controller's power is not a pin of the first bank of %s, high on\n", BU_GPIO_PATH);
 		return FALSE;
 	}
@@ -482,7 +479,7 @@ LOCAL void bu_rx_size( BTC *c, INT n )
 	}
 }
 
-LOCAL CONST BTTRANS	bu_tr = { bu_cmd, bu_acl, bu_prep, NULL, bu_sco, bu_rx_size };	/* the chip has no isochronous channels */
+LOCAL CONST BTTRANS	bu_tr = { bu_cmd, bu_acl, bu_prep, NULL, bu_sco, bu_rx_size, NULL };	/* the chip has no isochronous channels */
 
 /*
  * At the start of the system (devinit.c), before the Wi-Fi: the pins and
@@ -490,14 +487,16 @@ LOCAL CONST BTTRANS	bu_tr = { bu_cmd, bu_acl, bu_prep, NULL, bu_sco, bu_rx_size 
  */
 EXPORT void knl_btu_init( void )
 {
+	CONST T_BTHOOK	*h = knl_bt_hook_of();
+
 	if ( !bu_probe() ) return;
 	bu_wr(U_IER, 0);
 	bu_wr(U_MCR, 0);		/* RTS not asserted while the controller comes up */
 	if ( !bu_pins() || !bu_power() ) return;
 	bu.baud = BU_INIT_BAUD;
-	if ( knl_btx_open(&bu_tr, NULL) == NULL ) {
+	if ( h == NULL || h->open(&bu_tr, NULL) == NULL ) {
 		DLOG(BT, (UB *)"bt: uart: the built-in Bluetooth not started\n");
-		knl_btx_note(SN_ERROR, "bt.start", NULL, "Bluetoothのアダプタが起動しません", "内蔵のBluetoothを起動できないため、Bluetoothを使えません。",
+		knl_bt_drv_note(SN_ERROR, "bt.start", "Bluetoothのアダプタが起動しません", "内蔵のBluetoothを起動できないため、Bluetoothを使えません。",
 			     "コンピュータを再起動してください。");
 		return;
 	}

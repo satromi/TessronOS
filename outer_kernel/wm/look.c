@@ -31,6 +31,7 @@
 #include <ts/look.h>
 #include <ts/wm.h>
 #include <ts/conf.h>
+#include "wmlayer.h"
 #include <ts/dlog.h>
 
 /*
@@ -390,8 +391,6 @@ EXPORT ER wm_set_look( UINT num, UW value )
  * ユーザ環境設定 shares with the windows): written without marking the
  * scheme as changed by hand, since it is not a colour of the scheme.
  */
-IMPORT void	knl_tray_levels( INT n );	/* tray.c */
-
 EXPORT ER knl_look_setting( UINT num, UW value )
 {
 	LOOKENT	*e = ent_of(num, TRUE);

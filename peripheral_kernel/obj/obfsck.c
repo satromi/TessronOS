@@ -44,6 +44,7 @@
 #include <ts/tsfsobj.h>
 #include <ts/tsfsck.h>
 #include <ts/crc32c.h>
+#include <ts/bytes.h>
 #include "obj.h"
 #include <ts/dlog.h>
 
@@ -71,16 +72,6 @@ LOCAL INT		boot_lost = 0;		/* events not kept for want of memory */
 
 /* ---------------------------------------------------------------- words */
 
-LOCAL BOOL same_name( CONST UB *a, CONST char *b )
-{
-	INT	i;
-
-	for ( i = 0; a[i] != 0 && b[i] != 0; i++ ) {
-		if ( a[i] != (UB)b[i] ) return FALSE;
-	}
-	return (BOOL)( a[i] == 0 && b[i] == 0 );
-}
-
 LOCAL void name_copy( UB *to, CONST char *from )
 {
 	INT	i;
@@ -91,20 +82,10 @@ LOCAL void name_copy( UB *to, CONST char *from )
 	to[i] = 0;
 }
 
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ((UD)rd32(p + 4) << 32);
-}
-
 LOCAL BOOL is_system( CONST char *devnm )
 {
 #ifdef CNF_OB_SYSVOL
-	return same_name((CONST UB *)devnm, CNF_OB_SYSVOL);
+	return knl_ob_same_name((CONST UB *)devnm, (CONST UB *)CNF_OB_SYSVOL);
 #else
 	(void)devnm;
 	return FALSE;
@@ -150,13 +131,13 @@ LOCAL BOOL read_sb( CONST char *devnm, T_TSFSCKDEV *d )
 			continue;
 		}
 		for ( i = 0; i < 8 && buf[i] == (UB)TSFSBLK_MAGIC[i]; i++ ) ;
-		if ( i < 8 || rd32(buf + SB_CRC) != ts_crc32c(buf, SB_CRC) ) {
+		if ( i < 8 || ts_get_le32(buf + SB_CRC) != ts_crc32c(buf, SB_CRC) ) {
 			continue;
 		}
-		if ( any && rd64(buf + SB_GEN) < gen ) {
+		if ( any && ts_get_le64(buf + SB_GEN) < gen ) {
 			continue;
 		}
-		gen = rd64(buf + SB_GEN);
+		gen = ts_get_le64(buf + SB_GEN);
 		any = TRUE;
 		if ( d != NULL ) {
 			SZ	n;
@@ -166,12 +147,12 @@ LOCAL BOOL read_sb( CONST char *devnm, T_TSFSCKDEV *d )
 			n = ts_label_whole(buf + SB_LABEL, n);
 			knl_memset(d->label, 0, sizeof(d->label));
 			knl_memcpy(d->label, buf + SB_LABEL, n);
-			d->blocks = rd64(buf + SB_TOTAL);
-			d->format = ( ( rd64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT6 ) != 0 ) ? TSFSBLK_VERSION6
-				  : ( ( rd64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT5 ) != 0 ) ? TSFSBLK_VERSION5
-				  : rd32(buf + SB_VERSION);
+			d->blocks = ts_get_le64(buf + SB_TOTAL);
+			d->format = ( ( ts_get_le64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT6 ) != 0 ) ? TSFSBLK_VERSION6
+				  : ( ( ts_get_le64(buf + SB_INCOMPAT) & TSFSBLK_INCOMPAT_FMT5 ) != 0 ) ? TSFSBLK_VERSION5
+				  : ts_get_le32(buf + SB_VERSION);
 			d->flags &= ~(UINT)TSFSCK_F_CONVREQ;
-			if ( ( rd64(buf + SB_COMPAT) & TSFSBLK_COMPAT_CONVREQ ) != 0 ) {
+			if ( ( ts_get_le64(buf + SB_COMPAT) & TSFSBLK_COMPAT_CONVREQ ) != 0 ) {
 				d->flags |= TSFSCK_F_CONVREQ;
 			}
 		}
@@ -326,7 +307,7 @@ EXPORT BOOL knl_ob_chk_busy( CONST char *devnm )
 		return FALSE;
 	}
 	tk_loc_mtx(chk_mtx, TMO_FEVR);
-	busy = (BOOL)( chk_busy[0] != 0 && same_name(chk_busy, devnm) );
+	busy = (BOOL)( chk_busy[0] != 0 && knl_ob_same_name(chk_busy, (CONST UB *)devnm) );
 	tk_unl_mtx(chk_mtx);
 	return busy;
 }
@@ -346,7 +327,7 @@ EXPORT BOOL knl_ob_chk_hold( CONST char *devnm, BOOL on )
 	tk_loc_mtx(chk_mtx, TMO_FEVR);
 	if ( !on ) {
 		if ( chk_held > 0 ) chk_held--;
-	} else if ( chk_busy[0] != 0 && same_name(chk_busy, devnm) ) {
+	} else if ( chk_busy[0] != 0 && knl_ob_same_name(chk_busy, (CONST UB *)devnm) ) {
 		ok = FALSE;
 	} else {
 		chk_held++;
@@ -572,7 +553,7 @@ EXPORT ER knl_ob_chk_boot( CONST char *sysvol )
 	for ( i++; i < n && line[i] >= '0' && line[i] <= '9'; i++ ) {
 		mode = mode * 10 + (UINT)( line[i] - '0' );
 	}
-	if ( sysvol != NULL && !same_name(boot_dev, sysvol) ) {
+	if ( sysvol != NULL && !knl_ob_same_name(boot_dev, (CONST UB *)sysvol) ) {
 		DLOG(OB, (UB *)"ob: the disk repair asked for %s, which is not the system volume\n", boot_dev);
 		return E_PAR;
 	}
@@ -754,7 +735,7 @@ EXPORT ER knl_ob_conv_boot( CONST char *sysvol )
 		return E_NOMEM;
 	}
 	for ( i = 0; i < n; i++ ) {
-		sys = (BOOL)( sysvol != NULL && same_name(d[i].devnm, sysvol) );
+		sys = (BOOL)( sysvol != NULL && knl_ob_same_name(d[i].devnm, (CONST UB *)sysvol) );
 		if ( sys ? ( d[i].format >= TSFSBLK_VERSION_CUR ) : ( ( d[i].flags & TSFSCK_F_CONVREQ ) == 0 ) ) {
 			continue;
 		}

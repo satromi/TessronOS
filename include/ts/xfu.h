@@ -115,8 +115,14 @@ typedef struct {
  */
 typedef ER (*XFU_NOTE)( void *arg, CONST UB *name, ER er );
 
-/* Told now and then while a long file is read or written: bytes so far; the same to stop */
-typedef ER (*XFU_TICK)( void *arg, D bytes );
+/*
+ * Told now and then while the bytes of a file are read or written: the
+ * file's name, how many are done, and of how many (-1 when not known).
+ * check says that they are only read through, to see whether the object
+ * is still the file that was taken in; writing them follows. Answering
+ * below E_OK stops the call, as XFU_NOTE does.
+ */
+typedef ER (*XFU_TICK)( void *arg, CONST UB *name, BOOL check, D done, D total );
 
 /* What a call did */
 typedef struct {

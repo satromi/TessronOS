@@ -205,7 +205,7 @@ LOCAL void test_sample( void )
 	INT		i;
 
 	KT_ASSERT_ER(ts_str_to_uuid(SAMPLE, &u), E_OK);
-	x = om_obj_record(&u, 0, &size);
+	x = knl_obj_record(&u, 0, &size);
 	if ( x == NULL ) KT_SKIP("no sample sheet on the system volume");
 	out1 = (UB *)Kmalloc(OUT_MAX);
 	out2 = (UB *)Kmalloc(OUT_MAX);
@@ -525,7 +525,7 @@ LOCAL void test_pieces( void )
 		cx_free_all(&s);
 	}
 	KT_ASSERT_ER(ts_str_to_uuid(SAMPLE, &u), E_OK);
-	x = om_obj_record(&u, 0, &size);
+	x = knl_obj_record(&u, 0, &size);
 	if ( x != NULL ) {
 		CXSHEET	s;
 
@@ -1166,7 +1166,7 @@ LOCAL void test_shc_save( void )
 	h = snap_at(h->serial);
 	KT_ASSERT_EQ(h->saved, h->serial);
 	all = text_of(0, &na);
-	rec = om_obj_record(&sheet, 0, &nr);
+	rec = knl_obj_record(&sheet, 0, &nr);
 	KT_ASSERT(all != NULL && rec != NULL);
 	if ( all != NULL && rec != NULL ) KT_ASSERT(bytes_same(all, na, rec, nr));
 	if ( rec != NULL ) Kfree(rec);

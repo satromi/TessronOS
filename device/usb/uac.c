@@ -38,6 +38,7 @@
 #include <ts/ob.h>
 #include <ts/snd.h>
 #include "usbdev.h"
+#include "../devhook.h"
 #include "../snd/sndhw.h"
 
 /*
@@ -554,7 +555,7 @@ EXPORT void knl_uac_notify( void )
 			any = TRUE;
 		}
 	}
-	knl_obdev_media((CONST UB *)SND_DEVNM, any);
+	knl_dev_obj_media((CONST UB *)SND_DEVNM, any);
 }
 
 LOCAL UAC *uac_capture( void )

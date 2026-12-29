@@ -123,7 +123,6 @@ IMPORT void knl_snd_out_set( SDOut *o, CONST UB *id, CONST UB *name, UW kind, UW
 
 /* The backends there are */
 IMPORT CONST SNDHW	knl_uac_hw;
-IMPORT CONST SNDHW	knl_bta_hw;	/* device/bt/bt_a2dp.c */
 
 /*
  * The output in use turns the whole's volume down itself (Bluetooth
@@ -131,7 +130,14 @@ IMPORT CONST SNDHW	knl_bta_hw;	/* device/bt/bt_a2dp.c */
  * full scale, the mute still its own. Set by that backend while it plays.
  */
 IMPORT void knl_snd_whole_outside( BOOL on );
-IMPORT CONST SNDHW	knl_lea_hw;	/* device/bt/bt_lea.c: LE Audio */
+
+/*
+ * The Bluetooth stack's outputs: earphones on A2DP and the hands-free
+ * profile, whose microphone is an input too, and those of LE Audio.
+ * Registered once, before the sound device starts; without them there
+ * is no output or input there.
+ */
+IMPORT void knl_snd_bt_regist( CONST SNDHW *bta, CONST SNDHW *lea );
 #ifdef RPI5
 IMPORT CONST SNDHW	knl_i2s_hw;
 IMPORT ER knl_i2s_init( void );

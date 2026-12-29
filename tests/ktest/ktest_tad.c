@@ -143,12 +143,6 @@ LOCAL SZ s_len( CONST char *s )
 	return n;
 }
 
-LOCAL void s_cpy( UB *dst, CONST char *src )
-{
-	while ( *src != '\0' ) *dst++ = (UB)*src++;
-	*dst = '\0';
-}
-
 LOCAL BOOL s_eq( CONST UB *a, CONST char *b )
 {
 	SZ	i = 0;

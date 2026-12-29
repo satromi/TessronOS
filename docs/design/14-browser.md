@@ -48,7 +48,7 @@
 | `build_make/browser.mk` | TessronOSのmakefileが`make BROWSER=1`のときに読み込むルール |
 | `tests/uprog/v8prog.cc`、`skiaprog.cc` | V8とSkiaのテストプログラム |
 
-以上は`tessron-chromium`のリポジトリの中の場所である。TessronOSの側には、プロセス用のC++とPOSIXのランタイム(`lib/libcxxrt`、`lib/libpthread`、`include/tscxx`、`include/tsposix`)、プログラムと保存用の実身とデータボックスの定義(`etc/def`、`etc/xtad`)、テスト`tests/ktest/ktest_v8.c`がある。ブラウザはパネルを`lib/libui`で出す。`build_make/cxxrt.mk`はそれを`libtsui.a`にし、`build.sh`がブラウザにリンクする。`libcxxrt.a`はC++のプログラムのすべてにまるごとリンクするので、`lib/libui`を自分でリンクするCのプログラム(基本表計算)と重複しないように、別のライブラリにしている。
+以上は`tessron-chromium`のリポジトリの中の場所である。TessronOSの側には、プロセス用のC++とPOSIXのランタイム(`lib/libcxxrt`、`lib/libpthread`、`include/tscxx`、`include/tsposix`)、プログラムと保存用の実身とデータボックスの定義(`etc/def`、`etc/xtad`)、テスト`tests/ktest/ktest_v8.c`と`ktest_v8_*.c`がある。ブラウザはパネルを`lib/libui`で出す。`build_make/cxxrt.mk`はそれを`libtsui.a`にし、`build.sh`がブラウザにリンクする。`libcxxrt.a`はC++のプログラムのすべてにまるごとリンクするので、`lib/libui`を自分でリンクするCのプログラム(基本表計算)と重複しないように、別のライブラリにしている。
 
 ## 14.3 ビルド
 
@@ -146,7 +146,7 @@ Raspberry Pi 4、400、CM4(3.6)のCortex-A72はARMv8.0-Aで、ARMv8.2-A向けの
 ```sh
 cd tessron-chromium/tools/browser
 mkdir -p ~/tessronos-obj-v80 && cp ~/tessronos-obj/labels_blink.txt ~/tessronos-obj-v80/
-TS_ISA=v80 JOBS=8 bash blink.sh all     # Blinkの全体
+TS_ISA=v80 JOBS=5 bash blink.sh all     # Blinkの全体(8並列では32GBのPCで19GBを使いスワップする)
 TS_ISA=v80 bash rust.sh merge           # Rustの部分(ARMv8.2-Aと共通のrust.sh buildの結果をまとめる)
 cd ../../../TessronOS/build_make
 make TARGET=_RPI4_ DESKTOP=1 MOZC=1 BROWSER=1 BROWSER_BLINK=1 BUILD_ID=<名前> sdimg
@@ -163,6 +163,8 @@ make TARGET=_RPI4_ DESKTOP=1 MOZC=1 BROWSER=1 BROWSER_BLINK=1 BUILD_ID=<名前> 
 - 実行時にプロセッサの機能を調べて処理を選ぶもの(V8のコード生成、BoringSSL、zlib、libyuv、libvpx、libaom、dav1d、FFmpeg)は、Linuxと同じく`getauxval(AT_HWCAP)`に問い合わせる。移植レイヤ(`port/compat/ts_linux.c`)は、ARMv8.2-AでコンパイルしたときはCortex-A76の機能を、ARMv8.0-AでコンパイルしたときはFP、ASIMD、CRC32だけを答える(BCM2711は暗号拡張を持たない)。V8はコンパイラの定義(`__ARM_FEATURE_ATOMICS`など)と`getauxval`の両方からLSE、内積、JSCVT、PMULLを使わないと判断し、JITはアトミック操作を排他ロードとストアの命令で生成する。
 - そのような部分は、使わない側の命令もプログラムに含む。mksnapshotが作るV8の組込み関数(`embedded.S`)のアトミック操作は、LSEの形と排他ロード・ストアの形の両方を持ち、Isolateが持つCPUの機能のフラグで分岐する。`flags.txt`で内積や行列積の命令を許可してコンパイルするlibyuv、libvpx、libaomのファイルも、プロセッサがその命令を持つと答えたときだけ呼ばれる。
 - Raspberry Pi 4のGPU(V3D 4.2)はTessronOSのドライバの対象外(3.6.1)で、Mesa(`~/tsmesa`)はARMv8.2-A向けにしか作っていないので、`GL=1`は付けない。ページとcanvasはCPUで描き、WebGLは1だけをCPUで描く(14.6.1)。WebGL 2とWebGPUは使えない。HEVCのハードウェアデコーダもないので、HEVCは扱えないと答える(14.6.7)。
+- Blinkの全体のコンパイルは5並列で約4時間かかる。`translate.py`のunityビルドは8つのソースを1つにまとめるので、まとめ方がARMv8.2-Aと変わることがある。ARMv8.0-Aでは、cld_3のprotobufの生成ソースが同じunityの単位に入り、`libai.a`の同じオブジェクトと`chrome_lang_id`の定義がぶつかってリンクできなかった。その単位に`.nounity`の印を置いて1つずつコンパイルする。
+- 検査: `tools/chk_isa.sh`は、実行時に選ぶ関数の一覧(`tools/browser/isa_runtime.txt`を`CHK_ISA_RUNTIME`で渡す)を別に数える(3.6.2)。ARMv8.0-Aの`browser.elf`では314個の関数が一覧に当たり(V8の`Builtins_Atomics*`、Rustの`compiler_builtins`のアトミック操作、libvpx・libaomの内積・行列積・SVEの関数、libyuvの`*_NEON_DotProd`/`*_NEON_I8MM`、zlibとFFmpegのPMULLの関数)、一覧にない関数には見つからない。QEMU virtの`-cpu cortex-a72`(3.6.6)で、`ktest_v8`の`test_present`、`test_script`、`test_jit`は通る。
 
 ## 14.4 エンジンの起動
 
@@ -253,7 +255,6 @@ Chromiumでは、Blobの中身とその公開URLはブラウザプロセスが�
 | BroadcastChannel | 同じ名前のほかの接続のすべてに、それぞれのスレッドで渡す |
 | クリップボード(`ClipboardHost`。ページの中の複写と貼り込み、`execCommand`、`navigator.clipboard`が使う) | システムのトレー(10.9)を使う(`port/net/br_tray.cc`)。書き込みが確定すると、文字列を1行1段落のxmlTADの断片として、画像をPNGとして、1つの組でトレーに入れる。読むときは、手にある組の最初のxmlTADの記録の文字(タグを除き、段落の終わりと改行を改行に、実体参照を文字にしたもの)と最初の画像を返す。ほかのアプリが入れた組も読める |
 | Cache Storage(`caches`) | オリジンごとに、名前の付いたキャッシュを作った順に持つ。キャッシュは要求(アドレス、メソッド、ヘッダ)と応答の組の並びで、応答の本文はモジュールが作ったBlobのまま持つ。照合は仕様のとおり、フラグメントを除いたアドレス(`ignoreSearch`ならクエリも除く)、`ignoreMethod`でなければGETだけ、`ignoreVary`でなければ応答の`Vary`が挙げる要求ヘッダを比べる。`put`は同じ要求の項目を置き換える。返す応答は本文を共有するコピーである。キャッシュはブラウザを終了しても残る。`put`された応答の本文はそのBlobから読み取って持ち、キャッシュが変わってから2秒後に、前の保存から作られたキャッシュと項目、消えたキャッシュと項目だけを「ブラウザの利用者データ」のレコード9(ストア`caches`)に書く(エントリ単位の保存、14.8.1)。起動時に読み戻し、本文をBlobに作り直す。使用量はオリジンのクォータで数え、オリジンの上限を超える`put`は`QuotaExceededError`で拒否し、全体のプールを超える`put`はほかのオリジンを追い出してから行う(14.4.5.1)。項目は本文を読み終えてから本文ごと書き、本文を読めなかった項目は書かない。本文を残さずに書いた以前のバージョンの項目(本文のフラグが0)は、読み戻すときに除き、次の保存で消す。フレームのブローカが空のブローカのときにモジュールが拒否するのは、パッチ`global_cache_storage.patch`で外す |
-
 | `cookieStore` | ネットワークスタックのCookieストアを使う(`port/blink/cookie_store_tessronos.cc`)。`get`と`getAll`はページのアドレスのCookieのうちスクリプトが見られるもの(HttpOnlyでないもの)を返し、`set`と`delete`はスクリプトが与えたものから作ったCookie(削除は期限の切れたもの)を入れる。`change`イベントはCookieストアの変更の通知から作るので、応答、`document.cookie`、`cookieStore`のどれで変わっても届く。HttpOnlyのCookieは見せず、通知しない。フレームのブローカが空のブローカのときにモジュールが`cookieStore`をnullにするのは、パッチ`global_cookie_store.patch`で外す |
 | Payment Request(`new PaymentRequest`) | システムに支払いのアプリも手段もないので、`show()`は`NotSupportedError`、`canMakePayment()`と`hasEnrolledInstrument()`はfalseを返す。BlinkではPayment Requestは試験中の扱いなので、ブラウザが起動時に有効にする(`WebRuntimeFeatures::EnablePaymentRequest`) |
 
@@ -1404,7 +1405,7 @@ HTTPキャッシュのストアは、2026年10月16日まで、本文を受信�
 
 ## 14.10 テスト
 
-テストグループ`v8`(`tests/ktest/ktest_v8.c`)は、`make BROWSER=1 BROWSER_BLINK=1`でビルドしたときにブラウザを動かして確認する。ブラウザが入っていないときは各テストをスキップする。テストのタスクがループバックでHTTPのサーバになり、ブラウザのプロセスが要求したパスと、画面の画素と、最後に表示したページのタイトルを見る。ページの実身はタイトルを持たないので(14.8)、タイトルは、テストがブラウザに与える`title=`の行で、ブラウザが終わるときにファイルに書かせる。
+テストグループ`v8`(`tests/ktest/ktest_v8.c`と、機能ごとに分けた`ktest_v8_*.c`)は、`make BROWSER=1 BROWSER_BLINK=1`でビルドしたときにブラウザを動かして確認する。ブラウザが入っていないときは各テストをスキップする。テストのタスクがループバックでHTTPのサーバになり、ブラウザのプロセスが要求したパスと、画面の画素と、最後に表示したページのタイトルを見る。ページの実身はタイトルを持たないので(14.8)、タイトルは、テストがブラウザに与える`title=`の行で、ブラウザが終わるときにファイルに書かせる。
 
 試験のボリュームは小さい(テスト用ディスクのシステムのボリュームは512MBで、空きは約16MB)ので、クォータ(14.4.5.1)を調べない試験は、起動の行に`quotapool=`を付けてボリュームを見ないようにする。付けないと、空きが「残したい空き」を下回ったままなので、`put`のたびにほかのオリジンが追い出され、12MBを入れる試験は「必ず残す空き」を割って拒まれる。
 
@@ -1532,7 +1533,7 @@ HTTPキャッシュのストアは、2026年10月16日まで、本文を受信�
 | `test_netswitch` | `NET=user`のときだけ。ネットワークの切替え(14.5.3)。makeに`TEST_NETDEV='-netdev hubport,id=n0,hubid=0 -netdev user,id=u1,ipv4=on,ipv6=on -netdev hubport,id=p1,hubid=0,netdev=u1 -netdev user,id=u2,net=10.1.2.0/24,ipv6=off -netdev hubport,id=p2,hubid=0,netdev=u2'`を与え、カードをQEMUのハブに接続し、その先に2つのユーザモードネットワーク(10.0.2.0/24と10.1.2.0/24)を置く。初めにQMPのヘルパの`set_link`でu2を切り離してu1のアドレスを取得し、ブラウザで`https://example.com/`を開く。表示の後、カードのリンクを下げ、u1を切り離してu2を接続し、リンクを上げて、前のアドレスを持ったままDHCPで問い合わせ直させ(9.3.1)、アドレス、ゲートウェイ、DNSサーバがすべて10.1.2.xになることを確認する。ページのスクリプト(`script=js:`の行)は表示の45秒後に、前から接続のある`https://example.com/`と、まだ名前解決していない`https://www.wikipedia.org/`を並べて`fetch`し(それぞれ60秒まで)、結果をタイトルに書く。両方が届くことを確認する。2つ目のネットワークが無いときはアドレスが変わらず、スキップする。終わるとu1に戻す |
 
 `test_blink_image`、`test_blink_dialog`、`test_blink_clip`、`test_blink_file`、`test_blink_print`、`test_blink_drag`はデスクトップを起動し、デスクトップが前面のウインドウに渡す入力でクリックとキーを与える。テストサーバのポートはテストごとに変え(`HTTP_PORT`に足す数。`test_blink_frame`は20から22を使うので、2026年10月7日に追加したテストは31から使う)、前のテストの閉じた接続が残っていても開けるようにしている。
-画面やタイトルを確かめる試験は、決まった時間だけ待ってから1回読むのでなく、期待した画面になるまで100msごとに読み直し、上限(`SCREEN_WAIT`、20秒)で打ち切る(`ktest_v8.c`の`screen_wait`、`px_wait`、`px_counted`)。負荷がかかって描画が遅れても、結果は変わらない。ブラウザの起動引数の`quitwhen=<文字列>`は、タイトルに指定した文字列がすべて含まれ、試験がreadyのファイルを消した(画面を読み終えた)ときに、`quit=`の時刻を待たずにブラウザを終える。文字列を空にすると、タイトルを見ずに試験が読み終えたら終える。終わり方は`quit=`と同じなので、`title=`や`procs=`の書き出しも行う。`quit=`は上限として残す。
+画面やタイトルを確認するテストは、決まった時間だけ待ってから1回読むのでなく、期待した画面になるまで100msごとに読み直し、上限(`SCREEN_WAIT`、20秒)で打ち切る(`ktest_v8_lib.c`の`screen_wait`、`px_wait`、`px_counted`)。負荷がかかって描画が遅れても、結果は変わらない。ブラウザの起動引数の`quitwhen=<文字列>`は、タイトルに指定した文字列がすべて含まれ、試験がreadyのファイルを消した(画面を読み終えた)ときに、`quit=`の時刻を待たずにブラウザを終える。文字列を空にすると、タイトルを見ずに試験が読み終えたら終える。終わり方は`quit=`と同じなので、`title=`や`procs=`の書き出しも行う。`quit=`は上限として残す。
 
 2026年10月7日、ワーカーとBlob、iframe、14.4.5のサービス、画像のドキュメント、ページからの問合せのパネル、クリップボード、Cache Storageを入れて、`test_blink`、`test_blink_image`、`test_blink_wasm`、`test_blink_worker`、`test_blink_iframe`、`test_blink_api`、`test_blink_storage`、`test_blink_dialog`、`test_blink_clip`、`test_blink_cache`が通った。続けて共有ワーカーを入れて、`test_blink_shared`が通った。さらにファイルの選択と保存、WebCodecs、印刷、ドラッグ&ドロップ、メディアセッションを入れて、`test_blink_file`、`test_blink_codecs`、`test_blink_print`、`test_blink_drag`、`test_blink_session`が通った。
 
@@ -1817,7 +1818,7 @@ Mojoでは、スレッドが同期の呼出しの応答を待つ間に、その�
 
 ### 14.13.7 テスト
 
-`tests/ktest/ktest_v8.c`の`test_blink_mp`が確認する。`127.0.0.1`の`/mp1`を開き、別のサイトの`localhost`の`/mp2`へ移る。2GBのテスト機ではレンダラは2つまでなので、`/mp1`のレンダラが閉じ、そのとき空きのメモリがレンダラ自身の分(テスト機では26MB。プログラムのページはプロセスの間で共有するので戻らない)だけ増えること(10MB以上)、〈戻る〉で`/mp1`のエントリが新しいレンダラで再構築され、状態のオブジェクト(`{n: 7}`)が戻ること、レンダラを`kill`する(起動時の行`menu=killrenderer`)と、ブラウザが動いたままエラーのページを元のアドレスで出すことを、ブラウザが起動時の行`procs=`のファイルに書いたものとタイトルで見る。
+`tests/ktest/ktest_v8_proc.c`の`test_blink_mp`が確認する。`127.0.0.1`の`/mp1`を開き、別のサイトの`localhost`の`/mp2`へ移る。2GBのテスト機ではレンダラは2つまでなので、`/mp1`のレンダラが閉じ、そのとき空きのメモリがレンダラ自身の分(テスト機では26MB。プログラムのページはプロセスの間で共有するので戻らない)だけ増えること(10MB以上)、〈戻る〉で`/mp1`のエントリが新しいレンダラで再構築され、状態のオブジェクト(`{n: 7}`)が戻ること、レンダラを`kill`する(起動時の行`menu=killrenderer`)と、ブラウザが動いたままエラーのページを元のアドレスで出すことを、ブラウザが起動時の行`procs=`のファイルに書いたものとタイトルで見る。
 
 `test_blink_crashlog`は、エンジンの検査の失敗でレンダラが終わったときのことを確認する。`/mp1`を開き、起動時の行`menu=checkrenderer`で、ページのレンダラに範囲の外まで`base::span`を切り出させる(レンダラのコマンド`checkfail`、`br_crash_check_test`)。レンダラが終わり(`procs=`に`gone`)、ブラウザが動いたままエラーのページを元のアドレスで出すことを見る。コンソールの`FATAL`の文と`browser: FATAL: pid ...`、`browser:   at 0x...`の行はテストの記録で読み、アドレスを`browser.elf.sym`で関数に変換して、検査を起こした関数から呼出し元へたどれることを確認した。
 

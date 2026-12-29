@@ -161,6 +161,7 @@ typedef struct {
 struct t_tvshc;
 IMPORT void ta_shcq_on( CONST T_TASHCQ *h, struct t_tvshc *tv );
 IMPORT BOOL ta_shcq_run( void );
+IMPORT ER   ta_shcq_make( void );	/* the queue made for g_shc, its UUID put in the header (ta_shc_open) */
 IMPORT void ta_shcq_end( void );
 IMPORT BOOL ta_shcq_event( CONST T_OBNTM *m );	/* a notice of the queue: TRUE taken */
 /* The request being looked at puts in, takes out or names a link alone: one a box (仮身一覧) takes too */

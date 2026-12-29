@@ -244,15 +244,15 @@ static void colours( CONST XFCENT *e, UW *tb, UW *ch, UW *fr )
 	if ( e->faint ) *fr = C_FAINT;
 }
 
-/* As much of s as is room wide, cut at a character */
-static void fit( CONST char *s, INT room, char *out, INT max )
+/* As much of s, in letters of px, as is room wide, cut at a character */
+static void fit( CONST char *s, INT px, INT room, char *out, INT max )
 {
 	INT	n = (INT)strlen(s);
 
 	if ( n >= max ) n = max - 1;
 	memcpy(out, s, n);
 	out[n] = 0;
-	while ( n > 0 && dp_text_width((CONST UB *)out, TEXT_PX) > room ) {
+	while ( n > 0 && dp_text_width((CONST UB *)out, px) > room ) {
 		do {
 			n--;
 		} while ( n > 0 && ( (UB)out[n] & 0xC0 ) == 0x80 );
@@ -280,7 +280,7 @@ static void draw_vobj( XWIN *w, INT i )
 	(void)dp_fill_rect(w->gid, &r, tb);
 	pictogram(w, e->kind, r.left + PICT_X, r.top + 1, e->marked ? C_WHITE : C_INK, e->marked ? C_INK : C_WHITE);
 	tx = r.left + NAME_X;
-	fit(shown_name(e), r.right - TEXT_PX / 2 - tx, s, sizeof(s));
+	fit(shown_name(e), TEXT_PX, r.right - TEXT_PX / 2 - tx, s, sizeof(s));
 	(void)dp_text(w->gid, tx, r.top + NAME_BASE, (CONST UB *)s, ch, TEXT_PX);
 	(void)dp_frame_rect(w->gid, &r, fr, 1);
 
@@ -324,11 +324,36 @@ static void scroll_bar( XWIN *w, INT ww, INT wh )
 	(void)ob_wri_rec(w->kw, OB_WR_BARS, 0, &b, sizeof(b), &asz);
 }
 
+/* The line at the foot, over whatever was there */
+static void status_line( XWIN *w, INT ww, INT wh )
+{
+	char	s[320];
+
+	fill(w, 0, wh - XFC_STATUS_H, ww, wh, C_GROUND);
+	line(w, 0, wh - XFC_STATUS_H, ww - 1, wh - XFC_STATUS_H, C_LINE);
+	fit(w->status, TEXT_PX - 2, ww - 16, s, sizeof(s));
+	(void)dp_text(w->gid, 8, wh - 7, (CONST UB *)s, w->status_err ? C_ERR : C_INK, TEXT_PX - 2);
+}
+
+EXPORT void xfc_paint_status( XWIN *w )
+{
+	T_DPRECT	r;
+	INT		ww, wh;
+
+	if ( w->gid < 0 ) return;
+	xfc_work_size(w, &ww, &wh);
+	status_line(w, ww, wh);
+	r.left = 0;
+	r.top = wh - XFC_STATUS_H;
+	r.right = ww;
+	r.bottom = wh;
+	(void)wm_obj_flush(w->kw, &r);
+}
+
 EXPORT void xfc_paint( XWIN *w )
 {
 	T_DPRECT	all;
 	INT		ww, wh, i, rows;
-	char		s[320];
 
 	if ( w->gid < 0 ) return;
 	xfc_work_size(w, &ww, &wh);
@@ -350,10 +375,7 @@ EXPORT void xfc_paint( XWIN *w )
 	}
 	scroll_bar(w, ww, wh);
 
-	/* the line at the foot */
-	line(w, 0, wh - XFC_STATUS_H, ww - 1, wh - XFC_STATUS_H, C_LINE);
-	fit(w->status, ww - 16, s, sizeof(s));
-	(void)dp_text(w->gid, 8, wh - 7, (CONST UB *)s, w->status_err ? C_ERR : C_INK, TEXT_PX - 2);
+	status_line(w, ww, wh);
 	(void)wm_obj_flush(w->kw, NULL);
 	w->dirty = FALSE;
 }

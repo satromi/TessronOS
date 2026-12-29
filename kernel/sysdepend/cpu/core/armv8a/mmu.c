@@ -22,11 +22,8 @@
 
 #include "kernel.h"
 #include "../../../sysdepend.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include <tk/smem.h>
-
-IMPORT UBINT	knl_pt_l0_k_pa;		/* TTBR1 L0 table (boot.S) */
-IMPORT UBINT	knl_pt_l1_ram_pa;	/* L1 table of the linear map (boot.S) */
 
 #define PT_IDX(va, shift)	(((UD)(va) >> (shift)) & (PT_ENTRIES - 1))
 #define PTE_IS_TABLE(e)		(((e) & (PTE_VALID | PTE_TABLE)) == (PTE_VALID | PTE_TABLE))

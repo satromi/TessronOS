@@ -68,6 +68,8 @@
 #include <ts/tad.h>
 #include <ts/om.h>
 #include <ts/sysdef.h>
+#include "tkernel/tk_ext.h"
+#include "../../peripheral_kernel/obj/obj.h"
 
 #ifndef KT_VOL_DIR
 #define KT_VOL_DIR	""		/* no images: nothing is plugged in */
@@ -80,8 +82,6 @@
 #define VOL_STACK	( 64 * 1024 )
 
 IMPORT QUEUE	knl_FreeOpnCB;		/* the device management's free open blocks */
-IMPORT SZ	knl_Iused( INT *p_areas );
-IMPORT INT	knl_ob_hnd_made( SZ *p_each );	/* the object layer's table of opened objects */
 
 /* The disks, as mkvoldisk.py makes them */
 typedef struct {
@@ -748,9 +748,9 @@ LOCAL void test_across( void )
 	if ( buf == NULL ) return;
 	knl_memcpy(buf, tad, n);
 	len = (SZ)n;
-	KT_ASSERT_EQ(om_link_fix(&buf, &len, &a), 1);
+	KT_ASSERT_EQ(knl_obj_link_fix(&buf, &len, &a), 1);
 	KT_ASSERT(has_text(buf, len, vs));
-	KT_ASSERT_EQ(om_link_fix(&buf, &len, &a), 0);
+	KT_ASSERT_EQ(knl_obj_link_fix(&buf, &len, &a), 0);
 	KT_ASSERT_ER(tad_parse(buf, len, NULL, &doc), E_OK);
 	if ( doc != NULL ) {
 		KT_ASSERT_ER(tad_lnk_get(doc, 0, v), E_OK);
@@ -762,7 +762,7 @@ LOCAL void test_across( void )
 	/* written so: the native store still takes it for a link to b, the same one */
 	KT_ASSERT_ER(rec_put(&a, buf, len), E_OK);
 	KT_ASSERT_EQ(obj_refs(&b), r0 + 1);
-	KT_ASSERT_EQ(om_link_fix(&buf, &len, &b), 1);
+	KT_ASSERT_EQ(knl_obj_link_fix(&buf, &len, &b), 1);
 	KT_ASSERT(!has_text(buf, len, vs));
 	Kfree(buf);
 
@@ -788,7 +788,7 @@ LOCAL void test_across( void )
 	buf = (UB *)Kmalloc(len + 1);
 	if ( buf != NULL ) {
 		knl_memcpy(buf, tad, (INT)len);
-		KT_ASSERT_EQ(om_link_fix(&buf, &len, &b), 1);	/* the same volume: bare */
+		KT_ASSERT_EQ(knl_obj_link_fix(&buf, &len, &b), 1);	/* the same volume: bare */
 		KT_ASSERT(!has_text(buf, len, ms) && !has_text(buf, len, vs) && has_text(buf, len, bs));
 		Kfree(buf);
 	}
@@ -1158,7 +1158,7 @@ LOCAL void test_foreign( void )
 	T_OBFVREF	ref;
 	UB		dev[NAME_MAX];
 	ID		vol, here, key;
-	INT		i, n = -1;
+	INT		i, n = -1, had = -1;
 
 	if ( !have_disks ) KT_SKIP("no disks");
 	for ( i = 0; i < 4; i++ ) {
@@ -1183,7 +1183,8 @@ LOCAL void test_foreign( void )
 	(void)ts_cls_vol(vol);
 
 	/* something in this system's tmp, which an attach of this system's volume would empty */
-	KT_ASSERT_ER(om_obj_link_add(&tmp, &fonts), E_OK);
+	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &had) >= E_OK);	/* what other groups left there */
+	KT_ASSERT_ER(knl_obj_link_add(&tmp, &fonts), E_OK);
 	KT_ASSERT_ER(attach(13), E_OK);
 	here = knl_obfile_vol_path((CONST char *)dev);
 	KT_ASSERT(here > 0);
@@ -1194,7 +1195,7 @@ LOCAL void test_foreign( void )
 		KT_ASSERT(knl_obfile_vol_of(&u[i]) > 0 && knl_obfile_vol_of(&u[i]) != here);
 		KT_ASSERT(!knl_obfile_on(&u[i], (CONST char *)dev));
 	}
-	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK && n == 1);
+	KT_ASSERT(ob_lst_lnk(&tmp, NULL, NULL, 0, &n) >= E_OK && n == had + 1);
 	test_alias((CONST char *)dev, here, &u[2], &tmp);
 	KT_ASSERT_ER(knl_obfile_vuuid_near(&cab, &ref.vuuid, &vu), E_OK);
 	KT_ASSERT(ts_uuid_cmp(&vu, &ref.vuuid) == 0);
@@ -1223,7 +1224,7 @@ LOCAL void test_foreign( void )
 	if ( vol > 0 ) (void)ts_cls_vol(vol);
 	KT_ASSERT_ER(attach(13), E_OK);
 	KT_ASSERT(!knl_obfile_foreign((CONST char *)dev));
-	KT_ASSERT_ER(om_obj_links_set(&tmp, NULL, 0), E_OK);
+	KT_ASSERT_ER(knl_obj_links_set(&tmp, NULL, 0), E_OK);
 }
 
 /* A volume with an object open is not detached */

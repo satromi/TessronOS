@@ -35,19 +35,12 @@
 #include <tm/tmonitor.h>
 #include <ts/proc.h>
 #include <ts/sysdef.h>
+#include <ts/bytes.h>
 #include "obj.h"
 #include <ts/dlog.h>
 #include <ts/sysnote.h>
 
 #define OBU_ITER	4096		/* the iterations of a PBKDF2 hash that says none */
-
-LOCAL INT hex_of( UB c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
 
 /* Hex text as bytes: how many, or -1 */
 LOCAL INT unhex( CONST UB *s, UB *out, INT max )
@@ -55,8 +48,8 @@ LOCAL INT unhex( CONST UB *s, UB *out, INT max )
 	INT	n = 0, a, b;
 
 	while ( s[0] != 0 && s[1] != 0 && n < max ) {
-		a = hex_of(s[0]);
-		b = hex_of(s[1]);
+		a = ts_hexval(s[0]);
+		b = ts_hexval(s[1]);
 		if ( a < 0 || b < 0 ) return -1;
 		out[n++] = (UB)( ( a << 4 ) | b );
 		s += 2;

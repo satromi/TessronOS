@@ -50,7 +50,7 @@
 #include <ts/json.h>
 #include <ts/dtreq.h>
 #include <ts/tsfsblk.h>
-#include "obj/obj.h"
+#include "obj/ob_ext.h"
 #include "../desktop/desktop.h"
 #include "../../lib/yescrypt/sha256.h"
 #include <ts/dlog.h>

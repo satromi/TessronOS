@@ -63,7 +63,7 @@
 #include <tk/tkernel.h>
 #include <tk/smem.h>
 #include <tm/tmonitor.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include <ts/fs.h>
 #include <ts/proc.h>
 #include "../ktest.h"
@@ -71,6 +71,7 @@
 #include "../../../device/gpu/intel/igt_cp.h"
 #include "../../../device/gpu/intel/igt_rplan.h"
 #include "../../../device/gpu/intel/igt12.h"
+#include "../../../lib/libcompose/compose.h"
 
 IMPORT void	knl_igt_ggtt_fake( UBINT mmio, UD ggtt_size, UD mappable );
 IMPORT void	knl_igt_ggtt_unfake( void );
@@ -78,7 +79,6 @@ IMPORT UD	knl_igt_ggtt_scratch( void );
 IMPORT INT	knl_igt_ggtt_count( UINT owner );
 IMPORT void	igt_test_layout( INT eng, UW *page );
 IMPORT UW	igt_test_emit( INT eng, BOOL first, UD start, UB *ring, UW tail, UW hwsp_ggtt, UW *p_seq );
-IMPORT void	knl_wm_hold( BOOL hold );
 IMPORT UW	*igt_rc_rect( UW *b, CONST IGT_RD *d, UW curbe );
 
 #define MB	( 1024UL * 1024 )
@@ -612,7 +612,7 @@ LOCAL void test_igt_plan( void )
 		for ( want = 0; want < n && igt_cp_plain(&w[want]); want++ ) ;
 		for ( j = 0; j < (UD)PW * PH; j++ ) ((UW *)bc)[j] = ((UW *)bg)[j] = 0xa5a5a5a5U ^ (UW)j;
 
-		knl_wm_hold(TRUE);
+		cp_hold(TRUE);
 		/* the processor's stages */
 		for ( i = dc.box.top; i < dc.box.bottom; i++ ) {
 			knl_memcpy(bc + (UBINT)i * PW * 4 + (UBINT)dc.box.left * 4, ground + (SZ)i * PW + dc.box.left,
@@ -623,7 +623,7 @@ LOCAL void test_igt_plan( void )
 		laid = igt_cp_plan(&dg, ground, PW * 4, w, n, ops, IGT_CP_MAXOPS, &nops);
 		igt_cp_run_cpu(ops, nops);
 		for ( i = laid; i < n; i++ ) cp_window(&dg, &w[i]);
-		knl_wm_hold(FALSE);
+		cp_hold(FALSE);
 
 		laid_total += laid;
 		if ( laid < n ) cut++;

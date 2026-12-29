@@ -26,6 +26,7 @@
 #include <ts/look.h>
 #include <ts/conf.h>
 #include <ts/uuid.h>
+#include <ts/bytes.h>
 #include <ts/vobjsz.h>
 
 LOCAL BOOL blank( UB c )
@@ -379,14 +380,6 @@ EXPORT INT cf_net_write( UB *text, INT len, INT max, CONST T_CFNET *net )
 
 /* ---------------------------------------------------------------- IPv6 */
 
-LOCAL INT hexd( char c )
-{
-	if ( c >= '0' && c <= '9' ) return c - '0';
-	if ( c >= 'a' && c <= 'f' ) return c - 'a' + 10;
-	if ( c >= 'A' && c <= 'F' ) return c - 'A' + 10;
-	return -1;
-}
-
 EXPORT BOOL cf_ip6zero( CONST UB *addr )
 {
 	INT	i;
@@ -421,7 +414,7 @@ EXPORT BOOL cf_ip6( CONST char *s, UB *addr )
 			g[n++] = ( ( ( v4 >> 16 ) & 0xFF ) << 8 ) | ( ( v4 >> 24 ) & 0xFF );
 			break;
 		}
-		for ( v = 0, d = 0; ( k = hexd(s[i]) ) >= 0; i++, d++ ) {
+		for ( v = 0, d = 0; ( k = ts_hexval(s[i]) ) >= 0; i++, d++ ) {
 			if ( d >= 4 ) return FALSE;
 			v = v * 16 + (UW)k;
 		}
@@ -841,12 +834,6 @@ EXPORT CONST CF_ITEM *cf_look_look( UINT look )
 
 /* ---------------------------------------------------------------- links in a settings object */
 
-LOCAL INT hexv( UB c )
-{
-	return ( c >= '0' && c <= '9' ) ? c - '0' : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
-	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
-}
-
 /* A UUID as text at s (36 letters); FALSE when it is not one */
 LOCAL BOOL uuid_at( CONST UB *s, INT n, TS_UUID *u )
 {
@@ -858,7 +845,7 @@ LOCAL BOOL uuid_at( CONST UB *s, INT n, TS_UUID *u )
 			i++;
 			continue;
 		}
-		if ( i + 1 >= n || ( h = hexv(s[i]) ) < 0 || ( l = hexv(s[i + 1]) ) < 0 ) return FALSE;
+		if ( i + 1 >= n || ( h = ts_hexval(s[i]) ) < 0 || ( l = ts_hexval(s[i + 1]) ) < 0 ) return FALSE;
 		u->b[k++] = (UB)( h * 16 + l );
 		i += 2;
 	}

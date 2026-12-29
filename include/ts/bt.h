@@ -9,7 +9,7 @@
 
 /*
  *	bt.h
- *	Bluetooth (design 6.8, device/bt/bt.c). A program reaches it through
+ *	Bluetooth (design 6.8, peripheral_kernel/bt/bt.c). A program reaches it through
  *	its device object, BT_DEV_UUID: record OB_BT_LIST reads T_BTLINE, one
  *	for each device paired or found, one after the other, each as long as
  *	its name makes it (BT_LINE_NEXT); record OB_BT_CMD takes a T_BTCMD.

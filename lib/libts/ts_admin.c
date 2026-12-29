@@ -34,9 +34,8 @@
 #include <tk/errno.h>
 #include <ts/ob.h>
 #include <ts/dtreq.h>
-
-IMPORT ER tk_dly_tsk( RELTIM dlytim );
-IMPORT ER wm_msg_put( CONST char *utf8 );
+#include <ts/uapp.h>
+#include <ts/wm.h>
 
 #define ADM_POLL_MS	50
 #define ADM_WAIT_MS	( 10 * 60 * 1000 )	/* a person may take a while to type it */
@@ -50,14 +49,19 @@ LOCAL void zero( void *p, SZ n )
 
 ER ts_admin_ask( CONST char *what, CONST TS_UUID *win )
 {
-	T_DTREQ	rq;
 	T_DTANS	an;
 	T_OBCRE	c;
 	TS_UUID	d, reply;
-	SZ	asz = 0;
+	SZ	asz = 0, len = 0;
 	ID	k, ka;
-	INT	i, waited;
+	INT	waited;
 	ER	er;
+
+	while ( what != NULL && what[len] != 0 ) len++;
+
+	/* the request with what is about to be done in its tail, one message (this library allocates nothing) */
+	UB	msg[(SZ)sizeof(T_DTREQ) + dt_tail_room(len)] __attribute__((aligned(8)));
+	T_DTREQ	*rq = (T_DTREQ *)msg;
 
 	if ( ob_fnd_nam((CONST UB *)DT_REQ_NAME, &d) < E_OK ) {
 		return E_NOEXS;			/* no desktop to ask */
@@ -72,24 +76,22 @@ ER ts_admin_ask( CONST char *what, CONST TS_UUID *win )
 		(void)ob_del_obj(&reply);
 		return E_OBJ;
 	}
-	zero(&rq, sizeof(rq));
-	rq.req = DT_RQ_ADMIN;
-	rq.seq = 1;
-	rq.reply = reply;
-	for ( i = 0; what != NULL && what[i] != 0 && i < (INT)sizeof(rq.name) - 1; i++ ) {
-		rq.name[i] = (UB)what[i];
-	}
+	zero(msg, (SZ)sizeof(msg));
+	rq->req = DT_RQ_ADMIN;
+	rq->seq = 1;
+	rq->reply = reply;
+	(void)dt_tail_put(msg + sizeof(T_DTREQ), &rq->tailsz, dt_tail_room(len), DT_TAIL_NAME, (CONST UB *)what, len);
 	if ( win != NULL ) {
-		rq.win = *win;
+		rq->win = *win;
 	}
 	k = ob_opn_obj(&d, OB_OP_WRITE);
-	er = ( k > 0 ) ? ob_wri_rec(k, 0, 0, &rq, sizeof(rq), &asz) : (ER)k;
+	er = ( k > 0 ) ? ob_wri_rec(k, 0, 0, msg, (SZ)sizeof(msg), &asz) : (ER)k;
 	if ( k > 0 ) {
 		(void)ob_cls_obj(k);
 	}
 	for ( waited = 0; er >= E_OK; waited += ADM_POLL_MS ) {
 		if ( ob_rea_rec(ka, 0, 0, &an, sizeof(an), &asz) >= E_OK && asz == (SZ)sizeof(an)
-		  && an.seq == rq.seq ) {
+		  && an.seq == rq->seq ) {
 			er = an.er;
 			break;
 		}

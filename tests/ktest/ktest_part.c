@@ -31,6 +31,7 @@
 #include <ts/fn.h>
 #include <ts/sysdef.h>
 #include <ts/uuid.h>
+#include "tkernel/tk_ext.h"
 
 /* outer_kernel/wm/wmobj.h: a panel's parts, copied out */
 IMPORT INT  knl_pn_count( INT pid, BOOL *p_menu );
@@ -1131,8 +1132,6 @@ LOCAL void test_list( void )
  * be set (no memory) leaves the part as it was and moves no other part's
  * names; and nothing is kept once the panel is closed.
  */
-IMPORT SZ	knl_Iused( INT *p_areas );
-
 #define BIG_ROWS	5000
 
 /* The names of n rows, "行 NNNN" and a long address after a tab, one after another: how many bytes */

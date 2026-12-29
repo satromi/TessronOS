@@ -17,20 +17,10 @@
  *	Memory allocation (Kmalloc)
  */
 
+#include "kernel.h"
 #include <tk/tkernel.h>
 
 #if TK_SUPPORT_MEMLIB
-
-/* --------------------------------------------------------------------- */
-/*
- * Systmem internal memory management call 
- * 	These calls must not be called directly from the user program.
- */
-IMPORT void* knl_Imalloc( SZ size );
-IMPORT void* knl_Icalloc( SZ nmemb, SZ size );
-IMPORT void* knl_Irealloc( void *ptr, SZ size );
-IMPORT void  knl_Ifree( void *ptr );
-
 
 /* --------------------------------------------------------------------- */
 /*

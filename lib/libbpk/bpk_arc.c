@@ -21,34 +21,16 @@
  *	record lists the applications that open the object.
  */
 
+/* The headers' CONST is const here: what these functions are given is const */
+#ifndef CHK_TKERNEL_CONST
+#define CHK_TKERNEL_CONST	(1)
+#endif
+
 #include <ts/bpk.h>
+#include <ts/bytes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-LOCAL UINT rd16( const UB *p )
-{
-	return (UINT)p[0] | ( (UINT)p[1] << 8 );
-}
-
-LOCAL UINT rd32( const UB *p )
-{
-	return (UINT)p[0] | ( (UINT)p[1] << 8 ) | ( (UINT)p[2] << 16 ) | ( (UINT)p[3] << 24 );
-}
-
-LOCAL void wr16( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
-}
-
-LOCAL void wr32( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
-	p[2] = (UB)( v >> 16 );
-	p[3] = (UB)( v >> 24 );
-}
 
 /* ---------------------------------------------------------------- the headers */
 
@@ -56,15 +38,15 @@ EXPORT void bpk_ghead_get( const UB *p, BPKGHEAD *h )
 {
 	h->headtype = p[GH_HEADTYPE];
 	h->checksum = p[GH_CHECKSUM];
-	h->version = rd16(p + GH_VERSION);
-	h->crc = rd16(p + GH_CRC);
-	h->nfiles = rd16(p + GH_NFILES);
-	h->method = rd16(p + GH_COMPMETHOD);
-	h->time = rd32(p + GH_TIME);
-	h->filesize = rd32(p + GH_FILESIZE);
-	h->origsize = rd32(p + GH_ORIGSIZE);
-	h->compsize = rd32(p + GH_COMPSIZE);
-	h->extsize = rd32(p + GH_EXTSIZE);
+	h->version = ts_get_le16(p + GH_VERSION);
+	h->crc = ts_get_le16(p + GH_CRC);
+	h->nfiles = ts_get_le16(p + GH_NFILES);
+	h->method = ts_get_le16(p + GH_COMPMETHOD);
+	h->time = ts_get_le32(p + GH_TIME);
+	h->filesize = ts_get_le32(p + GH_FILESIZE);
+	h->origsize = ts_get_le32(p + GH_ORIGSIZE);
+	h->compsize = ts_get_le32(p + GH_COMPSIZE);
+	h->extsize = ts_get_le32(p + GH_EXTSIZE);
 }
 
 /* The sum of the global header's bytes after the checksum, as one byte */
@@ -81,15 +63,15 @@ EXPORT UINT bpk_ghead_sum( const UB *p )
 EXPORT void bpk_ghead_put( const BPKGHEAD *h, UB *p )
 {
 	p[GH_HEADTYPE] = (UB)h->headtype;
-	wr16(p + GH_VERSION, h->version);
-	wr16(p + GH_CRC, h->crc);
-	wr16(p + GH_NFILES, h->nfiles);
-	wr16(p + GH_COMPMETHOD, h->method);
-	wr32(p + GH_TIME, h->time);
-	wr32(p + GH_FILESIZE, h->filesize);
-	wr32(p + GH_ORIGSIZE, h->origsize);
-	wr32(p + GH_COMPSIZE, h->compsize);
-	wr32(p + GH_EXTSIZE, h->extsize);
+	ts_put_le16(p + GH_VERSION, h->version);
+	ts_put_le16(p + GH_CRC, h->crc);
+	ts_put_le16(p + GH_NFILES, h->nfiles);
+	ts_put_le16(p + GH_COMPMETHOD, h->method);
+	ts_put_le32(p + GH_TIME, h->time);
+	ts_put_le32(p + GH_FILESIZE, h->filesize);
+	ts_put_le32(p + GH_ORIGSIZE, h->origsize);
+	ts_put_le32(p + GH_COMPSIZE, h->compsize);
+	ts_put_le32(p + GH_EXTSIZE, h->extsize);
 	p[GH_CHECKSUM] = (UB)bpk_ghead_sum(p);
 }
 
@@ -97,22 +79,22 @@ EXPORT void bpk_lhead_get( const UB *p, BPKLHEAD *h )
 {
 	INT	i;
 
-	h->f_type = rd16(p + LH_F_TYPE);
-	h->f_atype = rd16(p + LH_F_ATYPE);
-	for ( i = 0; i < 20; i++ ) h->name[i] = (UH)rd16(p + LH_NAME + 2 * i);
-	h->origid = (INT)(H)rd16(p + LH_ORIGID);
-	h->compmethod = (INT)(H)rd16(p + LH_COMPMETHOD);
-	h->origsize = rd32(p + LH_ORIGSIZE);
-	h->compsize = rd32(p + LH_COMPSIZE);
-	h->f_nlink = rd16(p + LH_F_NLINK);
-	h->crc = rd16(p + LH_CRC);
-	h->f_size = rd32(p + LH_F_SIZE);
-	h->offset = rd32(p + LH_OFFSET);
-	h->f_nrec = rd32(p + LH_F_NREC);
-	h->f_ltime = rd32(p + LH_F_LTIME);
-	h->f_atime = rd32(p + LH_F_ATIME);
-	h->f_mtime = rd32(p + LH_F_MTIME);
-	h->f_ctime = rd32(p + LH_F_CTIME);
+	h->f_type = ts_get_le16(p + LH_F_TYPE);
+	h->f_atype = ts_get_le16(p + LH_F_ATYPE);
+	for ( i = 0; i < 20; i++ ) h->name[i] = (UH)ts_get_le16(p + LH_NAME + 2 * i);
+	h->origid = (INT)(H)ts_get_le16(p + LH_ORIGID);
+	h->compmethod = (INT)(H)ts_get_le16(p + LH_COMPMETHOD);
+	h->origsize = ts_get_le32(p + LH_ORIGSIZE);
+	h->compsize = ts_get_le32(p + LH_COMPSIZE);
+	h->f_nlink = ts_get_le16(p + LH_F_NLINK);
+	h->crc = ts_get_le16(p + LH_CRC);
+	h->f_size = ts_get_le32(p + LH_F_SIZE);
+	h->offset = ts_get_le32(p + LH_OFFSET);
+	h->f_nrec = ts_get_le32(p + LH_F_NREC);
+	h->f_ltime = ts_get_le32(p + LH_F_LTIME);
+	h->f_atime = ts_get_le32(p + LH_F_ATIME);
+	h->f_mtime = ts_get_le32(p + LH_F_MTIME);
+	h->f_ctime = ts_get_le32(p + LH_F_CTIME);
 }
 
 EXPORT void bpk_lhead_put( const BPKLHEAD *h, UB *p )
@@ -120,22 +102,22 @@ EXPORT void bpk_lhead_put( const BPKLHEAD *h, UB *p )
 	INT	i;
 
 	memset(p, 0, BPK_LOCALHEAD);
-	wr16(p + LH_F_TYPE, h->f_type);
-	wr16(p + LH_F_ATYPE, h->f_atype);
-	for ( i = 0; i < 20; i++ ) wr16(p + LH_NAME + 2 * i, h->name[i]);
-	wr16(p + LH_ORIGID, (UINT)h->origid);
-	wr16(p + LH_COMPMETHOD, (UINT)h->compmethod);
-	wr32(p + LH_ORIGSIZE, h->origsize);
-	wr32(p + LH_COMPSIZE, h->compsize);
-	wr16(p + LH_F_NLINK, h->f_nlink);
-	wr16(p + LH_CRC, h->crc);
-	wr32(p + LH_F_SIZE, h->f_size);
-	wr32(p + LH_OFFSET, h->offset);
-	wr32(p + LH_F_NREC, h->f_nrec);
-	wr32(p + LH_F_LTIME, h->f_ltime);
-	wr32(p + LH_F_ATIME, h->f_atime);
-	wr32(p + LH_F_MTIME, h->f_mtime);
-	wr32(p + LH_F_CTIME, h->f_ctime);
+	ts_put_le16(p + LH_F_TYPE, h->f_type);
+	ts_put_le16(p + LH_F_ATYPE, h->f_atype);
+	for ( i = 0; i < 20; i++ ) ts_put_le16(p + LH_NAME + 2 * i, h->name[i]);
+	ts_put_le16(p + LH_ORIGID, (UINT)h->origid);
+	ts_put_le16(p + LH_COMPMETHOD, (UINT)h->compmethod);
+	ts_put_le32(p + LH_ORIGSIZE, h->origsize);
+	ts_put_le32(p + LH_COMPSIZE, h->compsize);
+	ts_put_le16(p + LH_F_NLINK, h->f_nlink);
+	ts_put_le16(p + LH_CRC, h->crc);
+	ts_put_le32(p + LH_F_SIZE, h->f_size);
+	ts_put_le32(p + LH_OFFSET, h->offset);
+	ts_put_le32(p + LH_F_NREC, h->f_nrec);
+	ts_put_le32(p + LH_F_LTIME, h->f_ltime);
+	ts_put_le32(p + LH_F_ATIME, h->f_atime);
+	ts_put_le32(p + LH_F_MTIME, h->f_mtime);
+	ts_put_le32(p + LH_F_CTIME, h->f_ctime);
 }
 
 /* ---------------------------------------------------------------- applications */
@@ -209,8 +191,8 @@ EXPORT BOOL bpk_prog_appl( const char *prog, BPKAPPL *a )
 
 EXPORT BOOL bpk_mc_format( const UB *p, UINT n )
 {
-	return (BOOL)( p != NULL && n >= 8 && rd16(p) == 0x2343 && rd16(p + 2) == 0x2352
-		       && rd16(p + 4) == 0x2344 && rd16(p + 6) == 0x0100 );
+	return (BOOL)( p != NULL && n >= 8 && ts_get_le16(p) == 0x2343 && ts_get_le16(p + 2) == 0x2352
+		       && ts_get_le16(p + 4) == 0x2344 && ts_get_le16(p + 6) == 0x0100 );
 }
 
 EXPORT BOOL bpk_mc_file( const BPKFILE *f )
@@ -269,7 +251,7 @@ LOCAL BOOL find_fusen( BPKARC *a, UINT *p_at, UINT *p_len )
 	UINT	pos = 0;
 
 	while ( pos + 2 <= a->rawlen ) {
-		UINT	w = rd16(a->raw + pos), len;
+		UINT	w = ts_get_le16(a->raw + pos), len;
 
 		if ( w == 0 ) break;
 		if ( w <= TC_SPEC ) {
@@ -279,23 +261,23 @@ LOCAL BOOL find_fusen( BPKARC *a, UINT *p_at, UINT *p_len )
 		pos += 2;
 		if ( w == TS_EXT ) continue;		/* its next word is the id */
 		if ( pos + 2 > a->rawlen ) break;
-		len = rd16(a->raw + pos);
+		len = ts_get_le16(a->raw + pos);
 		pos += 2;
 		if ( len == TS_LONG ) {
 			if ( pos + 4 > a->rawlen ) break;
-			len = rd32(a->raw + pos);
+			len = ts_get_le32(a->raw + pos);
 			pos += 4;
 		}
 		if ( len > a->rawlen - pos ) break;
 		if ( w == TS_DFUSEN && len >= DF_DATA + BPK_GLOBALHEAD ) {
 			const UB	*d = a->raw + pos;
 
-			if ( rd16(d + DF_APPL) == BPK_APPL_HI && rd16(d + DF_APPL + 2) == BPK_APPL_ARCHIVE
-			  && rd16(d + DF_APPL + 4) == BPK_APPL_HI ) {
+			if ( ts_get_le16(d + DF_APPL) == BPK_APPL_HI && ts_get_le16(d + DF_APPL + 2) == BPK_APPL_ARCHIVE
+			  && ts_get_le16(d + DF_APPL + 4) == BPK_APPL_HI ) {
 				UH	name[16];
 				INT	i;
 
-				for ( i = 0; i < 16; i++ ) name[i] = (UH)rd16(d + DF_NAME + 2 * i);
+				for ( i = 0; i < 16; i++ ) name[i] = (UH)ts_get_le16(d + DF_NAME + 2 * i);
 				bpk_tron_utf8(name, 16, a->name, sizeof(a->name));
 				*p_at = pos;
 				*p_len = len;
@@ -310,12 +292,12 @@ LOCAL BOOL find_fusen( BPKARC *a, UINT *p_at, UINT *p_len )
 /* A number of a 実行機能付箋, high byte first when be */
 LOCAL UINT ex16( const UB *p, BOOL be )
 {
-	return be ? ( ( (UINT)p[0] << 8 ) | (UINT)p[1] ) : rd16(p);
+	return be ? ( ( (UINT)p[0] << 8 ) | (UINT)p[1] ) : ts_get_le16(p);
 }
 
 LOCAL UINT ex32( const UB *p, BOOL be )
 {
-	return be ? ( ( ex16(p, TRUE) << 16 ) | ex16(p + 2, TRUE) ) : rd32(p);
+	return be ? ( ( ex16(p, TRUE) << 16 ) | ex16(p + 2, TRUE) ) : ts_get_le32(p);
 }
 
 /*
@@ -326,7 +308,8 @@ LOCAL UINT ex32( const UB *p, BOOL be )
 LOCAL void read_exec( BPKFILE *f, const UB *p, UINT size )
 {
 	UINT	at = 0;
-	BOOL	be = (BOOL)( size >= BPK_EXECHEAD && rd16(p + EX_APPL) == 0x0080 && rd16(p + EX_APPL + 4) == 0x0080 );
+	BOOL	be = (BOOL)( size >= BPK_EXECHEAD && ts_get_le16(p + EX_APPL) == 0x0080
+			      && ts_get_le16(p + EX_APPL + 4) == 0x0080 );
 
 	while ( at + BPK_EXECHEAD <= size ) {
 		UINT		dlen = ex16(p + at + EX_DLEN, be), adv;
@@ -390,16 +373,16 @@ LOCAL void read_root( BPKARC *a )
 	INT		i;
 
 	a->hasroot = FALSE;
-	if ( p == NULL || a->extsize < RX_END || a->plainlen < RX_END || rd16(p + RX_COUNT) < 1 ) {
+	if ( p == NULL || a->extsize < RX_END || a->plainlen < RX_END || ts_get_le16(p + RX_COUNT) < 1 ) {
 		return;
 	}
-	a->rootattr = rd16(p + RX_ATTR);
+	a->rootattr = ts_get_le16(p + RX_ATTR);
 	for ( i = 0; i < 4; i++ ) {
-		a->rootview[i] = (INT)(H)rd16(p + RX_VIEW + i * 2);
-		a->rootcol[i] = rd32(p + RX_FRCOL + i * 4);
+		a->rootview[i] = (INT)(H)ts_get_le16(p + RX_VIEW + i * 2);
+		a->rootcol[i] = ts_get_le32(p + RX_FRCOL + i * 4);
 	}
-	a->rootchsz = rd16(p + RX_CHSZ);
-	for ( i = 0; i < 3; i++ ) a->rootappl[i] = (UH)rd16(p + RX_APPL + i * 2);
+	a->rootchsz = ts_get_le16(p + RX_CHSZ);
+	for ( i = 0; i < 3; i++ ) a->rootappl[i] = (UH)ts_get_le16(p + RX_APPL + i * 2);
 	a->hasroot = (BOOL)( a->rootview[2] > a->rootview[0] && a->rootview[3] > a->rootview[1] );
 }
 
@@ -490,9 +473,9 @@ EXPORT ER bpk_parse( BPKARC *a, const UB *raw, UINT rawlen, char *err, INT errma
 			if ( pos + BPK_RECHEAD > a->plainlen ) {
 				return fail(err, errmax, "書庫のレコードが途中で切れています", E_OBJ);
 			}
-			r->type = (UH)rd16(a->plain + pos + RH_TYPE);
-			r->sub = (UH)rd16(a->plain + pos + RH_SUBTYPE);
-			r->size = rd32(a->plain + pos + RH_SIZE);
+			r->type = (UH)ts_get_le16(a->plain + pos + RH_TYPE);
+			r->sub = (UH)ts_get_le16(a->plain + pos + RH_SUBTYPE);
+			r->size = ts_get_le32(a->plain + pos + RH_SIZE);
 			pos += BPK_RECHEAD;
 			if ( r->size > a->plainlen - pos ) {
 				return fail(err, errmax, "書庫のレコードが途中で切れています", E_OBJ);
@@ -500,16 +483,16 @@ EXPORT ER bpk_parse( BPKARC *a, const UB *raw, UINT rawlen, char *err, INT errma
 			r->data = a->plain + pos;
 			pos += r->size;
 			if ( r->type == BPK_RT_LINK ) {
-				INT	id = ( r->size >= BPK_LINKREC ) ? (INT)rd16(r->data + LK_F_ID) : -1;
+				INT	id = ( r->size >= BPK_LINKREC ) ? (INT)ts_get_le16(r->data + LK_F_ID) : -1;
 
 				f->link[f->nlink++] = ( id >= 0 && id < (INT)a->nfiles ) ? id : -1;
 				if ( id >= 0 && id < (INT)a->nfiles && a->file[id].vappl[0] == 0
-				  && rd16(r->data + LK_APPL) != 0 ) {
+				  && ts_get_le16(r->data + LK_APPL) != 0 ) {
 					UH	*va = a->file[id].vappl;
 
-					va[0] = (UH)rd16(r->data + LK_APPL);
-					va[1] = (UH)rd16(r->data + LK_APPL + 2);
-					va[2] = (UH)rd16(r->data + LK_APPL + 4);
+					va[0] = (UH)ts_get_le16(r->data + LK_APPL);
+					va[1] = (UH)ts_get_le16(r->data + LK_APPL + 2);
+					va[2] = (UH)ts_get_le16(r->data + LK_APPL + 4);
 				}
 			} else if ( r->type == BPK_RT_TAD ) {
 				f->ntad++;

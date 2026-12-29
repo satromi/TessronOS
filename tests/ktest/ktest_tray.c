@@ -222,7 +222,7 @@ LOCAL void test_object( void )
 	KT_ASSERT_ER(ob_get_prt(&u, &p, sizeof(p), NULL), E_OK);
 	KT_ASSERT(same_uuid(&p.owner, kt_person()));
 	KT_ASSERT_EQ(p.mode & 0777, 0600);
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL);
 	for ( i = 0; rec != NULL && i + 3 <= (INT)size && !hand; i++ ) {
 		hand = same_bytes(rec + i, (CONST UB *)"▶", 3);

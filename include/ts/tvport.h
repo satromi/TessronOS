@@ -58,4 +58,19 @@
 
 #endif /* TV_USER */
 
+/* Whether a name of the record (NULL: none) is the word b, whole */
+static __inline__ BOOL tv_same_word( CONST UB *a, CONST char *b )
+{
+	INT	i;
+
+	if ( a == NULL ) {
+		return FALSE;
+	}
+	for ( i = 0; b[i] != 0 && a[i] == (UB)b[i]; i++ ) {
+		;
+	}
+
+	return (BOOL)( b[i] == 0 && a[i] == 0 );
+}
+
 #endif /* __TS_TVPORT_H__ */

@@ -68,11 +68,11 @@
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
 #include <ts/pcie.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "sysdepend/acpi/acpi.h"
 #include "../sndhw.h"
-
-IMPORT UW	knl_usb_ms( void );
+#include "../../usb/usbdev.h"
+#include "../../dmapages.h"
 
 /* ---------------------------------------------------------------- the controller's registers */
 
@@ -1273,17 +1273,6 @@ EXPORT CONST SNDHW knl_hda_hw = {
 
 /* ---------------------------------------------------------------- start-up */
 
-LOCAL void *pages( UINT order, UD *p_pa )
-{
-	PFRAME	*pf = knl_alloc_pages(order, ZONE_DMA32, KAF_ZERO | KAF_DMA32);
-
-	if ( pf == NULL ) {
-		return NULL;
-	}
-	*p_pa = knl_pf_to_pa(pf);
-	return PA2VA(*p_pa);
-}
-
 /* The controller found on the bus brought up, its first codec walked */
 /*
  * The controller out of reset with its command and response rings, on the
@@ -1382,10 +1371,6 @@ LOCAL void hda_pm_resume( void *arg, INT how )
 LOCAL CONST T_PMDEV	hda_pm = { "hda", PM_ORD_SOUND, hda_pm_suspend, hda_pm_resume, NULL };
 
 /* ---------------------------------------------------------------- what the firmware left on */
-
-IMPORT int	knl_acpica_ready( void );
-IMPORT int	knl_acpica_has_hid( const char *hid );
-IMPORT int	knl_acpica_sdw( int *devs, char *path, int max );
 
 LOCAL UW	hda_note = 0;
 LOCAL UH	found_codecs = 0;
@@ -1612,10 +1597,10 @@ LOCAL ER hda_start( void )
 			return E_NOEXS;
 		}
 	}
-	pg0 = (UB *)pages(0, &page0_pa);
-	bdl = (UB *)pages(0, &bdl_pa);
-	out_ring = (UB *)pages(1, &out_pa);		/* two pages: the ring of RING_BYTES */
-	in_ring = (UB *)pages(1, &in_pa);
+	pg0 = (UB *)knl_dma_pages(0, &page0_pa);
+	bdl = (UB *)knl_dma_pages(0, &bdl_pa);
+	out_ring = (UB *)knl_dma_pages(1, &out_pa);		/* two pages: the ring of RING_BYTES */
+	in_ring = (UB *)knl_dma_pages(1, &in_pa);
 	if ( pg0 == NULL || bdl == NULL || out_ring == NULL || in_ring == NULL ) {
 		return E_NOMEM;
 	}

@@ -51,7 +51,7 @@
  *	have been checked one at a time.
  *
  *	Configuration space is also not the flat window that
- *	kernel/sysman/pcie.c assumes. That file reads a register as one load
+ *	device/pci/pcie.c assumes. That file reads a register as one load
  *	from a base plus the bus, device and function packed above the
  *	offset, a megabyte to a bus. This controller shows one function at a
  *	time through a 4KB aperture, after its number has been written to an

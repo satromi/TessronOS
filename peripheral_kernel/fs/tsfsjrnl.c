@@ -66,6 +66,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <ts/crc32c.h>
+#include <ts/bytes.h>
 #include <ts/tsfsblk.h>
 #include <ts/tsfsjrnl.h>
 #include <ts/dt.h>
@@ -217,30 +218,6 @@ typedef struct {
 LOCAL TSFSJRNL	*jrnl_tbl[TSFSJ_MAX_VOL];
 LOCAL ID	jrnl_tsk = 0;
 
-/* ---------------------------------------------------------------- bytes */
-
-LOCAL UW rd32( CONST UB *p )
-{
-	return (UW)p[0] | ((UW)p[1] << 8) | ((UW)p[2] << 16) | ((UW)p[3] << 24);
-}
-
-LOCAL UD rd64( CONST UB *p )
-{
-	return (UD)rd32(p) | ((UD)rd32(p + 4) << 32);
-}
-
-LOCAL void wr32( UB *p, UW v )
-{
-	p[0] = (UB)v; p[1] = (UB)(v >> 8);
-	p[2] = (UB)(v >> 16); p[3] = (UB)(v >> 24);
-}
-
-LOCAL void wr64( UB *p, UD v )
-{
-	wr32(p, (UW)v);
-	wr32(p + 4, (UW)(v >> 32));
-}
-
 /*
  * The CRC of a block whose own CRC sits at `off`, that field taken as
  * zero, mixed with the volume's salt: a ring left over from a volume
@@ -248,12 +225,12 @@ LOCAL void wr64( UB *p, UD v )
  */
 LOCAL UW crc_at( CONST TSFSJRNL *j, UB *buf, INT off )
 {
-	UW	saved = rd32(buf + off);
+	UW	saved = ts_get_le32(buf + off);
 	UW	c;
 
-	wr32(buf + off, 0);
+	ts_put_le32(buf + off, 0);
 	c = ts_crc32c(buf, TSFSBLK_BLOCK_SIZE) ^ j->salt;
-	wr32(buf + off, saved);
+	ts_put_le32(buf + off, saved);
 
 	return c;
 }
@@ -268,7 +245,7 @@ LOCAL BOOL is_kind( CONST UB *buf, CONST char *magic, BOOL v5 )
 {
 	return (BOOL)( buf[0] == (UB)magic[0] && buf[1] == (UB)magic[1]
 		    && buf[2] == (UB)magic[2] && buf[3] == (UB)magic[3]
-		    && rd32(buf + JB_VERSION) == ring_ver(v5) );
+		    && ts_get_le32(buf + JB_VERSION) == ring_ver(v5) );
 }
 
 LOCAL void make_kind( UB *buf, CONST char *magic, BOOL v5, UD seq, UW count )
@@ -276,9 +253,9 @@ LOCAL void make_kind( UB *buf, CONST char *magic, BOOL v5, UD seq, UW count )
 	knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
 	buf[0] = (UB)magic[0]; buf[1] = (UB)magic[1];
 	buf[2] = (UB)magic[2]; buf[3] = (UB)magic[3];
-	wr32(buf + JB_VERSION, ring_ver(v5));
-	wr64(buf + JB_SEQ, seq);
-	wr32(buf + JB_COUNT, count);
+	ts_put_le32(buf + JB_VERSION, ring_ver(v5));
+	ts_put_le64(buf + JB_SEQ, seq);
+	ts_put_le32(buf + JB_COUNT, count);
 }
 
 /* One term of a commit block's chain: the CRC of a block's CRC, plus what tells it apart */
@@ -526,10 +503,10 @@ LOCAL ER head_write( TSFSJRNL *j, UD head, UD head_seq )
 	knl_memset(buf, 0, TSFSBLK_BLOCK_SIZE);
 	buf[0] = (UB)JH_MAGIC[0]; buf[1] = (UB)JH_MAGIC[1];
 	buf[2] = (UB)JH_MAGIC[2]; buf[3] = (UB)JH_MAGIC[3];
-	wr32(buf + JH_VERSION, ring_ver(j->v5));
-	wr64(buf + JH_SEQ, head_seq);
-	wr64(buf + JH_POS, head);
-	wr32(buf + JH_CRC, crc_at(j, buf, JH_CRC));
+	ts_put_le32(buf + JH_VERSION, ring_ver(j->v5));
+	ts_put_le64(buf + JH_SEQ, head_seq);
+	ts_put_le64(buf + JH_POS, head);
+	ts_put_le32(buf + JH_CRC, crc_at(j, buf, JH_CRC));
 	er = knl_tsfsblk_raw_write(j->vol, j->start, buf);
 	Kfree(buf);
 	return er;
@@ -582,15 +559,15 @@ LOCAL BOOL lay_next( CONST TSFSJRNL *j, LAY *L, UB *b )
 		if ( k > (INT)TSFSJ_MAX_BLOCKS ) k = (INT)TSFSJ_MAX_BLOCKS;
 		make_kind(b, JB_DESC, L->v5, t->seq, (UW)k);
 		if ( L->v5 ) {
-			wr32(b + JB_INDEX, (UW)( ( t->skip && L->nd == 1 ) ? 2 : L->nd ));
+			ts_put_le32(b + JB_INDEX, (UW)( ( t->skip && L->nd == 1 ) ? 2 : L->nd ));
 		}
 		for ( i = 0; i < k; i++ ) {
-			wr64(b + JB_ENT + i * TSFSJ_DESC_ENT, t->ent[L->ci + i].blk);
-			wr32(b + JB_ENT + i * TSFSJ_DESC_ENT + 8,
+			ts_put_le64(b + JB_ENT + i * TSFSJ_DESC_ENT, t->ent[L->ci + i].blk);
+			ts_put_le32(b + JB_ENT + i * TSFSJ_DESC_ENT + 8,
 			     ts_crc32c(t->ent[L->ci + i].buf, TSFSBLK_BLOCK_SIZE));
 		}
 		c = crc_at(j, b, JB_CRC);
-		wr32(b + JB_CRC, c);
+		ts_put_le32(b + JB_CRC, c);
 		if ( L->nd == 0 ) {
 			L->chain = ts_crc32c((CONST UB *)&c, 4);
 		} else {
@@ -606,13 +583,13 @@ LOCAL BOOL lay_next( CONST TSFSJRNL *j, LAY *L, UB *b )
 		if ( k > (INT)TSFSJ_MAX_REVOKE ) k = (INT)TSFSJ_MAX_REVOKE;
 		make_kind(b, JB_REVOKE, L->v5, t->seq, (UW)k);
 		if ( L->v5 ) {
-			wr32(b + JB_INDEX, (UW)L->nr);
+			ts_put_le32(b + JB_INDEX, (UW)L->nr);
 		}
 		for ( i = 0; i < k; i++ ) {
-			wr64(b + JB_ENT + i * 8, t->revoke[L->ri + i]);
+			ts_put_le64(b + JB_ENT + i * 8, t->revoke[L->ri + i]);
 		}
 		c = crc_at(j, b, JB_CRC);
-		wr32(b + JB_CRC, c);
+		ts_put_le32(b + JB_CRC, c);
 		L->chain ^= chain_term(c, REVOKE_SALT + (UW)L->nr);
 		L->nr++;
 		L->ri += k;
@@ -628,14 +605,14 @@ LOCAL void lay_commit( CONST TSFSJRNL *j, CONST LAY *L, UB *b )
 
 	make_kind(b, JB_COMMIT, L->v5, L->t->seq, 0);
 	(void)dt_gettime(&tm);
-	wr64(b + JC_TIME, (UD)tm);
-	wr32(b + JC_CHAIN, L->chain);
-	wr32(b + JC_BLOCKS, (UW)( L->t->foot - 1 ));
+	ts_put_le64(b + JC_TIME, (UD)tm);
+	ts_put_le32(b + JC_CHAIN, L->chain);
+	ts_put_le32(b + JC_BLOCKS, (UW)( L->t->foot - 1 ));
 	if ( L->v5 ) {
-		wr32(b + JC_NDESC, (UW)L->nd);
-		wr32(b + JC_NRVK, (UW)L->nr);
+		ts_put_le32(b + JC_NDESC, (UW)L->nd);
+		ts_put_le32(b + JC_NRVK, (UW)L->nr);
 	}
-	wr32(b + JB_CRC, crc_at(j, b, JB_CRC));
+	ts_put_le32(b + JB_CRC, crc_at(j, b, JB_CRC));
 }
 
 /*
@@ -2110,15 +2087,15 @@ LOCAL void ring_scan( TSFSJRNL *j, BOOL v5, UB *buf, UB *blk, SCAN *s )
 		if ( knl_tsfsblk_raw_read(j->vol, ring_blk(j, pos), buf) < E_OK ) {
 			break;
 		}
-		if ( rd64(buf + JB_SEQ) != cur || rd32(buf + JB_CRC) != crc_at(j, buf, JB_CRC) ) {
+		if ( ts_get_le64(buf + JB_SEQ) != cur || ts_get_le32(buf + JB_CRC) != crc_at(j, buf, JB_CRC) ) {
 			break;
 		}
 		if ( is_kind(buf, JB_DESC, v5)
-		  && ( !in_tx ? ( !v5 || rd32(buf + JB_INDEX) == 0 )
-			      : ( v5 && nr == 0 && rd32(buf + JB_INDEX) == (UW)nd ) ) ) {
-			n = (INT)rd32(buf + JB_COUNT);
+		  && ( !in_tx ? ( !v5 || ts_get_le32(buf + JB_INDEX) == 0 )
+			      : ( v5 && nr == 0 && ts_get_le32(buf + JB_INDEX) == (UW)nd ) ) ) {
+			n = (INT)ts_get_le32(buf + JB_COUNT);
 			if ( n > (INT)TSFSJ_MAX_BLOCKS ) break;
-			c = rd32(buf + JB_CRC);
+			c = ts_get_le32(buf + JB_CRC);
 			if ( !in_tx ) {
 				chain = ts_crc32c((CONST UB *)&c, 4);
 				txpos = pos;
@@ -2129,7 +2106,7 @@ LOCAL void ring_scan( TSFSJRNL *j, BOOL v5, UB *buf, UB *blk, SCAN *s )
 			for ( i = 0; i < n; i++ ) {
 				if ( knl_tsfsblk_raw_read(j->vol, ring_blk(j, pos + 1 + (UD)i), blk) < E_OK ) break;
 				c = ts_crc32c(blk, TSFSBLK_BLOCK_SIZE);
-				if ( c != rd32(buf + JB_ENT + i * TSFSJ_DESC_ENT + 8) ) break;
+				if ( c != ts_get_le32(buf + JB_ENT + i * TSFSJ_DESC_ENT + 8) ) break;
 				chain ^= chain_term(c, (UW)( nc + i ));
 			}
 			if ( i < n ) break;		/* a copy did not reach the medium */
@@ -2140,27 +2117,27 @@ LOCAL void ring_scan( TSFSJRNL *j, BOOL v5, UB *buf, UB *blk, SCAN *s )
 			in_tx = TRUE;
 			continue;
 		}
-		if ( in_tx && is_kind(buf, JB_REVOKE, v5) && ( !v5 || rd32(buf + JB_INDEX) == (UW)nr ) ) {
-			n = (INT)rd32(buf + JB_COUNT);
+		if ( in_tx && is_kind(buf, JB_REVOKE, v5) && ( !v5 || ts_get_le32(buf + JB_INDEX) == (UW)nr ) ) {
+			n = (INT)ts_get_le32(buf + JB_COUNT);
 			if ( n > (INT)TSFSJ_MAX_REVOKE ) break;
 			if ( !grow_tbl((void **)&s->rvk, &s->rvk_max, s->nrvk + n, sizeof(RVK)) ) {
 				s->short_mem = TRUE;
 				break;
 			}
 			for ( i = 0; i < n; i++ ) {
-				s->rvk[s->nrvk].blk = rd64(buf + JB_ENT + i * 8);
+				s->rvk[s->nrvk].blk = ts_get_le64(buf + JB_ENT + i * 8);
 				s->rvk[s->nrvk].seq = cur;
 				s->nrvk++;
 			}
-			chain ^= chain_term(rd32(buf + JB_CRC), REVOKE_SALT + ( v5 ? (UW)nr : 0 ));
+			chain ^= chain_term(ts_get_le32(buf + JB_CRC), REVOKE_SALT + ( v5 ? (UW)nr : 0 ));
 			nr++;
 			pos++;
 			scanned++;
 			continue;
 		}
 		if ( in_tx && is_kind(buf, JB_COMMIT, v5) ) {
-			if ( rd32(buf + JC_CHAIN) != chain ) break;
-			if ( v5 && ( rd32(buf + JC_NDESC) != (UW)nd || rd32(buf + JC_NRVK) != (UW)nr ) ) break;
+			if ( ts_get_le32(buf + JC_CHAIN) != chain ) break;
+			if ( v5 && ( ts_get_le32(buf + JC_NDESC) != (UW)nd || ts_get_le32(buf + JC_NRVK) != (UW)nr ) ) break;
 			s->tx[s->ntx].pos = txpos;
 			s->tx[s->ntx].seq = cur;
 			s->tx[s->ntx].ndesc = nd;
@@ -2192,9 +2169,9 @@ LOCAL ER ring_apply( TSFSJRNL *j, SCAN *s, UB *buf, UB *blk )
 		p = s->tx[k].pos;
 		for ( d = 0; d < s->tx[k].ndesc && er >= E_OK; d++ ) {
 			er = knl_tsfsblk_raw_read(j->vol, ring_blk(j, p), buf);
-			n = ( er >= E_OK ) ? (INT)rd32(buf + JB_COUNT) : 0;
+			n = ( er >= E_OK ) ? (INT)ts_get_le32(buf + JB_COUNT) : 0;
 			for ( i = 0; i < n && er >= E_OK; i++ ) {
-				home = rd64(buf + JB_ENT + i * TSFSJ_DESC_ENT);
+				home = ts_get_le64(buf + JB_ENT + i * TSFSJ_DESC_ENT);
 				if ( rvk_has(s->rvk, s->nrvk, home, s->tx[k].seq) ) continue;
 				er = knl_tsfsblk_raw_read(j->vol, ring_blk(j, p + 1 + (UD)i), blk);
 				if ( er >= E_OK ) er = knl_tsfsblk_raw_write(j->vol, home, blk);
@@ -2284,13 +2261,13 @@ EXPORT ER ts_jrnl_replay( ID vol )
 		goto exit;
 	}
 	good = (BOOL)( buf[0] == (UB)JH_MAGIC[0] && buf[1] == (UB)JH_MAGIC[1] && buf[2] == (UB)JH_MAGIC[2]
-		    && buf[3] == (UB)JH_MAGIC[3] && rd32(buf + JH_CRC) == crc_at(j, buf, JH_CRC)
-		    && rd64(buf + JH_POS) < j->len );
-	hv = rd32(buf + JH_VERSION);
+		    && buf[3] == (UB)JH_MAGIC[3] && ts_get_le32(buf + JH_CRC) == crc_at(j, buf, JH_CRC)
+		    && ts_get_le64(buf + JH_POS) < j->len );
+	hv = ts_get_le32(buf + JH_VERSION);
 	if ( good && fmt5 && hv == TSFSJ_VERSION ) {
 		/* a conversion whose last step the power cut short */
-		j->head = rd64(buf + JH_POS);
-		j->head_seq = rd64(buf + JH_SEQ);
+		j->head = ts_get_le64(buf + JH_POS);
+		j->head_seq = ts_get_le64(buf + JH_SEQ);
 		ring_scan(j, FALSE, buf, blk, &s);
 		if ( s.ntx > 0 ) {
 			er = ring_wrong(j, "version 5, its log's head of version 4 with transactions after it");
@@ -2314,8 +2291,8 @@ EXPORT ER ts_jrnl_replay( ID vol )
 		goto exit;
 	}
 	if ( good && hv == ring_ver(fmt5) ) {
-		j->head = rd64(buf + JH_POS);
-		j->head_seq = rd64(buf + JH_SEQ);
+		j->head = ts_get_le64(buf + JH_POS);
+		j->head_seq = ts_get_le64(buf + JH_SEQ);
 	} else {
 		j->head = 0;
 		j->head_seq = seq;

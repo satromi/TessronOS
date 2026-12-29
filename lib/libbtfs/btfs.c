@@ -20,7 +20,13 @@
  *	The layouts are in include/ts/btfs.h.
  */
 
+/* The headers' CONST is const here: what these functions are given is const */
+#ifndef CHK_TKERNEL_CONST
+#define CHK_TKERNEL_CONST	(1)
+#endif
+
 #include <ts/btfs.h>
+#include <ts/bytes.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,12 +49,6 @@ LOCAL UINT g24( const BTFS *fs, const UB *p )
 LOCAL UINT g32( const BTFS *fs, const UB *p )
 {
 	return fs->le ? ( g16(fs, p) | ( g16(fs, p + 2) << 16 ) ) : ( ( g16(fs, p) << 16 ) | g16(fs, p + 2) );
-}
-
-LOCAL void wr16( UB *p, UINT v )
-{
-	p[0] = (UB)v;
-	p[1] = (UB)( v >> 8 );
 }
 
 /* A name of TRON characters, as the file system keeps it, as words and as UTF-8 */
@@ -115,36 +115,6 @@ EXPORT ER btfs_cd_find( BTFS_READ rd, void *ctx, D *p_off, D *p_len, BOOL *p_boo
 
 /* ---------------------------------------------------------------- the ISO 9660 side */
 
-LOCAL UINT le32( const UB *p )
-{
-	return (UINT)p[0] | ( (UINT)p[1] << 8 ) | ( (UINT)p[2] << 16 ) | ( (UINT)p[3] << 24 );
-}
-
-/* One UCS character as UTF-8 at o (room for 4 bytes); how many bytes */
-LOCAL INT utf8_put( char *o, UINT c )
-{
-	if ( c < 0x80 ) {
-		o[0] = (char)c;
-		return 1;
-	}
-	if ( c < 0x800 ) {
-		o[0] = (char)( 0xC0 | ( c >> 6 ) );
-		o[1] = (char)( 0x80 | ( c & 0x3F ) );
-		return 2;
-	}
-	if ( c < 0x10000 ) {
-		o[0] = (char)( 0xE0 | ( c >> 12 ) );
-		o[1] = (char)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-		o[2] = (char)( 0x80 | ( c & 0x3F ) );
-		return 3;
-	}
-	o[0] = (char)( 0xF0 | ( c >> 18 ) );
-	o[1] = (char)( 0x80 | ( ( c >> 12 ) & 0x3F ) );
-	o[2] = (char)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-	o[3] = (char)( 0x80 | ( c & 0x3F ) );
-	return 4;
-}
-
 /*
  * A directory record's name as UTF-8: Joliet's in UCS-2 with the high
  * byte first, else the bytes as they are; the version (";1") and a dot
@@ -166,7 +136,7 @@ LOCAL void iso_name( const UB *p, INT n, BOOL joliet, char *out, INT max )
 					i += 2;
 				}
 			}
-			k += utf8_put(out + k, c);
+			k += ts_utf8_put((UB *)out + k, c);
 		}
 	} else {
 		for ( i = 0; i < n && k < max - 1; i++ ) out[k++] = (char)p[i];
@@ -189,8 +159,8 @@ LOCAL BOOL iso_rec( const UB *p, BOOL joliet, BTFS_ISOENT *e )
 
 	if ( len < 34 || 33 + nl > len ) return FALSE;
 	memset(e, 0, sizeof(*e));
-	e->extent = le32(p + 2);
-	e->size = le32(p + 10);
+	e->extent = ts_get_le32(p + 2);
+	e->size = ts_get_le32(p + 10);
 	memcpy(e->date, p + 18, 7);
 	e->dir = (BOOL)( ( p[25] & 0x02 ) != 0 );
 	e->hidden = (BOOL)( ( p[25] & 0x01 ) != 0 );
@@ -814,9 +784,9 @@ EXPORT ER btfs_book( BTFS *fs, UINT fid, UB **p_out, UINT *p_len, INT *p_nfiles,
 					er = fail(err, errmax, "作業の場所がありません", E_NOMEM);
 					break;
 				}
-				for ( k = 0; k < BTFS_NAMELEN; k++ ) wr16(data[at] + LK_FS_NAME + 2 * k, fs->name[k]);
-				wr16(data[at] + LK_F_ID, ( t >= 0 && map[t] >= 0 ) ? (UINT)map[t] : 0xFFFF);
-				for ( k = 0; k < 5; k++ ) wr16(data[at] + LK_ATR + 2 * k, q->latr[k]);
+				for ( k = 0; k < BTFS_NAMELEN; k++ ) ts_put_le16(data[at] + LK_FS_NAME + 2 * k, fs->name[k]);
+				ts_put_le16(data[at] + LK_F_ID, ( t >= 0 && map[t] >= 0 ) ? (UINT)map[t] : 0xFFFF);
+				for ( k = 0; k < 5; k++ ) ts_put_le16(data[at] + LK_ATR + 2 * k, q->latr[k]);
 				o->size = BPK_LINKREC;
 			} else {
 				if ( q->size > 256 * 1024 * 1024 ) {

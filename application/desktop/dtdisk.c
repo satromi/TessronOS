@@ -76,7 +76,11 @@
 #include <ts/fquit.h>
 #include <ts/sysdef.h>
 #include <ts/proc.h>
+#include <ts/bytes.h>
 #include "desktop.h"
+#ifdef X64
+#include "../../kernel/sysdepend/x64/boot_ext.h"
+#endif
 #include <ts/dlog.h>
 
 #define DK_WAIT_FIRST	16		/* records waiting for their disk: room made first, doubled when full */
@@ -183,16 +187,6 @@ LOCAL INT put_size( UB *buf, INT at, INT max, UD bytes )
 	}
 	at = put_num(buf, at, max, bytes / 1024);
 	return put(buf, at, max, "KB");
-}
-
-LOCAL BOOL zero_uuid( CONST TS_UUID *u )
-{
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		if ( u->b[i] != 0 ) return FALSE;
-	}
-	return TRUE;
 }
 
 /* a, b and c one after another, in memory of their own (NULL for want of it) */
@@ -309,7 +303,7 @@ LOCAL BOOL on_desktop( CONST TS_UUID *u )
 	BOOL	hit = FALSE;
 
 	/* as stored: the record is the first window's program's, which writes it itself */
-	if ( !dt_first_obj(&cab) || ( x = om_obj_record(&cab, 0, &size) ) == NULL ) {
+	if ( !dt_first_obj(&cab) || ( x = knl_obj_record(&cab, 0, &size) ) == NULL ) {
 		return FALSE;
 	}
 	if ( tad_parse(x, size, NULL, &rec) < E_OK ) rec = NULL;
@@ -405,7 +399,7 @@ LOCAL ER attach_dev( CONST char *dev, BOOL place, BOOL made, UB **p_name )
 		return E_NOMEM;
 	}
 	top = ref->top;
-	if ( zero_uuid(&top) && !ref->rdonly ) {
+	if ( ts_uuid_is_zero(&top) && !ref->rdonly ) {
 		er = om_cre_obj(dev, name, OM_BODY_FIG, &top);
 		if ( er >= E_OK ) {
 			er = knl_obfile_set_top(dev, &top);
@@ -422,7 +416,7 @@ LOCAL ER attach_dev( CONST char *dev, BOOL place, BOOL made, UB **p_name )
 	}
 	Kfree(ref);
 	om_store_recheck();
-	if ( place && !zero_uuid(&top) ) {
+	if ( place && !ts_uuid_is_zero(&top) ) {
 		/*
 		 * The first window's program holds its record, and puts the link
 		 * unless that record has one now (DT_HOW_LINK_ONCE): a link deleted
@@ -467,7 +461,7 @@ LOCAL void links_name_vol( T_TAD *doc, CONST TS_UUID *vuuid )
 	}
 	n = tad_lnk_count(doc);
 	for ( i = 0; i < n; i++ ) {
-		if ( tad_lnk_get(doc, i, v) < E_OK || !zero_uuid(&v->tvol) || !zero_uuid(&v->tmach) ) {
+		if ( tad_lnk_get(doc, i, v) < E_OK || !ts_uuid_is_zero(&v->tvol) || !ts_uuid_is_zero(&v->tmach) ) {
 			continue;
 		}
 		if ( knl_obfile_vol_of(&v->target) > 0 ) {
@@ -798,9 +792,6 @@ LOCAL void rescue( DTWIN *host, CONST TS_UUID *id, UINT body, CONST TS_UUID *vuu
  */
 #define CL_LINE_H	20		/* a line of the 14 dot letters, in the page */
 #define CL_W		1800		/* the box of the text: the longest line, unwrapped */
-
-IMPORT UD	knl_bootlog_head( void );
-IMPORT void	knl_bootlog_tail( UD until, INT lines, void (*out)( CONST UB *s, INT n ) );
 
 /*
  * Every line the console's log holds, each whole, the newest at the top:
@@ -1286,8 +1277,8 @@ LOCAL ER rescue_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 		return E_PAR;
 	}
 	om_store_forget(&tmp);
-	xml = om_obj_record(&tmp, 0, &size);
-	(void)om_store_delete(&tmp);
+	xml = knl_obj_record(&tmp, 0, &size);
+	(void)knl_obj_delete(&tmp);
 	if ( xml == NULL || tad_parse(xml, size, NULL, &rec) < E_OK ) {
 		if ( xml != NULL ) Kfree(xml);
 		DLOG(APP, (UB *)"disk: changes of %s cannot be kept\n", dk_name(e->name));
@@ -1379,7 +1370,7 @@ EXPORT void dt_disk_poll( void )
 
 	if ( !dk_started ) {
 		dk_started = TRUE;
-		dk_has_sysvu = (BOOL)( knl_obfile_machine(&dk_sysvu) >= E_OK && !zero_uuid(&dk_sysvu) );
+		dk_has_sysvu = (BOOL)( knl_obfile_machine(&dk_sysvu) >= E_OK && !ts_uuid_is_zero(&dk_sysvu) );
 		dk_volser = vs;
 		dk_devser = ds;
 		note_windows(TRUE);
@@ -1407,12 +1398,6 @@ EXPORT void dt_disk_poll( void )
 
 /* ---------------------------------------------------------------- what ディスク操作 asks (DT_RQ_DISK) */
 
-/* A tab between the fields of an answer's text */
-LOCAL INT put_tab( UB *buf, INT at, INT max )
-{
-	return put(buf, at, max, "\t");
-}
-
 /* A number of a text, from *p on, past the tab after it; -1 when there is none */
 LOCAL D text_num( CONST UB *t, INT *p )
 {
@@ -1432,7 +1417,7 @@ LOCAL D text_num( CONST UB *t, INT *p )
 LOCAL CONST T_VOBJ *req_link( CONST T_DTREQ *rq, T_VOBJ *v )
 {
 	tad_vobj_init(v);		/* no words: nothing to let go */
-	if ( zero_uuid(&rq->target) ) {
+	if ( ts_uuid_is_zero(&rq->target) ) {
 		return NULL;
 	}
 	v->target = rq->target;
@@ -1563,7 +1548,7 @@ LOCAL void connect_list( CONST T_VOBJ *v )
 		}
 		cl_kinds[m] = pr->kind;
 		/* a 虚身 chosen: its disk, when it is in */
-		if ( at < 0 && v != NULL && pr->kind == FS_KIND_TSFS && !zero_uuid(&pr->top)
+		if ( at < 0 && v != NULL && pr->kind == FS_KIND_TSFS && !ts_uuid_is_zero(&pr->top)
 		  && ts_uuid_cmp(&pr->top, &v->target) == 0 ) {
 			at = m;
 		}
@@ -1765,7 +1750,7 @@ LOCAL ER detach_do( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 	T_OBFVREF	ref;
 	ER		er;
 
-	if ( zero_uuid(&rq->target) || knl_obfile_path_of(&rq->target, path, sizeof(path)) < E_OK
+	if ( ts_uuid_is_zero(&rq->target) || knl_obfile_path_of(&rq->target, path, sizeof(path)) < E_OK
 	  || knl_obfile_vol_ref((CONST char *)path, &ref) < E_OK ) {
 		return E_NOEXS;
 	}
@@ -1841,7 +1826,7 @@ EXPORT BOOL dt_disk_on_delete( DTWIN *d, CONST T_VOBJ *v )
 	kv = kept_vols(&nk, &kt);
 	for ( i = 0; kv != NULL && i < nk; i++ ) {
 		if ( ts_uuid_cmp(&kt[i], &v->target) == 0
-		  || ( !zero_uuid(&v->tvol) && ts_uuid_cmp(&kv[i], &v->tvol) == 0 ) ) {
+		  || ( !ts_uuid_is_zero(&v->tvol) && ts_uuid_cmp(&kv[i], &v->tvol) == 0 ) ) {
 			keep_vol(&kv[i], NULL, FALSE);
 			DLOG(APP, (UB *)"disk: removed a disk not attached\n");
 			break;
@@ -2334,12 +2319,12 @@ LOCAL ER log_object( CONST TS_UUID *box, TS_UUID *p_u )
 	INT	n, i;
 	ER	er;
 
-	rec = om_obj_record(box, 0, &len);
+	rec = knl_obj_record(box, 0, &len);
 	if ( rec != NULL ) {
 		/* every link of the box: asked how many, then taken */
-		n = om_store_links(rec, len, NULL, 0);
+		n = knl_obj_links(rec, len, NULL, 0);
 		ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( ( n > 0 ) ? n : 1 ));
-		n = ( ids != NULL ) ? om_store_links(rec, len, ids, n) : 0;
+		n = ( ids != NULL ) ? knl_obj_links(rec, len, ids, n) : 0;
 		Kfree(rec);
 		for ( i = 0; i < n; i++ ) {
 			if ( om_store_name(&ids[i], name, sizeof(name)) == (INT)sizeof(LOG_NAME) - 1	/* the whole name */
@@ -2353,7 +2338,7 @@ LOCAL ER log_object( CONST TS_UUID *box, TS_UUID *p_u )
 	}
 	er = om_cre_obj(NULL, (CONST UB *)LOG_NAME, OM_BODY_DOC, p_u);
 	if ( er >= E_OK ) {
-		er = om_obj_link_add(box, p_u);
+		er = knl_obj_link_add(box, p_u);
 	}
 	return er;
 }
@@ -2378,13 +2363,13 @@ LOCAL ER log_do( CONST T_DTREQ *rq, ID pid )
 	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) {
 		return E_SYS;
 	}
-	x = om_obj_record(&rq->target, 0, &len);
+	x = knl_obj_record(&rq->target, 0, &len);
 	if ( x == NULL ) {
 		return E_NOEXS;
 	}
 	er = log_object(&box, &u);
 	if ( er >= E_OK ) {
-		er = om_obj_record_put(&u, 0, OB_RT_TAD, 0, x, len);
+		er = knl_obj_record_put(&u, 0, OB_RT_TAD, 0, x, len);
 		om_store_forget(&u);
 	}
 	Kfree(x);
@@ -2421,7 +2406,7 @@ EXPORT ER dt_disk_req( CONST T_DTREQ *rq, T_DTANS *an, ID pid )
 		(void)ts_str_to_uuid((CONST char *)dt_rq_word(rq, DT_TAIL_TEXT, NULL), &v->tvol);
 		if ( rq->recno == DT_DISK_MENU ) {
 			dt_disk_menu(dt_host_of(&rq->win), (CONST char *)dt_rq_word(rq, DT_TAIL_NAME, NULL),
-				     zero_uuid(&v->target) ? NULL : v);
+				     ts_uuid_is_zero(&v->target) ? NULL : v);
 		} else if ( f == NULL || wm_obj_maker(f->wid) != pid ) {
 			ok = TRUE;		/* another window's link: no disk is taken away with it */
 		} else {
@@ -2571,7 +2556,7 @@ EXPORT BOOL dt_disk_top( CONST char *path, TS_UUID *p_top )
 	T_OBFVREF	ref;
 
 	if ( path == NULL || knl_obfile_vol_ref(path, &ref) < E_OK || ref.system
-	  || zero_uuid(&ref.top) || knl_obfile_vol_of(&ref.top) <= 0 ) {
+	  || ts_uuid_is_zero(&ref.top) || knl_obfile_vol_of(&ref.top) <= 0 ) {
 		return FALSE;
 	}
 	*p_top = ref.top;
@@ -2599,7 +2584,7 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 	if ( d == NULL ) {
 		d = dt_first_win();
 	}
-	if ( !zero_uuid(&v->tmach) && ( knl_obfile_machine(&mine) < E_OK || ts_uuid_cmp(&mine, &v->tmach) != 0 ) ) {
+	if ( !ts_uuid_is_zero(&v->tmach) && ( knl_obfile_machine(&mine) < E_OK || ts_uuid_cmp(&mine, &v->tmach) != 0 ) ) {
 		DLOG(APP, (UB *)"disk: absent: another machine's\n");
 		dt_tell(d, "ほかのマシンの実身です。", "このマシンからは開けません");
 		return TRUE;
@@ -2607,7 +2592,7 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 	if ( dt_reachable(v) ) {
 		return FALSE;
 	}
-	if ( zero_uuid(&v->tvol) ) {
+	if ( ts_uuid_is_zero(&v->tvol) ) {
 		/* the top of a disk remembered as attached: that disk's volume, though the link does not say it */
 		TS_UUID	*kv, *kt;
 		INT	nk = 0, i;
@@ -2623,7 +2608,7 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 			}
 		}
 		if ( kv != NULL ) Kfree(kv);
-		if ( c != NULL && !zero_uuid(&c->tvol) ) {
+		if ( c != NULL && !ts_uuid_is_zero(&c->tvol) ) {
 			BOOL	r = dt_disk_absent(d, c);
 
 			tad_vobj_clear(c);
@@ -2635,7 +2620,7 @@ EXPORT BOOL dt_disk_absent( DTWIN *d, CONST T_VOBJ *v )
 			Kfree(c);
 		}
 	}
-	if ( !zero_uuid(&v->tvol) && !knl_obfile_vuuid_on(&v->tvol) ) {
+	if ( !ts_uuid_is_zero(&v->tvol) && !knl_obfile_vuuid_on(&v->tvol) ) {
 		/* the name the volume had when it was attached, whole; else what the link calls it, all of it */
 		name = NULL;
 		size = 0;

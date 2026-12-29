@@ -30,6 +30,7 @@
 
 #include "mc.h"
 #include <ts/kconv.h>
+#include <ts/tvwin.h>
 
 #define LIST_MAX	4096
 #define SHORT_TEXT	512		/* letters measured on the stack; longer ones in memory of their own */
@@ -222,18 +223,7 @@ void ed_end( void )
 
 static INT step( INT at, INT d )
 {
-	if ( d < 0 ) {
-		if ( at <= 0 ) return 0;
-		do {
-			at--;
-		} while ( at > 0 && ( buf[at] & 0xC0 ) == 0x80 );
-		return at;
-	}
-	if ( at >= len ) return len;
-	do {
-		at++;
-	} while ( at < len && ( buf[at] & 0xC0 ) == 0x80 );
-	return at;
+	return tv_utf8_step(buf, len, at, d);
 }
 
 /*
@@ -338,12 +328,8 @@ BOOL ed_key( UINT key, UINT mods, UINT mode )
 /* The list's bar worked (OB_CAND_PREV and above): the converter's list turned that many pages with the page keys */
 static BOOL page_turn( UINT code )
 {
-	INT	r = -1, steps;
+	INT	r = tv_cand_turn(kid, code, first, total, kmode, &out);
 
-	for ( steps = ob_cand_pages(code, first, total); steps != 0; steps += ( steps > 0 ) ? -1 : 1 ) {
-		r = kc_hid_key(kid, ( steps > 0 ) ? OB_CAND_PGDN : OB_CAND_PGUP, 0, kmode, &out);
-		if ( r < 0 || r == KC_NOTMINE ) break;
-	}
 	if ( r >= 0 && r != KC_NOTMINE ) take(r);
 	return (BOOL)( r >= 0 && r != KC_NOTMINE );
 }

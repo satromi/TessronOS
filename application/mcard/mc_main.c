@@ -33,6 +33,7 @@
 
 #include "mc.h"
 #include <ts/json.h>
+#include <ts/tvwin.h>
 #define DLOG_PRINTF(s)	tm_putstring((CONST UB *)(s))
 #include <ts/dlog.h>
 
@@ -64,8 +65,6 @@ static TS_UUID	g_ch;
 static BOOL	g_in_list;		/* the last press or key was the list window's */
 static INT	g_cx = 100, g_cy = 80;	/* where the card window stood when it opened */
 
-extern BOOL card_undo( void );
-extern void card_undo_forget( void );
 
 BOOL cond_room( INT n )
 {
@@ -171,13 +170,7 @@ void redraw_all( void )
 
 static void work_size( MCWIN *w )
 {
-	T_OBWPOS	wp;
-	SZ		asz = 0;
-
-	if ( ob_rea_rec(w->kw, OB_WR_PLACE, 0, &wp, sizeof(wp), &asz) >= E_OK ) {
-		w->w = wp.wright - wp.wleft;
-		w->h = wp.wbottom - wp.wtop;
-	}
+	tv_work_size(w->kw, &w->w, &w->h);
 	if ( w == &g_cw ) {
 		g_ui.w = w->w;
 		g_ui.h = w->h;
@@ -668,7 +661,7 @@ static void menu( CONST T_OBNTM *m, MCWIN *w )
 	(void)mn_chg_atr(mid, NULL, "paste", tray_has() ? 0 : MN_GREY);
 	(void)mn_chg_atr(mid, NULL, "moveback", tray_has() ? 0 : MN_GREY);
 	(void)mn_chg_atr(mid, NULL, "print", g_db.nf > 0 ? 0 : MN_GREY);
-	tray_menu(mid);
+	tv_tray_menu(mid);
 	link_menu(mid, link);		/* 仮身操作, 実身操作 and 実行 of the link in hand (ts/tvvop.h) */
 	chosen = (BOOL)( mn_pop_men(mid, w->kw, m->x, m->y, m->when, &s) >= E_OK );
 	(void)mn_del_men(mid);

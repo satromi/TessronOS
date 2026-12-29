@@ -19,7 +19,7 @@
       "id": "real-object-search",
       "kind": "utility",
       "name": "実身/仮身検索",
-      "version": "R1.600",
+      "version": "R1.700",
       "builtin": false,
       "base": []
     },

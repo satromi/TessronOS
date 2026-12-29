@@ -32,9 +32,8 @@
 #include <tm/tmonitor.h>
 #include <ts/pcie.h>
 #include "igt_gen.h"
-
-IMPORT INT knl_igfx_log( char *buf, INT max );		/* disp_igfx.c */
-IMPORT BOOL knl_igfx_dc_active( void );		/* disp_igfx_psr.c */
+#include "../../../device/disp/x86_64/disp_pc.h"
+#include "boot_ext.h"
 
 typedef struct {
 	CONST char	*name;

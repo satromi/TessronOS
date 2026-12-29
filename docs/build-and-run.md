@@ -1,6 +1,6 @@
 # ビルドと実行の手順
 
-TessronOSを試す手順と、ソースからビルドする手順を説明する。対象の機種はRaspberry Pi 5とRaspberry Pi Compute Module 5(以下CM5)、Raspberry Pi 4 Model BとRaspberry Pi 400とCompute Module 4(以下CM4)、UEFIで起動するx64のPC、WindowsのQEMUである。
+TessronOSを試す手順と、ソースからビルドする手順を説明する。対象の機種はRaspberry Pi 5とRaspberry Pi Compute Module 5(以下CM5)、Raspberry Pi 4 Model BとRaspberry Pi 400とCompute Module 4(以下CM4)、UEFIで起動するx64のPC、WindowsとMacのQEMUである。
 
 - ビルドせずに試すときは、1章のとおり、GitHubのリリースのイメージを使う。
 - ソースからビルドするときは、2章で開発環境を用意し、3章でビルドして、4章で試す。
@@ -16,19 +16,20 @@ TessronOSを試す手順と、ソースからビルドする手順を説明す�
 | Raspberry Pi 5、CM5 | Raspberry Pi 5(4GB以上)か、CM5(4GB以上)とCM5 IO Board。4GB以上のmicroSDカード(eMMC付きのCM5では要らない)。HDMIのディスプレイ、USBのキーボードとマウス |
 | Raspberry Pi 4、400、CM4 | Raspberry Pi 4 Model B、Raspberry Pi 400、CM4とIOボードのどれか。4GB以上のmicroSDカード。HDMIのディスプレイ、USBのキーボードとマウス |
 | x64のPC | UEFIで起動し、Secure Bootを無効にできるPC。4GB以上のUSBメモリ(またはUSBのアダプタに挿したSDカード)。中身はすべて消える |
-| WindowsのQEMU | Windows 10か11。QEMU for Windows(11.0で確認)。メモリの空き2GB以上、ディスクの空き容量3GB以上 |
+| WindowsのQEMU | x64のCPUのPCのWindows 10か11(ARM版のWindowsは不可。1.7)。QEMU for Windows(11.0で確認)。メモリの空き2GB以上、ディスクの空き容量3GB以上 |
+| MacのQEMU(未確認) | macOSとHomebrewのQEMU。メモリの空き2GB以上、ディスクの空き容量3GB以上 |
 | 書き込み | WindowsかmacOSかLinuxのパソコンと、Raspberry Pi Imager(<https://www.raspberrypi.com/software/>)。x64のPC用はRufusでもよい |
 | シリアルコンソール(なくてよい) | 3.3VのUSBシリアル変換アダプタ(Raspberry Pi Debug Probeなど)。起動ログとエラーはシリアルにだけ出る |
 
 ### 1.2 入手する
 
-GitHubの[リリース](https://github.com/satromi/TessronOS/releases)から、機種に合ったzipをダウンロードして展開する。`R1.600`の部分はバージョンである。
+GitHubの[リリース](https://github.com/satromi/TessronOS/releases)から、機種に合ったzipをダウンロードして展開する。`R1.700`の部分はバージョンである。
 
 | 機種 | イメージ(zipの中身) | バージョンアップのファイル |
 | --- | --- | --- |
-| Raspberry Pi 5、CM5 | `TessronOS-Pi5-R1.600.zip`(`TessronOS-Pi5-R1.600.img`) | `TessronOS-Pi5-R1.600.tpk` |
-| Raspberry Pi 4、400、CM4 | `TessronOS-Pi4-R1.600.zip`(`TessronOS-Pi4-R1.600.img`) | `TessronOS-Pi4-R1.600.tpk` |
-| x64のPCとWindowsのQEMU | `TessronOS-x64-R1.600.zip`(`TessronOS-x64-R1.600.img`) | `TessronOS-x64-R1.600.tpk` |
+| Raspberry Pi 5、CM5 | `TessronOS-Pi5-R1.700.zip`(`TessronOS-Pi5-R1.700.img`) | `TessronOS-Pi5-R1.700.tpk` |
+| Raspberry Pi 4、400、CM4 | `TessronOS-Pi4-R1.700.zip`(`TessronOS-Pi4-R1.700.img`) | `TessronOS-Pi4-R1.700.tpk` |
+| x64のPCとWindows・MacのQEMU | `TessronOS-x64-R1.700.zip`(`TessronOS-x64-R1.700.img`) | `TessronOS-x64-R1.700.tpk` |
 
 イメージは2.2〜2.6GBあるので、書き込むメディアは4GB以上にする。Raspberry Piのイメージは、Raspberry Pi 5とRaspberry Pi 4系で別のものである(CPUの命令セットが違う)。.tpkはTessronOSをインストール済みの機器を新しいバージョンにするときに使う(1.9)。
 
@@ -90,7 +91,7 @@ CM5IOでつなぐものは次のとおりである。eMMC付きのCM5はCM5IOの
 | 40ピンヘッダの8番(TXD)、10番(RXD)、6番(GND) | シリアルコンソール。3.3VのUSBシリアル変換アダプタをつなぐ。設定は4.2と同じ115200bps |
 | USB-C(Raspberry Pi 4)、電源端子 | 電源(5V 3Aを推奨) |
 
-Raspberry Pi 4系にはRTCがないので、ネットワークにつながるまでは時刻を1985年から数える。R1.600のRaspberry Pi 4系のイメージには、ブラウザが入っていない。
+Raspberry Pi 4系にはRTCがないので、ネットワークにつながるまでは時刻を1985年から数える。
 
 ### 1.6 x64のPCで起動する
 
@@ -103,29 +104,31 @@ TessronOSは起動に使ったUSBストレージにだけ書き込み、内蔵�
 
 確認した機種ごとの手順と、止まったときにログを回収する手順は、[x64の実機で試す手順](x64-hw-test.md)にある。起動の設定(画面モードなど)はUSBメモリのブートパーティションの`cmdline.txt`に書く(同じ文書の8章)。
 
-### 1.7 WindowsのQEMUで試す
+### 1.7 WindowsとMacのQEMUで試す
 
-x64のイメージはWindowsのQEMUでも起動する。Raspberry PiのイメージはWindowsのQEMUでは起動しない。起動用のバッチファイルを使えば、ダブルクリックで起動できる。
+x64のイメージはWindowsとMacのQEMUでも起動する。Raspberry PiのイメージはこのQEMUでは起動しない。Windowsでは起動用のバッチファイルを使えばダブルクリックで起動できる。
+
+WindowsのQEMUを使えるのは、x64のCPUのPCのWindowsだけである。ARM版のWindows(Apple シリコンのMacのParallels Desktopの中のWindowsや、Snapdragonを搭載したPCなど)では、x64用のQEMU for WindowsがWindowsのエミュレーションの上で動き、その上でさらにx64のCPUをエミュレーションするので、QEMUのウインドウが「Guest has not initialized the display (yet).」のまま進まない。使っているWindowsの種類は、〈設定〉の〈システム〉の〈バージョン情報〉の「システムの種類」で確認できる(「ARMベースのプロセッサ」ならARM版)。MacではParallels Desktopの中のWindowsを使わずに、このあとの「Macで起動する」の手順でmacOS用のQEMUを使う。
 
 #### 準備
 
 1. QEMU for Windowsを<https://qemu.weilnetz.de/w64/>からダウンロードし、既定の`C:\Program Files\qemu`にインストールする。UEFIのファームウェア(`share\edk2-x86_64-code.fd`)も一緒にインストールされる。
 2. TessronOSを置くフォルダを作る(例: `C:\TessronOS`)。イメージは2.3GBほどあり、デスクトップで保存した内容もこのファイルに書き込まれるので、空き容量が3GB以上あるドライブに作る。
-3. 1.2の`TessronOS-x64-R1.600.zip`を、作ったフォルダに保存する。
+3. 1.2の`TessronOS-x64-R1.700.zip`を、作ったフォルダに保存する。
 4. 起動用のバッチファイルを、同じフォルダに保存する。<https://github.com/satromi/TessronOS/blob/main/tools/run_x64_qemu.bat>を開き、右上の「Download raw file」のボタンを押す。
 
 フォルダの中は次のようになる。
 
 ```text
 C:\TessronOS
-  TessronOS-x64-R1.600.zip
+  TessronOS-x64-R1.700.zip
   run_x64_qemu.bat
 ```
 
 #### バッチファイルで起動する
 
 1. エクスプローラで作ったフォルダを開き、`run_x64_qemu.bat`をダブルクリックする。ダウンロードしたファイルなので、Windowsが確認を求めることがある。そのときは〈詳細情報〉を押してから〈実行〉を押す。
-2. コマンドプロンプトのウインドウが開く。フォルダに`.img`がなければ、zipを展開して`TessronOS-x64-R1.600.img`を作る(1分ほどかかる)。
+2. コマンドプロンプトのウインドウが開く。フォルダに`.img`がなければ、zipを展開して`TessronOS-x64-R1.700.img`を作る(1分ほどかかる)。
 3. QEMUのウインドウが開き、1.8の画面が出る。コマンドプロンプトのウインドウはQEMUを動かしているので、TessronOSを使っている間は閉じない。
 
 2回目からは展開済みの`.img`をそのまま使う。最初の状態に戻すときは、`.img`を削除してから、もう一度ダブルクリックする。zipから展開し直したイメージで起動する。
@@ -148,16 +151,17 @@ C:\TessronOS
 
 バッチファイルを使わずに起動するときは、次のようにする。
 
-1. zipを右クリックして〈すべて展開〉を選び、展開先に同じフォルダ(例: `C:\TessronOS`)を指定する。`TessronOS-x64-R1.600.img`ができる。
+1. zipを右クリックして〈すべて展開〉を選び、展開先に同じフォルダ(例: `C:\TessronOS`)を指定する。`TessronOS-x64-R1.700.img`ができる。
 2. エクスプローラでそのフォルダを開き、何もないところを右クリックして〈ターミナルで開く〉を選ぶ。そのフォルダをカレントディレクトリにしてPowerShellが開く。〈ターミナルで開く〉がないWindows 10では、Shiftを押しながら右クリックして〈PowerShellウィンドウをここで開く〉を選ぶ。
-3. `dir`を実行して、`TessronOS-x64-R1.600.img`が表示されることを確認する。表示されなければ、`cd C:\TessronOS`のようにイメージのあるフォルダに移動する。次のコマンドはイメージをカレントディレクトリから探すので、別のフォルダで実行すると起動できない。
+3. `dir`を実行して、`TessronOS-x64-R1.700.img`が表示されることを確認する。表示されなければ、`cd C:\TessronOS`のようにイメージのあるフォルダに移動する。次のコマンドはイメージをカレントディレクトリから探すので、別のフォルダで実行すると起動できない。
 4. 次のコマンドを貼り付けて実行する。QEMUのウインドウが開き、1.8の画面が出る。
 
 ```powershell
 & "C:\Program Files\qemu\qemu-system-x86_64.exe" -M q35 -cpu max -smp 4 -m 2G -rtc base=localtime `
   -drive "if=pflash,format=raw,readonly=on,file=C:\Program Files\qemu\share\edk2-x86_64-code.fd" `
-  -drive "file=TessronOS-x64-R1.600.img,format=raw" `
-  -device qemu-xhci -device usb-kbd -device usb-tablet -nic user,model=virtio-net-pci
+  -drive "file=TessronOS-x64-R1.700.img,format=raw" `
+  -device qemu-xhci -device usb-kbd -device usb-tablet `
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0
 ```
 
 | 指定 | 意味 |
@@ -165,12 +169,61 @@ C:\TessronOS
 | `-m 2G` | メモリ。Windowsのメモリの空きが少ないと、大きくしたときに`cannot set up guest memory 'pc.ram'`で起動しない |
 | `-drive file=...` | イメージをディスクとして接続する。デスクトップで保存した内容はこのファイルに書き込まれる。元に戻せるよう、zipを残しておく |
 | `-device usb-kbd -device usb-tablet` | キーボードとマウス。マウスはタブレットとして接続するので、QEMUのウインドウにキャプチャされない |
-| `-nic user,model=virtio-net-pci` | ネットワーク(DHCPでWindowsを経由してインターネットにつながる)。要らなければ外す |
+| `-netdev user,id=net0 -device virtio-net-pci,netdev=net0` | ネットワーク(DHCPでWindowsを経由してインターネットにつながる)。要らなければ外す |
 | `-serial stdio` | 追加すると、起動ログとエラーがPowerShellのウインドウに出る |
 
 #### 終了する
 
 終了するときはQEMUのウインドウを閉じる。デスクトップの状態は、閉じる前に保存したものだけがディスクに残る。QEMUはCPUをエミュレーションして動かすので、実機より遅い。
+
+#### Macで起動する(未確認)
+
+MacではmacOS用のQEMUを使う。この手順はまだMacで確認していない。Apple シリコンのMacではx64のCPUをエミュレーションして動かすので、どのくらいの速さで動くかは分からない。
+
+1. Homebrew(<https://brew.sh/ja/>)をインストールし、ターミナルで`brew install qemu`を実行する。UEFIのファームウェア(`edk2-x86_64-code.fd`)も一緒にインストールされる。
+2. TessronOSを置くフォルダを作り(例: ホームの`TessronOS`)、1.2の`TessronOS-x64-R1.700.zip`を保存して、Finderでダブルクリックして展開する。`TessronOS-x64-R1.700.img`ができる。Safariでダウンロードすると、zipが自動で展開されることがある。そのときは`.img`をそのフォルダに移動する。
+3. ターミナルで、イメージのあるフォルダに移動する(例: `cd ~/TessronOS`)。`ls`を実行して、`TessronOS-x64-R1.700.img`が表示されることを確認する。
+4. 次のコマンドを貼り付けて実行する。QEMUのウインドウが開き、1.8の画面が出る。オプションの意味はWindowsの場合と同じである。起動ログとエラーは、同じフォルダの`tessronos-serial.log`に出力される。
+
+```sh
+qemu-system-x86_64 -M q35 -cpu max -smp 4 -m 2G -rtc base=localtime \
+  -drive if=pflash,format=raw,readonly=on,file="$(brew --prefix)/share/qemu/edk2-x86_64-code.fd" \
+  -drive file=TessronOS-x64-R1.700.img,format=raw \
+  -device qemu-xhci -device usb-kbd -device usb-tablet \
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+  -serial file:tessronos-serial.log
+```
+
+毎回コマンドを貼り付けずに済ませるには、次の内容のシェルスクリプトをイメージと同じフォルダに作る。
+
+```sh
+#!/bin/sh
+# TessronOSのx64のイメージをmacOSのQEMUで起動する
+cd "$(dirname "$0")" || exit 1
+IMG=$(ls TessronOS-x64-R*.img 2>/dev/null | tail -n 1)
+if [ -z "$IMG" ]; then
+  echo "TessronOS-x64-R*.img がこのフォルダにない"
+  exit 1
+fi
+exec qemu-system-x86_64 -M q35 -cpu max -smp 4 -m 2G -rtc base=localtime \
+  -drive if=pflash,format=raw,readonly=on,file="$(brew --prefix)/share/qemu/edk2-x86_64-code.fd" \
+  -drive file="$IMG",format=raw \
+  -device qemu-xhci -device usb-kbd -device usb-tablet \
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+  -serial file:tessronos-serial.log
+```
+
+- `cd "$(dirname "$0")"`で、スクリプトのあるフォルダをカレントディレクトリにする。ほかのフォルダから実行しても、イメージを見つけられる。
+- `ls TessronOS-x64-R*.img | tail -n 1`で、フォルダにあるイメージのうち名前順で最後のもの(新しいバージョン)を選ぶ。
+- `$(brew --prefix)`は、コマンド置換でHomebrewのインストール先(Apple シリコンのMacでは`/opt/homebrew`、IntelのMacでは`/usr/local`)に展開される。
+- `exec`で、シェルのプロセスをQEMUに置き換えて起動する。QEMUのウインドウを閉じると、スクリプトも終了する。
+
+スクリプトは次のように作って実行する。
+
+1. ターミナルでイメージのあるフォルダに移動し、`nano run_x64_qemu.sh`を実行する。
+2. 上の内容を貼り付け、Control+Oを押してからReturnを押して保存し、Control+Xでnanoを終了する。
+3. `chmod +x run_x64_qemu.sh`で実行権限を付ける。
+4. `./run_x64_qemu.sh`で起動する。
 
 ### 1.8 最初の起動
 
@@ -349,6 +402,14 @@ make -j20 TARGET=_QEMU_VIRT_ DESKTOP=1 BROWSER=1 BROWSER_BLINK=1 BUILD_ID=deskbr
 
 並列の数は、メモリが足りる範囲で決める。WSLのメモリが24GBなら、V8は12、Blinkは10までにする。メモリが足りなくなるとスワップを使い始め、かえって遅くなる。
 
+Raspberry Pi 4系(3.7)のブラウザは、ARMv8.0-A向けに別にコンパイルする。`build.sh`、`blink.sh`、`rust.sh`に環境変数`TS_ISA=v80`を付けて実行すると、出力先が`~/tessronos-obj-v80`になる。gnのビルドファイルとホストで作るものはRaspberry Pi 5と共通で使う。makeは`TARGET=_RPI4_`のとき、ARMv8.0-A向けの出力をリンクする。Blinkの全体のコンパイルには、Raspberry Pi 5向けと同じくらいの時間がかかる。
+
+```sh
+TS_ISA=v80 JOBS=12 bash build.sh v8
+TS_ISA=v80 JOBS=5 bash blink.sh all
+TS_ISA=v80 bash rust.sh build && TS_ISA=v80 bash rust.sh merge
+```
+
 `tessron-chromium`を別の場所に置いたときは、makeに`CHROMIUM=<場所>`を、スクリプトを直接実行するときは`TESSRONOS=<TessronOSのリポジトリ>`を与える。
 
 ### 3.6 Raspberry Pi 5とCM5のイメージ
@@ -389,7 +450,7 @@ bash tools/chk_isa.sh ~/tessronos-mozc-v80/tsmozc.o ~/tessronos-netbsd-v80/rumpn
 make -j12 TARGET=_RPI4_ DESKTOP=1 MOZC=1 BUILD_ID=pi4 sdimg
 ```
 
-`build_make/obj/_RPI4_pi4/sd.img`ができる。パーティション1にはRaspberry Pi 5のイメージと同じもののほか、Raspberry Pi 4系のファームウェア(`start4.elf`、`fixup4.dat`)、3つのデバイスツリー(`bcm2711-rpi-4-b.dtb`、`bcm2711-rpi-400.dtb`、`bcm2711-rpi-cm4.dtb`)、`overlays/disable-bt.dtbo`を置く。これらは最初に一度だけRaspberry Piのファームウェアの配布ファイルから`build_make/obj/boot/`に取得する。同じイメージがRaspberry Pi 4 Model B、400、CM4のどれでも起動する。ブラウザ(`BROWSER=1`)は組み込めない。プログラムと実身のレコードは、中間ファイルの出力先の`v80/`(`~/tessronos-obj-ts/<ツリー>/user_<BUILD_ID>/v80/`、12章12.2.1)にできる。
+`build_make/obj/_RPI4_pi4/sd.img`ができる。パーティション1にはRaspberry Pi 5のイメージと同じもののほか、Raspberry Pi 4系のファームウェア(`start4.elf`、`fixup4.dat`)、3つのデバイスツリー(`bcm2711-rpi-4-b.dtb`、`bcm2711-rpi-400.dtb`、`bcm2711-rpi-cm4.dtb`)、`overlays/disable-bt.dtbo`を置く。これらは最初に一度だけRaspberry Piのファームウェアの配布ファイルから`build_make/obj/boot/`に取得する。同じイメージがRaspberry Pi 4 Model B、400、CM4のどれでも起動する。ブラウザも`BROWSER=1 BROWSER_BLINK=1`で組み込める。ARMv8.0-A向けに別にコンパイルしたもの(3.5)を使い、GPUを使わずにCPUで描画する。プログラムと実身のレコードは、中間ファイルの出力先の`v80/`(`~/tessronos-obj-ts/<ツリー>/user_<BUILD_ID>/v80/`、12章12.2.1)にできる。
 
 | 目的 | コマンド |
 | --- | --- |
@@ -436,7 +497,7 @@ bash tools/netbsd/build.sh clean      # 生成物を消す(ソースは残る)
 | 機種 | コマンド |
 | --- | --- |
 | Raspberry Pi 5、CM5 | `make TARGET=_RPI5_ DESKTOP=1 MOZC=1 BROWSER=1 BROWSER_BLINK=1 GL=1 V3D=2 SNDTEST=1 HEVCTEST=1 CMDS=1 SSH=1 BUILD_ID=rel sdimg sysup sdzip` |
-| Raspberry Pi 4、400、CM4 | `make TARGET=_RPI4_ DESKTOP=1 MOZC=1 CMDS=1 SSH=1 BUILD_ID=rel4 sdimg sysup sdzip` |
+| Raspberry Pi 4、400、CM4 | `make TARGET=_RPI4_ DESKTOP=1 MOZC=1 BROWSER=1 BROWSER_BLINK=1 CMDS=1 SSH=1 BUILD_ID=rel4 sdimg sysup sdzip` |
 | x64のPC | `make TARGET=_X64_ DESKTOP=1 MOZC=1 GL=1 WIFI=1 WIFI_NET80211=obsd BROWSER=1 BROWSER_BLINK=1 CMDS=1 SSH=1 BUILD_ID=relx X64_CMDLINE= sdimg sysup sdzip` |
 
 前のビルドの中間ファイルが混ざらないよう、配布するイメージは新しい`BUILD_ID`か、その`BUILD_ID`の`obj/`の下を消してから作る。
@@ -554,6 +615,7 @@ python.exe ../tools/ui_run.py --elf tessronosdesk.elf --net user --out shots fir
 | 書き込んだメディアをWindowsがフォーマットしようとする | TSFSのパーティションを読めないための表示である。「キャンセル」を選ぶ |
 | `run_x64_qemu.bat`がQEMUが見つからないと表示して止まる | QEMU for Windowsが`C:\Program Files\qemu`にない。インストールするか、環境変数`TESSRONOS_QEMU`にインストール先を設定する(1.7) |
 | WindowsのQEMUが`cannot set up guest memory 'pc.ram'`で起動しない | Windowsのメモリの空きが足りない。`-m`(バッチファイルでは`TESSRONOS_MEM`)を小さくするか(2Gで動く)、ほかのアプリを閉じる |
+| WindowsのQEMUのウインドウが「Guest has not initialized the display (yet).」のまま進まない | ARM版のWindows(MacのParallels Desktopの中のWindowsなど)で動かしている。x64のCPUのPCのWindowsで動かす(1.7)。`kbdprlus.dll`がないというエラーも、Parallels Desktopの中のWindowsで出ることがある |
 | WindowsのQEMUでデスクトップが出るまで遅い | CPUをエミュレーションして動かしているためである。最初の起動でパネルが出るまで約1分かかる |
 | Chromiumのコンパイルが極端に遅い | メモリが足りずスワップを使っている。`free -g`で確認し、並列の数(`JOBS`)を下げる |
 | `make BROWSER=1`が`no .../browser.mk`で止まる | `tessron-chromium`が隣にない。`CHROMIUM=<場所>`を指定する |

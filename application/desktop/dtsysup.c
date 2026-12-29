@@ -160,7 +160,8 @@
 #include <ts/sysdef.h>
 #include <ts/dtreq.h>
 #include <ts/lockup.h>
-#include "obj/obj.h"
+#include <ts/bytes.h>
+#include "obj/ob_ext.h"
 #include "desktop.h"
 #include <ts/dlog.h>
 
@@ -317,11 +318,6 @@ LOCAL void su_drop( void )
  * read_near). No other machine's package has these names.
  */
 LOCAL CONST char * CONST su_near[] = { "tessronos.elf", "cmdline.txt", NULL };
-
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
 
 LOCAL BOOL same_bytes( CONST UB *a, CONST UB *b, SZ n )
 {
@@ -588,7 +584,7 @@ LOCAL void sys_version( UB *out, INT max )
 
 	out[0] = 0;
 	if ( ts_str_to_uuid(SYSDEF_SYSTEM, &u) < E_OK ) return;
-	t = om_obj_record(&u, OB_SYS_INFO, &size);
+	t = knl_obj_record(&u, OB_SYS_INFO, &size);
 	if ( t == NULL ) return;
 	(void)cf_get(t, (INT)size, "VERSION", 0, (char *)out, max);
 	Kfree(t);
@@ -674,10 +670,10 @@ LOCAL ER su_open( CONST TS_UUID *pkg, UB *text, INT max, BOOL excl )
 		CONST UB	*d = tab + i * PKG_ENTRY;
 
 		knl_memcpy(su.e[i].name, d, PKG_NAME);
-		su.e[i].off = le32(d + PKG_NAME);
-		su.e[i].size = le32(d + PKG_NAME + 4);
-		su.e[i].rt = le32(d + PKG_NAME + 8);
-		su.e[i].sub = le32(d + PKG_NAME + 12);
+		su.e[i].off = ts_get_le32(d + PKG_NAME);
+		su.e[i].size = ts_get_le32(d + PKG_NAME + 4);
+		su.e[i].rt = ts_get_le32(d + PKG_NAME + 8);
+		su.e[i].sub = ts_get_le32(d + PKG_NAME + 12);
 		su.e[i].keep = FALSE;
 		su.e[i].put = FALSE;
 		if ( su.e[i].name[PKG_NAME - 1] != 0 ) {
@@ -844,7 +840,7 @@ LOCAL INT d_records( CONST TS_UUID *u, T_OBREC **p_rec )
 	T_RREC	*r;
 	INT	n, i;
 
-	if ( su.dvol <= 0 ) return om_obj_records_all(u, p_rec);
+	if ( su.dvol <= 0 ) return knl_obj_records_all(u, p_rec);
 	*p_rec = NULL;
 	n = v_records(su.dvol, u, &r);
 	if ( n < 0 ) return n;
@@ -874,7 +870,7 @@ LOCAL ER d_rec_whole( CONST TS_UUID *u, INT recno, UINT rt, UINT sub, CONST UB *
 	INT	got;
 	ER	er;
 
-	if ( su.dvol <= 0 ) return om_obj_record_put(u, recno, rt, sub, buf, size);
+	if ( su.dvol <= 0 ) return knl_obj_record_put(u, recno, rt, sub, buf, size);
 	od = ts_opn_obj(su.dvol, u, TFO_READ | TFO_WRITE | TFO_WEXCL);
 	if ( od <= 0 ) return ( od < 0 ) ? (ER)od : E_SYS;
 	er = ts_ref_obj(su.dvol, u, &ro);
@@ -890,12 +886,12 @@ LOCAL ER d_rec_whole( CONST TS_UUID *u, INT recno, UINT rt, UINT sub, CONST UB *
 
 LOCAL UB *d_res( CONST TS_UUID *u, CONST UB *name, SZ *p_size )
 {
-	return ( su.dvol > 0 ) ? vres_bytes(su.dvol, u, name, p_size) : om_obj_res(u, name, p_size);
+	return ( su.dvol > 0 ) ? vres_bytes(su.dvol, u, name, p_size) : knl_obj_res(u, name, p_size);
 }
 
 LOCAL ER d_res_put( CONST TS_UUID *u, CONST UB *name, CONST UB *buf, SZ size )
 {
-	return ( su.dvol > 0 ) ? knl_tsfs_res_wri(su.dvol, u, name, buf, size) : om_obj_res_put(u, name, buf, size);
+	return ( su.dvol > 0 ) ? knl_tsfs_res_wri(su.dvol, u, name, buf, size) : knl_obj_res_put(u, name, buf, size);
 }
 
 /* The store's own flags of an object put on another volume made the source's (editable, deletable) */
@@ -920,7 +916,7 @@ LOCAL void d_hold( CONST TS_UUID *u )
 		if ( ts_ref_obj(su.dvol, u, &ro) >= E_OK && ro.refcnt == 0 ) (void)ts_lnk_obj(su.dvol, u);
 		return;
 	}
-	if ( om_store_refs(u) == 0 ) (void)ob_lnk_obj(u);
+	if ( knl_obj_refs(u) == 0 ) (void)ob_lnk_obj(u);
 }
 
 /* ---------------------------------------------------------------- an object's parts */
@@ -946,7 +942,7 @@ LOCAL ER meta_put( CONST TS_UUID *u, CONST UB *json, SZ size, BOOL prot )
 		return knl_tsfs_set_meta(su.dvol, u, json, (INT)size);	/* the protection is the metadata's */
 	}
 	if ( key <= 0 ) {
-		return om_obj_meta_put(u, json, size);
+		return knl_obj_meta_put(u, json, size);
 	}
 	er = ob_set_atr(key, json, size);
 	ob_cls_obj(key);
@@ -981,10 +977,10 @@ LOCAL ER obj_meta( CONST SUOBJ *o )
 	if ( has ) {
 		er = meta_put(&o->u, meta, (SZ)me->size, FALSE);
 		if ( er >= E_OK && icon != NULL ) {
-			now = ( su.dvol > 0 ) ? vicon_bytes(su.dvol, &o->u, &isz) : om_obj_icon(&o->u, &isz);
+			now = ( su.dvol > 0 ) ? vicon_bytes(su.dvol, &o->u, &isz) : knl_obj_icon(&o->u, &isz);
 			if ( now == NULL || isz != (SZ)ie->size || !same_bytes(now, icon, isz) ) {
 				er = ( su.dvol > 0 ) ? knl_tsfs_set_icon(su.dvol, &o->u, icon, (SZ)ie->size)
-						     : om_obj_icon_put(&o->u, icon, (SZ)ie->size);
+						     : knl_obj_icon_put(&o->u, icon, (SZ)ie->size);
 			}
 			if ( now != NULL ) Kfree(now);
 		}
@@ -1115,13 +1111,13 @@ LOCAL ER box_merge( CONST TS_UUID *box, CONST SUENT *e )
 
 	rec = ent_bytes(e);
 	if ( rec == NULL ) return E_NOMEM;
-	n = om_store_links(rec, (SZ)e->size, NULL, 0);
+	n = knl_obj_links(rec, (SZ)e->size, NULL, 0);
 	ids = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( n + 1 ));
-	cur = ( su.dvol > 0 ) ? v_record(su.dvol, box, 0, &csz) : om_obj_record(box, 0, &csz);
+	cur = ( su.dvol > 0 ) ? v_record(su.dvol, box, 0, &csz) : knl_obj_record(box, 0, &csz);
 	if ( cur != NULL ) {
-		nh = om_store_links(cur, csz, NULL, 0);
+		nh = knl_obj_links(cur, csz, NULL, 0);
 		has = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( nh + 1 ));
-		nh = ( has != NULL ) ? om_store_links(cur, csz, has, nh) : 0;
+		nh = ( has != NULL ) ? knl_obj_links(cur, csz, has, nh) : 0;
 		if ( su.dvol > 0 && tad_parse(cur, csz, NULL, &doc) < E_OK ) doc = NULL;
 		Kfree(cur);
 	}
@@ -1129,18 +1125,18 @@ LOCAL ER box_merge( CONST TS_UUID *box, CONST SUENT *e )
 		er = ( su.dvol > 0 && doc == NULL && ids != NULL ) ? E_OBJ : E_NOMEM;
 		n = 0;
 	} else {
-		n = om_store_links(rec, (SZ)e->size, ids, n);
+		n = knl_obj_links(rec, (SZ)e->size, ids, n);
 	}
 	for ( i = 0; i < n && er >= E_OK; i++ ) {
 		if ( ts_uuid_cmp(&ids[i], box) == 0 || !d_has(&ids[i]) ) continue;
 		for ( k = 0; k < nh && ts_uuid_cmp(&has[k], &ids[i]) != 0; k++ ) ;
 		if ( k < nh ) continue;			/* linked already */
 		if ( su.dvol > 0 ) {
-			a = om_tad_link_add(doc, &ids[i]);
+			a = knl_obj_tad_link_add(doc, &ids[i]);
 			er = ( a < 0 ) ? (ER)a : E_OK;
 			if ( a > 0 ) added++;
 		} else {
-			er = om_obj_link_add(box, &ids[i]);
+			er = knl_obj_link_add(box, &ids[i]);
 			if ( er >= E_OK ) added++;
 		}
 	}
@@ -1835,7 +1831,7 @@ LOCAL CONST char	su_hex[] = "0123456789abcdef";
 LOCAL INT sys_rec( CONST TS_UUID *box, UINT sub, INT *p_n )
 {
 	T_OBREC	*rec = NULL;
-	INT	n = om_obj_records_all(box, &rec), i, at = -1;
+	INT	n = knl_obj_records_all(box, &rec), i, at = -1;
 
 	for ( i = 0; i < n; i++ ) {
 		if ( rec[i].rt == OB_RT_SYSDATA && rec[i].sub == sub && rec[i].recno > SU_MAN_REC ) {
@@ -1884,12 +1880,12 @@ LOCAL ER note_put( CONST TS_UUID *pkg, CONST UB *sha )
 	at = note_rec(&box, &n);
 	if ( at < 0 ) {
 		for ( er = E_OK; er >= E_OK && n <= SU_MAN_REC; n++ ) {
-			er = om_obj_record_put(&box, n, OB_RT_SYSDATA, 0, (CONST UB *)"", 0);
+			er = knl_obj_record_put(&box, n, OB_RT_SYSDATA, 0, (CONST UB *)"", 0);
 		}
 		if ( er < E_OK ) return er;
 		at = n;
 	}
-	return om_obj_record_put(&box, at, OB_RT_SYSDATA, SU_NOTE_SUB, (CONST UB *)t, (SZ)k);
+	return knl_obj_record_put(&box, at, OB_RT_SYSDATA, SU_NOTE_SUB, (CONST UB *)t, (SZ)k);
 }
 
 /* The note taken off: the update is done, or not to be taken up */
@@ -1907,13 +1903,6 @@ LOCAL void note_drop( void )
 		(void)ob_del_rec(key, at);
 		ob_cls_obj(key);
 	}
-}
-
-/* A digit of a hash, -1 when it is none */
-LOCAL INT hexval( char c )
-{
-	return ( c >= '0' && c <= '9' ) ? c - '0' : ( c >= 'a' && c <= 'f' ) ? c - 'a' + 10
-	     : ( c >= 'A' && c <= 'F' ) ? c - 'A' + 10 : -1;
 }
 
 /*
@@ -1934,14 +1923,14 @@ LOCAL BOOL note_get( TS_UUID *pkg, UB *sha, BOOL *p_any )
 		return FALSE;
 	}
 	*p_any = TRUE;
-	t = om_obj_record(&box, at, &size);
+	t = knl_obj_record(&box, at, &size);
 	if ( t == NULL ) return FALSE;
 	ok = (BOOL)( cf_get(t, (INT)size, SU_NOTE_PKG, 0, v, sizeof(v)) && ts_str_to_uuid(v, pkg) >= E_OK
 		     && cf_get(t, (INT)size, SU_NOTE_HASH, 0, v, sizeof(v))
 		     && knl_strlen(v) == 2 * OB_SHA256_LEN );
 	for ( i = 0; ok && i < OB_SHA256_LEN; i++ ) {
-		hi = hexval(v[2 * i]);
-		lo = hexval(v[2 * i + 1]);
+		hi = ts_hexval(v[2 * i]);
+		lo = ts_hexval(v[2 * i + 1]);
 		ok = (BOOL)( hi >= 0 && lo >= 0 );
 		if ( ok ) sha[i] = (UB)( ( hi << 4 ) | lo );
 	}
@@ -2289,7 +2278,7 @@ LOCAL BOOL fill_get( CONST TS_UUID *box, UB *ver, INT max )
 
 	ver[0] = 0;
 	if ( at < 0 ) return FALSE;
-	t = om_obj_record(box, at, &size);
+	t = knl_obj_record(box, at, &size);
 	if ( t == NULL ) return FALSE;
 	ok = cf_get(t, (INT)size, SU_FILL_VER, 0, (char *)ver, max);
 	Kfree(t);
@@ -2312,7 +2301,7 @@ LOCAL ER fill_put( CONST TS_UUID *box, CONST UB *ver )
 		if ( n <= SU_MAN_REC ) return E_OBJ;	/* no list: nothing was filled from it */
 		at = n;
 	}
-	return om_obj_record_put(box, at, OB_RT_SYSDATA, SU_FILL_SUB, (CONST UB *)t, (SZ)knl_strlen(t));
+	return knl_obj_record_put(box, at, OB_RT_SYSDATA, SU_FILL_SUB, (CONST UB *)t, (SZ)knl_strlen(t));
 }
 
 /* The links of box to the objects of arr (the list's "outer_links" of it) it lacks and whose objects there are: how many were added */
@@ -2327,11 +2316,11 @@ LOCAL INT fill_box( CONST TS_UUID *box, CONST T_JSON *arr )
 	ER	er;
 
 	if ( ob_ref_obj(box, &r) < E_OK ) return 0;	/* a box the person deleted: not made again here */
-	cur = om_obj_record(box, 0, &csz);
+	cur = knl_obj_record(box, 0, &csz);
 	if ( cur != NULL ) {
-		nh = om_store_links(cur, csz, NULL, 0);
+		nh = knl_obj_links(cur, csz, NULL, 0);
 		has = ( nh > 0 ) ? (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)nh) : NULL;
-		nh = ( has != NULL ) ? om_store_links(cur, csz, has, nh) : 0;
+		nh = ( has != NULL ) ? knl_obj_links(cur, csz, has, nh) : 0;
 		Kfree(cur);
 	}
 	for ( it.s = NULL; js_next(arr, &it); ) {
@@ -2341,7 +2330,7 @@ LOCAL INT fill_box( CONST TS_UUID *box, CONST T_JSON *arr )
 		}
 		for ( k = 0; k < nh && ts_uuid_cmp(&has[k], &t) != 0; k++ ) ;
 		if ( k < nh ) continue;			/* linked already */
-		er = om_obj_link_add(box, &t);
+		er = knl_obj_link_add(box, &t);
 		if ( er >= E_OK ) {
 			added++;
 		} else {
@@ -2364,7 +2353,7 @@ EXPORT INT dt_sysup_fill( void )
 	if ( su.on || ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK || note_rec(&box, NULL) >= 0 ) {
 		return 0;				/* an update under way: its end first */
 	}
-	man = om_obj_record(&box, SU_MAN_REC, &msz);
+	man = knl_obj_record(&box, SU_MAN_REC, &msz);
 	if ( man == NULL ) return 0;
 	sys_version(now, sizeof(now));
 	if ( !man_parse(man, msz, &root, ver, sizeof(ver)) || now[0] == 0 || !name_is(ver, (CONST char *)now)

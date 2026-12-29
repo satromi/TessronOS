@@ -306,7 +306,7 @@ DHCPのクライアントは、ACKで新しいアドレスを設定した後、�
 
 NetBSDのカーネルは、インタフェースを上げるとMACアドレスから作ったリンクローカルアドレスを付けるが、ルータ広告の処理はカーネルの外のプログラムに任せている。TessronOSでは`so_slaac.c`のタスクがこれを行う(RFC 4861、RFC 4862、RFC 8106、RFC 8981)。
 
-タスクはリンクローカルアドレスの重複の確認が済むのを待ち、そのインタフェース識別子(アドレスの下位64ビット)を取る。次に、ICMPv6のルータ広告だけを受けるrawソケットを開き、全ルータのマルチキャストアドレス(ff02::2)にルータ要請を4秒おきに3回送る。以後は、設定がルータ広告を使わなくなるか(9.3.4)スタックが止まるまで広告を待ち、ケーブルが抜けて挿し直されたときにも要請をやり直す。アダプタの管理(`netadp.c`)が、使っているカードのリンクが上がり直した(Wi-Fiがネットワークにつながった、ケーブルが戻った)ときと、使うカードが変わったときに、DHCPの問い合わせ直し(9.6)と同じ所で`knl_so_slaac_relink`を呼ぶ。タスクは次の定期確認(1秒以内)で、要請を4秒おきに3回送り直す。リンクの状態の定期確認だけでは、Wi-Fiが切れてすぐ別のネットワークにつながったときを見逃し、新しいネットワークのプレフィックスは次のルータ広告(数分ごと)まで待つことになっていた。LinuxもリンクがUPになるとルータ要請をやり直す。要請はDHCPの設定に関わらず送り、作ったアドレスはそのまま残す。
+タスクはリンクローカルアドレスの重複の確認が済むのを待ち、そのインタフェース識別子(アドレスの下位64ビット)を取る。次に、ICMPv6のルータ広告だけを受けるrawソケットを開き、全ルータのマルチキャストアドレス(ff02::2)にルータ要請を4秒おきに3回送る。以後は、設定がルータ広告を使わなくなるか(9.3.4)スタックが止まるまで広告を待ち、ケーブルが抜けて挿し直されたときにも要請をやり直す。アダプタの管理(`peripheral_kernel/dev/netadp.c`)が、使っているカードのリンクが上がり直した(Wi-Fiがネットワークにつながった、ケーブルが戻った)ときと、使うカードが変わったときに、DHCPの問い合わせ直し(9.6)と同じ所で`knl_so_slaac_relink`を呼ぶ。タスクは次の定期確認(1秒以内)で、要請を4秒おきに3回送り直す。リンクの状態の定期確認だけでは、Wi-Fiが切れてすぐ別のネットワークにつながったときを見逃し、新しいネットワークのプレフィックスは次のルータ広告(数分ごと)まで待つことになっていた。LinuxもリンクがUPになるとルータ要請をやり直す。要請はDHCPの設定に関わらず送り、作ったアドレスはそのまま残す。
 
 広告は、送信元がリンクローカルアドレスで、ホップ制限が255のもの(リンクの外からは送れない)だけを受け付ける。ホップ制限は受信の付随データ(`IPV6_RECVHOPLIMIT`)で知る。
 
@@ -444,7 +444,7 @@ x64のPCは複数のネットワークアダプタを持てる。QEMUのvirtio-n
 
 どのアダプタを使うかは利用者が選ぶ。システム環境設定の〈機器〉〈機器情報〉〈ネットワークアダプタ〉(11.6)がアダプタの一覧とそれぞれのリンクの状態を示し、その一覧で「自動」の行かアダプタの行を選んで〈設定〉を押す。選んだものは機器の設定の`NET_ADAPTER`(`auto`、`vnet`、`e1k`、`cdcnet`、`re`、`rge`、`igc`、`usblan`、`wifi`)に書く。
 
-アダプタの管理(`device/net/netadp.c`)は、起動時に最初にカードのアドレスが尋ねられたときに(`knl_netdev_init`)タスクを作り、実身のレイヤができるのを待ってから動く。機器の設定は2秒ごとに、読む間だけ開いて読む(Wi-Fiの設定と同じく、ボリュームを固定しないため。書き込みの通知を受けるには実身を開いたままにする必要があり、そうするとシステムボリュームを外せなくなる)。機器の設定を書く側は書き込みの排他(`OB_O_WEXCL`、8.3)で開くので、書いている最中でも読める。読めなかったとき(完全な排他`OB_O_EXCL`で開いている側がいるとき、媒体のエラー)は選択を変えず、次の2秒後に読み直す(`net: the machine's settings not read now (誤り): the adapter chosen stays`の行を、エラーが変わったときに1回出す)。起動のときの最初の読込みは、読めるまで0.1秒ごとに5秒まで繰り返す。前は、書く側はほかのキーをすべて締め出し、読めなかったときを「自動」の選択として扱っていたので、システム環境設定やウインドウシステムが書いている瞬間に読むと有線のカードに移っていた。Wi-Fiの管理(`wifi.c`の`conf_text_`)も、Ｗｉ－Ｆｉの設定を読めなかったときは前の設定のままにする(前は空の設定として扱い、つないでいるネットワークを離れることがあった)。
+アダプタの管理(`peripheral_kernel/dev/netadp.c`)は、起動時に最初にカードのアドレスが尋ねられたときに(`knl_netdev_init`)タスクを作り、実身のレイヤができるのを待ってから動く。機器の設定は2秒ごとに、読む間だけ開いて読む(Wi-Fiの設定と同じく、ボリュームを固定しないため。書き込みの通知を受けるには実身を開いたままにする必要があり、そうするとシステムボリュームを外せなくなる)。機器の設定を書く側は書き込みの排他(`OB_O_WEXCL`、8.3)で開くので、書いている最中でも読める。読めなかったとき(完全な排他`OB_O_EXCL`で開いている側がいるとき、媒体のエラー)は選択を変えず、次の2秒後に読み直す(`net: the machine's settings not read now (誤り): the adapter chosen stays`の行を、エラーが変わったときに1回出す)。起動のときの最初の読込みは、読めるまで0.1秒ごとに5秒まで繰り返す。前は、書く側はほかのキーをすべて締め出し、読めなかったときを「自動」の選択として扱っていたので、システム環境設定やウインドウシステムが書いている瞬間に読むと有線のカードに移っていた。Wi-Fiの管理(`wifi.c`の`conf_text_`)も、Ｗｉ－Ｆｉの設定を読めなかったときは前の設定のままにする(前は空の設定として扱い、つないでいるネットワークを離れることがあった)。
 
 KTESTの`iob`の`test_conf_busy`は次を確認する。`OB_O_WEXCL`で開いたキーで`NET_ADAPTER`を書き換えると、そのキーを開いたままのうちにアダプタの管理が新しい選択を読む。その間、読むキーは開け、ほかの書くキーは`E_BUSY`になる。300ミリ秒開いたままにする書く側がいても、次の書く側は待ってから書ける。完全な排他(`OB_O_EXCL`)の書くキーで5秒開いたままにすると、読む側は開けないが、選択は変わらない(修正前は2秒後に`auto`に変わった)。カードを見直すのは、ドライバがリンクの上下やカードの出入りを知らせたとき(`knl_netadp_link`、`include/ts/net.h`)と、設定を読み直したときである。IntelのLANはリンクの変化の割込み(`ICR`の`LSC`)で、USBのLANは抜き差しで、Wi-Fiは管理のタスクが接続や切断で状態が変わったときに知らせる。リンクの変化を知らせられないカード(PHYに割込みのないボードのEthernetと、割込みのないIntelのLAN)があるときだけ、LinuxのPHYのレイヤと同じく1秒ごとにそのリンクを見る。前は0.5秒ごとにすべてのカードを見ていた。見直すときは、次の順で使うカードを決める。
 
@@ -490,11 +490,11 @@ x64のPCのWi-Fiは、OpenBSDの802.11のレイヤとiwmを、rumpカーネル�
 | 部分 | 場所 | 内容 |
 | --- | --- | --- |
 | x64のPCのレイヤ | `device/net/wifi/obsd/`、`~/tessronos-obsd-x64/obsdwifi.o`(`tools/openbsd/build.sh`) | OpenBSD 8.0のnet80211、iwm、iwx、mwx、その下で必要なOpenBSDのカーネルの機能(9.6.9) |
-| ハイパーコール(x64) | `peripheral_kernel/network/netbsd/wifi_user.c`、`device/net/wifi/obsd/obsd_user.c` | PCIの構成空間、BARのマッピング、DMAのメモリ、MSI(rumpの`pci_user.h`の名前の`rumpcomp_pci_*`)と、カードの検出、ファームウェアの実身の読込み、受けたフレームの受渡し |
+| ハイパーコール(x64) | `device/net/wifi/wifi_pci.c`、`peripheral_kernel/network/netbsd/wifi_user.c`、`peripheral_kernel/network/wifi/obsd_user.c` | PCIの構成空間、BARのマッピング、DMAのメモリ、MSI(rumpの`pci_user.h`の名前の`rumpcomp_pci_*`)とカードの検出は`wifi_pci.c`、ファームウェアの実身の読込みと受けたフレームの受渡しは`wifi_user.c` |
 | rumpカーネル(Pi 5) | `~/tessronos-netbsd-wifi/rumpnet.o`(`tools/netbsd/build.sh`、`WIFI=1`) | 9.1の部品に加えて、デバイスのレイヤ、`sdhc`と`sdmmc`、bwfm、net80211とそのCCMPが使うAES(9.6.8) |
 | TessronOSの部品(Pi 5) | `peripheral_kernel/network/netbsd/rumpcomp/wifi/` | rumpカーネルの中でNetBSDのヘッダでコンパイルする部分。`tswifi_sdio.c`はSDのホストとbwfmの取り付け、`tswifi_if.c`は管理のタスクのエントリ(`rump_tswifi_*`)と、`bwfm0`と`neta0`の間のフレームの受渡し |
-| WPA2 | `~/tessronos-wpa-x64/wpasupp.o`(`tools/wpa/build.sh`。Raspberry Pi 5は`ARCH=aarch64`の`~/tessronos-wpa-arm/wpasupp.o`)、`device/net/wifi/wpa/` | wpa_supplicant 2.11(NetBSD 11.0の`src.tgz`の`external/bsd/wpa`)の4ウェイハンドシェイクとグループ鍵のハンドシェイクのステートマシン(`src/rsn_supp`)、WPA3のSAE(`src/common/sae.c`、`dragonfly.c`)。暗号はMbed TLS 3.6.7で、wpa_supplicantの`crypto.h`の下に`crypto_mbedtls.c`を置く(9.6.10)。`wpa_glue.c`がその呼出しを管理のタスクにつなぐ。外から見えるのは`knl_wpa_`の関数だけである |
-| 管理のタスク | `device/net/wifi/wifi.c` | カードの起動、走査、接続先の選択、関連付け、EAPOLの受渡し、鍵の設定、状態の実身「wlan0」、`netsel.c`のカードとしての送受信 |
+| WPA2 | `~/tessronos-wpa-x64/wpasupp.o`(`tools/wpa/build.sh`。Raspberry Pi 5は`ARCH=aarch64`の`~/tessronos-wpa-arm/wpasupp.o`)、`peripheral_kernel/network/wifi/wpa/` | wpa_supplicant 2.11(NetBSD 11.0の`src.tgz`の`external/bsd/wpa`)の4ウェイハンドシェイクとグループ鍵のハンドシェイクのステートマシン(`src/rsn_supp`)、WPA3のSAE(`src/common/sae.c`、`dragonfly.c`)。暗号はMbed TLS 3.6.7で、wpa_supplicantの`crypto.h`の下に`crypto_mbedtls.c`を置く(9.6.10)。`wpa_glue.c`がその呼出しを管理のタスクにつなぐ。外から見えるのは`knl_wpa_`の関数だけである |
+| 管理のタスク | `peripheral_kernel/network/wifi/wifi.c` | カードの起動、走査、接続先の選択、関連付け、EAPOLの受渡し、鍵の設定、状態の実身「wlan0」、`netsel.c`のカードとしての送受信 |
 | ファームウェア(x64) | システムボリュームの実身(`tools/x64/wifi/fw.sh`、`mkobj.py`) | Intelの配布する`iwlwifi-8265-36.ucode`(8265)、`iwlwifi-cc-a0-77.ucode`(AX200)ほか(9.6.5の表) |
 
 取り込んだBSDのソース(NetBSDのもの、9.6.9のOpenBSDのもの)には手を入れないが、次のどちらかにあてはまるものに限って、小さなパッチで直す。1つは、バグがコードから明らかで、FreeBSDかOpenBSD(またはその両方)がすでに同じ形に修正しているもの。もう1つは、規格どおりの機能を足すのに要る最小の変更で、取り込み元にないもの(2026-10-23のユーザの決定)。パッチは`tools/netbsd/patches/`(OpenBSDのものは`tools/openbsd/patches/`)に、ファイルごとのunified diff(`ファイル名-内容.patch`)で置き、先頭に理由と、前者ならどのBSDと同じ形か、後者ならどの規格のどの機能のためかを書く。`tools/netbsd/build.sh`の`patched_copy`が、元のソースツリーからファイルをコピーし、そのコピーにパッチを当て、コピー(`$OUT/gen/patched/`の下の同じパス)を元の代わりにコンパイルする。元のソースツリーは展開したままで変わらない。パッチが当たらなければ、ビルドを止める。今あるパッチは、NetBSDのものが`bwfm-join-hooks.patch`、`bwfm-ramsize-1k.patch`(チップのRAMの大きさをOpenBSDとLinuxと同じ形で読む)、`if_bwfm_sdio-product-4345.patch`(Raspberry Pi 5 Model B Rev 1.0のチップはSDIOのIDが`02d0:4345`で、NetBSDの一覧にないのでドライバがアタッチしない。OpenBSDの一覧にはある)、OpenBSDのものが`bwfm-join-hooks.patch`(9.6.8)、`ieee80211_output-qos-data.patch`、`if_iwxvar-static-cfg.patch`である(9.6.9。SAEとRSNXEはレイヤの関数で足し、OpenBSDのソースを変えずに済んだ)。OpenBSDのヘッダのパッチ(`tools/openbsd/build.sh`の`HDR_PATCHED`)は、コピーを`$OUT/gen/patched/sys/`に置き、OpenBSDのソースツリーより先に見つかるようにする。前のx64のNetBSDのiwmには、コマンドキューの有効ビット(`SCD_EN_CTRL`をキューの番号でなくキューのビットで書く。FreeBSDとOpenBSDと同じ形)を修正するパッチ`if_iwm-scd-en-ctrl.patch`があったが、その形と一緒に除いた。
@@ -725,16 +725,16 @@ SAEとPMFに使う暗号とSAEそのものは、`tools/wpa/build.sh modtest`が�
 
 ### 9.6.8 Raspberry Piの内蔵のWi-Fi
 
-Raspberry Pi 5のWi-Fi(CYW43455)は、BCM2712の2つ目のSDのホスト(`sdio2`、デバイスツリーの`/axi/mmc@1100000`)にSDIOでつながる。起動のディスクのSDカードのドライバ(`device/sd/sdhci.c`)は使わず、NetBSD 11.0のSD Host Controllerのドライバ`sdhc`とSD/SDIOのレイヤ`sdmmc`をrumpカーネルの中でこのホストに付け、チップをBroadcomのFullMACのドライバbwfm(4)で動かす。`sdhci.c`は1行も変えていない。Pi 5のビルドに既定で入り(`build_make/wifi_arm.mk`)、`make TARGET=_RPI5_ WIFI=0`で除ける。Pi 4の系統(この節の後の「Raspberry Pi 4、Pi 400、Compute Module 4」)とQEMU virtの既定のビルドには入らない。走査、接続(なし、WPA2-Personal)、DHCPは、x64と同じWi-Fiの管理(`device/net/wifi/wifi.c`、9.6.4、9.6.6)とWPA2の鍵の交換(`device/net/wifi/wpa/`、`tools/wpa/build.sh`の`ARCH=aarch64`で`~/tessronos-wpa-arm/wpasupp.o`)が行い、プロトコルスタックのカードはx64と同じカードの選択(`device/net/netsel.c`)とアダプタの管理(`device/net/netadp.c`)がボードのEthernetとWi-Fiから選ぶ(9.6.1)。Ethernetは機器の設定の`NET_ADAPTER`で`eth`と書く。システム環境設定の〈ネットワークアダプタ〉とネットワーク設定の〈Ｗｉ－Ｆｉ〉はx64と同じに使える。Wi-Fiの設定の実身「Ｗｉ－Ｆｉの設定」もPi 5のシステムボリュームに入る。
+Raspberry Pi 5のWi-Fi(CYW43455)は、BCM2712の2つ目のSDのホスト(`sdio2`、デバイスツリーの`/axi/mmc@1100000`)にSDIOでつながる。起動のディスクのSDカードのドライバ(`device/sd/sdhci.c`)は使わず、NetBSD 11.0のSD Host Controllerのドライバ`sdhc`とSD/SDIOのレイヤ`sdmmc`をrumpカーネルの中でこのホストに付け、チップをBroadcomのFullMACのドライバbwfm(4)で動かす。`sdhci.c`は1行も変えていない。Pi 5のビルドに既定で入り(`build_make/wifi_arm.mk`)、`make TARGET=_RPI5_ WIFI=0`で除ける。Pi 4の系統(この節の後の「Raspberry Pi 4、Pi 400、Compute Module 4」)とQEMU virtの既定のビルドには入らない。走査、接続(なし、WPA2-Personal)、DHCPは、x64と同じWi-Fiの管理(`peripheral_kernel/network/wifi/wifi.c`、9.6.4、9.6.6)とWPA2の鍵の交換(`peripheral_kernel/network/wifi/wpa/`、`tools/wpa/build.sh`の`ARCH=aarch64`で`~/tessronos-wpa-arm/wpasupp.o`)が行い、プロトコルスタックのカードはx64と同じカードの選択(`device/net/netsel.c`)とアダプタの管理(`peripheral_kernel/dev/netadp.c`)がボードのEthernetとWi-Fiから選ぶ(9.6.1)。Ethernetは機器の設定の`NET_ADAPTER`で`eth`と書く。システム環境設定の〈ネットワークアダプタ〉とネットワーク設定の〈Ｗｉ－Ｆｉ〉はx64と同じに使える。Wi-Fiの設定の実身「Ｗｉ－Ｆｉの設定」もPi 5のシステムボリュームに入る。
 
 | 部分 | 置き場 | すること |
 | --- | --- | --- |
 | rumpカーネルの部品 | `rumpcomp/wifi/tswifi_sdio.c` | ルートバスの下にホストの装置`tssdhc`を置き(`sdhc_host_found`)、`sdmmc`と`bwfm`(`bwfm_sdio`)をその下に付ける。`bus_space`はハイパーコールでマッピングしたレジスタを読み書きし、`bus_dma`の同期はキャッシュの書き戻しと無効化をする(ホストはキャッシュを見ない)。DMAはまだ使わない(PIO)。割込みは別のスレッドで`sdhc_intr`を実行する。ファームウェアの読込み(`firmware_open`)もここ |
-| ハイパーコール | `wifi_user_rpi5.c` | デバイスツリーからホストのレジスタ、cfgのレジスタ、割込み(SPI 274)、基準のクロック(`clocks`が指す`/clocks/clk-emmc2`、200MHz)を読む。ノードがないマシンでは何も触らず、Wi-Fiはないものとする |
+| ハイパーコール | `device/net/wifi/wifi_sdio.c`、`wifi_user_rpi5.c` | デバイスツリーからホストのレジスタ、cfgのレジスタ、割込み(SPI 274)、基準のクロック(`clocks`が指す`/clocks/clk-emmc2`、200MHz)を読む。ノードがないマシンでは何も触らず、Wi-Fiはないものとする |
 | 基板の準備 | 同上 | ピンの制御(`pinctrl@7d504100`、`brcm,bcm2712c0-pinctrl`と`-d0`で場所が違う)でGPIO 30〜35を`sd2`の機能に、CMDとDATを引き上げに、GPIO 28をGPIOにする。チップの電源(`wl-on-reg`、`gpio@7d508500`のGPIO 28)を20ms切ってから入れ、`startup-delay-us`(150ms)待つ。BCM2712のcfgのレジスタで、カードが常にあることにし(`SDCD_N_TEST_EN`)、パッドをSDのタイミングにし、タイマのクロック(MHz)を書く |
 | ファイル | 同上、`wifi_nvram.c` | bwfmが名前で求める`brcmfmac43455-sdio.bin`、`.clm_blob`、`.txt`を実身から渡す。機種の名前は探さない(rumpカーネルにデバイスツリーのレイヤがなく、`opt_fdt.h`は空) |
-| 起動 | `device/net/wifi/wifi.c` | アダプタの管理がオブジェクトのレイヤができてからWi-Fiの管理を起動し、管理がルートのファイルシステムを待っていた構成で動かす(bwfmはここでファームウェアを読む)。チップが後で見つかったときは、それを待って`bwfm0`を受け取る(30秒まで)。bwfmは、ローミングを管理に任せると自分からは走査しないので、x64と同じく`bwfm0`を上げた後に管理が最初の走査を頼む(9.6.4) |
-| カードの選択 | `device/net/netsel.c`、`netadp.c`、`build_make/wifi_arm.mk` | ボードのEthernet(Pi 5は`eth_rp1.c`、QEMU virtは`vnet.c`)の`net_*`を`knl_eth_*`の名前でコンパイルし、x64の1番目のカードの場所に置く。IntelのカードとUSBのLANはない |
+| 起動 | `peripheral_kernel/network/wifi/wifi.c` | アダプタの管理がオブジェクトのレイヤができてからWi-Fiの管理を起動し、管理がルートのファイルシステムを待っていた構成で動かす(bwfmはここでファームウェアを読む)。チップが後で見つかったときは、それを待って`bwfm0`を受け取る(30秒まで)。bwfmは、ローミングを管理に任せると自分からは走査しないので、x64と同じく`bwfm0`を上げた後に管理が最初の走査を頼む(9.6.4) |
+| カードの選択 | `device/net/netsel.c`、`peripheral_kernel/dev/netadp.c`、`build_make/wifi_arm.mk` | ボードのEthernet(Pi 5は`eth_rp1.c`、QEMU virtは`vnet.c`)の`net_*`を`knl_eth_*`の名前でコンパイルし、x64の1番目のカードの場所に置く。IntelのカードとUSBのLANはない |
 
 ホストの設定は、32ビットでだけ読み書きし(`SDHC_FLAG_32BIT_ACCESS`。BCM2712のホストは16ビットと8ビットの書込みを受けない)、カードは常にあり、基準のクロックはデバイスツリーの値で、信号は3.3Vのまま(`SDHC_FLAG_NO_1_8_V`)とする。
 
@@ -832,7 +832,7 @@ Raspberry PiのWi-FiもOpenBSDの802.11のレイヤで動かす形を、`make WI
 | バス | `device/net/wifi/obsd/obsd_bus_arm.c` | レジスタ、キャッシュの操作をするDMA、ファームウェア、1本だけのデバイスツリー、スレッド |
 | チップ | `device/net/wifi/obsd/tsw_bwfm.c` | ホストの起動、チップを待つこと(10秒)、チップのsupplicant、PMF、SAE、ローミング(上の節と同じ手順) |
 | 当て | `tools/openbsd/patches/bwfm-join-hooks.patch` | 参加の直前とチップのイベントで`tsw_bwfm.c`を呼ぶ2行 |
-| 基板 | `wifi_user_rpi5.c` | 今と同じ。rumpカーネルの手放しだけを`W_UNSCHED`で切り替える |
+| 基板 | `device/net/wifi/wifi_sdio.c`、`wifi_user_rpi5.c` | 今と同じ。rumpカーネルの手放しだけを`wifi_user_rpi5.c`の`W_UNSCHED`で切り替える |
 
 bwfmはFullMACなので、9.6.9の「認証の前に止める」手順はチップにはない。管理のタスクは参加の前に`rump_tswifi_fw_keys`で鍵を渡し、net80211がRUNになったら`rump_tswifi_fw_link`で認可を待つ(`step_obsd`の`cur_fw`の分岐)。レイヤはネットワークを失うと自分で参加し直すので、鍵はネットワークを離れるまで持つ。チップがPMFを持つときは`IEEE80211_C_MFP`を立てる。立てないとnet80211がPMF必須のアクセスポイントを候補から外す。
 
@@ -866,8 +866,8 @@ x64のPCの802.11のレイヤとドライバは、OpenBSD 8.0のnet80211とiwm�
 | --- | --- | --- |
 | OpenBSDのソース | `~/openbsd/src-8.0`(`tools/openbsd/build.sh fetch`) | `sys.tar.gz`をSHA-256で検証し、必要なディレクトリだけを展開する。ソースは変えない |
 | レイヤとオブジェクト | `device/net/wifi/obsd/`、`~/tessronos-obsd-x64/obsdwifi.o`(`tools/openbsd/build.sh`) | net80211の全部、`if_iwm.c`、`if_iwx.c`、`if_mwx.c`、OpenBSDのカーネルの`uipc_mbuf.c`、`uipc_mbuf2.c`、`subr_tree.c`、`if_media.c`、`lib/libkern/fls.c`、`sys/crypto`のAES、CMAC、HMAC、MD5、SHA-1、SHA-2、キーラップ、Michael、RC4を、OpenBSDのヘッダとx86_64のカーネルのコンパイルオプションでコンパイルし、レイヤのファイルとTessronOSのathx(QCA6174のドライバ、下の「athx」)と一つのオブジェクトにする。名前はすべて`obsdns_`にして隠し、外に見えるのは`rump_tswifi_`のエントリだけである |
-| カーネルの側 | `device/net/wifi/obsd/obsd_user.c` | レイヤが使うT-Kernelの機能(ミューテックス、セマフォ、タスク、時刻、メモリ、乱数、コンソール、カードの場所、管理のタスクのウェイクアップ)。カードの構成空間、BARのマッピング、DMAのメモリ、MSI、ファームウェアは、rumpカーネルのWi-Fiと同じハイパーコール(`wifi_user.c`の`rumpcomp_*`)を使う。この形では、それらが待つときにrumpカーネルの仮想プロセッサを手放す処理をしない(`W_UNSCHED`) |
-| 管理のタスク | `device/net/wifi/wifi.c`の`#ifdef WIFI_OBSD`の分岐 | 参加(`ob_join`)、認証の前の判断(`ob_auth`)、SAE(`ob_sae_step`)、レイヤからの通知(`ob_events`)、状態の定期確認(`step_obsd`) |
+| カーネルの側 | `peripheral_kernel/network/wifi/obsd_user.c` | レイヤが使うT-Kernelの機能(ミューテックス、セマフォ、タスク、時刻、メモリ、乱数、コンソール、カードの場所、管理のタスクのウェイクアップ)。カードの構成空間、BARのマッピング、DMAのメモリ、MSI(`device/net/wifi/wifi_pci.c`)、ファームウェア(`wifi_user.c`)は、rumpカーネルのWi-Fiと同じ名前のハイパーコール(`rumpcomp_*`)を使う。この形では、それらが待つときにrumpカーネルの仮想プロセッサを手放す処理をしない |
+| 管理のタスク | `peripheral_kernel/network/wifi/wifi.c`の`#ifdef WIFI_OBSD`の分岐 | 参加(`ob_join`)、認証の前の判断(`ob_auth`)、SAE(`ob_sae_step`)、レイヤからの通知(`ob_events`)、状態の定期確認(`step_obsd`) |
 | TCP/IP | 今のrumpカーネル | Wi-Fiを含まない形(`WIFI=0`と同じ`~/tessronos-netbsd-x64`)。`neta0`のMACアドレスを替える`rump_tswifi_setmac`は、どの形のrumpカーネルにも入る`tsnet_conf.c`に移した |
 
 OpenBSDのコードをNetBSDのrumpカーネルの中に入れなかったのは、`struct ifnet`、`ifq`、mbuf、`spl`の作りが違い、同じコンパイル単位に両方のヘッダを入れられないからである。rumpカーネルから借りたかったPCI、DMA、割込み、ファームウェアの読込みは、もともとTessronOSのハイパーコールなので、レイヤはそれを直接呼ぶ。
@@ -976,9 +976,9 @@ OpenBSD 8.0には、MediaTekのカードのドライバmwx(4)がある(`sys/dev/
 iwm、iwxと違うところは次のとおりである。
 
 - 速さ。リリースのmwxは802.11nとacを切っている(`#if NOTYET`)。802.11a、b、gだけで動くので、速さは54Mb/sまでである。ドライバの`ic_caps`のとおりで、レイヤから足さない
-- アドレス。カードは32ビットのアドレスしか扱えない。リングとクラスタは前から4GBより下である。mbufの本体もカードが直接読むので、`tsw_mwx.c`が`obsd_mbuf_low`を立て、MSIZEのプールを、カードのDMAのメモリの1ページを切り分けて作る。iwm、iwxではフラグが立たず、今までと同じである。`wifi_user.c`の`CARD_DMA_LIMIT`はMediaTekのカードでは32ビットになり、越えるアドレスは`wifi: DMA REFUSED`の行を出す
+- アドレス。カードは32ビットのアドレスしか扱えない。リングとクラスタは前から4GBより下である。mbufの本体もカードが直接読むので、`tsw_mwx.c`が`obsd_mbuf_low`を立て、MSIZEのプールを、カードのDMAのメモリの1ページを切り分けて作る。iwm、iwxではフラグが立たず、今までと同じである。`wifi_pci.c`の`CARD_DMA_LIMIT`はMediaTekのカードでは32ビットになり、越えるアドレスは`wifi: DMA REFUSED`の行を出す
 - 信号の強さ。mwxは負のdBmをnet80211の符号なしのバイトに入れるので、`min_dbm`は-256である
-- ログ。`wifi_user.c`のカードのログは、Intelのレジスタ(`CSR_INT`など)をMediaTekのBARで読まないように分ける(`w_mt`)。`wifi: irq:`の行のうちMSIと割込みの数だけが出る。ドライバのsoftcはファイルの中だけの定義なので、`wifi: the card sent:`や`wifi: the card's keys:`のような行は出ない(`rx_peek`、`port_say`がない)
+- ログ。`wifi_pci.c`のカードのログは、Intelのレジスタ(`CSR_INT`など)をMediaTekのBARで読まないように分ける(`w_mt`)。`wifi: irq:`の行のうちMSIと割込みの数だけが出る。ドライバのsoftcはファイルの中だけの定義なので、`wifi: the card sent:`や`wifi: the card's keys:`のような行は出ない(`rx_peek`、`port_say`がない)
 - 取り付けの失敗。`mwx_preinit`は失敗を返さないので、`ic_myaddr`が0のままなら失敗とする(`obsd: mwx0 could not read its firmware and address`)
 
 実機で見るログは、`wifi: card 14c3:7922 at ..., for mwx`、`obsd: the card 14c37922 is mwx's`、`mwx0 at pci..., msi ..., rev: MT7922.xx`、`wifi: firmware mwx-mt7922_patch_mcu_1_1_hdr: ... bytes`、`wifi: firmware mwx-mt7922_ram_code_1: ... bytes`、`obsd: mwx0: the firmware runs, address ...; 802.11a/b/g only`、`wifi: mwx0 ready, address ...`である。
@@ -998,7 +998,7 @@ Surface Go 2のWi-Fiは、IntelのWi-Fi 6 AX200(PCI 8086:2723)である(linux-su
 | `tsw_iwm.c` | iwmの分(iwmのヘッダでコンパイルする)。前に`tswifi_obsd.c`にあったiwmの構造体を読む所を移した。ログは前と同じ |
 | `tsw_iwx.c` | iwxの分(iwxのヘッダでコンパイルする) |
 
-カードの起動の側(`wifi_user.c`)は、iwmとiwxのPCIのIDの表を持ち、見つけたカードがどちらのものかで、ログに読むレジスタを分ける。iwxのカードには、iwmのコマンドキューのスケジューラとFHの送信経路がない(キューはファームウェアのもの)ので、`wifi: cmdq:`の行はCSRと割込みの原因の表だけにする。
+カードの起動の側(`device/net/wifi/wifi_pci.c`)は、iwmとiwxのPCIのIDの表を持ち、見つけたカードがどちらのものかで、ログに読むレジスタを分ける。iwxのカードには、iwmのコマンドキューのスケジューラとFHの送信経路がない(キューはファームウェアのもの)ので、`wifi: cmdq:`の行はCSRと割込みの原因の表だけにする。
 
 iwmとの違いと、その扱いは次のとおりである。
 
@@ -1052,7 +1052,7 @@ iwmとの違いと、その扱いは次のとおりである。
 
 iwm、iwx、mwxとの違いと、その扱いは次のとおりである。
 
-- アドレス。チップは32ビットのアドレスしか扱えない。チップが読み書きするものは、すべてドライバが`bus_dmamem_alloc`で取った4GBより下のメモリで、フレームはそこへコピーして送り、そこからコピーして受ける。mbufはチップに渡さないので、`obsd_mbuf_low`は立てない。`wifi_user.c`の`CARD_DMA_LIMIT`は、MediaTekと同じく32ビットにする
+- アドレス。チップは32ビットのアドレスしか扱えない。チップが読み書きするものは、すべてドライバが`bus_dmamem_alloc`で取った4GBより下のメモリで、フレームはそこへコピーして送り、そこからコピーして受ける。mbufはチップに渡さないので、`obsd_mbuf_low`は立てない。`wifi_pci.c`の`CARD_DMA_LIMIT`は、MediaTekと同じく32ビットにする
 - 走査。ファームウェアが全部のチャンネルを走査し(`IEEE80211_C_SCANALL`)、ビーコンとプローブ応答はWMIの管理フレームとしてnet80211に渡る。名前を指定した参加ではアクティブ、指定がなければパッシブで走査する。5GHzはすべてパッシブ(下の規制)である。走査の終わりのイベントでnet80211の走査を終える。接続している間の走査(バックグラウンドの走査とローミング)は、このバージョンでは持たない。ファームウェアがビーコンを失うと(WMIのroamのイベント)、走査に戻る
 - 参加。AUTHへ移る時に、vdevをアクセスポイントのチャンネルで始め(ビーコンのHTとVHTの運用の要素から、HT20、HT40、VHT80などのPHYのモードを決める)、アクセスポイントをpeerとして作り(HTTのpeer mapを待つ)、それからnet80211が認証のフレームを送る。RUNで、アクセスポイントの能力(レート、HT、VHT、ストリームの数、暗号の要否)をpeer assocで渡し、スロットとプリアンブルを設定してvdevをupにする
 - 鍵。CCMPとTKIPのペアの鍵とグループの鍵をファームウェアに入れる。`ic_set_key`はEBUSYを返し、ドライバのタスクがHTTのsecurity indicationを待って入れる。ペアの鍵が入るとpeerを`AUTHORIZE`にする(それまでファームウェアはEAPOLのほかのデータを通さない)。保護のないネットワークではRUNで`AUTHORIZE`にする。BIPとWEPはnet80211のソフトウェアの暗号に任せる。PMF(`IEEE80211_C_MFP`)とWPA3はこのバージョンでは立てない
@@ -1060,7 +1060,7 @@ iwm、iwx、mwxとの違いと、その扱いは次のとおりである。
 - 受信。HTTの受信のリングから、MPDUごとにMSDUを取り、ディスクリプタにある受けたままの802.11のヘッダに、native Wi-FiのヘッダのDAとSAを入れてフレームを組み直す。ファームウェアが復号したフレームは、IVを除き保護のビットを下ろして、`IEEE80211_RXI_HWDEC`のフラグでnet80211に渡す(リプレイの検査はファームウェアに任せる)。A-MSDUの2つ目からは`IEEE80211_RXI_SAME_SEQ`を付ける。ブロックACKの下のA-MPDUの並べ直しは、このバージョンではホストで行わない(ファームウェアの順のまま渡す)。管理フレームはWMIで来るので、HTTで来た分は捨てる
 - 省電力。ステーションの省電力は切り(`WMI_STA_PS_MODE_DISABLED`)、ファームウェアのkeepaliveも切る。チップは起動したままにする
 - 信号の強さ。WMIとHTTの値にノイズフロア(-95dBm)を足したdBmを、mwxと同じく符号なしのバイトに入れる(`min_dbm`は-256)
-- ログ。`wifi_user.c`のカードのログは、Intelのレジスタを読まない(`w_qca`)。athxの数は、レイヤが受けたフレームの数を出す時に`athx: rx: … indications, … MSDUs, … dropped …; tx: … in flight …`の行で出す
+- ログ。`wifi_pci.c`のカードのログは、Intelのレジスタを読まない(`w_qca`)。athxの数は、レイヤが受けたフレームの数を出す時に`athx: rx: … indications, … MSDUs, … dropped …; tx: … in flight …`の行で出す
 
 規制領域は、service readyのEEPROMの値を、Linuxのath/regdと同じ表で、規制領域の対とCTLに変換し、`pdev_set_regdomain`でファームウェアに戻す。チャンネルは、その値が世界共通のSKU(0x60〜0x6C)ならそのSKUの規則で、国の番号などのときは最も狭い世界共通の規則(0x64。2.4GHzは1〜11、5GHzは5150〜5350MHzと5725〜5850MHz)で決める。Linuxは国の番号のときcfg80211の規制のデータベースで国の規則を足すが、TessronOSはデータベースを持たないので、国の規則は足さない。5GHzの規則はアクティブな送信を許さない(NO_IR)ので、5GHzはパッシブで走査し、5260〜5700MHzもレーダーの帯としてパッシブにする。2.4GHzの12と13は、そのSKUで許されるときだけ、パッシブで使う。
 
@@ -1079,7 +1079,7 @@ iwm、iwx、mwxとの違いと、その扱いは次のとおりである。
 
 ### 9.6.10 暗号の実装
 
-wpa_supplicantの暗号は、すべてMbed TLS 3.6.7(`lib/mbedtls`、ブラウザのHTTPSと同じもの、Apache-2.0、書き換えない)で行う。wpa_supplicantの`crypto.h`のインタフェースの下に、OpenWrt v24.10.0の`package/network/services/hostapd/patches/110-mbedtls-TLS-crypto-option-initial-port.patch`が足す`src/crypto/crypto_mbedtls.c`(BSD-3-Clause、書き換えない)を置く。`tools/wpa/build.sh`が、そのパッチを取得してSHA-256を検証し、パッチの中の新しいファイルの行だけを取り出して`crypto_mbedtls.c`にし、そのSHA-256も検証する。Mbed TLSは`device/net/wifi/wpa/ts_wpa_mbedtls_config.h`の小さな構成(大きい整数、NISTの楕円曲線P-256、P-384、P-521、ECDH、ECDSA、DH、ハッシュ、AES、CMAC、キーラップ、HKDF、PKCS#5)で、必要な37のファイルだけをコンパイルする。カーネルのWi-Fiの部分の大きさは、x64でtextが330,733バイト、ARMで266,538バイトである(bssは約12KB)。1つの関数のスタックで最も大きいのは`crypto_dh_derive_secret`の2,304バイトで、管理のタスクのスタック(32KB)の中に収まる。
+wpa_supplicantの暗号は、すべてMbed TLS 3.6.7(`lib/mbedtls`、ブラウザのHTTPSと同じもの、Apache-2.0、書き換えない)で行う。wpa_supplicantの`crypto.h`のインタフェースの下に、OpenWrt v24.10.0の`package/network/services/hostapd/patches/110-mbedtls-TLS-crypto-option-initial-port.patch`が足す`src/crypto/crypto_mbedtls.c`(BSD-3-Clause、書き換えない)を置く。`tools/wpa/build.sh`が、そのパッチを取得してSHA-256を検証し、パッチの中の新しいファイルの行だけを取り出して`crypto_mbedtls.c`にし、そのSHA-256も検証する。Mbed TLSは`peripheral_kernel/network/wifi/wpa/ts_wpa_mbedtls_config.h`の小さな構成(大きい整数、NISTの楕円曲線P-256、P-384、P-521、ECDH、ECDSA、DH、ハッシュ、AES、CMAC、キーラップ、HKDF、PKCS#5)で、必要な37のファイルだけをコンパイルする。カーネルのWi-Fiの部分の大きさは、x64でtextが330,733バイト、ARMで266,538バイトである(bssは約12KB)。1つの関数のスタックで最も大きいのは`crypto_dh_derive_secret`の2,304バイトで、管理のタスクのスタック(32KB)の中に収まる。
 
 比べた案と理由は次のとおりである。
 
@@ -1089,7 +1089,7 @@ wpa_supplicantの暗号は、すべてMbed TLS 3.6.7(`lib/mbedtls`、ブラウ�
 | B WPA2は内部の暗号、SAEだけMbed TLS | 今までの`CONFIG_CRYPTO_INTERNAL`をWPA2に残す | 採らない。wpa_supplicantは暗号の実装を1つ選ぶ作りで、2つを混ぜると同じ名前の関数がぶつかり、どちらを使うかの選り分けを自前で持つことになる |
 | C OpenSSL | wpa_supplicantの本流の`crypto_openssl.c` | 採らない。TessronOSにOpenSSLはなく、大きい |
 
-将来の候補はOpenSSLかBoringSSLである。BoringSSLはブラウザ(tessron-chromium)がすでに使っていて、wpa_supplicantの本流の`crypto_openssl.c`が`CONFIG_BORINGSSL`で対応している(Androidが使う形)。替えるときは`crypto.h`の下(`crypto_mbedtls.c`と乱数の源)を差し替えるだけで済むよう、TessronOSの接続部分はMbed TLSの関数を直接呼ばない形を保つ。`wpa_glue.c`はwpa_supplicantの関数(`crypto.h`、`sha1.h`、`sae.h`など)だけを呼ぶ。Mbed TLSに乱数を渡す`mbedtls_hardware_poll`(Wi-Fiの管理の`knl_wifi_random`を呼ぶ)は、別の小さなファイル`device/net/wifi/wpa/wpa_entropy.c`に分けてある。
+将来の候補はOpenSSLかBoringSSLである。BoringSSLはブラウザ(tessron-chromium)がすでに使っていて、wpa_supplicantの本流の`crypto_openssl.c`が`CONFIG_BORINGSSL`で対応している(Androidが使う形)。替えるときは`crypto.h`の下(`crypto_mbedtls.c`と乱数の源)を差し替えるだけで済むよう、TessronOSの接続部分はMbed TLSの関数を直接呼ばない形を保つ。`wpa_glue.c`はwpa_supplicantの関数(`crypto.h`、`sha1.h`、`sae.h`など)だけを呼ぶ。Mbed TLSに乱数を渡す`mbedtls_hardware_poll`(Wi-Fiの管理の`knl_wifi_random`を呼ぶ)は、別の小さなファイル`peripheral_kernel/network/wifi/wpa/wpa_entropy.c`に分けてある。
 
 プロセスの形(9.6.11)では、暗号をOpenSSL 3.5.9のlibcryptoで行い、wpa_supplicantの本流の`src/crypto/crypto_openssl.c`をパッチなしで使う。3.5はLTSで、2030年4月までサポートされる。ライセンスはApache-2.0である。BoringSSLと比べてOpenSSLを選んだ。BoringSSLはリリースもサポート期間も持たず、ソースはC++に移っている。OpenSSLはLTSを持ち、wpa_supplicantの本流が既定で使う暗号である。OpenSSLのソースは書き換えない。`tools/wpa/proc.sh`がGitHubのリリースから取得し、SHA-256(openssl.orgの`.sha256`と同じ値)を検証してWSLの`~/openssl`に展開し、ソースの外の置き場で構成する。lib/の下には置かない(展開すると50MBを超えるため)。構成は、アセンブラを使わず(`no-asm`)、使わない部分を外す(`no-module`、`no-engine`、`no-dso`、`no-sock`、`no-threads`、`no-autoload-config`、`no-legacy`など)。乱数の源は`getentropy`で、プロセスの側でTessronOSの乱数のシステムコールにつなぐ。プロセスは浮動小数点を使えるので、カーネルの中の形で問題になる`double`の使用(`params.c`など7つのファイル)はそのままでよい。
 
@@ -1099,17 +1099,17 @@ wpa_supplicantの暗号は、すべてMbed TLS 3.6.7(`lib/mbedtls`、ブラウ�
 
 #### 分担
 
-| | カーネル(`device/net/wifi/wifi.c`) | プロセス「wpasupp」 |
+| | カーネル(`peripheral_kernel/network/wifi/wifi.c`) | プロセス「wpasupp」 |
 | --- | --- | --- |
 | 持つもの | net80211とドライバ(iwm、bwfm、OpenBSDのレイヤ)、カードの起動と始め直し、走査、接続先の選択、関連付けの要求、鍵をカードに入れること、Wi-Fiのオンとオフ、利用者の切替え、保存した接続とその秘密(設定の実身、9.6.6) | wpa_supplicant 2.11のステートマシン(`src/rsn_supp`)、SAE(`sae.c`、`dragonfly.c`)、RSNの要素の解析、PBKDF2とSAEのPTの計算、OpenSSLのlibcrypto |
 | 秘密 | 設定の実身に置き、接続のたびに必要なものだけをプロセスに渡す | 渡された秘密を、その呼出しとハンドシェイクの間だけメモリに持つ。保存しない |
 | 決めること | どこにいつつなぐか、失敗の扱い、休ませる時間、ローミング | 決めない。カーネルの呼出しに応答し、EAPOLのフレームと鍵をカーネルに返すだけ |
 
-カーネルの管理のタスクは、今の`knl_wpa_*`の関数(`wpa_glue.h`、17個と`knl_wpa_tick`)をそのまま呼ぶ。`WPA_MODE=proc`では、その関数を、wpa_supplicantの代わりに`device/net/wifi/wpaproc/wpaproc.c`が持つ。この関数は引数をメッセージにしてプロセスに送り、応答を待って戻る。プロセスの中では同じ`wpa_glue.c`が同じ関数を実行し、途中で呼ぶカーネルの関数(`knl_wifi_eapol_tx`、`knl_wifi_setkey`、`knl_wifi_delkey`、`knl_wifi_deauth`、`knl_wifi_say`)をメッセージにしてカーネルに返す。カーネルの側では、応答を待っている呼出し元のタスク(ふつうは管理のタスク)がそれを実行し、結果を返してまた待つ。呼び返しは、今までと同じタスクで同じ順に実行される。`wifi.c`は変えない。時刻と乱数は、プロセスが自分のシステムコール(単調時刻、乱数)で得る。
+カーネルの管理のタスクは、今の`knl_wpa_*`の関数(`wpa_glue.h`、17個と`knl_wpa_tick`)をそのまま呼ぶ。`WPA_MODE=proc`では、その関数を、wpa_supplicantの代わりに`peripheral_kernel/network/wifi/wpaproc/wpaproc.c`が持つ。この関数は引数をメッセージにしてプロセスに送り、応答を待って戻る。プロセスの中では同じ`wpa_glue.c`が同じ関数を実行し、途中で呼ぶカーネルの関数(`knl_wifi_eapol_tx`、`knl_wifi_setkey`、`knl_wifi_delkey`、`knl_wifi_deauth`、`knl_wifi_say`)をメッセージにしてカーネルに返す。カーネルの側では、応答を待っている呼出し元のタスク(ふつうは管理のタスク)がそれを実行し、結果を返してまた待つ。呼び返しは、今までと同じタスクで同じ順に実行される。`wifi.c`は変えない。時刻と乱数は、プロセスが自分のシステムコール(単調時刻、乱数)で得る。
 
 #### やりとり
 
-やりとりには、専用のデバイスの実身「wpasup」(`knl_obdev_add`、`OB_S_NET`)のレコード1を使う。プロセスが読むと、カーネルからの次のメッセージ(呼出しか、呼び返しの結果)を受け取る(1秒で`E_TMOUT`)。書くと、応答かコールバックを送る。メッセージはヘッダ(マジックナンバー、種類、関数の番号、戻り値、呼出しの番号、長さ)と、引数を順に並べたもの(整数、長さ付きのバイト列、NULL)で、4KBまでである(`device/net/wifi/wpaproc/wpaproc.h`)。カーネルは`CALL`ごとに番号を付け、プロセスの`RET`と`CB`はそれを持ち帰る。タイムアウトであきらめた呼出しの応答が後から来ても、番号が違うので捨てる。
+やりとりには、専用のデバイスの実身「wpasup」(`knl_obdev_add`、`OB_S_NET`)のレコード1を使う。プロセスが読むと、カーネルからの次のメッセージ(呼出しか、呼び返しの結果)を受け取る(1秒で`E_TMOUT`)。書くと、応答かコールバックを送る。メッセージはヘッダ(マジックナンバー、種類、関数の番号、戻り値、呼出しの番号、長さ)と、引数を順に並べたもの(整数、長さ付きのバイト列、NULL)で、4KBまでである(`peripheral_kernel/network/wifi/wpaproc/wpaproc.h`)。カーネルは`CALL`ごとに番号を付け、プロセスの`RET`と`CB`はそれを持ち帰る。タイムアウトであきらめた呼出しの応答が後から来ても、番号が違うので捨てる。
 
 | 種類 | 向き | 中身 |
 | --- | --- | --- |
@@ -1156,7 +1156,7 @@ Raspberry Pi 5のチップのsupplicantの形(`FW_IDSUP`、9.6.8)では、ハン
 
 #### ビルドとテスト
 
-`tools/wpa/proc.sh`が、OpenSSL 3.5.9の取得とSHA-256の確認(`~/openssl`)、利用者のプログラムのコンパイルオプションでのlibcryptoの構成とビルド、wpa_supplicantのソース(`tools/wpa/build.sh fetch`と同じNetBSD 11.0のもの)と`crypto_openssl.c`、`wpa_glue.c`、応答の部分(`application/wpasupp/wps_serve.c`)のコンパイルを行い、`wps_serve`から届く部分だけを`--gc-sections`で残した1つのオブジェクト`~/tessronos-wpaproc-x64/wpasupp_lib.o`(ARMは`~/tessronos-wpaproc-arm/`)にする。外から見える名前は`wps_serve`だけで、`wpa_glue.c`が持つ`strtol`などはnewlibのものとぶつからない。`build_make/wpaproc.mk`が、それとプロセスの本体(`wps_main.c`、newlibの下位の`wps_libc.c`)をnewlibとリンクして`wpasupp.elf`にし(textはx64で約2.4MB、ARMで約2.4MB)、stripしたものをプログラム実身のレコード1にして、メタデータとレコード0(`application/wpasupp/def`)と一緒に`WIFI=1 WPA_MODE=proc`のシステムボリュームに載せる。どの仮身からもリンクせず、カーネルがUUIDで起動するので、システムボリュームの`--hold`にする。カーネルは`wpasupp.o`の代わりに`device/net/wifi/wpaproc/`の2つのファイルをリンクする(`build_make/wpamode.mk`)。既定の`WPA_MODE=kernel`では、どれも足さない。
+`tools/wpa/proc.sh`が、OpenSSL 3.5.9の取得とSHA-256の確認(`~/openssl`)、利用者のプログラムのコンパイルオプションでのlibcryptoの構成とビルド、wpa_supplicantのソース(`tools/wpa/build.sh fetch`と同じNetBSD 11.0のもの)と`crypto_openssl.c`、`wpa_glue.c`、応答の部分(`application/wpasupp/wps_serve.c`)のコンパイルを行い、`wps_serve`から届く部分だけを`--gc-sections`で残した1つのオブジェクト`~/tessronos-wpaproc-x64/wpasupp_lib.o`(ARMは`~/tessronos-wpaproc-arm/`)にする。外から見える名前は`wps_serve`だけで、`wpa_glue.c`が持つ`strtol`などはnewlibのものとぶつからない。`build_make/wpaproc.mk`が、それとプロセスの本体(`wps_main.c`、newlibの下位の`wps_libc.c`)をnewlibとリンクして`wpasupp.elf`にし(textはx64で約2.4MB、ARMで約2.4MB)、stripしたものをプログラム実身のレコード1にして、メタデータとレコード0(`application/wpasupp/def`)と一緒に`WIFI=1 WPA_MODE=proc`のシステムボリュームに載せる。どの仮身からもリンクせず、カーネルがUUIDで起動するので、システムボリュームの`--hold`にする。カーネルは`wpasupp.o`の代わりに`peripheral_kernel/network/wifi/wpaproc/`の2つのファイルをリンクする(`build_make/wpamode.mk`)。既定の`WPA_MODE=kernel`では、どれも足さない。
 
 ホストのテストは、`tools/wpa/proc.sh test`と`modtest`が、`build.sh`の`test`、`modtest`と同じテスト(`test_wpa.c`、`modtest.c`、上流のmodule tests)を、OpenSSLのlibcryptoと`crypto_openssl.c`で実行する。`test`は、テストが呼ぶ`knl_wpa_*`を`wpaproc.c`のメッセージの組立てと読取りに通し、プロセスの側の受信処理(`application/wpasupp/`)が同じプロセスの中でそれを読んで応答する形にして、メッセージの形もあわせて確認する。カーネルでは、グループ`wifikey`(9.6.7)が`WPA_MODE=proc`でも通ることと、グループ`wpaproc`(`tests/ktest/ktest_wpaproc.c`、`WPA_MODE=proc`のKTESTで入る)で、プロセスがIEEE 802.11のテストベクタのPMK、ネットワークの種類、H2EのPTを応答すること、カーネルのタスクからも「wpasup」のレコード1を読み書きできないこと(`E_OACV`)を確認する。
 
@@ -1202,9 +1202,9 @@ QEMUにはWi-Fiのデバイスがなく、Wi-Fiの管理(`wifi.c`)、カード�
 | 部分 | 置き場 | すること |
 | --- | --- | --- |
 | 仮想の無線 | `peripheral_kernel/network/netbsd/rumpcomp/wifisim/tswifi_sim.c` | rumpカーネルの中のnet80211のインタフェースを2つ作る。STAはそのマシンのカードと同じ名前(x64は`iwm0`、ARMは`bwfm0`)で、`tswifi_if.c`を変えずにそのまま使う。STAの状態の遷移はそのカードのドライバに合わせる(x64はカードの起動で走査を始め、SCANへ戻るときINITを通る。ARMはbwfmと同じくどちらもしない)。APは`wsimap0`で、net80211のHOSTAPのモード、チャネル6。2つの間は仮想の電波のスレッドがつなぐ(下)。カードのドライバとバス(iwmとPCI、bwfmとSDIO)は入れない |
-| ハイパーコール | `peripheral_kernel/network/netbsd/wifi_user_sim.c` | `wifi_user.c`、`wifi_user_rpi5.c`の代わり。STAが受けたフレームを`wifi.c`へ、APが受けたフレームを`wifisim_ap.c`へ渡す |
-| AP | `device/net/wifi/sim/wifisim_ap.c` | hostapdとルータの代わり。ネットワーク(SSID、なしかWPA2-Personal、パスフレーズ)をhostapdと同じioctlでnet80211に設定する。関連付けたステーションごとに4ウェイとグループ鍵のハンドシェイクを行い、鍵をnet80211に入れ、終わればステーションのポートを開く。アドレス192.168.77.1/24で、ARP、DHCP、DNS、ICMPのエコー、UDPの7番のエコーに応答する |
-| APの認証側 | `device/net/wifi/sim/wsap_glue.c`、`tools/wpa/build.sh ap`(`~/tessronos-wpaap-x64/wpaap.o`、`-arm`) | hostapdの認証側(wpa_supplicant 2.11と同じリリースの`src/ap/wpa_auth.c`、`wpa_auth_ie.c`、`pmksa_cache_auth.c`)。ホスト上のテスト(`tools/wpa/build.sh test`、9.6.7)と同じ設定で、ステーションの側とは別のオブジェクトにする。ステーションの側のグルーコード(`wpa_glue.c`)と暗号のコピーを自分で持ち、`knl_wsap_`の名前だけを外に見せる。コピーのグルーコードが呼ぶ`knl_wifi_*`はコンパイルのときにAPのもの(`knl_wsap_*`)に名前を替える。タイマ、状態、ロックをステーションの側と共有しない |
+| ハイパーコール | `peripheral_kernel/network/netbsd/wifi_user_sim.c` | `wifi_user.c`と`wifi_pci.c`、`wifi_user_rpi5.c`と`wifi_sdio.c`の代わり。STAが受けたフレームを`wifi.c`へ、APが受けたフレームを`wifisim_ap.c`へ渡す |
+| AP | `peripheral_kernel/network/wifi/sim/wifisim_ap.c` | hostapdとルータの代わり。ネットワーク(SSID、なしかWPA2-Personal、パスフレーズ)をhostapdと同じioctlでnet80211に設定する。関連付けたステーションごとに4ウェイとグループ鍵のハンドシェイクを行い、鍵をnet80211に入れ、終わればステーションのポートを開く。アドレス192.168.77.1/24で、ARP、DHCP、DNS、ICMPのエコー、UDPの7番のエコーに応答する |
+| APの認証側 | `peripheral_kernel/network/wifi/sim/wsap_glue.c`、`tools/wpa/build.sh ap`(`~/tessronos-wpaap-x64/wpaap.o`、`-arm`) | hostapdの認証側(wpa_supplicant 2.11と同じリリースの`src/ap/wpa_auth.c`、`wpa_auth_ie.c`、`pmksa_cache_auth.c`)。ホスト上のテスト(`tools/wpa/build.sh test`、9.6.7)と同じ設定で、ステーションの側とは別のオブジェクトにする。ステーションの側のグルーコード(`wpa_glue.c`)と暗号のコピーを自分で持ち、`knl_wsap_`の名前だけを外に見せる。コピーのグルーコードが呼ぶ`knl_wifi_*`はコンパイルのときにAPのもの(`knl_wsap_*`)に名前を替える。タイマ、状態、ロックをステーションの側と共有しない |
 | ビルド | `build_make/wifisim.mk`(`x64.mk`と`wifi_arm.mk`の`WIFI=1`の中から`WIFI_SIM=1`のときだけ読む) | ARMのrumpカーネルは`tools/netbsd/build.sh`の`WIFI=1 WIFI_SIM=1`で別の置き場(`~/tessronos-netbsd-wifisim`)に作る。x64は下のOpenBSDのレイヤの形。`wifi.c`、`netadp.c`は`WIFI_SIM=1`でコンパイルする |
 
 `wifi.c`が`WIFI_SIM`で変わるのは、カードがあるかどうか(シミュレータのSTAは常にある)、アダプタの名前(「Simulated Wi-Fi (wifisim)」)、管理の開始でAPのタスクを起動することの3つだけである。`netadp.c`は、KTESTのビルドではアダプタを替えたときとWi-Fiがつながり直したときにDHCPを問い合わせ直さない(テストがアドレスを自分で決めるため)が、`WIFI_SIM=1`では実機と同じに問い合わせ直す。

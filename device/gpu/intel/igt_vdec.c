@@ -42,7 +42,8 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/ob.h>
-#include "obj/obj.h"
+#include "../../devhook.h"
+#include "../../../lib/libjson/oj_put.h"
 #include "igt.h"
 #include "igt_mfx.h"
 #include "igt_vtest.h"
@@ -612,7 +613,7 @@ EXPORT void igt_vdec_start( void )
 	vd.info.present = 1;
 	vd.info.version = 90;
 	tk_unl_mtx(vd.mtx);
-	er = knl_obdev_add((CONST UB *)HEVC_OBJ_NAME, NULL, &vdec_ops, NULL, &vd.uuid);
+	er = knl_dev_obj_add((CONST UB *)HEVC_OBJ_NAME, NULL, &vdec_ops, NULL, &vd.uuid);
 	DLOG(GPU, (UB *)"igt: video: the check passed; the H.264 decoder is the object \"%s\" (%d)\n", HEVC_OBJ_NAME, er);
 }
 

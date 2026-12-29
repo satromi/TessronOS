@@ -291,7 +291,7 @@ IMPORT INT  knl_so_count( INT *p_room );
 
 /*
  * Each socket is a real object (OB_T_CHANNEL, OB_S_SOCKET, peripheral_
- * kernel/obj/obsock.c) from when it is made until it is closed. The
+ * peripheral_kernel/obj/obsock.c) from when it is made until it is closed. The
  * stack says when a number is given out (made: domain, type and
  * protocol as asked; accepted: those of the socket it came to) and
  * when it is closed, before the number can be given out again (gone).

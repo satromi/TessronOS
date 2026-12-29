@@ -841,7 +841,7 @@ LOCAL void test_save( void )
 	h = snap_at(h->serial);
 	KT_ASSERT_EQ(h->saved, h->serial);
 	all = text_of(0, &na);
-	rec = om_obj_record(&doc, 0, &nr);
+	rec = knl_obj_record(&doc, 0, &nr);
 	KT_ASSERT(all != NULL && rec != NULL);
 	if ( all != NULL && rec != NULL ) KT_ASSERT(same(all, na, rec, nr));
 	if ( rec != NULL ) Kfree(rec);

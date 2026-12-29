@@ -67,13 +67,11 @@
 #include <tm/tmonitor.h>
 #include "sysdepend/sysdepend.h"
 #include <ts/umem.h>
-#include "pfalloc.h"
-#include "space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include "umem.h"
 #include <ts/dlog.h>
 #include <ts/sysnote.h>
-
-IMPORT UD knl_pf_free_want( UD want );	/* pfalloc.c: free pages, what a cache keeps given back first */
 
 #define UMEM_FLOOR	4096		/* pages always left to the kernel (16MB) */
 #define UMEM_FIRST	16		/* intervals a list starts with */
@@ -472,10 +470,6 @@ LOCAL BOOL page_new( T_UMEM *um, T_SPACE *sp, UBINT va, UD attr )
 	um->pages++;
 	return TRUE;
 }
-
-#ifdef PF_FREE_CHECK
-IMPORT void knl_pf_check_owner( UD pa, UBINT va );	/* pfalloc.c: whose a page given up was */
-#endif
 
 /* The pages of [s, e) taken away */
 LOCAL void pages_drop( T_UMEM *um, T_SPACE *sp, UBINT s, UBINT e, BOOL hold )

@@ -1445,7 +1445,7 @@ LOCAL ER make_box( CONST char *vol, TS_UUID *box )
 	c.jsonsz = s_len(mj);
 	c.vol = vol;
 	er = ob_cre_obj(&c, box);
-	if ( er >= E_OK ) er = om_obj_record_put(box, 0, OB_RT_TAD, 0, (CONST UB *)r, s_len(r));
+	if ( er >= E_OK ) er = knl_obj_record_put(box, 0, OB_RT_TAD, 0, (CONST UB *)r, s_len(r));
 	return er;
 }
 
@@ -1456,9 +1456,9 @@ LOCAL INT links_of( CONST TS_UUID *u, TS_UUID *ids, INT max )
 	SZ	size = 0;
 	INT	n;
 
-	rec = om_obj_record(u, 0, &size);
+	rec = knl_obj_record(u, 0, &size);
 	if ( rec == NULL ) return -1;
-	n = om_store_links(rec, size, ids, max);
+	n = knl_obj_links(rec, size, ids, max);
 	Kfree(rec);
 	return n;
 }
@@ -1487,8 +1487,8 @@ LOCAL BOOL icon_as( CONST TS_UUID *u, CONST char *app )
 	SZ	na = 0, nb = 0;
 	BOOL	same;
 
-	a = om_obj_icon(u, &na);
-	b = ( app != NULL ) ? om_store_app_icon((CONST UB *)app, &nb) : NULL;
+	a = knl_obj_icon(u, &na);
+	b = ( app != NULL ) ? knl_obj_app_icon((CONST UB *)app, &nb) : NULL;
 	same = (BOOL)( ( a == NULL && b == NULL )
 		    || ( a != NULL && b != NULL && na == nb && same_bytes(a, b, (INT)na) ) );
 	if ( a != NULL ) Kfree(a);
@@ -1526,7 +1526,7 @@ LOCAL BOOL file_is( CONST TS_UUID *u, CONST char *member, CONST char *want )
 	SZ	size = 0;
 	BOOL	ok = FALSE;
 
-	meta = om_obj_meta(u, &size);
+	meta = knl_obj_meta(u, &size);
 	if ( meta == NULL ) return FALSE;
 	if ( js_parse(meta, (INT)size, &root) >= E_OK && js_get(&root, "tessronos", &tf) >= E_OK
 	  && js_get(&tf, "file", &f) >= E_OK && js_get_str(&f, member, v, sizeof(v)) >= 0 ) {
@@ -1584,7 +1584,7 @@ LOCAL void round_on( CONST char *vol )
 	knl_strcat(set1_rec, set1_tail);
 	fill_src(min);
 	KT_ASSERT_ER(make_box(vol, &box), E_OK);
-	counts = om_store_counts(&box);
+	counts = knl_obj_counts(&box);
 
 	/* taken in */
 	knl_memset(&opt, 0, sizeof(opt));
@@ -1621,7 +1621,7 @@ LOCAL void round_on( CONST char *vol )
 	KT_ASSERT_EQ(refs(&inner), 1);
 	KT_ASSERT_EQ(refs(&s1), 1);
 	KT_ASSERT_EQ(refs(&s2), 1);
-	KT_ASSERT_EQ(om_store_counts(&memo), counts);
+	KT_ASSERT_EQ(knl_obj_counts(&memo), counts);
 
 	/* the icon of the template of the program each opens with; none for bytes */
 	KT_ASSERT(icon_as(&memo, "tessronos-codeedit"));
@@ -1630,11 +1630,11 @@ LOCAL void round_on( CONST char *vol )
 	KT_ASSERT(icon_as(&bin, NULL));
 
 	/* the text: shown in UTF-8, kept as it came */
-	rec = om_obj_record(&memo, 0, &size);
+	rec = knl_obj_record(&memo, 0, &size);
 	KT_ASSERT(rec != NULL && has(rec, (INT)size, "<p>日本語テキスト</p>")
 		  && has(rec, (INT)size, "<p>二行目 &lt;&amp;&gt;</p>"));
 	if ( rec != NULL ) Kfree(rec);
-	rec = om_obj_record(&memo, 1, &size);
+	rec = knl_obj_record(&memo, 1, &size);
 	KT_ASSERT(rec != NULL && size == (SZ)s_len(memo_sjis) && same_bytes(rec, (CONST UB *)memo_sjis, (INT)size));
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT(file_is(&memo, "encoding", "shift_jis"));
@@ -1643,7 +1643,7 @@ LOCAL void round_on( CONST char *vol )
 	KT_ASSERT(file_is(&memo, "mtime", "2026-09-01T08:00:00Z"));
 
 	/* the pictures: a figure showing a PNG kept beside the records */
-	rec = om_obj_record(&pic, 0, &size);
+	rec = knl_obj_record(&pic, 0, &size);
 	KT_ASSERT(rec != NULL && has(rec, (INT)size, "<image") && has(rec, (INT)size, "_0_0.png\""));
 	if ( rec != NULL ) Kfree(rec);
 	key = ob_opn_obj(&bmp, OB_OP_R);
@@ -1794,6 +1794,83 @@ LOCAL void test_xfu_stop( void )
 	KT_ASSERT_ER(gone(&box), E_OK);
 	mt_free(min);
 	Kfree(min);
+}
+
+/* What the calls while a file's bytes went said */
+LOCAL struct {
+	INT	copies, checks;		/* calls of each kind */
+	D	last, total;		/* the last one */
+	BOOL	bad;			/* a name, a size or an order that is not the file's */
+	D	stop_at;		/* bytes to stop at, 0 never */
+} tk;
+
+#define BIG_N		( 9 * 1024 * 1024 + 123 )
+
+LOCAL ER tick_seen( void *arg, CONST UB *name, BOOL check, D done, D total )
+{
+	(void)arg;
+	if ( !same_str(name, "big.bin") || total != BIG_N || done <= 0 || done > total ) tk.bad = TRUE;
+	if ( check ) {
+		if ( tk.checks++ > 0 && done <= tk.last ) tk.bad = TRUE;
+	} else {
+		if ( tk.copies++ > 0 && done <= tk.last ) tk.bad = TRUE;
+	}
+	tk.last = done;
+	tk.total = total;
+	return ( tk.stop_at > 0 && done >= tk.stop_at ) ? E_ABORT : E_OK;
+}
+
+/*
+ * A file of several reads: told of by its name and size as its bytes
+ * come in, then as they are looked through and given out, to the last
+ * one; stopped part way, nothing of it is kept.
+ */
+LOCAL void test_xfu_progress( void )
+{
+	T_XFUTREE	tin, tout;
+	MTREE		*min, *mout;
+	T_XFUOPT	opt;
+	TS_UUID		box, top;
+	UB		*b, name[XFU_NAME_MAX];
+	INT		i, before;
+
+	min = mt_new(&tin);
+	mout = mt_new(&tout);
+	b = (UB *)Kmalloc(BIG_N);
+	if ( min == NULL || mout == NULL || b == NULL || make_box(NULL, &box) < E_OK ) KT_SKIP("no memory or no store");
+	for ( i = 0; i < BIG_N; i++ ) b[i] = (UB)( i * 7 + ( i >> 12 ) );
+	mt_put(min, "big.bin", b, BIG_N);
+	knl_memset(&opt, 0, sizeof(opt));
+	opt.as = XFU_AS_RAW;
+	opt.tick = tick_seen;
+
+	before = n_objects();
+	knl_memset(&tk, 0, sizeof(tk));
+	tk.stop_at = 6 * 1024 * 1024;	/* past the first read: the object is made */
+	KT_ASSERT_ER(xfu_import(&tin, (CONST UB *)"big.bin", &opt, NULL, &top), E_ABORT);
+	KT_ASSERT_EQ(n_objects(), before);
+
+	knl_memset(&tk, 0, sizeof(tk));
+	KT_ASSERT_ER(xfu_import(&tin, (CONST UB *)"big.bin", &opt, NULL, &top), E_OK);
+	KT_ASSERT(!tk.bad && tk.copies >= 3 && tk.checks == 0);
+	KT_ASSERT(tk.last == BIG_N);
+
+	knl_memset(&tk, 0, sizeof(tk));
+	KT_ASSERT_ER(xfu_export(&top, &tout, (CONST UB *)"", &opt, name, sizeof(name)), E_OK);
+	KT_ASSERT(!tk.bad && tk.copies >= 3 && tk.checks >= 3);
+	KT_ASSERT(tk.last == BIG_N);
+	{
+		MTF	*f = mt_file(mout, "big.bin");
+
+		KT_ASSERT(f != NULL && f->n == BIG_N && same_bytes(f->b, b, BIG_N));
+	}
+	KT_ASSERT_ER(ob_del_obj(&top), E_OK);
+	KT_ASSERT_ER(gone(&box), E_OK);
+	mt_free(min);
+	mt_free(mout);
+	Kfree(min);
+	Kfree(mout);
+	Kfree(b);
 }
 
 LOCAL void test_xfu_fat( void )
@@ -1960,7 +2037,7 @@ LOCAL void test_xfu_as( void )
 	opt.as = XFU_AS_ZEN;
 	opt.enc = TXC_UTF8;
 	KT_ASSERT_ER(xfu_import(&t, (CONST UB *)"XFUA/HK.TXT", &opt, NULL, &u), E_OK);
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL && has_text(rec, size, "<p>\xEF\xBC\xA1\xEF\xBD\x82\xE3\x80\x80\xEF\xBC\x91\xE3\x82\xAC</p>"));
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT_ER(gone(&u), E_OK);
@@ -1968,10 +2045,10 @@ LOCAL void test_xfu_as( void )
 	/* bytes alone, and the same bytes given out */
 	opt.as = XFU_AS_RAW;
 	KT_ASSERT_ER(xfu_import(&t, (CONST UB *)"XFUA/HK.TXT", &opt, NULL, &u), E_OK);
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL && !has_text(rec, size, "<p>Ab"));
 	if ( rec != NULL ) Kfree(rec);
-	rec = om_obj_record(&u, 1, &size);
+	rec = knl_obj_record(&u, 1, &size);
 	KT_ASSERT(rec != NULL && size == (SZ)s_len(body) && same_bytes(rec, (CONST UB *)body, s_len(body)));
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT_ER(xfu_export(&u, &t, (CONST UB *)"XFUA", NULL, name, sizeof(name)), E_OK);
@@ -2061,7 +2138,7 @@ LOCAL void test_xfu_ftp( void )
 	knl_memset(&opt, 0, sizeof(opt));
 	opt.source = "ftp";
 	KT_ASSERT_ER(xfu_import(&t, (CONST UB *)"報告.txt", &opt, &box, &u), E_OK);
-	rec = om_obj_record(&u, 0, &size);
+	rec = knl_obj_record(&u, 0, &size);
 	KT_ASSERT(rec != NULL && has(rec, (INT)size, "<p>報告</p>") && has(rec, (INT)size, "<p>内容</p>"));
 	if ( rec != NULL ) Kfree(rec);
 	KT_ASSERT(file_is(&u, "source", "ftp"));
@@ -2092,6 +2169,7 @@ EXPORT void ktest_xfu( void )
 	KT_RUN(test_xfu_fat);
 	KT_RUN(test_xfu_native);
 	KT_RUN(test_xfu_stop);
+	KT_RUN(test_xfu_progress);
 	KT_RUN(test_xfu_fs);
 	KT_RUN(test_xfu_as);
 	KT_RUN(test_xfu_ftp);

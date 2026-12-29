@@ -413,9 +413,17 @@ EXPORT void xfu_note( XFU *x, CONST UB *name, ER er )
 	}
 }
 
-EXPORT void xfu_tick( XFU *x, D bytes )
+EXPORT void xfu_tick_of( XFU *x, CONST UB *name, BOOL check, D total )
 {
-	if ( x->opt != NULL && x->opt->tick != NULL && x->opt->tick(x->opt->arg, bytes) < E_OK ) {
+	x->tick_name = name;
+	x->tick_check = check;
+	x->tick_total = total;
+}
+
+EXPORT void xfu_tick( XFU *x, D done )
+{
+	if ( x->opt != NULL && x->opt->tick != NULL
+	  && x->opt->tick(x->opt->arg, x->tick_name, x->tick_check, done, x->tick_total) < E_OK ) {
 		x->stop = TRUE;
 	}
 }

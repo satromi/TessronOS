@@ -19,6 +19,7 @@
 #include "kernel.h"
 #include "sysmgr.h"
 #include "device.h"
+#include "tk_ext.h"
 #include <ts/time.h>
 #include <ts/blk.h>
 

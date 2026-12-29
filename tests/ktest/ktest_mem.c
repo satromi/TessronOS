@@ -14,17 +14,15 @@
 
 #include "ktest.h"
 #include "tstdlib.h"
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
+#if TS_NETSTACK_NETBSD
+#include "network/netbsd/rumpglue.h"
+#endif
 
 #if defined(__x86_64__)
 IMPORT UD	knl_kimg_pa;		/* LOAD_PA_VALUE: where the loader put the kernel image */
 #define DBG_UART_PA	0xFEC00000UL	/* a device page: the IOAPIC's registers */
 #endif
-
-#if TS_NETSTACK_NETBSD
-IMPORT UD knl_rump_pages( void );
-#endif
-IMPORT UD knl_sstk_kept_pages( void );
 
 /*
  * The free pages, with those the network stack has taken counted as

@@ -19,7 +19,7 @@
       "id": "window-list-viewer",
       "kind": "accessory",
       "name": "ウインドウ一覧",
-      "version": "R1.600",
+      "version": "R1.700",
       "menu": true,
       "builtin": false,
       "base": []

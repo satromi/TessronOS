@@ -27,6 +27,7 @@
  */
 
 #include "ktest.h"
+#include "tstdlib.h"
 #include <ts/tsfs.h>
 #include <ts/tsfsblk.h>
 #include <ts/tsfsobj.h>
@@ -197,7 +198,7 @@ LOCAL void test_missing( void )
 	v->disp   = TAD_D_DEFAULT;
 	v->zoom   = 100;
 	KT_ASSERT_ER(tad_lnk_add(doc, v, &gvid), E_OK);
-	KT_ASSERT(om_store_counts(&cabinet));
+	KT_ASSERT(knl_obj_counts(&cabinet));
 	KT_ASSERT_ER(om_wri_doc(&cabinet, 0, doc), E_OK);
 	tad_free(doc);
 	KT_ASSERT_EQ(refcnt_of(&target), 1);
@@ -399,7 +400,7 @@ LOCAL INT name_box_w( CONST UB *name )
 }
 
 /*
- * Links a box is given while the system runs (om_obj_link_add): closed,
+ * Links a box is given while the system runs (knl_obj_link_add): closed,
  * as wide as the name of the object each points at, the first 8 from
  * the box's left and top and the next 8 below it
  */
@@ -420,9 +421,9 @@ LOCAL void test_box_add( void )
 	KT_ASSERT_ER(om_cre_obj(OMDEV, (CONST UB *)"box", OM_BODY_FIG, &box), E_OK);
 	KT_ASSERT_ER(om_cre_obj(OMDEV, short_nm, OM_BODY_DOC, &a), E_OK);
 	KT_ASSERT_ER(om_cre_obj(OMDEV, long_nm, OM_BODY_DOC, &b), E_OK);
-	KT_ASSERT_ER(om_obj_link_add(&box, &a), E_OK);
-	KT_ASSERT_ER(om_obj_link_add(&box, &b), E_OK);
-	KT_ASSERT_ER(om_obj_link_add(&box, &a), E_OK);	/* linked already: left */
+	KT_ASSERT_ER(knl_obj_link_add(&box, &a), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&box, &b), E_OK);
+	KT_ASSERT_ER(knl_obj_link_add(&box, &a), E_OK);	/* linked already: left */
 
 	v = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
 	KT_ASSERT(v != NULL);
@@ -479,7 +480,7 @@ LOCAL BOOL js_same( CONST UB *a, SZ an, CONST char *b )
 }
 
 /*
- * A JSON string written and read back (om_json_quote, om_json_unquote):
+ * A JSON string written and read back (knl_obj_json_quote, knl_obj_json_unquote):
  * the quote, the backslash and every control letter escaped, the short
  * forms where JSON has them; the size asked for first and nothing put
  * when there is too little room; read back as it was, a surrogate pair
@@ -493,17 +494,17 @@ LOCAL void test_json_name( void )
 	UB	out[96], *q, *u;
 	SZ	n, qn, un;
 
-	n = om_json_quote(NULL, 0, (CONST UB *)s, -1);
+	n = knl_obj_json_quote(NULL, 0, (CONST UB *)s, -1);
 	KT_ASSERT_EQ((INT)n, (INT)( sizeof(want) - 1 ));
 	out[0] = 'Z';
-	KT_ASSERT_EQ((INT)om_json_quote(out, n - 1, (CONST UB *)s, -1), (INT)n);
+	KT_ASSERT_EQ((INT)knl_obj_json_quote(out, n - 1, (CONST UB *)s, -1), (INT)n);
 	KT_ASSERT_EQ(out[0], 'Z');				/* too little room: nothing put */
-	KT_ASSERT_EQ((INT)om_json_quote(out, sizeof(out), (CONST UB *)s, -1), (INT)n);
+	KT_ASSERT_EQ((INT)knl_obj_json_quote(out, sizeof(out), (CONST UB *)s, -1), (INT)n);
 	KT_ASSERT(js_same(out, n, want) && out[n] == 0);
-	q = om_json_quote_dup((CONST UB *)s, -1, &qn);
+	q = knl_obj_json_quote_dup((CONST UB *)s, -1, &qn);
 	KT_ASSERT(q != NULL && qn == n);
 	if ( q != NULL ) {
-		u = om_json_unquote(q, 0, qn, &un);
+		u = knl_obj_json_unquote(q, 0, qn, &un);
 		KT_ASSERT(u != NULL);
 		if ( u != NULL ) {
 			KT_ASSERT(js_same(u, un, s) && u[un] == 0);
@@ -511,13 +512,13 @@ LOCAL void test_json_name( void )
 		}
 		Kfree(q);
 	}
-	u = om_json_unquote((CONST UB *)pair, 0, sizeof(pair) - 1, &un);
+	u = knl_obj_json_unquote((CONST UB *)pair, 0, sizeof(pair) - 1, &un);
 	KT_ASSERT(u != NULL);
 	if ( u != NULL ) {
 		KT_ASSERT(js_same(u, un, "x\xF0\x9F\x98\x80\xEF\xBF\xBD\xEF\xBF\xBDy/"));
 		Kfree(u);
 	}
-	KT_ASSERT(om_json_unquote((CONST UB *)"abc", 0, 3, &un) == NULL);	/* not a string */
+	KT_ASSERT(knl_obj_json_unquote((CONST UB *)"abc", 0, 3, &un) == NULL);	/* not a string */
 }
 
 /*
@@ -566,7 +567,7 @@ LOCAL void test_cre_long( void )
 		KT_ASSERT(v != NULL);
 		KT_ASSERT_ER(om_cre_obj(OMDEV, (CONST UB *)"KT細い箱", OM_BODY_FIG, &box), E_OK);
 		KT_ASSERT_ER(om_store_set_window(&box, &r), E_OK);
-		KT_ASSERT_ER(om_obj_link_add(&box, &u), E_OK);
+		KT_ASSERT_ER(knl_obj_link_add(&box, &u), E_OK);
 		KT_ASSERT_ER(om_rea_doc(&box, 0, NULL, &doc), E_OK);
 		if ( v != NULL && doc != NULL && tad_lnk_get(doc, 0, v) >= E_OK ) {
 			tm_printf((UB *)"  a link of a name of 302 bytes: %d wide in a window of 300\n",
@@ -584,11 +585,75 @@ LOCAL void test_cre_long( void )
 			tad_vobj_clear(v);
 			Kfree(v);
 		}
-		(void)om_store_delete(&box);
+		(void)knl_obj_delete(&box);
 	}
-	(void)om_store_delete(&u);
+	(void)knl_obj_delete(&u);
 	KT_ASSERT_ER(om_cre_obj(OMDEV, (CONST UB *)"KT\x01", OM_BODY_DOC, &u), E_PAR);
 	Kfree(nm);
+}
+
+/*
+ * With nobody registered to show the objects or to follow their changes
+ * (T_OBVIEW, T_OBCHG), as before the windows start: a link is added, as
+ * wide as six letters, an object is renamed, the link is taken out and
+ * the objects go.
+ */
+LOCAL void test_unregistered( void )
+{
+	CONST T_OBVIEW	*view = knl_obview();
+	CONST T_OBCHG	*chg = knl_obchg();
+	CONST UINT	disp = TAD_D_PICT | TAD_D_NAME | TAD_D_FRAME;
+	TS_UUID		box, u;
+	T_TAD		*doc = NULL;
+	T_VOBJ		*v;
+	UB		*nm;
+	INT		added = 0, left = -1, wide = 0;
+	ER		made, add, ren, del, gone;
+
+	if ( vol <= 0 ) KT_SKIP("no volume");
+	KT_ASSERT(view != NULL && chg != NULL);
+	v = (T_VOBJ *)Kcalloc(1, sizeof(T_VOBJ));
+	KT_ASSERT(v != NULL);
+	if ( v == NULL ) return;
+
+	/* nothing is asserted until they are back: a failure leaves the test */
+	knl_obview_regist(NULL);
+	knl_obchg_regist(NULL);
+	made = om_cre_obj(OMDEV, (CONST UB *)"KT box", OM_BODY_FIG, &box);
+	if ( made >= E_OK ) made = om_cre_obj(OMDEV, (CONST UB *)"KT a name longer than six letters", OM_BODY_DOC, &u);
+	add = knl_obj_link_add(&box, &u);
+	if ( om_rea_doc(&box, 0, NULL, &doc) >= E_OK && doc != NULL ) {
+		added = tad_lnk_count(doc);
+		if ( tad_lnk_get(doc, 0, v) >= E_OK ) wide = v->right - v->left;
+		tad_free(doc);
+	}
+	ren = knl_obj_rename(&u, (CONST UB *)"KT renamed");
+	nm = knl_obj_name_dup(&u);
+	del = knl_obj_link_del(&box, &u);
+	doc = NULL;
+	if ( om_rea_doc(&box, 0, NULL, &doc) >= E_OK && doc != NULL ) {
+		left = tad_lnk_count(doc);
+		tad_free(doc);
+	}
+	gone = knl_obj_delete(&u);
+	if ( gone >= E_OK ) gone = knl_obj_delete(&box);
+	knl_obview_regist(view);
+	knl_obchg_regist(chg);
+
+	tad_vobj_clear(v);
+	Kfree(v);
+	KT_ASSERT_ER(made, E_OK);
+	KT_ASSERT_ER(add, E_OK);
+	KT_ASSERT_EQ(added, 1);
+	KT_ASSERT_EQ(wide, tad_closed_w(14, disp, 14 * 6));
+	KT_ASSERT_ER(ren, E_OK);
+	KT_ASSERT(nm != NULL && js_same(nm, (SZ)knl_strlen((CONST char *)nm), "KT renamed"));
+	if ( nm != NULL ) Kfree(nm);
+	KT_ASSERT_ER(del, E_OK);
+	KT_ASSERT_EQ(left, 0);
+	KT_ASSERT_ER(gone, E_OK);
+	om_store_forget(&u);
+	om_store_forget(&box);
 }
 
 /* leave the volume where the host tools can read it */
@@ -612,5 +677,6 @@ EXPORT void ktest_om( void )
 	KT_RUN(test_register);
 	KT_RUN(test_json_name);
 	KT_RUN(test_cre_long);
+	KT_RUN(test_unregistered);
 	KT_RUN(test_leave);
 }

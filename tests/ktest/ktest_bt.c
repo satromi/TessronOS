@@ -44,16 +44,17 @@
 #include <ts/bt.h>
 #include <ts/snd.h>
 #include "ktest.h"
+#include "../../outer_kernel/wm/wminput.h"
 
 #if defined(_QEMU_VIRT_) || defined(X64)
 #include "../../device/usb/usbdev.h"
 #include "../../device/usb/vhc.h"
-#include "../../device/bt/bt_crypto.h"
-#include "../../device/bt/sbc_enc.h"
-#include "../../device/bt/bt_msbc.h"
+#include "../../peripheral_kernel/bt/bt_crypto.h"
+#include "../../peripheral_kernel/bt/sbc_enc.h"
+#include "../../peripheral_kernel/bt/bt_msbc.h"
 #include "../../peripheral_kernel/obj/obj.h"
-#include "../../device/bt/btint.h"
-#include "../../device/bt/btaudio.h"
+#include "../../peripheral_kernel/bt/btint.h"
+#include "../../peripheral_kernel/bt/btaudio.h"
 #include "../../device/snd/sndhw.h"
 #include "../../lib/liblc3/include/lc3.h"
 
@@ -5607,9 +5608,6 @@ LOCAL void test_bt_bad_len( void )
 	(void)ts_hid_setattr(&keep);
 }
 #endif
-
-/* the window layer's input task kept off the devices: this group reads them itself (ts_hid_read) */
-IMPORT void knl_wm_input_hold( BOOL on );	/* outer_kernel/wm/wminput.c */
 
 EXPORT void ktest_bt( void )
 {

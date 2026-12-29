@@ -42,14 +42,11 @@
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 #include <ts/dlog.h>
-#include <ts/ob.h>
-#include <ts/uuid.h>
 #include <ts/sysdef.h>
 #include <ts/bt.h>
 #include <ts/sysnote.h>
 #include "../usb/usbdev.h"
-#include "../../peripheral_kernel/obj/obj.h"
-#include "btint.h"
+#include "bthci.h"
 #include "bt_bcm.h"
 
 #define C_RESET		0x0c03
@@ -78,8 +75,6 @@
 #define RESET_MS	100		/* after a Reset, before anything else */
 #define DOWNLOAD_MS	50		/* after Download Minidriver */
 #define LAUNCH_MS	250		/* after Launch RAM */
-
-IMPORT ID knl_obfile_first_vol( void );
 
 /* How long to wait for the volume with the patch's object, which may not be up yet */
 EXPORT INT	knl_btb_fw_wait_ms = 30000;
@@ -209,7 +204,7 @@ LOCAL BOOL fail( BTC *c, UW state, INT step, CONST char *why, CONST char *file )
 
 	DLOG(BT, (UB *)"bt: bcm: stopped at step %d: %s%s%s\n", step, why,
 		  ( file != NULL ) ? " " : "", ( file != NULL ) ? file : "");
-	knl_btx_note(SN_ERROR, "bt.firmware", NULL, "Bluetoothのアダプタが起動しません", "Bluetoothのアダプタのファームウェアを読み込めないため、Bluetoothを使えません。", "コンピュータを再起動してください。なおらないときは、システムを更新してください。");
+	knl_bt_drv_note(SN_ERROR, "bt.firmware", "Bluetoothのアダプタが起動しません", "Bluetoothのアダプタのファームウェアを読み込めないため、Bluetoothを使えません。", "コンピュータを再起動してください。なおらないときは、システムを更新してください。");
 	c->st.state = state;
 	knl_memset(c->st.file, 0, sizeof(c->st.file));
 	for ( i = 0; file != NULL && file[i] != 0 && i < (INT)sizeof(c->st.file) - 1; i++ ) c->st.file[i] = (UB)file[i];
@@ -270,34 +265,6 @@ LOCAL BOOL raise( BTC *c, CONST BTBCFG *cfg, INT step )
 	}
 	DLOG(BT, (UB *)"bt: bcm: %d speed %d baud\n", step, (INT)cfg->oper_baud);
 	return TRUE;
-}
-
-/* A patch's bytes from its object into memory of its own (Kfree it); NULL when there is none */
-LOCAL UB *fw_read( CONST char *uuid, INT *p_n )
-{
-	TS_UUID	u;
-	UB	*b = NULL;
-	ID	key;
-	INT	len, waited = 0;
-
-	if ( ts_str_to_uuid(uuid, &u) < E_OK ) return NULL;
-	for ( ;; ) {
-		/* the volume may come later than the controller: the object is not looked for before it */
-		key = ( knl_obfile_first_vol() > 0 ) ? ob_opn_obj(&u, OB_OP_R) : 0;
-		if ( key > 0 || waited >= knl_btb_fw_wait_ms ) break;
-		tk_dly_tsk(500);
-		waited += 500;
-	}
-	if ( key <= 0 ) return NULL;
-	/* the record whole, however long the file is */
-	len = knl_ob_rea_all(key, 1, 0, &b, NULL);
-	(void)ob_cls_obj(key);
-	if ( len < 0 ) {
-		DLOG(BT, (UB *)"bt: a firmware's record not read (%d)\n", len);
-		return NULL;
-	}
-	*p_n = len;
-	return b;
 }
 
 /* The patch given: Download Minidriver, then each of its commands as it is */
@@ -436,7 +403,7 @@ LOCAL BOOL bcm_start( BTC *c, CONST BTBCFG *cfg, BOOL given, CONST UB *fw_given,
 				  ( chip != NULL ) ? chip : "this chip");
 			return rom(c, cfg);
 		}
-		fw = fw_read(uuid, &n);
+		fw = knl_bt_drv_firmware(uuid, knl_btb_fw_wait_ms, &n);
 		if ( fw == NULL ) {
 			DLOG(BT, (UB *)"bt: bcm: 4 no object %s for %s: going on as its ROM has it\n", uuid, file);
 			return rom(c, cfg);

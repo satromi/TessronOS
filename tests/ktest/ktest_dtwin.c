@@ -524,9 +524,6 @@ LOCAL void test_player( void )
 /* ---------------------------------------------------------------- a finger */
 
 #if defined(_QEMU_VIRT_) || defined(X64)
-IMPORT BOOL kt_touch_plug( void );
-IMPORT void kt_touch_at( INT id, BOOL on, INT sx, INT sy );
-IMPORT void kt_touch_unplug( void );
 
 LOCAL INT	finger = 40;
 
@@ -568,7 +565,7 @@ LOCAL T_TAD *shown_rec( INT wid, BOOL save )
 		(void)wait_for(pos, "saved (", 30);
 	}
 	om_store_forget(&u);
-	xml = om_obj_record(&u, 0, &size);
+	xml = knl_obj_record(&u, 0, &size);
 	if ( xml == NULL ) return NULL;
 	if ( tad_parse(xml, size, NULL, &rec) < E_OK ) rec = NULL;
 	Kfree(xml);

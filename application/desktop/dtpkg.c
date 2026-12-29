@@ -65,6 +65,7 @@
 #include <ts/sysdef.h>
 #include <ts/lockup.h>
 #include <ts/time.h>
+#include <ts/bytes.h>
 #include "desktop.h"
 #include <ts/dlog.h>
 
@@ -79,16 +80,6 @@ typedef struct {
 	UW		size;
 	UW		rt;
 } PKGENT;
-
-LOCAL UW le32( CONST UB *p )
-{
-	return (UW)p[0] | ( (UW)p[1] << 8 ) | ( (UW)p[2] << 16 ) | ( (UW)p[3] << 24 );
-}
-
-LOCAL UH le16( CONST UB *p )
-{
-	return (UH)( p[0] | ( p[1] << 8 ) );
-}
 
 EXPORT D dt_ver_num( CONST UB *v )
 {
@@ -123,16 +114,16 @@ LOCAL INT pkg_entries( CONST UB *raw, SZ size, PKGENT *e, INT max )
 	INT	n, i;
 
 	if ( size < PKG_HEAD || raw[0] != 'T' || raw[1] != 'S' || raw[2] != 'P' || raw[3] != 'K'
-	  || le16(raw + 4) != PKG_FORMAT ) {
+	  || ts_get_le16(raw + 4) != PKG_FORMAT ) {
 		return E_OBJ;
 	}
-	n = le16(raw + 6);
+	n = ts_get_le16(raw + 6);
 	if ( n <= 0 || n > max || (SZ)PKG_HEAD + (SZ)n * PKG_ENTRY > size ) {
 		return E_OBJ;
 	}
 	for ( i = 0; i < n; i++ ) {
 		CONST UB	*d = raw + PKG_HEAD + i * PKG_ENTRY;
-		UW		off = le32(d + PKG_NAME), sz = le32(d + PKG_NAME + 4);
+		UW		off = ts_get_le32(d + PKG_NAME), sz = ts_get_le32(d + PKG_NAME + 4);
 
 		if ( d[PKG_NAME - 1] != 0 || (SZ)off > size || (SZ)sz > size - (SZ)off ) {
 			return E_OBJ;
@@ -140,7 +131,7 @@ LOCAL INT pkg_entries( CONST UB *raw, SZ size, PKGENT *e, INT max )
 		e[i].name = d;
 		e[i].data = raw + off;
 		e[i].size = sz;
-		e[i].rt = le32(d + PKG_NAME + 8);
+		e[i].rt = ts_get_le32(d + PKG_NAME + 8);
 	}
 	return n;
 }
@@ -227,7 +218,7 @@ LOCAL void drop_past( CONST TS_UUID *u, INT last )
 	ID	key;
 
 	/* every record the object has, however many */
-	nr = om_obj_records_all(u, &rec);
+	nr = knl_obj_records_all(u, &rec);
 	if ( nr < 0 ) {
 		return;
 	}
@@ -273,9 +264,9 @@ LOCAL ER put_object( CONST TS_UUID *u, CONST PKGENT *e, INT n, CONST T_OBPRT *pr
 	}
 	if ( ob_ref_obj(u, &r) >= E_OK ) {
 		/* one the system has: its metadata and records made the package's */
-		er = om_obj_meta_put(u, meta->data, (SZ)meta->size);
+		er = knl_obj_meta_put(u, meta->data, (SZ)meta->size);
 		if ( er >= E_OK && icon != NULL ) {
-			er = om_obj_icon_put(u, icon->data, (SZ)icon->size);
+			er = knl_obj_icon_put(u, icon->data, (SZ)icon->size);
 		}
 	} else {
 		knl_memset(&c, 0, sizeof(c));
@@ -291,7 +282,7 @@ LOCAL ER put_object( CONST TS_UUID *u, CONST PKGENT *e, INT n, CONST T_OBPRT *pr
 	}
 	for ( i = 0; er >= E_OK && i < n; i++ ) {
 		if ( entry_of(e[i].name, &fu, &what) && what >= 0 && ts_uuid_cmp(&fu, u) == 0 ) {
-			er = om_obj_record_put(u, what, e[i].rt, 0, e[i].data, (SZ)e[i].size);
+			er = knl_obj_record_put(u, what, e[i].rt, 0, e[i].data, (SZ)e[i].size);
 		}
 	}
 	if ( er >= E_OK ) {
@@ -327,8 +318,8 @@ LOCAL INT brought( CONST TS_UUID *prog, CONST DTPROG *p, TS_UUID **p_out )
 	INT	n = 0, i, nb = ( p != NULL ) ? p->nbase : 0, nl;
 	TS_UUID	*out;
 
-	rec = om_obj_record(prog, 0, &size);
-	nl = ( rec != NULL ) ? om_store_links(rec, size, NULL, 0) : 0;
+	rec = knl_obj_record(prog, 0, &size);
+	nl = ( rec != NULL ) ? knl_obj_links(rec, size, NULL, 0) : 0;
 	out = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( nb + nl + 1 ));
 	*p_out = out;
 	if ( out == NULL ) {
@@ -339,7 +330,7 @@ LOCAL INT brought( CONST TS_UUID *prog, CONST DTPROG *p, TS_UUID **p_out )
 		out[n++] = p->base[i];
 	}
 	if ( rec != NULL ) {
-		n += om_store_links(rec, size, out + n, nl);
+		n += knl_obj_links(rec, size, out + n, nl);
 		Kfree(rec);
 	}
 	return n;
@@ -349,10 +340,10 @@ LOCAL INT brought( CONST TS_UUID *prog, CONST DTPROG *p, TS_UUID **p_out )
 LOCAL INT pkg_count( CONST UB *raw, SZ size )
 {
 	if ( size < PKG_HEAD || raw[0] != 'T' || raw[1] != 'S' || raw[2] != 'P' || raw[3] != 'K'
-	  || le16(raw + 4) != PKG_FORMAT ) {
+	  || ts_get_le16(raw + 4) != PKG_FORMAT ) {
 		return E_OBJ;
 	}
-	return le16(raw + 6);
+	return ts_get_le16(raw + 6);
 }
 
 LOCAL BOOL among( CONST TS_UUID *u, CONST TS_UUID *set, INT n )
@@ -400,13 +391,13 @@ LOCAL BOOL system_part( CONST TS_UUID *u )
 	if ( ts_uuid_cmp(u, &box) == 0 ) {
 		return TRUE;
 	}
-	rec = om_obj_record(&box, 0, &size);
+	rec = knl_obj_record(&box, 0, &size);
 	if ( rec == NULL ) {
 		return FALSE;
 	}
-	n = om_store_links(rec, size, NULL, 0);
+	n = knl_obj_links(rec, size, NULL, 0);
 	ln = ( n > 0 ) ? (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)n) : NULL;
-	n = ( ln != NULL ) ? om_store_links(rec, size, ln, n) : 0;
+	n = ( ln != NULL ) ? knl_obj_links(rec, size, ln, n) : 0;
 	in = among(u, ln, n);
 	if ( ln != NULL ) Kfree(ln);
 	Kfree(rec);
@@ -618,7 +609,7 @@ LOCAL ER pkg_install( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win
 			return er;
 		}
 	}
-	raw = om_obj_record(pkg, 1, &size);
+	raw = knl_obj_record(pkg, 1, &size);
 	if ( raw == NULL ) {
 		/* no file of its own: the directory of a TADjs plugin, as ファイル変換 made it */
 		return dt_plugin_install(pkg, force, pid, win, p_prog, p_how);
@@ -700,15 +691,15 @@ LOCAL ER pkg_install( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win
 	}
 	if ( er >= E_OK && ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) {
 		if ( moved ) {
-			(void)om_obj_link_del(&box, &old);
+			(void)knl_obj_link_del(&box, &old);
 		}
 		if ( !had || moved ) {
-			er = om_obj_link_add(&box, &prog);
+			er = knl_obj_link_add(&box, &prog);
 		}
 	}
 	/* what nothing links to, held, so that it is not taken for a 屑実身 */
 	for ( k = 1; er >= E_OK && k < nobj; k++ ) {
-		if ( om_store_refs(&obj[k]) == 0 ) {
+		if ( knl_obj_refs(&obj[k]) == 0 ) {
 			(void)ob_lnk_obj(&obj[k]);
 		}
 	}
@@ -723,7 +714,7 @@ LOCAL ER pkg_install( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win
 			if ( among(&was[k], obj, nobj) || ob_ref_obj(&was[k], &wref) < E_OK ) {
 				continue;
 			}
-			if ( om_store_refs(&was[k]) <= ( ( k < nwbase ) ? 1 : 0 ) ) {
+			if ( knl_obj_refs(&was[k]) <= ( ( k < nwbase ) ? 1 : 0 ) ) {
 				if ( k < nwbase ) (void)ob_unl_obj(&was[k]);	/* the hold */
 				(void)del_object(&was[k]);
 			}
@@ -736,7 +727,7 @@ LOCAL ER pkg_install( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win
 		/* the templates of the version replaced that this one does not bring */
 		for ( k = 0; k < nwbase && k < nwas; k++ ) {
 			if ( !among(&was[k], obj, nobj) ) {
-				(void)om_obj_link_del(&box, &was[k]);
+				(void)knl_obj_link_del(&box, &was[k]);
 			}
 		}
 	}
@@ -927,13 +918,13 @@ LOCAL INT system_links( TS_UUID **p_set )
 	if ( ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box) < E_OK ) {
 		return 0;
 	}
-	rec = om_obj_record(&box, 0, &size);
+	rec = knl_obj_record(&box, 0, &size);
 	if ( rec == NULL ) {
 		return 0;
 	}
-	n = om_store_links(rec, size, NULL, 0);
+	n = knl_obj_links(rec, size, NULL, 0);
 	*p_set = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( n + 1 ));
-	n = ( *p_set != NULL ) ? om_store_links(rec, size, *p_set, n) : 0;
+	n = ( *p_set != NULL ) ? knl_obj_links(rec, size, *p_set, n) : 0;
 	Kfree(rec);
 	return n;
 }
@@ -998,7 +989,7 @@ LOCAL ER tree_chunk( ID key, CONST TS_UUID *u, INT recno, CONST TENT *t, SZ at, 
 	*p_n = n;
 	er = tree_read(key, (D)t->off + (D)at, buf, n);
 	if ( er < E_OK || at == 0 ) {
-		return ( er < E_OK ) ? er : om_obj_record_put(u, recno, t->rt, 0, buf, n);
+		return ( er < E_OK ) ? er : knl_obj_record_put(u, recno, t->rt, 0, buf, n);
 	}
 	w = ob_opn_obj(u, OB_OP_WRITE | OB_OP_RECORD | OB_O_WEXCL);
 	if ( w <= 0 ) {
@@ -1058,9 +1049,9 @@ LOCAL ER tree_head( ID key, CONST TS_UUID *u, CONST TENT *t, INT n, INT keep, CO
 	prt.attr = 0;				/* what is installed can be deleted */
 	prt.mode = meta->sub & 0777;
 	if ( ob_ref_obj(u, &r) >= E_OK ) {
-		er = om_obj_meta_put(u, mb, (SZ)meta->size);
+		er = knl_obj_meta_put(u, mb, (SZ)meta->size);
 		if ( er >= E_OK && ib != NULL ) {
-			er = om_obj_icon_put(u, ib, (SZ)icon->size);
+			er = knl_obj_icon_put(u, ib, (SZ)icon->size);
 		}
 		op = ( er >= E_OK ) ? knl_ob_prt_get(u) : NULL;
 		if ( op != NULL ) {
@@ -1104,7 +1095,7 @@ LOCAL INT tree_run_add( CONST TS_UUID *top, CONST UB *id, TS_UUID **p_was, INT n
 	SZ	size = 0;
 	INT	m;
 
-	run = om_obj_record(top, TREE_RUN_REC, &size);
+	run = knl_obj_record(top, TREE_RUN_REC, &size);
 	m = ( run != NULL ) ? tree_man(run, size, &rid, rver, &rtop, &more) : 0;
 	if ( m > 0 && knl_strcmp((CONST char *)rid, (CONST char *)id) == 0 && ts_uuid_cmp(&rtop, top) == 0
 	  && ( set = (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)( n + m )) ) != NULL ) {
@@ -1149,8 +1140,8 @@ LOCAL ER tree_top_new( ID key, CONST TS_UUID *top, CONST TENT *meta, CONST UB *m
 	c.prt = &prt;
 	c.uuid = *top;
 	er = ob_cre_obj(&c, &got);
-	if ( er >= E_OK ) er = om_obj_record_put(top, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 ));
-	if ( er >= E_OK ) er = om_obj_record_put(top, TREE_MAN_REC, OB_RT_SYSDATA, 0, man, msize);
+	if ( er >= E_OK ) er = knl_obj_record_put(top, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 ));
+	if ( er >= E_OK ) er = knl_obj_record_put(top, TREE_MAN_REC, OB_RT_SYSDATA, 0, man, msize);
 	Kfree(mb);
 	return er;
 }
@@ -1296,10 +1287,10 @@ LOCAL BOOL tree_top_cut( CONST TS_UUID *top )
 		if ( top->b[i] != pre[i] ) return FALSE;
 	}
 	if ( ob_ref_obj(top, &r) < E_OK
-	  || r.type != OB_T_STORAGE || om_store_refs(top) != 0 ) {
+	  || r.type != OB_T_STORAGE || knl_obj_refs(top) != 0 ) {
 		return FALSE;
 	}
-	nr = om_obj_records_all(top, &rec);
+	nr = knl_obj_records_all(top, &rec);
 	if ( nr < 0 ) {
 		return FALSE;
 	}
@@ -1339,7 +1330,7 @@ LOCAL ER tree_begin( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
 	}
 	if ( tree_read(key, 0, head, PKG_HEAD) < E_OK
 	  || head[0] != 'T' || head[1] != 'S' || head[2] != 'P' || head[3] != 'K'
-	  || le16(head + 4) != PKG_FORMAT || ( n = le16(head + 6) ) <= 0 ) {
+	  || ts_get_le16(head + 4) != PKG_FORMAT || ( n = ts_get_le16(head + 6) ) <= 0 ) {
 		goto out;
 	}
 	tab = (UB *)Kmalloc((SZ)n * PKG_ENTRY);
@@ -1351,10 +1342,10 @@ LOCAL ER tree_begin( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
 		CONST UB	*d = tab + i * PKG_ENTRY;
 
 		knl_memcpy(t[i].name, d, PKG_NAME);
-		t[i].off = le32(d + PKG_NAME);
-		t[i].size = le32(d + PKG_NAME + 4);
-		t[i].rt = le32(d + PKG_NAME + 8);
-		t[i].sub = le32(d + PKG_NAME + 12);
+		t[i].off = ts_get_le32(d + PKG_NAME);
+		t[i].size = ts_get_le32(d + PKG_NAME + 4);
+		t[i].rt = ts_get_le32(d + PKG_NAME + 8);
+		t[i].sub = ts_get_le32(d + PKG_NAME + 12);
 		if ( t[i].name[PKG_NAME - 1] != 0 ) goto out;
 		if ( name_is(t[i].name, "package.json") ) mi = i;
 	}
@@ -1409,7 +1400,7 @@ LOCAL ER tree_begin( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
 	 * version; and what an install that did not end brought too
 	 */
 	if ( ob_ref_obj(&top, &r) >= E_OK ) {
-		old = om_obj_record(&top, TREE_MAN_REC, &osize);
+		old = knl_obj_record(&top, TREE_MAN_REC, &osize);
 		nwas = ( old != NULL ) ? tree_man(old, osize, &oid, over, &otop, &was) : E_OBJ;
 	}
 	if ( old == NULL && nwas == E_OBJ && tree_top_cut(&top) ) {
@@ -1471,7 +1462,7 @@ LOCAL ER tree_begin( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
 		er = del_object(&top);
 		if ( er < E_OK ) goto out;
 	}
-	er = had ? om_obj_record_put(&top, TREE_RUN_REC, OB_RT_SYSDATA, 0, man, (SZ)t[mi].size)
+	er = had ? knl_obj_record_put(&top, TREE_RUN_REC, OB_RT_SYSDATA, 0, man, (SZ)t[mi].size)
 		 : tree_top_new(key, &top, ( k < n ) ? &t[k] : NULL, man, (SZ)t[mi].size);
 	if ( er < E_OK ) {
 		goto out;
@@ -1483,7 +1474,7 @@ LOCAL ER tree_begin( CONST TS_UUID *pkg, BOOL force, ID pid, CONST TS_UUID *win,
 		er = E_NOMEM;
 		goto out;
 	}
-	tj.tico = om_store_app_icon((CONST UB *)"basic-text-editor", &tj.tisz);
+	tj.tico = knl_obj_app_icon((CONST UB *)"basic-text-editor", &tj.tisz);
 	tj.what = TJ_INSTALL;
 	tj.pid = pid;
 	tj.last = tj_now();
@@ -1539,7 +1530,7 @@ LOCAL BOOL tj_unused( CONST TS_UUID *u )
 {
 	T_OBREF	r;
 
-	return (BOOL)( !among(u, tj.obj, tj.nobj) && ob_ref_obj(u, &r) >= E_OK && om_store_refs(u) == 0 );
+	return (BOOL)( !among(u, tj.obj, tj.nobj) && ob_ref_obj(u, &r) >= E_OK && knl_obj_refs(u) == 0 );
 }
 
 /*
@@ -1592,12 +1583,12 @@ LOCAL ER tj_install_step( INT s, BOOL *p_more )
 	}
 	if ( s == tj.nobj ) {
 		/* what it brought, kept by the top for the next install, and the top linked from "/" */
-		er = om_obj_record_put(&tj.top, TREE_MAN_REC, OB_RT_SYSDATA, 0, tj.man, tj.msize);
+		er = knl_obj_record_put(&tj.top, TREE_MAN_REC, OB_RT_SYSDATA, 0, tj.man, tj.msize);
 		if ( er >= E_OK ) {
 			drop_past(&tj.top, TREE_MAN_REC);
 		}
 		if ( er >= E_OK && ob_fnd_sys(SYSROLE_ROOT, SYSDEF_ROOT, &root) >= E_OK ) {
-			er = om_obj_link_add(&root, &tj.top);
+			er = knl_obj_link_add(&root, &tj.top);
 		}
 		return er;
 	}
@@ -1643,7 +1634,7 @@ LOCAL BOOL tj_drop( CONST TS_UUID *u )
 {
 	T_OBREF	r;
 
-	if ( ob_ref_obj(u, &r) < E_OK || om_store_refs(u) != 0 || !tj_ours(u) ) {
+	if ( ob_ref_obj(u, &r) < E_OK || knl_obj_refs(u) != 0 || !tj_ours(u) ) {
 		return FALSE;
 	}
 	return (BOOL)( del_object(u) >= E_OK );
@@ -1665,7 +1656,7 @@ LOCAL ER tj_remove_step( INT s )
 	ER	er = E_OK;
 
 	if ( s == 0 ) {
-		return om_obj_record_put(&tj.top, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 ));
+		return knl_obj_record_put(&tj.top, 0, OB_RT_TAD, 0, (CONST UB *)fig, (SZ)( sizeof(fig) - 1 ));
 	}
 	if ( s <= tj.nobj ) {
 		k = tj.nobj - s;
@@ -1689,9 +1680,9 @@ LOCAL ER tj_remove_step( INT s )
 		}
 	}
 	if ( ob_fnd_sys(SYSROLE_ROOT, SYSDEF_ROOT, &root) >= E_OK ) {
-		(void)om_obj_link_del(&root, &tj.top);
+		(void)knl_obj_link_del(&root, &tj.top);
 	}
-	if ( om_store_refs(&tj.top) > 0 ) {
+	if ( knl_obj_refs(&tj.top) > 0 ) {
 		/* linked from elsewhere too: kept, without what made it a tree's top */
 		drop_past(&tj.top, 0);
 		tj.kept++;
@@ -1765,7 +1756,7 @@ LOCAL ER tree_remove_begin( CONST TS_UUID *top, ID pid, INT *p_left )
 	INT	n;
 
 	*p_left = 0;
-	man = om_obj_record(top, TREE_MAN_REC, &size);
+	man = knl_obj_record(top, TREE_MAN_REC, &size);
 	n = ( man != NULL ) ? tree_man(man, size, &id, ver, &mtop, &obj) : E_OBJ;
 	if ( man != NULL ) Kfree(man);
 	if ( n <= 0 || ts_uuid_cmp(&mtop, top) != 0 ) {
@@ -1837,7 +1828,7 @@ LOCAL INT prog_res( CONST TS_UUID *prog, TS_UUID **p_out )
 	TS_UUID	*out = NULL;
 
 	*p_out = NULL;
-	meta = om_obj_meta(prog, &size);
+	meta = knl_obj_meta(prog, &size);
 	if ( meta == NULL ) {
 		return 0;
 	}
@@ -1907,7 +1898,7 @@ LOCAL void release_brought( CONST TS_UUID *prog, CONST DTPROG *p, BOOL release )
 		if ( !linked && i >= nwas && among(u, was, nwas) ) {
 			continue;		/* a resource already seen as a template or a link */
 		}
-		refs = om_store_refs(u);
+		refs = knl_obj_refs(u);
 		if ( refs < 0 ) {
 			continue;
 		}
@@ -1964,7 +1955,7 @@ EXPORT ER dt_prog_remove( CONST TS_UUID *prog )
 		return E_PAR;
 	}
 	perm_off(prog);
-	er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? om_obj_link_del(&box, prog) : E_SYS;
+	er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? knl_obj_link_del(&box, prog) : E_SYS;
 	if ( er >= E_OK ) {
 		dt_base_box_put(prog, FALSE);	/* before the holds are counted */
 		release_brought(prog, p, TRUE);
@@ -1996,7 +1987,7 @@ EXPORT ER dt_prog_drop( CONST TS_UUID *prog )
 	nbase = p->nbase;
 	nwas = brought(prog, p, &was);
 	dt_base_box_put(prog, FALSE);
-	er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? om_obj_link_del(&box, prog) : E_SYS;
+	er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? knl_obj_link_del(&box, prog) : E_SYS;
 	if ( er >= E_OK ) {
 		er = del_object(prog);
 		/*
@@ -2009,7 +2000,7 @@ EXPORT ER dt_prog_drop( CONST TS_UUID *prog )
 			if ( i < nbase ) {
 				(void)ob_unl_obj(&was[i]);
 			}
-			if ( i < nbase || om_store_refs(&was[i]) <= 0 ) {
+			if ( i < nbase || knl_obj_refs(&was[i]) <= 0 ) {
 				ER	de = del_object(&was[i]);
 
 				if ( i < nbase ) {
@@ -2051,7 +2042,7 @@ LOCAL ER prog_adopt( CONST TS_UUID *u, CONST DTPROG *q, BOOL force, ID pid, CONS
 	if ( er < E_OK ) {
 		return er;
 	}
-	er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? om_obj_link_add(&box, u) : E_SYS;
+	er = ( ob_fnd_sys(SYSROLE_PROGS, SYSDEF_PROG_BOX, &box) >= E_OK ) ? knl_obj_link_add(&box, u) : E_SYS;
 	if ( er < E_OK ) {
 		return er;
 	}

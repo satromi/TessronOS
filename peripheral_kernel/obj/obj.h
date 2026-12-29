@@ -16,7 +16,13 @@
 #ifndef __OBJ_H__
 #define __OBJ_H__
 
+#include <tk/tkernel.h>
 #include <ts/ob.h>
+#include <ts/svc.h>
+#include <ts/usb.h>
+#include <ts/tad.h>
+#include "../../lib/libjson/oj_put.h"
+#include "ob_ext.h"
 
 #define OB_MGR_MAX	16		/* managers */
 
@@ -191,7 +197,6 @@ IMPORT BOOL knl_ob_ntf_take( ID nid, ID pid, CONST TS_UUID *uuid );
  * size in *p_asize. E_PAR for size below 0.
  */
 IMPORT ER   knl_ob_name_put( CONST UB *s, SZ len, UB *buf, SZ size, SZ *p_asize );
-IMPORT CONST T_OBCRD *knl_ob_crd_of( ID pid );
 IMPORT ER   knl_ob_meta_read( CONST TS_UUID *uuid, UB *buf, INT max, INT *p_len );
 IMPORT ER   knl_ob_meta_write( CONST TS_UUID *uuid, CONST UB *buf, INT len );
 IMPORT BOOL knl_ob_is_admin( CONST T_OBCRD *crd );
@@ -260,8 +265,7 @@ IMPORT void knl_ob_post_for( CONST TS_UUID *watched, CONST TS_UUID *uuid, INT re
 IMPORT void knl_obprc_born( ID pid );
 IMPORT void knl_obprc_told( ID pid );
 
-/* Users (obuser.c): the credentials a user's password opens, checked */
-IMPORT ER   knl_ob_login_check( CONST TS_UUID *user, CONST UB *password, T_OBCRD *crd );
+/* Users (obuser.c) */
 IMPORT CONST T_OBCRD knl_ob_crd_system;
 
 /* The managers, each registering itself */
@@ -273,7 +277,7 @@ IMPORT ER knl_obchan_init( void );
 IMPORT ER knl_obsock_init( void );		/* obsock.c: the sockets of the network */
 IMPORT ER knl_obstrm_init( void );		/* obstrm.c: the pairs of streams */
 IMPORT ER knl_obpoll_init( void );		/* obpoll.c: the poll sets */
-IMPORT ER knl_gpbo_init( void );		/* device/gpu/gpu_obj.c: the BOs of the GPU as objects */
+IMPORT ER knl_gpbo_init( void );		/* dev/gpu_obj.c: the BOs of the GPU as objects */
 IMPORT ER knl_ob_seal_init( void );		/* obuser.c: the lock of the users' seal keys */
 IMPORT ER knl_ob_seal_ready( void );		/* obuser.c: 管理者, which keeps them, made once the system volume is there */
 
@@ -401,6 +405,7 @@ IMPORT BOOL knl_ob_key_held( ID pid, CONST TS_UUID *uuid, UINT ops );
 #define OB_USB_PRODUCT_MAX	( 126 * 3 + 1 )
 IMPORT INT  knl_usb_dev_product( INT dev, UB *buf, INT max );	/* device/usb/usbman.c */
 #define OB_HID_NAME_MAX		( 3 + OB_USB_PATH_MAX - 1 + 2 + 3 + 1 )
+IMPORT INT  knl_obusb_path( CONST T_USBDEV *d, UB *out, INT max );	/* obusb.c: "0-4.3" */
 
 /* Volumes of the file manager */
 IMPORT ER   knl_obfile_attach( CONST char *path, UINT flags );
@@ -419,22 +424,39 @@ IMPORT ER   knl_obfile_set_dom( CONST char *path, CONST T_OBPRT *prt );
 /* What one manager asks of another */
 IMPORT ID   knl_obfile_vol_of( CONST TS_UUID *uuid );	/* the TSFS volume, or an error */
 IMPORT ER   knl_obfile_rec_info( CONST TS_UUID *uuid, INT rec, UD *p_size, UINT *p_rt );	/* not opened: stat */
-IMPORT BOOL knl_obfile_on_sys( CONST TS_UUID *uuid );	/* on this machine's system volume */
 IMPORT ID   knl_obfile_first_vol( void );
 IMPORT ID   knl_obfile_vol_path( CONST char *path );	/* the TSFS volume attached with a path */
 IMPORT void knl_obdev_volume_up( void );	/* a volume came: the device box can be kept */
+IMPORT INT  knl_ob_hnd_made( SZ *p_each );	/* the entries of opened objects made, and the bytes of one */
 IMPORT BOOL knl_obmem_name_taken( CONST UB *name );
+IMPORT void knl_obmem_prc_end( ID pid );	/* the shared memory mapped into a process that ends */
+IMPORT INT  knl_obmem_stat( UD *p_pages, UD *p_mapped, ID pid, UD *p_pid_pages );
 IMPORT BOOL knl_obchan_name_taken( CONST UB *name );
 IMPORT BOOL knl_obchan_merge_move( CONST TS_UUID *port, CONST T_OBNTM *msg );	/* a waiting move brought up to date */
 IMPORT void knl_obchan_edge_on( CONST TS_UUID *uuid );	/* a queue watched: the first message after an empty read told */
 IMPORT ER   knl_obchan_wri_mark( INT h, CONST void *buf, SZ size, UW mark );	/* put on marked, not waited for (knl_ob_post_mark) */
 
+/* Shared memory the kernel holds itself, mapped into processes (obmem.c; lx_shm.c) */
+IMPORT INT  knl_obmem_kref_new( UD size );
+IMPORT void knl_obmem_kref_drop( INT h );
+IMPORT ER   knl_obmem_kref_map( INT h, ID pid, BOOL write, UBINT *p_va );
+IMPORT ER   knl_obmem_kref_unmap( INT h, ID pid );
+IMPORT ER   knl_obmem_kref_rw( INT h, UD off, void *buf, SZ n, BOOL in );
+
+/* The load averages and the processes there are (obprc.c) */
+IMPORT void knl_obprc_load( UD la[3], INT *p_nprc );
+
+/* The object calls of a process, by their numbers (obsvc.c) */
+IMPORT const FP	knl_ob_svc_tbl[TSN_OB_MAX + 1];
+
 /* The devices outside the device management, each serving its own (obdev.c knl_obdev_start) */
 IMPORT void knl_obrand_start( void );		/* obrand.c */
 IMPORT void knl_obdisp_start( void );		/* obdisp.c */
 IMPORT void knl_obinput_start( void );		/* obinput.c */
+IMPORT ER	knl_obgpio_led( UINT pin, BOOL on );
+IMPORT ER	knl_obgpio_uuid( INT k, TS_UUID *p_uuid );
 IMPORT void knl_obgpio_start( void );		/* obgpio.c */
-IMPORT void knl_gpu_obj_start( void );		/* device/gpu/gpu_obj.c: the GPU's device object */
+IMPORT void knl_gpu_obj_start( void );		/* dev/gpu_obj.c: the GPU's device object */
 IMPORT void knl_obusb_start( void );		/* obusb.c, and the keyboards and pointers */
 IMPORT void knl_obinput_sync( void );		/* the keyboards and pointers there are now */
 
@@ -445,7 +467,6 @@ IMPORT INT  knl_obsys_text( INT recno, UB *t, INT max );
 IMPORT INT  knl_sysnote_text( UB *t, INT max );
 IMPORT ER   knl_sysnote_init( void );
 IMPORT ER   knl_obsys_write( INT recno, CONST UB *buf, SZ size );
-IMPORT void knl_obsys_power( FP fn );			/* ER fn( INT how ): 0 off, 1 restart */
 IMPORT void knl_obsys_wall( CONST TS_UUID *u, INT mode );
 IMPORT void knl_obsys_changed( INT recno );
 
@@ -465,31 +486,26 @@ IMPORT INT  knl_oj_next( CONST UB *j, INT len, INT arr, INT *p_pos );
 IMPORT INT  knl_oj_str( CONST UB *j, INT len, INT p, UB *out, INT max );
 IMPORT BOOL knl_oj_num( CONST UB *j, INT len, INT p, D *p_val );
 IMPORT BOOL knl_oj_bool( CONST UB *j, INT len, INT p, BOOL *p_val );
-IMPORT INT  knl_oj_set( UB *j, INT len, INT max, INT obj, CONST char *key,
-			CONST UB *val, INT vlen );
-IMPORT INT  knl_oj_path( CONST UB *j, INT len, CONST char *k1, CONST char *k2 );
-IMPORT INT  knl_oj_set_path( UB *j, INT len, INT max, CONST char *k1,
-			     CONST char *k2, CONST UB *val, INT vlen );
-/* A member of the object at obj taken out, with its comma: the new length (len when not there), or -1 */
-IMPORT INT  knl_oj_drop( UB *j, INT len, INT obj, CONST char *key );
 
-/* Building text */
-IMPORT INT  knl_oj_put( UB *out, INT pos, INT max, CONST char *s );
-IMPORT INT  knl_oj_put_str( UB *out, INT pos, INT max, CONST UB *s );	/* quoted */
-IMPORT INT  knl_oj_put_num( UB *out, INT pos, INT max, D v );
-IMPORT INT  knl_oj_put_uuid( UB *out, INT pos, INT max, CONST TS_UUID *u );
+/* Two names the same, whole */
+Inline BOOL knl_ob_same_name( CONST UB *a, CONST UB *b )
+{
+	INT	i;
 
-/*
- * A text made as large as it needs (a record made when it is read, a
- * list of any length): fn writes into t of max bytes with the calls
- * above and answers the length, -1 when it did not fit -- it is then
- * called again with a buffer twice as large -- or another error. No
- * list is cut to fit a buffer.
- */
-typedef INT (*OJ_MAKE)( void *ctx, UB *t, INT max );
-IMPORT INT  knl_oj_make( OJ_MAKE fn, void *ctx, UB **p_buf );	/* the length; Kfree *p_buf */
-IMPORT ER   knl_oj_make_rea( OJ_MAKE fn, void *ctx, D off, void *buf, SZ size, SZ *p_asize );
-IMPORT UD   knl_oj_make_len( OJ_MAKE fn, void *ctx );
+	for ( i = 0; a[i] != 0 && b[i] != 0; i++ ) {
+		if ( a[i] != b[i] ) return FALSE;
+	}
+	return (BOOL)( a[i] == b[i] );
+}
+
+/* The time since the start in milliseconds, for the end of a wait */
+Inline UD knl_ob_now_ms( void )
+{
+	SYSTIM	t;
+
+	(void)tk_get_otm(&t);
+	return ( (UD)(UW)t.hi << 32 ) | (UD)(UW)t.lo;
+}
 
 /*
  * A record read whole, however long, into a buffer with room bytes
@@ -529,22 +545,14 @@ IMPORT ER   knl_ob_prt_parse( CONST UB *json, INT len, T_OBPRT **p_prt );
  */
 IMPORT INT  knl_ob_prt_store( UB **p_json, INT len, INT *p_cap, CONST T_OBPRT *prt );
 IMPORT INT  knl_ob_ops_text( UB *out, INT pos, INT max, UINT ops );
-IMPORT BOOL knl_ob_uuid_zero( CONST TS_UUID *u );
 
 /* ---------------------------------------------------------------- hashing (obhash.c) */
 
-#define OB_SHA256_LEN	32
 IMPORT void knl_ob_sha256( CONST UB *data, SZ len, UB out[OB_SHA256_LEN] );
 IMPORT void knl_ob_pbkdf2( CONST UB *pw, SZ pwlen, CONST UB *salt, SZ saltlen,
 			   INT iter, UB out[OB_SHA256_LEN] );
 IMPORT void knl_ob_hmac256( CONST UB *key, SZ klen, CONST UB *msg, SZ len, UB out[OB_SHA256_LEN] );
 
-/*
- * The SHA-256 of a record of the object a key of the kernel's opens,
- * read a piece at a time however long it is (the system's package,
- * dtsysup.c): E_OK and the hash in out, or what reading answered.
- */
-IMPORT ER   knl_ob_rec_sha256( ID key, INT recno, UB out[OB_SHA256_LEN] );
 
 /* ---------------------------------------------------------------- the hash of a password (obpwh.c) */
 
@@ -604,5 +612,140 @@ IMPORT void knl_ob_passwd_renamed( CONST TS_UUID *u );
  * task of the kernel once the system volume is there
  */
 IMPORT ER   knl_ob_claude_start( void );
+
+/* ---------------------------------------------------------------- an object's metadata and records (obrec.c, obmeta.c) */
+
+/*
+ * A record of the object open as key (OB_OP_READ | OB_OP_ATRRD) read
+ * whole, with a nought after it; the caller owns it. The record may be
+ * replaced meanwhile (a file's record 0 made again as it is closed, the
+ * store saving it): the size listed is only a guess of the room, and
+ * the bytes are read in one call with room to spare, which the store
+ * answers in one hold of the volume's lock, so that what comes back is
+ * the record as it was at one moment and not the start of one and the
+ * end of another. A record grown past the room is read again.
+ */
+#define KR_TRIES	4
+IMPORT UB  *knl_obj_key_record( ID key, INT recno, SZ *p_size );
+
+/*
+ * The metadata read by hand: whether the text at p (left bytes) is that
+ * key with its closing quote; where the value of a key starts between
+ * from and to, or -1; where the object or list at at ends; a whole
+ * number, FALSE when there is none; and where the value of a key of the
+ * "window" object stands (of the object sub in it, or its own when sub is
+ * NULL), or -1, the end of what it is in in *p_end.
+ */
+IMPORT BOOL knl_obj_json_is( CONST UB *p, INT left, CONST char *key );
+IMPORT INT  knl_obj_json_key( CONST UB *b, INT from, INT to, CONST char *key );
+IMPORT INT  knl_obj_json_close( CONST UB *b, INT at, INT to );
+IMPORT BOOL knl_obj_json_int( CONST UB *b, INT at, INT to, INT *p_v );
+IMPORT INT  knl_obj_json_win( CONST UB *b, INT size, CONST char *key, CONST char *sub, INT *p_end );
+
+/*
+ * Each in memory of its own (Kfree it), NULL for none: the name; the
+ * relationship as "[tag] [tag]"; the shown name of the program an applist
+ * opens with, of metadata or of the list a link carries.
+ */
+IMPORT UB  *knl_obj_name_dup( CONST TS_UUID *id );
+IMPORT UB  *knl_obj_relationship( CONST TS_UUID *id );
+IMPORT UB  *knl_obj_meta_app( CONST UB *j, INT size );
+IMPORT UB  *knl_obj_link_app( CONST T_VOBJ *v );
+
+/* A document written as a record: its links say on which volume their objects are, and are counted */
+IMPORT ER   knl_obj_doc_put( CONST TS_UUID *id, INT recno, T_TAD *doc );
+
+/* ---------------------------------------------------------------- what the layer above gives */
+
+/*
+ * The object layer is below the windows and the trays, and calls them
+ * through the functions they give here, a table for each group of them.
+ * Each table is given once, as the windows start (knl_wm_init), before
+ * there are processes and objects, and is never taken back. The calls
+ * that answer it are NULL while none was given: whoever asks then does
+ * without. Every function is called in a task, with neither the name
+ * manager's lock nor the sessions' held.
+ */
+
+/* The windows' and their calls' leave, and their end with a process (obname.c) */
+typedef struct {
+	ER	(*peek)( CONST TS_UUID *uuid, INT recno );	/* another program's window looked at: E_OK or an error */
+	ER	(*peek_self)( void );				/* whether the caller has that leave at all */
+	ER	(*content_peek)( CONST TS_UUID *uuid );		/* a window's content object */
+	ER	(*reqq_peek)( CONST TS_UUID *uuid, UINT ops );	/* the queue of requests of one */
+	BOOL	(*granted)( CONST TS_UUID *uuid, UINT what );	/* lent to the caller by a call of 〈機能〉 (WM_FN_GRANT_*) */
+	void	(*func_end)( ID pid );				/* a process ends: its items and calls of 〈機能〉 */
+	void	(*prc_end)( ID pid );				/* a process ends: the windows it made */
+	BOOL	(*shown)( CONST TS_UUID *uuid );		/* a window has it open, whoever's session it is in */
+	INT	(*showing_main)( CONST TS_UUID *uuid );		/* the windows whose main object it is (wm_obj_showing_main) */
+	BOOL	(*sbx_granted)( CONST TS_UUID *uuid );		/* what a call grants a restricted caller (knl_sbx_granted) */
+	void	(*draw_end)( ID pid );				/* a process ends: its environments of memory to draw in */
+} T_OBWIN;
+IMPORT void knl_obwin_regist( CONST T_OBWIN *t );
+IMPORT CONST T_OBWIN *knl_obwin( void );
+
+/*
+ * How an object is shown (obname.c): asked for the width of a new link
+ * and for what a link's band says to a process. The functions may be
+ * called with the lock of an object held (knl_obj_lock) and take none.
+ */
+typedef struct {
+	INT	(*name_w)( CONST TS_UUID *uuid, INT chsz );	/* its name's width in letters of chsz; below 0: cannot be told */
+	INT	(*box_w)( CONST TS_UUID *box );			/* how wide the window of a box shows; NULL: a box with none kept */
+	UB	*(*name)( CONST TS_UUID *uuid, SZ *p_len );	/* whole, to Kfree; NULL: none */
+	INT	(*label)( CONST T_VOBJ *v, UB *buf, INT max );	/* the words of the link's band */
+	ER	(*paper)( CONST TS_UUID *uuid, UW *p_colour );
+	UINT	(*state)( CONST T_VOBJ *v, CONST TS_UUID *host );	/* TV_ST_*; host NULL: not asked */
+	ER	(*icon)( CONST T_VOBJ *v, CONST UW **p_px, INT *p_w, INT *p_h );	/* held until icon_done */
+	void	(*icon_done)( CONST UW *px );
+} T_OBVIEW;
+IMPORT void knl_obview_regist( CONST T_OBVIEW *t );
+IMPORT CONST T_OBVIEW *knl_obview( void );
+
+/*
+ * An object changed (obname.c), told so that what is kept of it in memory
+ * follows. Told after the change is written, but for gone, before the
+ * object is deleted. The caller may hold the object's lock (knl_obj_lock),
+ * and holds it for renamed: the functions may take that object's lock
+ * again and their own after it, but never the lock of another object.
+ *
+ * renamed answers 1 when a document of record 0 is open, which then has
+ * the new name and is written, 0 when none is, or the error of writing it.
+ */
+typedef struct {
+	void	(*meta)( CONST TS_UUID *uuid );			/* its metadata, its icon or its dates */
+	INT	(*renamed)( CONST TS_UUID *uuid, CONST UB *name );	/* the name in its metadata */
+	void	(*gone)( CONST TS_UUID *uuid );
+	void	(*record)( CONST TS_UUID *uuid, INT recno );	/* a record replaced: what was read of it is old */
+} T_OBCHG;
+IMPORT void knl_obchg_regist( CONST T_OBCHG *t );
+IMPORT CONST T_OBCHG *knl_obchg( void );
+
+/*
+ * What is kept for each session above (obsess.c). It is not a hook of
+ * the sessions (knl_ses_hook): the windows follow a change of the
+ * session before any hook is called.
+ */
+typedef struct {
+	void	(*switched)( ID before, ID after );	/* another made the active one: which windows are shown */
+	void	(*gone)( ID sid );			/* a session gone: what the windows keep for it */
+	ER	(*tray_made)( ID sid );			/* a session made: its tray */
+	void	(*tray_gone)( ID sid );
+	ER	(*tray_uuid)( ID sid, TS_UUID *p_uuid );	/* E_NOEXS while there is none */
+} T_SESWIN;
+IMPORT void knl_seswin_regist( CONST T_SESWIN *t );
+IMPORT CONST T_SESWIN *knl_seswin( void );
+
+/* What the system object shows and sets of the look and the sounds (obsys.c) */
+typedef struct {
+	UINT	(*scheme)( void );
+	CONST char *(*scheme_name)( UINT n );		/* NULL for a number not used */
+	ER	(*set_scheme)( UINT n );
+	ER	(*lay_wall)( CONST TS_UUID *u, INT mode );	/* the picture of u laid */
+	void	(*wall_laid)( CONST TS_UUID *u, INT mode );	/* the one laid remembered, not to be laid again */
+	ER	(*beep)( UINT what );			/* WM_BEEP_*: whether it sounds */
+} T_SYSLOOK;
+IMPORT void knl_obsys_look_regist( CONST T_SYSLOOK *t );
+IMPORT CONST T_SYSLOOK *knl_obsys_look( void );
 
 #endif /* __OBJ_H__ */

@@ -49,6 +49,7 @@
 #include <ts/dlog.h>
 #include <ts/tad.h>
 #include "tstdlib.h"
+#include "network/so_int.h"
 
 /* The mark a note's paragraph starts with: 【注記】 */
 #define WIFI_NV_NOTE	"\xe3\x80\x90\xe6\xb3\xa8\xe8\xa8\x98\xe3\x80\x91"

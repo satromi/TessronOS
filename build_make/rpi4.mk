@@ -76,7 +76,9 @@ include $(TOP)/build_make/wifi_arm.mk
 SRCS += kernel/sysdepend/rpi4/hw_setting.c \
 	kernel/sysdepend/rpi4/devinit.c \
 	kernel/sysdepend/rpi4/pcie_rc.c \
+	device/pci/pcie.c \
 	kernel/sysdepend/rpi4/objtest.c \
+	kernel/sysdepend/rpi/objtest.c \
 	kernel/sysdepend/rpi4/tpanel.c \
 	kernel/sysdepend/rpi/mbox.c \
 	kernel/sysdepend/rpi/rtc.c \
@@ -84,6 +86,7 @@ SRCS += kernel/sysdepend/rpi4/hw_setting.c \
 	kernel/sysdepend/rpi/wdog.c \
 	device/gpio/gpio_bcm2711.c \
 	device/ser/ser.c \
+	device/ser/ser_pl011.c \
 	device/net/eth_genet.c \
 	device/net/netdev.c \
 	device/sd/sdhci.c \
@@ -98,7 +101,6 @@ SRCS += kernel/sysdepend/rpi4/hw_setting.c \
 	device/usb/uac.c \
 	device/usb/uvc.c \
 	$(SRCS_BT) \
-	device/usb/uusb.c \
 	device/snd/snd.c \
 	device/cam/cam.c \
 	device/disp/disp_rpi5.c

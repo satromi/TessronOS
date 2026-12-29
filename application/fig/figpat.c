@@ -303,20 +303,6 @@ LOCAL INT put_hex( UB *buf, INT at, UW v, INT digits )
 	return at;
 }
 
-LOCAL BOOL same_word( CONST UB *a, CONST char *b )
-{
-	INT	i;
-
-	if ( a == NULL ) {
-		return FALSE;
-	}
-	for ( i = 0; b[i] != 0 && a[i] == (UB)b[i]; i++ ) {
-		;
-	}
-
-	return (BOOL)( b[i] == 0 && a[i] == 0 );
-}
-
 /*
  * 入替: the pattern put into the figure under its number, in place of
  * what the figure had under that number. A colour of its own each, with
@@ -364,7 +350,7 @@ EXPORT BOOL fp_replace( CONST T_FPED *p, T_FGED *e )
 	rec = e->rec;
 	body = tad_body(rec);
 	for ( n = ( body != NULL ) ? body->first : NULL; n != NULL; n = n->next ) {
-		if ( n->kind == TAD_ND_ELEM && same_word(n->name, "patterns") ) {
+		if ( n->kind == TAD_ND_ELEM && tv_same_word(n->name, "patterns") ) {
 			pats = n;
 			break;
 		}
@@ -373,9 +359,9 @@ EXPORT BOOL fp_replace( CONST T_FPED *p, T_FGED *e )
 		T_TADNODE	*at = body->first;
 
 		while ( at != NULL && ( at->kind != TAD_ND_ELEM
-			|| same_word(at->name, "figView")
-			|| same_word(at->name, "figDraw")
-			|| same_word(at->name, "figScale") ) ) {
+			|| tv_same_word(at->name, "figView")
+			|| tv_same_word(at->name, "figDraw")
+			|| tv_same_word(at->name, "figScale") ) ) {
 			at = at->next;
 		}
 		pats = tad_elem_new(rec, "patterns", body, at, FALSE);
@@ -391,7 +377,7 @@ EXPORT BOOL fp_replace( CONST T_FPED *p, T_FGED *e )
 		if ( n->kind != TAD_ND_ELEM ) {
 			continue;
 		}
-		if ( same_word(n->name, "mask") ) {
+		if ( tv_same_word(n->name, "mask") ) {
 			CONST UB	*v = tad_attr(n, "id");
 			INT		k = 0, id = 0;
 
@@ -401,7 +387,7 @@ EXPORT BOOL fp_replace( CONST T_FPED *p, T_FGED *e )
 			if ( id > top_mask ) {
 				top_mask = id;
 			}
-		} else if ( same_word(n->name, "pattern") ) {
+		} else if ( tv_same_word(n->name, "pattern") ) {
 			CONST UB	*v = tad_attr(n, "id");
 			INT		k = 0, id = 0;
 

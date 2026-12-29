@@ -96,4 +96,11 @@ IMPORT void	knl_lan_say( T_LAN *l );
 /* A chip the driver matched by its ID and does not know, for the machine's record */
 IMPORT void	knl_lan_refuse( CONST char *chip, CONST T_PCIDEV *pci, UW rev, CONST char *why );
 
+/* The cards looked for: how many. igc_is: a card of igc.c, not of e1k.c */
+IMPORT INT	knl_e1k_init( void );
+IMPORT INT	knl_re_init( void );
+IMPORT INT	knl_rge_init( void );
+IMPORT INT	knl_igc_init( void );
+IMPORT BOOL	knl_igc_is( UH device );
+
 #endif /* __LANPCI_H__ */

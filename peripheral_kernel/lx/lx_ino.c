@@ -152,20 +152,9 @@ LOCAL INT slen( CONST char *s )
 	return n;
 }
 
-LOCAL BOOL same_bytes( CONST void *a, CONST void *b, INT n )
-{
-	CONST UB *x = (CONST UB *)a, *y = (CONST UB *)b;
-	INT	i;
-
-	for ( i = 0; i < n; i++ ) {
-		if ( x[i] != y[i] ) return FALSE;
-	}
-	return TRUE;
-}
-
 LOCAL BOOL same_path( CONST char *path, CONST INW *w )
 {
-	return (BOOL)( slen(path) == w->plen && same_bytes(path, w->path, w->plen) );
+	return (BOOL)( slen(path) == w->plen && knl_lx_same(path, w->path, w->plen) );
 }
 
 /* ---------------------------------------------------------------- events */
@@ -181,7 +170,7 @@ LOCAL BOOL ev_put( struct lxino *in, INT wd, UW mask, UW cookie, CONST UB *name,
 	/* the same event as the last one not read yet: one */
 	e = in->tail;
 	if ( e != NULL && e->wd == wd && e->mask == mask && e->cookie == cookie && e->len == len
-	  && ( nlen == 0 || same_bytes(e->name, name, nlen) ) ) {
+	  && ( nlen == 0 || knl_lx_same(e->name, name, nlen) ) ) {
 		return FALSE;
 	}
 	if ( in->nq >= IN_QMAX || mask == IN_Q_OVERFLOW ) {
@@ -341,7 +330,7 @@ LOCAL INT ent_find( CONST INENT *e, INT n, CONST TS_UUID *u, CONST UB *name, INT
 
 	for ( i = 0; i < n; i++ ) {
 		if ( ts_uuid_cmp(&e[i].o.u, u) == 0
-		  && ( name == NULL || ( e[i].len == len && same_bytes(e[i].name, name, len) ) ) ) {
+		  && ( name == NULL || ( e[i].len == len && knl_lx_same(e[i].name, name, len) ) ) ) {
 			return i;
 		}
 	}
@@ -671,7 +660,7 @@ LOCAL BOOL on_objects( CONST char *path )
 	for ( i = 0; i < n && i < IN_MNT_MAX; i++ ) {
 		k = slen((CONST char *)m[i].path);
 		if ( k > 1 && m[i].path[k - 1] == '/' ) k--;
-		if ( !same_bytes(path, m[i].path, k) ) continue;
+		if ( !knl_lx_same(path, m[i].path, k) ) continue;
 		if ( !( k <= 1 || path[k] == '/' || path[k] == '\0' ) ) continue;
 		if ( k > blen ) {
 			blen = k;

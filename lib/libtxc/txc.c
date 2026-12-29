@@ -48,6 +48,7 @@
 #define X0212_FIRST	0xA1		/* the first byte of row 1 of JIS X 0212 */
 #define X0212_ROWS	77
 
+/* weak: a program that links no lib/libbpk has no JIS X 0212 */
 IMPORT CONST UH   bpk_tron_zb[] __attribute__((weak));
 IMPORT CONST UINT bpk_tron_rev_cp[] __attribute__((weak));
 IMPORT CONST UH   bpk_tron_rev_code[] __attribute__((weak));

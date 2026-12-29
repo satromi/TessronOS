@@ -42,10 +42,8 @@
 #include <ts/hid.h>
 #include <ts/usb.h>
 #include "obj.h"
+#include "../../device/usb/usb_ext.h"
 #include <ts/dlog.h>
-
-IMPORT INT knl_obusb_path( CONST T_USBDEV *d, UB *out, INT max );	/* obusb.c: "0-4.3" */
-IMPORT BOOL knl_hid_ext_name( UINT id, UB *name, INT max );	/* hid.c: the PC's i8042, HID over I2C, a touch screen's controller */
 
 #define IN_EV_MAX	64		/* events copied in one call */
 
@@ -72,22 +70,6 @@ LOCAL UINT	in_nkbd = 0, in_nptr = 0;	/* as last told on 入力 */
 #define UNLOCK()	tk_unl_mtx(in_mtx)
 
 /* ---------------------------------------------------------------- text */
-
-LOCAL INT put_line( UB *t, INT n, INT max, CONST char *key, CONST char *val )
-{
-	n = knl_oj_put(t, n, max, key);
-	n = knl_oj_put(t, n, max, "\t");
-	n = knl_oj_put(t, n, max, val);
-	return knl_oj_put(t, n, max, "\n");
-}
-
-LOCAL INT put_num( UB *t, INT n, INT max, CONST char *key, D v )
-{
-	n = knl_oj_put(t, n, max, key);
-	n = knl_oj_put(t, n, max, "\t");
-	n = knl_oj_put_num(t, n, max, v);
-	return knl_oj_put(t, n, max, "\n");
-}
 
 LOCAL INT put_hex4( UB *t, INT n, INT max, UINT v )
 {
@@ -118,20 +100,20 @@ LOCAL BOOL entry_of( INDEV *ctx, INDEV *out )
 /* Record 2 of a keyboard or pointer */
 LOCAL INT dev_state( INDEV *d, UB *t, INT n, INT max )
 {
-	n = put_line(t, n, max, "KIND", d->info.keyboard ? "keyboard" : "pointer");
+	n = knl_oj_put_line(t, n, max, "KIND", d->info.keyboard ? "keyboard" : "pointer");
 	if ( !d->info.keyboard ) {
-		n = put_line(t, n, max, "POINTING", d->info.absolute ? "absolute" : "relative");
-		n = put_num(t, n, max, "BUTTONS", d->info.buttons);
-		n = put_line(t, n, max, "WHEEL", d->info.wheel ? "yes" : "no");
+		n = knl_oj_put_line(t, n, max, "POINTING", d->info.absolute ? "absolute" : "relative");
+		n = knl_oj_put_line_num(t, n, max, "BUTTONS", d->info.buttons);
+		n = knl_oj_put_line(t, n, max, "WHEEL", d->info.wheel ? "yes" : "no");
 	}
 	n = knl_oj_put(t, n, max, "VENDOR\t");
 	n = put_hex4(t, n, max, d->vendor);
 	n = knl_oj_put(t, n, max, "\nPRODUCT\t");
 	n = put_hex4(t, n, max, d->product);
 	n = knl_oj_put(t, n, max, "\n");
-	n = put_line(t, n, max, "PORT", (CONST char *)d->port);
-	n = put_num(t, n, max, "INTERFACE", d->info.ifno);
-	return put_num(t, n, max, "REPORTS", (D)d->info.reports);
+	n = knl_oj_put_line(t, n, max, "PORT", (CONST char *)d->port);
+	n = knl_oj_put_line_num(t, n, max, "INTERFACE", d->info.ifno);
+	return knl_oj_put_line_num(t, n, max, "REPORTS", (D)d->info.reports);
 }
 
 /* Record 2 of 入力: where the pointer is and what came */
@@ -142,17 +124,17 @@ LOCAL INT all_state( UB *t, INT n, INT max )
 	UINT		b = 0;
 
 	if ( ts_hid_pointer(&x, &y, &b) >= E_OK ) {
-		n = put_num(t, n, max, "X", x);
-		n = put_num(t, n, max, "Y", y);
-		n = put_num(t, n, max, "BUTTONS", b);
+		n = knl_oj_put_line_num(t, n, max, "X", x);
+		n = knl_oj_put_line_num(t, n, max, "Y", y);
+		n = knl_oj_put_line_num(t, n, max, "BUTTONS", b);
 	} else {
-		n = put_line(t, n, max, "POINTER", "none");
+		n = knl_oj_put_line(t, n, max, "POINTER", "none");
 	}
 	if ( ts_hid_stat(&st) >= E_OK ) {
-		n = put_num(t, n, max, "KEYBOARDS", st.keyboards);
-		n = put_num(t, n, max, "POINTERS", st.pointers);
-		n = put_num(t, n, max, "EVENTS", (D)st.events);
-		n = put_num(t, n, max, "DROPPED", (D)st.dropped);
+		n = knl_oj_put_line_num(t, n, max, "KEYBOARDS", st.keyboards);
+		n = knl_oj_put_line_num(t, n, max, "POINTERS", st.pointers);
+		n = knl_oj_put_line_num(t, n, max, "EVENTS", (D)st.events);
+		n = knl_oj_put_line_num(t, n, max, "DROPPED", (D)st.dropped);
 	}
 	return n;
 }

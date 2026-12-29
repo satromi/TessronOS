@@ -43,7 +43,7 @@
 #include <ts/uuid.h>
 #include <ts/dtreq.h>
 #include <ts/sysdef.h>
-#include "obj/obj.h"
+#include "obj/ob_ext.h"
 #include "desktop.h"
 #include <ts/dlog.h>
 
@@ -558,30 +558,29 @@ LOCAL INT all_roots( TS_UUID **p_ids )
  * delete it. A window of the desktop's showing it is closed first; what
  * it linked to loses those links, and may itself become a 屑実身.
  */
-LOCAL ER purge_req( CONST T_DTREQ *rq, ID asker )
+LOCAL ER purge_req( CONST T_DTREQ *rq, T_DTANS *an, ID asker )
 {
 	TS_UUID	*roots;
 	INT	nr, i;
 	BOOL	root = FALSE;
-	ER	er;
 
 	nr = all_roots(&roots);
 	for ( i = 0; i < nr; i++ ) {
 		if ( ts_uuid_cmp(&roots[i], &rq->target) == 0 ) root = TRUE;
 	}
 	if ( roots != NULL ) Kfree(roots);
-	if ( root || om_store_refs(&rq->target) != 0 ) {
+	if ( root || knl_obj_refs(&rq->target) != 0 ) {
 		return E_OBJ;			/* linked to, or the system's: not a 屑実身 */
 	}
 	/*
 	 * one the person may not delete (a program the administrator
-	 * installed): only an administrator throws it away, the password
-	 * asked for as for taking away a program
+	 * installed): only an administrator throws it away. The program is
+	 * told so and asks for the rights itself, once for all it deletes
 	 */
 	if ( ( ( knl_ob_permit_on(&rq->target, knl_ob_crd_of(asker)) | knl_ob_granted(asker, &rq->target) )
-	       & OB_OP_DELETE ) == 0 && !knl_ob_pid_admin(asker)
-	  && ( er = dt_admin_ask(asker, (CONST UB *)"屑実身の削除", &rq->win) ) < E_OK ) {
-		return er;
+	       & OB_OP_DELETE ) == 0 && !knl_ob_pid_admin(asker) ) {
+		an->how = DT_HOW_ADMIN;
+		return E_OACV;
 	}
 	{
 		/* a window showing it asked to close, as 〈閉じる〉 of its link asks */
@@ -592,7 +591,7 @@ LOCAL ER purge_req( CONST T_DTREQ *rq, ID asker )
 		dt_close_vobj(&v);
 		tad_vobj_clear(&v);
 	}
-	return om_store_delete(&rq->target);
+	return knl_obj_delete(&rq->target);
 }
 
 /* DT_RQ_ROOTS: what the system holds at place recno, how many there are in how */
@@ -622,7 +621,7 @@ LOCAL ER recount_req( T_DTANS *an )
 	INT	nr = all_roots(&roots), total = 0, changed = 0;
 	ER	er;
 
-	er = ( roots != NULL ) ? om_store_recount(roots, nr, &total, &changed) : E_NOMEM;
+	er = ( roots != NULL ) ? knl_obj_recount(roots, nr, &total, &changed) : E_NOMEM;
 	if ( roots != NULL ) Kfree(roots);
 	if ( er < E_OK ) {
 		return er;
@@ -641,7 +640,7 @@ EXPORT ER dt_tool_req( CONST T_DTREQ *rq, T_DTANS *an, ID asker )
 	switch ( rq->req ) {
 	case DT_RQ_TELL:	return tool_listen(rq, asker);
 	case DT_RQ_ROOTS:	return roots_req(rq, an);
-	case DT_RQ_PURGE:	return purge_req(rq, asker);
+	case DT_RQ_PURGE:	return purge_req(rq, an, asker);
 	case DT_RQ_RECOUNT:	return recount_req(an);
 	case DT_RQ_WIN_LIST:	return wl_req(rq, an, asker);
 	default:		return E_PAR;

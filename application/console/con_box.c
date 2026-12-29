@@ -28,6 +28,7 @@
 #include <ts/json.h>
 #include <ts/fs.h>
 #include <ts/psx.h>
+#include <ts/bytes.h>
 
 #define SHORT_ID	8		/* hex digits a UUID is shown by when there is no name */
 
@@ -63,16 +64,6 @@ LOCAL TS_UUID	sysbox, binobj;
 LOCAL UB	*here = NULL;		/* the place's name as shown, held (cm_hold) across lines */
 
 /* ---------------------------------------------------------------- small helpers */
-
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	INT	i;
-
-	for ( i = 0; i < 16; i++ ) {
-		if ( a->b[i] != b->b[i] ) return FALSE;
-	}
-	return TRUE;
-}
 
 LOCAL INT uuid_text( CONST TS_UUID *u, UB *out, INT digits )
 {
@@ -699,7 +690,7 @@ LOCAL UB *here_path( void )
 
 	if ( p == NULL ) return NULL;
 	unquote(p);
-	if ( p[0] != '/' || ts_lkp_obj((CONST char *)p, &at) < E_OK || !same_uuid(&at, &way[depth - 1]) ) {
+	if ( p[0] != '/' || ts_lkp_obj((CONST char *)p, &at) < E_OK || !ts_uuid_same(&at, &way[depth - 1]) ) {
 		return NULL;
 	}
 	return p;
@@ -849,7 +840,7 @@ EXPORT ER box_find_prog( CONST UB *name, TS_UUID *prog, UB **p_pname )
 		for ( i = 0; i < nw; i++ ) {
 			ENT	b;
 
-			if ( i > 0 && same_uuid(where[0], where[i]) ) continue;
+			if ( i > 0 && ts_uuid_same(where[0], where[i]) ) continue;
 			look_at(where[i], &b);
 			if ( find_in(where[i], plain, &e, TRUE, links_are_data(&b)) ) {
 				seen = TRUE;
@@ -965,7 +956,7 @@ EXPORT INT box_complete( CONST UB *pre, BOOL cmd, UB **p_common, BOOL list )
 		cmd = FALSE;
 	} else {
 		dir[0] = 0;
-		if ( cmd && !same_uuid(&from[0], &binobj) ) from[nb++] = binobj;
+		if ( cmd && !ts_uuid_same(&from[0], &binobj) ) from[nb++] = binobj;
 	}
 	p = pre + cut + 1;
 	last[0] = 0;

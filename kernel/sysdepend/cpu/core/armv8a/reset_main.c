@@ -20,8 +20,8 @@
 
 #include "kernel.h"
 #include "../../../sysdepend.h"
-#include "sysman/pfalloc.h"
-#include "sysman/space.h"
+#include "tkernel/pfalloc.h"
+#include "tkernel/space.h"
 #include <tm/tmonitor.h>
 #include <ts/board.h>
 

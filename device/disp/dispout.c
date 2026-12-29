@@ -34,7 +34,7 @@
 #include "edid.h"
 #include <ts/dlog.h>
 #include <ts/ob.h>
-#include <ts/sysnote.h>
+#include "../devhook.h"
 
 #define DOUT_FIRST	4		/* outputs the table is first taken for; it doubles when full */
 #define EDID_FIRST	512		/* bytes an EDID is first read into: the base block and three extensions */
@@ -734,7 +734,7 @@ EXPORT ER ts_disp_commit( CONST T_DISPSTATE *st )
 		er = apply_locked(st, FALSE);
 		if ( er < E_OK ) {
 			DLOG(DISP, (UB *)"disp: outputs: the new state did not take (%d): put back as it was\n", (INT)er);
-			knl_sys_note(SN_ERROR, "disp.output", NULL, &ob_uuid_display, "外部ディスプレイを使えません",
+			knl_dev_note(SN_ERROR, "disp.output", DN_DISPLAY, "外部ディスプレイを使えません",
 				     "外部ディスプレイに表示できませんでした。\n"
 				     "ケーブルを挿し直すか、システム環境設定の〈画面サイズ／色数〉で解像度を下げてください。");
 			(void)apply_locked(&was, FALSE);

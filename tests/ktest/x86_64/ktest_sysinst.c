@@ -712,7 +712,7 @@ LOCAL BOOL same_as_running( ID vol, CONST char *us, INT recno )
 
 	(void)ts_str_to_uuid(us, &u);
 	a = vrec(vol, us, recno, &na);
-	b = om_obj_record(&u, recno, &nb);
+	b = knl_obj_record(&u, recno, &nb);
 	ok = (BOOL)( a != NULL && b != NULL && na == nb && same_b(a, b, (INT)na) );
 	if ( a != NULL ) Kfree(a);
 	if ( b != NULL ) Kfree(b);
@@ -740,7 +740,7 @@ LOCAL void mine_put( ID vol, CONST char *us )
 	KT_ASSERT(b != NULL && tad_parse(b, n, NULL, &doc) >= E_OK && doc != NULL);
 	if ( b != NULL ) Kfree(b);
 	if ( doc != NULL ) {
-		KT_ASSERT_EQ(om_tad_link_add(doc, &mine), 1);
+		KT_ASSERT_EQ(knl_obj_tad_link_add(doc, &mine), 1);
 		(void)tad_write_mem(doc, NULL, 0, &osz);
 		out = (UB *)Kmalloc(osz + 1);
 		KT_ASSERT(out != NULL && tad_write_mem(doc, out, osz + 1, &osz) >= E_OK);
@@ -776,9 +776,9 @@ LOCAL void mine_kept( CONST UB *part, CONST char *us )
 		if ( b != NULL ) Kfree(b);
 		/* システム links to every object of the system: as many as it has, not a fixed number */
 		b = vrec(vol, SYSDEF_SYSTEM_BOX, 0, &n);
-		nl = ( b != NULL ) ? om_store_links(b, n, NULL, 0) : 0;
+		nl = ( b != NULL ) ? knl_obj_links(b, n, NULL, 0) : 0;
 		ids = ( nl > 0 ) ? (TS_UUID *)Kmalloc(sizeof(TS_UUID) * (SZ)nl) : NULL;
-		nl = ( ids != NULL ) ? om_store_links(b, n, ids, nl) : 0;
+		nl = ( ids != NULL ) ? knl_obj_links(b, n, ids, nl) : 0;
 		for ( linked = FALSE, k = 0; k < nl; k++ ) {
 			if ( ts_uuid_cmp(&ids[k], &mine) == 0 ) linked = TRUE;
 		}
@@ -859,7 +859,7 @@ LOCAL void test_keep( void )
 	(void)ts_str_to_uuid(SYSDEF_SYSTEM_BOX, &box);
 
 	/* the running system keeps the list of its objects */
-	b = om_obj_record(&box, 1, &n);
+	b = knl_obj_record(&box, 1, &n);
 	KT_ASSERT(b != NULL && n > 0);
 	if ( b != NULL ) Kfree(b);
 
@@ -1089,7 +1089,7 @@ LOCAL void test_booted_copy( void )
 			KT_ASSERT_EQ(cr.state, TSFSCNV_S_DONE);
 			KT_ASSERT(knl_strcmp((CONST char *)cdev, (CONST char *)sys) == 0);
 			(void)ts_str_to_uuid(KP_MINE4, &mine);
-			b = om_obj_record(&mine, 0, &nb);
+			b = knl_obj_record(&mine, 0, &nb);
 			KT_ASSERT(b != NULL && nb == (SZ)knl_strlen(KP_TEXT) && same_b(b, KP_TEXT, (INT)nb));
 			if ( b != NULL ) Kfree(b);
 		}

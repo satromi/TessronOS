@@ -41,6 +41,7 @@
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
+#include <ts/bytes.h>
 #include "tstdlib.h"
 #include <ts/so.h>
 #include <ts/proc.h>
@@ -120,18 +121,13 @@ EXPORT ER knl_so_obj_room( INT n )
 LOCAL UINT	obsk_gen = 0;
 LOCAL BOOL	obsk_up = FALSE;	/* the object layer is up: objects are made */
 
-LOCAL BOOL same_uuid( CONST TS_UUID *a, CONST TS_UUID *b )
-{
-	return (BOOL)( a->d.hi == b->d.hi && a->d.lo == b->d.lo );
-}
-
 /* The number whose object this is, -1 none (under the lock) */
 LOCAL INT index_of( CONST TS_UUID *uuid )
 {
 	INT	s, n = obsk_room();
 
 	for ( s = 0; s < n; s++ ) {
-		if ( OBSK_AT(s)->used && same_uuid(&OBSK_AT(s)->uuid, uuid) ) {
+		if ( OBSK_AT(s)->used && ts_uuid_same(&OBSK_AT(s)->uuid, uuid) ) {
 			return s;
 		}
 	}

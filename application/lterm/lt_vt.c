@@ -49,6 +49,7 @@
 
 #include "lterm.h"
 #include <ts/umem.h>
+#include <ts/bytes.h>
 
 #define INK		0x00000000U
 #define GROUND		0x00FFFFFFU
@@ -81,31 +82,6 @@ LOCAL CONST UW vt_colour[16] = {
 /* ---------------------------------------------------------------- letters */
 
 #include "lt_width.c"
-
-/* A code point in UTF-8: its bytes in u, how many */
-LOCAL INT utf8_of( UW c, UB *u )
-{
-	if ( c < 0x80 ) {
-		u[0] = (UB)c;
-		return 1;
-	}
-	if ( c < 0x800 ) {
-		u[0] = (UB)( 0xC0 | ( c >> 6 ) );
-		u[1] = (UB)( 0x80 | ( c & 0x3F ) );
-		return 2;
-	}
-	if ( c < 0x10000 ) {
-		u[0] = (UB)( 0xE0 | ( c >> 12 ) );
-		u[1] = (UB)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-		u[2] = (UB)( 0x80 | ( c & 0x3F ) );
-		return 3;
-	}
-	u[0] = (UB)( 0xF0 | ( c >> 18 ) );
-	u[1] = (UB)( 0x80 | ( ( c >> 12 ) & 0x3F ) );
-	u[2] = (UB)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-	u[3] = (UB)( 0x80 | ( c & 0x3F ) );
-	return 4;
-}
 
 /* The lines and signs of the DEC set ('0'), for 0x5F..0x7E */
 LOCAL CONST UH vt_dec[32] = {
@@ -1113,7 +1089,7 @@ LOCAL void put_letter( LTVT *v, CONST UB *u, INT n, UW cp )
 	if ( cp >= 0x80 && cp < 0xA0 ) return;		/* C1 controls in UTF-8: not shown */
 	if ( cp >= 0x5F && cp <= 0x7E && v->gset[v->gl] == '0' ) {
 		cp = vt_dec[cp - 0x5F];
-		n = utf8_of(cp, dec);
+		n = ts_utf8_put(dec, cp);
 		u = dec;
 	}
 	w = lt_cp_width(cp);

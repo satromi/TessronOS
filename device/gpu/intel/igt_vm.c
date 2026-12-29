@@ -41,7 +41,7 @@
 #include "kernel.h"
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
-#include "sysman/pfalloc.h"
+#include "tkernel/pfalloc.h"
 #include "igt.h"
 
 #define NENT		512

@@ -48,37 +48,14 @@
 #include <sys/machine.h>
 #include "kernel.h"
 #include <tk/tkernel.h>
+#include <ts/bytes.h>
 #include "pdf.h"
 
 /* ---------------------------------------------------------------- reading */
 
-LOCAL UW be16( CONST UB *p )
-{
-	return ( (UW)p[0] << 8 ) | p[1];
-}
-
-LOCAL UW be32( CONST UB *p )
-{
-	return ( (UW)p[0] << 24 ) | ( (UW)p[1] << 16 ) | ( (UW)p[2] << 8 ) | p[3];
-}
-
 LOCAL INT sbe16( CONST UB *p )
 {
-	return (INT)(H)be16(p);
-}
-
-LOCAL void put16( UB *p, UW v )
-{
-	p[0] = (UB)( v >> 8 );
-	p[1] = (UB)v;
-}
-
-LOCAL void put32( UB *p, UW v )
-{
-	p[0] = (UB)( v >> 24 );
-	p[1] = (UB)( v >> 16 );
-	p[2] = (UB)( v >> 8 );
-	p[3] = (UB)v;
+	return (INT)(H)ts_get_be16(p);
 }
 
 /* A whole table, in memory that is the caller's to Kfree */
@@ -114,19 +91,19 @@ LOCAL void ps_name( PDFFACE *ff )
 
 	ff->psname[0] = 0;
 	if ( t != NULL && len >= 6 ) {
-		UW	n = be16(t + 2), so = be16(t + 4), i;
+		UW	n = ts_get_be16(t + 2), so = ts_get_be16(t + 4), i;
 
 		for ( i = 0; i < n && 6 + i * 12 + 12 <= (UW)len && k == 0; i++ ) {
 			CONST UB	*r = t + 6 + i * 12;
-			UW		pid = be16(r), nid = be16(r + 6);
-			UW		l = be16(r + 8), o = be16(r + 10), j;
+			UW		pid = ts_get_be16(r), nid = ts_get_be16(r + 6);
+			UW		l = ts_get_be16(r + 8), o = ts_get_be16(r + 10), j;
 			BOOL		wide = (BOOL)( pid == 0 || pid == 3 );
 
 			if ( nid != 6 || so + o + l > (UW)len ) {
 				continue;
 			}
 			for ( j = 0; j < l && k < 60; j += wide ? 2 : 1 ) {
-				UW	c = wide ? be16(t + so + o + j) : t[so + o + j];
+				UW	c = wide ? ts_get_be16(t + so + o + j) : t[so + o + j];
 
 				if ( ( c >= '0' && c <= '9' ) || ( c >= 'A' && c <= 'Z' )
 				  || ( c >= 'a' && c <= 'z' ) || c == '-' || c == '_' ) {
@@ -173,7 +150,7 @@ EXPORT ER pdf_face_init( PDFFACE *ff, PDF_TABLE table, void *arg )
 		return E_NOSPT;
 	}
 	ff->cff = (BOOL)( table(arg, PDF_TAG('C', 'F', 'F', ' '), NULL, &l) >= E_OK );
-	ff->upem = (INT)be16(head + 18);
+	ff->upem = (INT)ts_get_be16(head + 18);
 	if ( ff->upem <= 0 ) {
 		ff->upem = 1000;
 	}
@@ -184,11 +161,11 @@ EXPORT ER pdf_face_init( PDFFACE *ff, PDF_TABLE table, void *arg )
 	ff->ascent = sbe16(hhea + 4) * 1000 / ff->upem;
 	ff->descent = sbe16(hhea + 6) * 1000 / ff->upem;
 	ff->capheight = ff->ascent * 7 / 10;
-	if ( os2 != NULL && los2 >= 90 && be16(os2) >= 2 ) {
+	if ( os2 != NULL && los2 >= 90 && ts_get_be16(os2) >= 2 ) {
 		ff->capheight = sbe16(os2 + 88) * 1000 / ff->upem;
 	}
-	ff->nglyph = (INT)be16(maxp + 4);
-	nhm = (INT)be16(hhea + 34);
+	ff->nglyph = (INT)ts_get_be16(maxp + 4);
+	nhm = (INT)ts_get_be16(hhea + 34);
 	if ( nhm < 1 || (SZ)nhm * 4 > lhmtx ) {
 		nhm = (INT)( lhmtx / 4 );
 	}
@@ -199,7 +176,7 @@ EXPORT ER pdf_face_init( PDFFACE *ff, PDF_TABLE table, void *arg )
 		knl_memset(ff->used, 0, (SZ)( ff->nglyph + 8 ) / 8);
 		knl_memset(ff->uni, 0, sizeof(UW) * (SZ)ff->nglyph);
 		for ( i = 0; i < ff->nglyph; i++ ) {
-			UW	a = ( nhm > 0 ) ? be16(hmtx + 4 * ( ( i < nhm ) ? i : nhm - 1 )) : (UW)ff->upem;
+			UW	a = ( nhm > 0 ) ? ts_get_be16(hmtx + 4 * ( ( i < nhm ) ? i : nhm - 1 )) : (UW)ff->upem;
 
 			ff->adv[i] = (UH)( a * 1000 / (UW)ff->upem );
 		}
@@ -274,7 +251,7 @@ LOCAL BOOL idx_read( CONST UB *b, SZ blen, SZ at, CIDX *x )
 	if ( at + 2 > blen ) {
 		return FALSE;
 	}
-	x->count = (INT)be16(b + at);
+	x->count = (INT)ts_get_be16(b + at);
 	if ( x->count == 0 ) {
 		x->offsize = 0;
 		x->base = at + 2;
@@ -325,7 +302,7 @@ LOCAL void idx_write( PBUF *o, INT count, ITEM_FN item, void *arg )
 	INT	i, osz;
 	UB	t[4];
 
-	put16(t, (UW)count);
+	ts_put_be16(t, (UW)count);
 	pb_bytes(o, t, 2);
 	if ( count == 0 ) {
 		return;
@@ -401,11 +378,11 @@ LOCAL INT dict_read( CONST UB *d, SZ len, DENT *e, INT max )
 			continue;
 		}
 		if ( b == 28 ) {
-			if ( nval < 4 && i + 2 < len ) val[nval] = (W)(H)be16(d + i + 1);
+			if ( nval < 4 && i + 2 < len ) val[nval] = (W)(H)ts_get_be16(d + i + 1);
 			nval++;
 			i += 3;
 		} else if ( b == 29 ) {
-			if ( nval < 4 && i + 4 < len ) val[nval] = (W)be32(d + i + 1);
+			if ( nval < 4 && i + 4 < len ) val[nval] = (W)ts_get_be32(d + i + 1);
 			nval++;
 			i += 5;
 		} else if ( b == 30 ) {
@@ -458,7 +435,7 @@ LOCAL void dict_int5( PBUF *o, W v )
 	UB	t[5];
 
 	t[0] = 29;
-	put32(t + 1, (UW)v);
+	ts_put_be32(t + 1, (UW)v);
 	pb_bytes(o, t, 5);
 }
 
@@ -537,7 +514,7 @@ LOCAL void cs_walk( CSWALK *w, CONST UB *p, SZ len, INT depth )
 
 		if ( b == 28 ) {
 			if ( i + 2 >= len ) { w->lost = TRUE; return; }
-			if ( w->sp < CS_STACK ) w->stack[w->sp++] = (W)(H)be16(p + i + 1);
+			if ( w->sp < CS_STACK ) w->stack[w->sp++] = (W)(H)ts_get_be16(p + i + 1);
 			i += 3;
 			continue;
 		}
@@ -557,7 +534,7 @@ LOCAL void cs_walk( CSWALK *w, CONST UB *p, SZ len, INT depth )
 				i += 2;
 			} else {
 				if ( i + 4 >= len ) { w->lost = TRUE; return; }
-				v = (W)be32(p + i + 1) >> 16;	/* 16.16: the whole part */
+				v = (W)ts_get_be32(p + i + 1) >> 16;	/* 16.16: the whole part */
 				i += 5;
 			}
 			if ( w->sp < CS_STACK ) w->stack[w->sp++] = v;
@@ -752,13 +729,13 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 				fdsel[g] = b[fdsel_at + 1 + g];
 			}
 		} else if ( b[fdsel_at] == 3 ) {
-			UW	nr = be16(b + fdsel_at + 1), r;
+			UW	nr = ts_get_be16(b + fdsel_at + 1), r;
 
 			fdsel_len = 3 + (SZ)nr * 3 + 2;
 			if ( fdsel_at + fdsel_len > blen ) goto done;
 			for ( r = 0; r < nr; r++ ) {
 				CONST UB	*q = b + fdsel_at + 3 + r * 3;
-				UW		first = be16(q), next = be16(q + 3);
+				UW		first = ts_get_be16(q), next = ts_get_be16(q + 3);
 
 				for ( g = (INT)first; g < (INT)next && g < ff->nglyph; g++ ) {
 					fdsel[g] = q[2];
@@ -884,7 +861,7 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 			t[0] = 0;
 			pb_bytes(&cset_b, t, 1);
 			for ( i = 1; i < nkeep; i++ ) {
-				put16(t, (UW)keepl[i]);
+				ts_put_be16(t, (UW)keepl[i]);
 				pb_bytes(&cset_b, t, 2);
 			}
 			/* the font DICT of each: format 0, a byte each */
@@ -953,7 +930,7 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 					k += (SZ)left * 2;
 				} else {
 					while ( left > 0 && k + 3 <= blen ) {
-						INT	nl = ( b[ca] == 1 ) ? b[k + 2] : (INT)be16(b + k + 2);
+						INT	nl = ( b[ca] == 1 ) ? b[k + 2] : (INT)ts_get_be16(b + k + 2);
 
 						k += ( b[ca] == 1 ) ? 3 : 4;
 						left -= nl + 1;
@@ -1056,7 +1033,7 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 							priv_at[i] = pat;
 							pat += fd[i].priv.n + fd[i].lsub.n;
 							/* the private DICT's offset: the five bytes before op 18 */
-							put32(fds[i].p + fds[i].n - 5, (UW)priv_at[i]);
+							ts_put_be32(fds[i].p + fds[i].n - 5, (UW)priv_at[i]);
 						}
 					}
 					{
@@ -1068,7 +1045,7 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 						for ( k = 0; k < nfd; k++ ) tot += fds[k].n;
 						osz = ( tot + 1 <= 0xFF ) ? 1 : ( tot + 1 <= 0xFFFF ) ? 2
 						    : ( tot + 1 <= 0xFFFFFF ) ? 3 : 4;
-						put16(t, (UW)nfd);
+						ts_put_be16(t, (UW)nfd);
 						pb_bytes(&fdab, t, 2);
 						t[0] = (UB)osz;
 						pb_bytes(&fdab, t, 1);
@@ -1096,7 +1073,7 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 		/* the private DICTs again, now that their subroutines' place is known */
 		for ( i = 0; i < nfd; i++ ) {
 			if ( fd[i].priv.n > 0 && fd[i].has_subrs ) {
-				put32(fd[i].priv.p + fd[i].priv.n - 5, (UW)fd[i].priv.n);
+				ts_put_be32(fd[i].priv.p + fd[i].priv.n - 5, (UW)fd[i].priv.n);
 			}
 		}
 
@@ -1107,10 +1084,10 @@ EXPORT ER pdf_cff_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 			UB	t[11];
 
 			/* the top DICT INDEX: one item, offsets of four bytes */
-			put16(t, 1);
+			ts_put_be16(t, 1);
 			t[2] = 4;
-			put32(t + 3, 1);
-			put32(t + 7, (UW)( 1 + toplen ));
+			ts_put_be32(t + 3, 1);
+			ts_put_be32(t + 7, (UW)( 1 + toplen ));
 			pb_bytes(&out, t, 11);
 			pb_bytes(&out, top.p, top.n);
 		}
@@ -1194,14 +1171,14 @@ LOCAL UW tt_sum( CONST UB *p, SZ n )
 	SZ	i;
 
 	for ( i = 0; i + 3 < n; i += 4 ) {
-		s += be32(p + i);
+		s += ts_get_be32(p + i);
 	}
 	if ( i < n ) {
 		UB	t[4] = { 0, 0, 0, 0 };
 		SZ	k;
 
 		for ( k = 0; i + k < n; k++ ) t[k] = p[i + k];
-		s += be32(t);
+		s += ts_get_be32(t);
 	}
 	return s;
 }
@@ -1241,8 +1218,8 @@ EXPORT ER pdf_ttf_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 			CONST UB	*p;
 
 			if ( ( keep[g >> 3] & ( 1 << ( g & 7 ) ) ) == 0 ) continue;
-			a = lng ? be32(tab[iloca] + 4 * g) : be16(tab[iloca] + 2 * g) * 2;
-			z = lng ? be32(tab[iloca] + 4 * g + 4) : be16(tab[iloca] + 2 * g + 2) * 2;
+			a = lng ? ts_get_be32(tab[iloca] + 4 * g) : ts_get_be16(tab[iloca] + 2 * g) * 2;
+			z = lng ? ts_get_be32(tab[iloca] + 4 * g + 4) : ts_get_be16(tab[iloca] + 2 * g + 2) * 2;
 			if ( z <= a + 10 || z > (UW)tlen[iglyf] ) continue;
 			p = tab[iglyf] + a;
 			if ( sbe16(p) >= 0 ) continue;
@@ -1254,8 +1231,8 @@ EXPORT ER pdf_ttf_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 					UW	c;
 
 					if ( a + at + 4 > z ) break;
-					flags = be16(p + at);
-					c = be16(p + at + 2);
+					flags = ts_get_be16(p + at);
+					c = ts_get_be16(p + at + 2);
 					if ( c < (UW)ff->nglyph && ( keep[c >> 3] & ( 1 << ( c & 7 ) ) ) == 0 ) {
 						keep[c >> 3] |= (UB)( 1 << ( c & 7 ) );
 						more = TRUE;
@@ -1272,12 +1249,12 @@ EXPORT ER pdf_ttf_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 	for ( g = 0; g <= ff->nglyph; g++ ) {
 		UB	t[4];
 
-		put32(t, (UW)glyf.n);
+		ts_put_be32(t, (UW)glyf.n);
 		pb_bytes(&loca, t, 4);
 		if ( g == ff->nglyph ) break;
 		if ( ( keep[g >> 3] & ( 1 << ( g & 7 ) ) ) != 0 ) {
-			UW	a = lng ? be32(tab[iloca] + 4 * g) : be16(tab[iloca] + 2 * g) * 2;
-			UW	z = lng ? be32(tab[iloca] + 4 * g + 4) : be16(tab[iloca] + 2 * g + 2) * 2;
+			UW	a = lng ? ts_get_be32(tab[iloca] + 4 * g) : ts_get_be16(tab[iloca] + 2 * g) * 2;
+			UW	z = lng ? ts_get_be32(tab[iloca] + 4 * g + 4) : ts_get_be16(tab[iloca] + 2 * g + 2) * 2;
 
 			if ( z > a && z <= (UW)tlen[iglyf] ) {
 				UB	pad[3] = { 0, 0, 0 };
@@ -1287,8 +1264,8 @@ EXPORT ER pdf_ttf_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 			}
 		}
 	}
-	put16(tab[ihead] + 50, 1);		/* loca is long now */
-	put32(tab[ihead] + 8, 0);		/* checkSumAdjustment, not reckoned */
+	ts_put_be16(tab[ihead] + 50, 1);		/* loca is long now */
+	ts_put_be32(tab[ihead] + 8, 0);		/* checkSumAdjustment, not reckoned */
 	for ( i = 0; i < N_TT_KEEP; i++ ) {
 		if ( i == iloca || i == iglyf || tab[i] != NULL ) nt++;
 	}
@@ -1301,11 +1278,11 @@ EXPORT ER pdf_ttf_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 			sr *= 2;
 			es++;
 		}
-		put32(hd, 0x00010000);
-		put16(hd + 4, (UW)nt);
-		put16(hd + 6, (UW)( sr * 16 ));
-		put16(hd + 8, (UW)es);
-		put16(hd + 10, (UW)( nt * 16 - sr * 16 ));
+		ts_put_be32(hd, 0x00010000);
+		ts_put_be16(hd + 4, (UW)nt);
+		ts_put_be16(hd + 6, (UW)( sr * 16 ));
+		ts_put_be16(hd + 8, (UW)es);
+		ts_put_be16(hd + 10, (UW)( nt * 16 - sr * 16 ));
 		pb_bytes(&out, hd, 12);
 		/* the directory, in the order of the tags: cvt, fpgm, glyf, head,
 		   hhea, hmtx, loca, maxp, name, prep */
@@ -1320,10 +1297,10 @@ EXPORT ER pdf_ttf_subset( PDFFACE *ff, UB **p_out, SZ *p_len )
 				UB		ent[16];
 
 				if ( d == NULL && t != iglyf ) continue;
-				put32(ent, tt_keep[t]);
-				put32(ent + 4, tt_sum(d, dl));
-				put32(ent + 8, (UW)at);
-				put32(ent + 12, (UW)dl);
+				ts_put_be32(ent, tt_keep[t]);
+				ts_put_be32(ent + 4, tt_sum(d, dl));
+				ts_put_be32(ent + 8, (UW)at);
+				ts_put_be32(ent + 12, (UW)dl);
 				pb_bytes(&out, ent, 16);
 				at += ( dl + 3 ) & ~(SZ)3;
 			}
